@@ -273,21 +273,16 @@ fn parse_diff(diff: &str) -> Option<Vec<DiffLine>> {
     Some(lines)
 }
 
-fn text_lines(text: &str, kind: LineKind) -> Vec<DiffLine> {
+fn text_lines(text: &str) -> Vec<DiffLine> {
     text.lines()
         .enumerate()
         .map(|(index, line)| DiffLine {
-            kind,
+            kind: LineKind::Context,
             text: line.to_string(),
-            old: (kind == LineKind::Context).then_some(index + 1),
+            old: Some(index + 1),
             new: Some(index + 1),
         })
         .collect()
-}
-
-fn is_untracked(dir: &Path, path: &str) -> bool {
-    run(dir, &["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", path])
-        .is_some_and(|output| !output.is_empty())
 }
 
 pub fn file_diff(dir: &Path, path: &str, commit: Option<&str>) -> Option<Vec<DiffLine>> {
@@ -310,12 +305,11 @@ pub fn file_diff(dir: &Path, path: &str, commit: Option<&str>) -> Option<Vec<Dif
     if !diff.is_empty() {
         return parse_diff(&diff);
     }
-    let (text, kind) = match commit {
-        Some(hash) => (run(dir, &["show", "--end-of-options", &format!("{hash}:./{path}")])?, LineKind::Context),
-        None if is_untracked(dir, path) => (read_text(&dir.join(path))?, LineKind::Added),
-        None => (read_text(&dir.join(path))?, LineKind::Context),
+    let text = match commit {
+        Some(hash) => run(dir, &["show", "--end-of-options", &format!("{hash}:./{path}")])?,
+        None => read_text(&dir.join(path))?,
     };
-    (!text.contains('\0')).then(|| text_lines(&text, kind))
+    (!text.contains('\0')).then(|| text_lines(&text))
 }
 
 fn run_paths(dir: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
@@ -779,7 +773,7 @@ mod tests {
                 line(LineKind::Added, "three", None, Some(3)),
             ]
         );
-        assert_eq!(file_diff(&sub, "[n].txt", None).unwrap()[2], line(LineKind::Added, "z", None, Some(3)));
+        assert_eq!(file_diff(&sub, "[n].txt", None).unwrap()[2], line(LineKind::Context, "z", Some(3), Some(3)));
         assert_eq!(file_diff(&root, "top.txt", None).unwrap(), vec![line(LineKind::Context, "top", Some(1), Some(1))]);
         stage(&sub, &["a.txt".to_string(), "[n].txt".to_string()]).unwrap();
         commit(&root, "second").unwrap();
