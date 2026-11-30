@@ -206,7 +206,8 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
         }
     };
     let disk = std::fs::read(&full).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-    Loaded { content: Content::Text, trailing_newline: disk.ends_with('\n'), text: disk, rows, modified }
+    let trailing_newline = disk.is_empty() || disk.ends_with('\n');
+    Loaded { content: Content::Text, trailing_newline, text: disk, rows, modified }
 }
 
 pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
@@ -1019,8 +1020,9 @@ impl Editor {
     }
 
     fn logical_line(&self) -> Option<(usize, usize)> {
-        let row = self.rows.get(self.cursor.row)?;
-        Some((row.new?, self.cursor.col))
+        self.rows.get(self.cursor.row).filter(|row| row.kind != LineKind::Removed)?;
+        let (line, col) = self.spot();
+        Some((line + 1, col))
     }
 
     pub fn goto_line(&mut self, line: usize) {
