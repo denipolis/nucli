@@ -82,7 +82,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
     let theme = ui::theme(cx);
     let store = view.store(cx);
     let state = view.state(cx);
-    let mut list = div().w(px(520.0)).bg(theme.elevated).border_1().border_color(theme.accent).py(px(4.0));
+    let mut list = div().occlude().w(px(520.0)).bg(theme.elevated).border_1().border_color(theme.accent).py(px(4.0));
     list = list
         .child(div().px(px(10.0)).pb(px(4.0)).text_color(theme.faint).child("SWITCH  [release] open  [esc] cancel"));
     for (index, entry) in switcher.entries.iter().enumerate() {
