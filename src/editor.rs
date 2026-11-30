@@ -182,7 +182,7 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
         return empty(Content::Image);
     }
     let lines = if Path::new(path).is_absolute() { None } else { git::file_diff(project, path, commit) };
-    let rows: Vec<Row> = match lines {
+    let mut rows: Vec<Row> = match lines {
         Some(lines) => lines
             .into_iter()
             .map(|line| Row { kind: line.kind, text: line.text, old: line.old, new: line.new })
@@ -206,8 +206,12 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
         }
     };
     let disk = std::fs::read(&full).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-    let trailing_newline = disk.is_empty() || disk.ends_with('\n');
-    Loaded { content: Content::Text, trailing_newline, text: disk, rows, modified }
+    if commit.is_none() && disk.ends_with('\n') {
+        let new = rows.iter().filter(|row| row.kind != LineKind::Removed).count() + 1;
+        let old = rows.iter().rev().find_map(|row| row.old).map(|old| old + 1);
+        rows.push(Row { kind: LineKind::Context, text: String::new(), old, new: Some(new) });
+    }
+    Loaded { content: Content::Text, trailing_newline: false, text: disk, rows, modified }
 }
 
 pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
@@ -2202,6 +2206,19 @@ mod tests {
         let rows = rows(&[(LineKind::Context, "a"), (LineKind::Removed, "old"), (LineKind::Added, "new")]);
         assert_eq!(file_text(&rows, true), "a\nnew\n");
         assert_eq!(file_text(&rows, false), "a\nnew");
+    }
+
+    #[test]
+    fn final_newline_is_an_empty_last_row() {
+        let dir = std::env::temp_dir().join(format!("nucli-editor-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text, last) in [("ends.txt", "a\n", ""), ("open.txt", "a", "a"), ("blank.txt", "\n", "")] {
+            std::fs::write(dir.join(name), text).unwrap();
+            let loaded = load(&dir, &dir.join(name).to_string_lossy(), None);
+            assert_eq!(loaded.rows.last().map(|row| row.text.as_str()), Some(last));
+            assert_eq!(file_text(&loaded.rows, loaded.trailing_newline), text);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
