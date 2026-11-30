@@ -82,7 +82,7 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
             }
         });
     }
-    remote.mru.retain(|tab| tabs.contains(tab));
+    remote.mru.retain(|entry| !matches!(entry, crate::store::Recent::Tab(tab) if !tabs.contains(tab)));
     let gone: Vec<String> =
         remote.layouts.iter().flat_map(crate::splits::tabs).filter(|tab| !tabs.contains(tab)).collect();
     for tab in gone {

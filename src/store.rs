@@ -25,6 +25,12 @@ pub fn store(cx: &App) -> Entity<Store> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Recent {
+    Tab(String),
+    File(PathBuf, String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum FilePlace {
     Before(String),
     Zone(Zone),
@@ -314,7 +320,7 @@ pub struct Workspace {
     pub scratch: Project,
     pub window: WindowState,
     pub selected: Option<Selected>,
-    pub mru: Vec<String>,
+    pub mru: Vec<Recent>,
     pub layouts: Vec<Layout>,
     pub notifications: Option<bool>,
     pub uplink: Option<bool>,
@@ -401,6 +407,26 @@ impl Workspace {
     pub fn file_shown(&self) -> bool {
         matches!(self.selected, Some(Selected::Project(_)))
             && self.current_project().is_some_and(|project| project.file_shown && project.active_file().is_some())
+    }
+
+    pub fn shown(&self) -> Option<Recent> {
+        if self.file_shown() {
+            let project = self.current_project()?;
+            return Some(Recent::File(project.path.clone(), project.active_file()?.clone()));
+        }
+        self.selected_tab().map(|id| Recent::Tab(id.to_string()))
+    }
+
+    fn touch_mru(&mut self) {
+        let Some(shown) = self.shown() else { return };
+        if self.mru.first() != Some(&shown) {
+            self.mru.retain(|entry| *entry != shown);
+            self.mru.insert(0, shown);
+        }
+    }
+
+    pub fn forget_tab(&mut self, id: &str) {
+        self.mru.retain(|entry| !matches!(entry, Recent::Tab(tab) if tab == id));
     }
 
     pub fn visible_tabs(&self) -> Vec<String> {
@@ -573,6 +599,7 @@ impl Store {
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.workspaces.iter_mut().for_each(Workspace::normalize_groups);
+        self.workspaces.iter_mut().chain(&mut self.remotes).for_each(Workspace::touch_mru);
         cx.notify();
         self.schedule_save(cx);
     }
@@ -699,7 +726,7 @@ impl Store {
             return;
         }
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {
-            workspace.mru.retain(|tab| tab != id);
+            workspace.forget_tab(id);
             if matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id) {
                 workspace.selected = None;
             }
@@ -765,21 +792,14 @@ impl Store {
             });
         }
         let Some(target) = self.workspace_mut(workspace) else { return };
-        if let Some(Selected::Tab(previous)) = target.selected.clone()
-            && target.selected != selected
+        target.touch_mru();
+        if let Some(Selected::Tab(id)) = &selected
+            && let Some(project) = target.project_of_mut(id)
         {
-            target.mru.retain(|tab| *tab != previous);
-            target.mru.insert(0, previous);
-        }
-        if let Some(Selected::Tab(id)) = &selected {
-            target.mru.retain(|tab| tab != id);
-            target.mru.insert(0, id.clone());
-            if let Some(project) = target.project_of_mut(id) {
-                if project.tabs.contains(id) {
-                    project.active_tab = Some(id.clone());
-                }
-                project.file_shown = false;
+            if project.tabs.contains(id) {
+                project.active_tab = Some(id.clone());
             }
+            project.file_shown = false;
         }
         target.selected = selected;
         self.changed(cx);
@@ -819,7 +839,7 @@ impl Store {
                 project.terminal_shown = false;
             }
         }
-        target.mru.retain(|tab| tab != id);
+        target.forget_tab(id);
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {
             target.selected = Some(match next {
@@ -1224,5 +1244,29 @@ mod tests {
         crate::splits::split(&mut workspace.layouts, "c", "a", true, false);
         workspace.normalize_groups();
         assert_eq!(workspace.scratch.tabs, ["c", "a", "x", "b", "y"].map(String::from).to_vec());
+    }
+
+    #[test]
+    fn remembers_tabs_and_files() {
+        let path = PathBuf::from("/p");
+        let mut workspace = Workspace::new("test");
+        let mut project = Project::new(path.clone());
+        project.tabs = vec!["t".into()];
+        workspace.projects.push(project);
+        workspace.selected = Some(Selected::Tab("t".into()));
+        workspace.touch_mru();
+        workspace.selected = Some(Selected::Project(path.clone()));
+        let project = workspace.project_mut(&path).unwrap();
+        project.show_file("a");
+        project.file_shown = true;
+        workspace.touch_mru();
+        workspace.project_mut(&path).unwrap().show_file("b");
+        workspace.touch_mru();
+        workspace.selected = Some(Selected::Tab("t".into()));
+        workspace.touch_mru();
+        let file = |name: &str| Recent::File(path.clone(), name.into());
+        assert_eq!(workspace.mru, vec![Recent::Tab("t".into()), file("b"), file("a")]);
+        workspace.forget_tab("t");
+        assert_eq!(workspace.mru, vec![file("b"), file("a")]);
     }
 }

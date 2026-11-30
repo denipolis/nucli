@@ -85,7 +85,7 @@ A tab is an agent or a shell living in a project. Agents and shells look the sam
 
 ### Tab switcher
 
-`⌃Tab` shows an overlay with this window's tabs in most-recently-used order (status, title, project), plus projects whose file view was open. Keep `⌃` held and press `Tab` again to move; release to switch; `esc` cancels.
+`⌃Tab` shows an overlay with this window's tabs and files in most-recently-used order (status, title, project): every tab and file the user moved between, then the remaining tabs and each project's shown file. Keep `⌃` held and press `Tab` again to move; release to switch; `esc` cancels.
 
 ## Agents
 

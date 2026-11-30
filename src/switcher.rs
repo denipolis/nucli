@@ -5,11 +5,12 @@ use gpui::{
 
 use crate::icons;
 use crate::persist::Selected;
+use crate::store::Recent;
 use crate::ui;
 use crate::window::WorkspaceView;
 
 pub struct Switcher {
-    pub entries: Vec<Selected>,
+    pub entries: Vec<Recent>,
     pub highlighted: usize,
 }
 
@@ -27,20 +28,26 @@ pub fn open(view: &mut WorkspaceView, delta: i32, window: &mut Window, cx: &mut 
     }
     let Some(state) = view.state(cx) else { return };
     let tabs = state.ordered_tabs();
-    let mut entries: Vec<Selected> =
-        state.mru.iter().filter(|id| tabs.contains(id)).map(|id| Selected::Tab(id.clone())).collect();
-    for id in tabs {
-        if !entries.contains(&Selected::Tab(id.clone())) {
-            entries.push(Selected::Tab(id));
+    let open = |entry: &Recent| match entry {
+        Recent::Tab(id) => tabs.contains(id),
+        Recent::File(path, file) => state.project(path).is_some_and(|project| project.group_of(file).is_some()),
+    };
+    let mut entries: Vec<Recent> = state.mru.iter().filter(|entry| open(entry)).cloned().collect();
+    let rest = tabs.iter().map(|id| Recent::Tab(id.clone())).chain(
+        state
+            .projects
+            .iter()
+            .filter_map(|project| project.active_file().map(|file| Recent::File(project.path.clone(), file.clone()))),
+    );
+    for entry in rest {
+        if !entries.contains(&entry) {
+            entries.push(entry);
         }
-    }
-    for project in state.projects.iter().filter(|project| project.active_file().is_some()) {
-        entries.push(Selected::Project(project.path.clone()));
     }
     if entries.is_empty() {
         return;
     }
-    let current = state.selected.clone();
+    let current = state.shown();
     let highlighted = match entries.iter().position(|entry| Some(entry) == current.as_ref()) {
         Some(start) => (start as i32 + delta).rem_euclid(entries.len() as i32) as usize,
         None if delta > 0 => 0,
@@ -53,18 +60,8 @@ pub fn open(view: &mut WorkspaceView, delta: i32, window: &mut Window, cx: &mut 
 pub fn commit(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(switcher) = view.switcher.take() else { return };
     match switcher.entries.get(switcher.highlighted).cloned() {
-        Some(Selected::Project(path)) => {
-            view.select(Some(Selected::Project(path.clone())), window, cx);
-            let workspace = view.workspace.clone();
-            crate::store::store(cx).update(cx, |store, cx| {
-                if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&path)) {
-                    project.file_shown = true;
-                }
-                store.changed(cx);
-            });
-            view.focus_current(window, cx);
-        }
-        Some(selected) => view.select(Some(selected), window, cx),
+        Some(Recent::File(path, file)) => crate::file_view::open_file(view, &path, &file, None, window, cx),
+        Some(Recent::Tab(id)) => view.select(Some(Selected::Tab(id)), window, cx),
         None => {}
     }
     cx.notify();
@@ -91,7 +88,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
     for (index, entry) in switcher.entries.iter().enumerate() {
         let active = index == switcher.highlighted;
         let (glyph, color, title, subtitle, attention) = match entry {
-            Selected::Tab(id) => {
+            Recent::Tab(id) => {
                 let Some(session) = store.session(id) else { continue };
                 let session = session.read(cx);
                 let project = state
@@ -101,11 +98,12 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
                 let (glyph, color) = crate::sidebar::tab_glyph(session);
                 (glyph, color, session.display_title(), project, session.attention)
             }
-            Selected::Project(path) => {
-                let project = state.and_then(|state| state.project(path));
-                let file = project.and_then(|project| project.active_file().cloned()).unwrap_or_default();
-                let name = project.map(|project| project.display_name()).unwrap_or_default();
-                (icons::FILE, None, file, name, false)
+            Recent::File(path, file) => {
+                let name = state
+                    .and_then(|state| state.project(path))
+                    .map(|project| project.display_name())
+                    .unwrap_or_default();
+                (icons::FILE, None, file.clone(), name, false)
             }
         };
         let row_index = index;
