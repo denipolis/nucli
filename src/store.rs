@@ -660,6 +660,7 @@ impl Store {
             let position =
                 after.and_then(|after| target.tabs.iter().position(|tab| *tab == after)).map(|index| index + 1);
             target.tabs.insert(position.unwrap_or(target.tabs.len()), id.clone());
+            target.collapsed = false;
             if name.is_some() {
                 target.last_launcher = name;
             }
