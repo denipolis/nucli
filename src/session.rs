@@ -30,6 +30,7 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub restored: Option<String>,
     pub prompt: Option<String>,
+    pub orchestrator: bool,
 }
 
 pub struct Session {
@@ -61,6 +62,10 @@ pub struct Session {
     pub notifications: Option<bool>,
     pub remote: Option<Remote>,
     pub pending: Option<String>,
+    pub orchestrator: bool,
+    pub supervisor: Option<String>,
+    pub inbox: Vec<String>,
+    pub typed: Option<std::time::Instant>,
     _events: Task<()>,
 }
 
@@ -115,6 +120,7 @@ impl Session {
             session.conversation = spec.conversation.clone();
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
+            session.orchestrator = spec.orchestrator;
         }))
     }
 
@@ -195,6 +201,10 @@ impl Session {
                 notifications: None,
                 remote: None,
                 pending: None,
+                orchestrator: false,
+                supervisor: None,
+                inbox: Vec::new(),
+                typed: None,
                 _events: task,
             };
             setup(&mut session);
@@ -349,6 +359,7 @@ impl Session {
             cwd: self.cwd.clone(),
             uplink: self.uplink,
             notifications: self.notifications,
+            orchestrator: self.orchestrator,
         }
     }
 
@@ -420,7 +431,12 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         },
         _ => Vec::new(),
     };
-    let extra: Vec<String> = extra.into_iter().chain(spec.prompt.clone().filter(|_| prompt_argument(spec))).collect();
+    let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.orchestrator);
+    let extra: Vec<String> = extra
+        .into_iter()
+        .chain(roles.map(AgentKind::orchestrator_arguments).unwrap_or_default())
+        .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))
+        .collect();
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {

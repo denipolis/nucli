@@ -486,7 +486,7 @@ impl Workspace {
 #[derive(Clone)]
 pub enum Launcher {
     Agent(AgentProfile),
-    Task { profile: AgentProfile, prompt: Option<String> },
+    Task { profile: AgentProfile, prompt: Option<String>, orchestrator: bool },
     Shell(ShellProfile),
     Resume(Conversation),
     Terminal,
@@ -659,8 +659,9 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, .. } = &launcher {
+                if let Launcher::Task { prompt, orchestrator, .. } = &launcher {
                     spec.prompt = prompt.clone();
+                    spec.orchestrator = *orchestrator;
                 }
                 (spec, false)
             }
@@ -755,6 +756,10 @@ impl Store {
 
     fn on_session_event(&mut self, entity: Entity<Session>, event: &SessionEvent, cx: &mut Context<Self>) {
         let id = entity.read(cx).id.clone();
+        if let SessionEvent::Exited(code) = event {
+            let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
+            self.report(&id, &text, cx);
+        }
         match event {
             SessionEvent::Changed => cx.notify(),
             SessionEvent::Exited(Some(0)) => self.remove_tab(&id, cx),
@@ -1000,7 +1005,9 @@ impl Store {
                         continue;
                     };
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
-                    spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd)
+                    let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
+                    spec.orchestrator = tab.orchestrator;
+                    spec
                 }
                 _ => {
                     let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
@@ -1163,7 +1170,18 @@ pub fn spec(
     resume: bool,
     cwd: PathBuf,
 ) -> Spec {
-    Spec { id: None, kind, profile, shell, conversation, resume, cwd, restored: None, prompt: None }
+    Spec {
+        id: None,
+        kind,
+        profile,
+        shell,
+        conversation,
+        resume,
+        cwd,
+        restored: None,
+        prompt: None,
+        orchestrator: false,
+    }
 }
 
 fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {

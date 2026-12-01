@@ -127,6 +127,8 @@ pub struct SavedTab {
     pub uplink: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub orchestrator: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]

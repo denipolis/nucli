@@ -748,6 +748,7 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
         return items;
     }
     items.push(menu::command("Open Project…", "open_project", cx));
+    items.push(menu::command("Workspace Orchestrator", "workspace_orchestrator", cx));
     items.push(menu::command("New Workspace…", "new_workspace", cx));
     items.push(menu::command("Rename Workspace…", "rename_workspace", cx));
     items.push(menu::command("Delete Workspace…", "delete_workspace", cx));
@@ -816,6 +817,7 @@ pub fn add_menu(cx: &App) -> Vec<Item> {
         menu::command("New Agent", "new_agent", cx),
         menu::command("New Tab…", "new_tab_picker", cx),
         menu::command("New Tab Without Project…", "new_tab_without_project", cx),
+        menu::command("Orchestrator", "project_orchestrator", cx),
         menu::command("New Terminal", "new_terminal", cx),
         menu::command("Open Project…", "open_project", cx),
     ]
@@ -835,6 +837,12 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     {
         let target = target.clone();
         items.push(menu::action("New Tab…", move |view, window, cx| picker(view, &target, window, cx)));
+    }
+    {
+        let target = target.clone();
+        items.push(menu::action("Orchestrator", move |view, window, cx| {
+            crate::orchestrator::open(view, &target, window, cx)
+        }));
     }
     items.push(Item::Separator);
     {
@@ -1393,6 +1401,13 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
             picker(view, &target, window, cx)
         }))
         .on_action(cx.listener(|view, _: &NewTabWithoutProject, window, cx| picker(view, Path::new(""), window, cx)))
+        .on_action(cx.listener(|view, _: &ProjectOrchestrator, window, cx| {
+            let target = current_target(view, cx);
+            crate::orchestrator::open(view, &target, window, cx)
+        }))
+        .on_action(cx.listener(|view, _: &WorkspaceOrchestrator, window, cx| {
+            crate::orchestrator::open(view, Path::new(""), window, cx)
+        }))
         .on_action(cx.listener(|view, _: &MoveOutOfProject, window, cx| {
             let focused = crate::panel::focused_terminal(view, window, cx);
             let selected = view.state(cx).and_then(|state| state.selected_tab()).map(String::from);

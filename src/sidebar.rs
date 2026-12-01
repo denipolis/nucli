@@ -134,6 +134,9 @@ pub fn status_glyph(session: &Session, theme: &crate::theme::Theme, tick: usize)
 
 pub fn tab_glyph(session: &Session) -> (&'static str, Option<crate::theme::ItemColor>) {
     let agent = session.running_agent.as_deref().or(session.agent.map(|kind| kind.command()));
+    if session.orchestrator {
+        return (icons::ORCHESTRATOR, agent.map(|name| icons::agent(name).1));
+    }
     match (agent, session.kind) {
         (Some(name), _) => {
             let (glyph, color) = icons::agent(name);
@@ -184,8 +187,11 @@ fn project_row(
     let drop_tab_path = path.clone();
     let dragged = DraggedProject { path: path.clone(), title: name.clone() };
     let (accent, selection) = (theme.accent, theme.selection);
+    let group = SharedString::from(format!("project-row-{}", project.path.display()));
+    let orchestrate_path = path.clone();
     div()
         .id(id)
+        .group(group.clone())
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -213,6 +219,22 @@ fn project_row(
         )
         .child(div().text_color(if selected { theme.on_accent } else { tint }).child(icons::FOLDER))
         .child(renaming.unwrap_or_else(|| div().flex_1().min_w_0().truncate().child(name.clone()).into_any_element()))
+        .child(
+            div()
+                .id(SharedString::from(format!("orchestrate-{}", path.display())))
+                .flex_none()
+                .text_color(faint)
+                .invisible()
+                .group_hover(group, |style| style.visible())
+                .hover(|style| style.text_color(if selected { theme.on_accent } else { theme.accent }))
+                .child(icons::ORCHESTRATOR)
+                .tooltip(ui::tooltip("Orchestrator"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    crate::orchestrator::open(view, &orchestrate_path, window, cx);
+                    cx.stop_propagation();
+                })),
+        )
         .children(status.map(|(glyph, color)| {
             div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(glyph)
         }))
@@ -467,10 +489,21 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
     let settings = view.settings.is_some();
     let mut rows = Vec::new();
     let order = state.ordered_tabs();
-    for project in state.all_projects() {
+    let pinned: Vec<String> = state
+        .scratch
+        .tabs
+        .iter()
+        .filter(|id| store.session(id).is_some_and(|session| session.read(cx).orchestrator))
+        .cloned()
+        .collect();
+    let sections = std::iter::once((&state.scratch, pinned.clone())).chain(
+        state
+            .all_projects()
+            .map(|project| (project, project.tabs.iter().filter(|id| !pinned.contains(id)).cloned().collect())),
+    );
+    for (project, list) in sections {
         let project_hit = matches(query, &[&project.display_name(), &project.path.to_string_lossy()]);
-        let tabs: Vec<&String> = project
-            .tabs
+        let tabs: Vec<&String> = list
             .iter()
             .filter(|id| {
                 project_hit

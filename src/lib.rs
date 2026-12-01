@@ -32,6 +32,7 @@ mod messages;
 mod navigate;
 mod notify;
 mod onboarding;
+mod orchestrator;
 mod overview;
 mod palette;
 mod palettes;

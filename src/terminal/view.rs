@@ -242,6 +242,7 @@ impl Session {
             term.selection = None;
         }
         self.view.cursor_hidden = false;
+        self.typed = Some(std::time::Instant::now());
         self.terminal.write(bytes);
         cx.notify();
     }

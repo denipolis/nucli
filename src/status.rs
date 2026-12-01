@@ -252,8 +252,10 @@ impl Store {
                     }
                 }
                 for (id, text) in events {
+                    store.report(&id, &text, cx);
                     store.mark_attention(&id, Some(text), cx);
                 }
+                store.deliver(cx);
                 cx.notify();
             });
         })

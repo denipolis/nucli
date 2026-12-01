@@ -132,13 +132,25 @@ An agent profile is `{name, executable, arguments, config_dir, env, theme}` in `
 
 Running Claude Code subagents of a tab are listed under it in the Projects view (description and type), read from `<config>/projects/<cwd>/<session>/subagents/agent-*.jsonl`. A subagent counts as running until its transcript ends its turn or was not written for 10 minutes. Clicking one selects its tab.
 
+## Orchestrators
+
+An orchestrator is an agent tab whose job is to run other agents through the `nucli` command, so the user talks to one agent instead of switching between many.
+
+- **Project orchestrator**: lives in a project and reaches that project's tabs. Open it with the orchestrator button that shows when hovering a project row, Orchestrator in the project's context menu and the `+` menu, or "Project Orchestrator" in the palette.
+- **Workspace orchestrator**: lives outside projects, is pinned to the top of the Projects view and reaches every tab of the workspace, project orchestrators included. Open it with Workspace Orchestrator in the workspace menu (empty space of the Projects view) or the palette.
+- Opening selects the running orchestrator there, or asks which agent profile runs it (any agent, so any model) and starts it as the first tab of the project. Its glyph is the orchestrator glyph in the agent's color, and `nucli tabs` lists it as `orchestrator`.
+- The orchestrator starts with a prompt telling it where it is and to run `nucli help`, which for orchestrators adds how to work: one agent per task, tasks that stand on their own, no polling, reading and checking results, answering decisions only when safe, short replies. A workspace orchestrator is also told to hand project tasks to project orchestrators.
+- Claude Code orchestrators start with `--allowedTools "Bash(nucli:*)"` and Codex orchestrators with network access in their sandbox, so `nucli` runs without asking.
+- **Events**: a tab started or last messaged by another tab (with `nucli new` or `nucli send`) reports to it. When it finishes, starts waiting for a decision or exits, Nucli types `[nucli] tab <id> (<title>): <what happened>. Read it with nucli read <id>.` into the supervising tab's prompt. Events wait while that tab is working, waiting, still has its first prompt to type, or the user typed into it in the last 4 seconds, then go in one message.
+- Orchestrators are saved with their tabs and come back as orchestrators.
+
 ## The nucli command
 
 Every tab can run `nucli` to control Nucli from the command line, so an agent can start, read and drive other agents.
 
 - Nucli puts the folder of its own executable first in every tab's `PATH` (for agents also after the login shell's startup files ran), and sets `NUCLI_ADDRESS`, `NUCLI_TOKEN` and `NUCLI_TAB` (the tab's id). Outside Nucli's tabs `nucli` reads the address and token from `control.json` in the data folder.
 - Nucli listens on a random port of `127.0.0.1`; every request carries the token, which is new at each launch and stored readable by the user only.
-- A tab reaches the tabs of its own project (tabs without a project reach each other). `nucli` run outside Nucli reaches every open workspace.
+- A tab reaches the tabs of its own project (tabs without a project reach each other), a workspace orchestrator every tab of its workspace. `nucli` run outside Nucli reaches every open workspace.
 - Tabs are named by the first 8 characters of their id; any unique prefix works.
 - Commands:
   - `nucli help`: the commands.
