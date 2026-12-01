@@ -29,6 +29,7 @@ pub struct Spec {
     pub resume: bool,
     pub cwd: PathBuf,
     pub restored: Option<String>,
+    pub prompt: Option<String>,
 }
 
 pub struct Session {
@@ -59,6 +60,7 @@ pub struct Session {
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
     pub remote: Option<Remote>,
+    pub pending: Option<String>,
     _events: Task<()>,
 }
 
@@ -93,7 +95,9 @@ pub fn default_size(cx: &App) -> GridSize {
 
 impl Session {
     pub fn spawn(spec: Spec, size: GridSize, cx: &mut App) -> anyhow::Result<Entity<Session>> {
-        let (program, args, profile_env) = command(&spec);
+        let id = spec.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (program, args, mut profile_env) = command(&spec);
+        profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
@@ -104,13 +108,13 @@ impl Session {
             let mark = terminal::RESTORED_MARK;
             terminal.feed(format!("\x1b[2m{body}\x1b[0m\r\n\x1b[2m{mark}\x1b[0m\r\n").as_bytes());
         }
-        let id = spec.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         Ok(Session::create(id, spec.kind, terminal, events, cx, |session| {
             session.profile = spec.profile.as_ref().map(|profile| profile.name.clone());
             session.agent = spec.profile.as_ref().and_then(AgentProfile::kind);
             session.shell = spec.shell.clone();
             session.conversation = spec.conversation.clone();
             session.project = spec.cwd.clone();
+            session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
         }))
     }
 
@@ -190,6 +194,7 @@ impl Session {
                 uplink: None,
                 notifications: None,
                 remote: None,
+                pending: None,
                 _events: task,
             };
             setup(&mut session);
@@ -370,6 +375,40 @@ impl Session {
     pub fn working_dir(&self) -> &Path {
         self.cwd.as_deref().unwrap_or(&self.project)
     }
+
+    pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        let bytes = crate::terminal::keys::paste(text, self.terminal.mode());
+        self.terminal.write(&bytes);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = this.update(cx, |session, _| session.terminal.write(b"\r"));
+        })
+        .detach();
+    }
+
+    pub fn flush_pending(&mut self, cx: &mut Context<Self>) {
+        let last = self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
+        let settled = last > 0 && crate::terminal::now_ms().saturating_sub(last) >= 1500;
+        if !settled || self.running_agent.is_none() || self.activity == Activity::Waiting {
+            return;
+        }
+        if let Some(text) = self.pending.take() {
+            self.type_message(&text, cx);
+        }
+    }
+}
+
+fn prompt_argument(spec: &Spec) -> bool {
+    !cfg!(windows) && spec.profile.as_ref().and_then(AgentProfile::kind).is_some()
+}
+
+fn nucli_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+fn with_nucli(path: &std::ffi::OsStr) -> String {
+    let dirs = nucli_dir().into_iter().chain(std::env::split_paths(path));
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
 }
 
 fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
@@ -381,6 +420,7 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         },
         _ => Vec::new(),
     };
+    let extra: Vec<String> = extra.into_iter().chain(spec.prompt.clone().filter(|_| prompt_argument(spec))).collect();
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {
@@ -391,11 +431,11 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
                     .collect();
                 ("cmd.exe".into(), vec!["/C".into(), profile.windows_command(&extra)], env)
             } else {
-                (
-                    agents::login_shell(),
-                    vec!["-l".into(), "-i".into(), "-c".into(), profile.shell_command(&extra)],
-                    Vec::new(),
-                )
+                let path = nucli_dir()
+                    .map(|dir| format!("PATH={}:\"$PATH\" ", agents::quote(&dir.to_string_lossy())))
+                    .unwrap_or_default();
+                let command = format!("{path}{}", profile.shell_command(&extra));
+                (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command], Vec::new())
             }
         }
         _ => {
@@ -423,6 +463,7 @@ fn blocked(key: &str) -> bool {
         || key == "PI_CODING_AGENT_DIR"
         || key.starts_with("TERM_PROGRAM")
         || key == "TERM_SESSION_ID"
+        || key.starts_with("NUCLI_")
 }
 
 fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>, cwd: PathBuf) -> Launch {
@@ -438,8 +479,10 @@ fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>,
             env.push(("HOME".into(), crate::paths::home().to_string_lossy().into_owned()));
         }
         env.push(("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into())));
-        env.push(("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()));
     }
+    let path =
+        if clear_env { "/usr/bin:/bin:/usr/sbin:/sbin".into() } else { std::env::var_os("PATH").unwrap_or_default() };
+    env.push(("PATH".into(), with_nucli(&path)));
     let remove_env = std::env::vars().map(|(key, _)| key).filter(|key| blocked(key)).collect();
     if !cfg!(windows) {
         env.push(("SHELL".into(), agents::login_shell()));

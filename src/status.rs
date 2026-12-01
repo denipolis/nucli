@@ -242,7 +242,11 @@ impl Store {
                 let mut events = Vec::new();
                 for (id, probe) in results {
                     let Some(entity) = store.sessions.get(&id).cloned() else { continue };
-                    let event = entity.update(cx, |session, cx| session.apply(probe, &commands, cx));
+                    let event = entity.update(cx, |session, cx| {
+                        let event = session.apply(probe, &commands, cx);
+                        session.flush_pending(cx);
+                        event
+                    });
                     if let Some(text) = event {
                         events.push((id, text));
                     }

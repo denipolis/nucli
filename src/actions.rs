@@ -45,7 +45,7 @@ pub fn launch(
 ) {
     if remote(view, cx) {
         let agent = match &launcher {
-            Launcher::Agent(_) | Launcher::Resume(_) => Some(true),
+            Launcher::Agent(_) | Launcher::Task { .. } | Launcher::Resume(_) => Some(true),
             Launcher::Shell(_) | Launcher::Terminal => Some(false),
         };
         crate::uplink::remote_actions::launch(view, project, agent, window, cx);

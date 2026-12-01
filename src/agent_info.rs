@@ -188,6 +188,10 @@ static LOCATED: Mutex<Option<Located>> = Mutex::new(None);
 
 const ONE_MILLION: u64 = 1000000;
 
+pub fn format(agent: &str) -> Option<Format> {
+    LAYOUTS.iter().find(|layout| layout.agent == agent).and_then(|layout| layout.format)
+}
+
 pub fn probe(request: &Request) -> AgentInfo {
     let mut info = AgentInfo { agent: request.agent.clone(), started: request.started, ..Default::default() };
     let Some(layout) = LAYOUTS.iter().find(|layout| layout.agent == request.agent) else { return info };

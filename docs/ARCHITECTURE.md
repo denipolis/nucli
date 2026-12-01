@@ -55,6 +55,9 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `claude.rs` | Claude Code status files and subagents. |
 | `transcript.rs` | Reads agent transcripts (Claude Code, Codex, pi, Gemini CLI) incrementally: model, context tokens, instruction files, skills, MCP servers, compactions. |
 | `usage.rs` | 5-hour and 7-day usage limits: Claude Code's from Anthropic's usage endpoint with the token of Claude Code's own sign-in (fetched with `curl` on a thread, cached per config folder for 5 minutes), Codex's from its rollout. The token is never refreshed: refreshing rotates the refresh token and would sign Claude Code out. |
+| `control.rs` | The `nucli` command's server: a TCP listener on `127.0.0.1` started by `launch`, one thread per connection reading one JSON request (`Request`: token, calling tab, arguments) and writing one `Reply`. Requests are handled on the main thread; each command returns an `Answer` closure that the connection thread runs, so transcript reads stay off the main thread. Scope, tab lookup by id prefix and the commands live here. |
+| `cli.rs` | The `nucli` command's client: `run` checks whether the first argument is a command before GPUI starts, sends the request with the address and token from `NUCLI_ADDRESS` and `NUCLI_TOKEN` or `control.json`, and prints the reply. |
+| `messages.rs` | User, assistant and tool messages of a transcript (Claude Code, Codex, pi, Gemini CLI), read from the last few MB of the file. |
 | `agent_info.rs` | `AgentInfo` of a running agent: finds its transcript, merges it with what the agent's folders hold by convention (instruction files, skills, MCP config) for every known agent CLI. |
 | `process.rs` | Foreground process name and folder through `sysinfo`. |
 | `agents.rs` | Agent and shell profiles, detection, command lines. |
@@ -131,6 +134,7 @@ On Linux and Windows `ctrl` letters must reach programs in the terminal, so defa
 - `Session` anchors only when the tab is not an agent and no known agent is in the foreground. Do not gate on "the shell is the foreground process": `clear` is its own process.
 - Printable keys are left to the input handler so IME and dead keys work. `key_down` only handles keys that `keys::encode` turns into bytes and stops propagation for those.
 - Environment: macOS starts from a clean environment, because an app launched from a tool inherits that tool's private variables, which break agents started inside Nucli. `FORCE_HYPERLINK=1` is needed because hyperlink detection in many CLIs is an allowlist of terminals.
+- `nucli` in tabs: the executable's folder goes first in `PATH`, and agents also get `PATH=<folder>:"$PATH"` in front of `exec`, because a login shell's `/etc/profile` may set `PATH` from scratch. Inherited `NUCLI_*` variables are removed, so a Nucli started from another Nucli's tab never hands its children the other instance's address. A debug build's CLI reads the development `control.json`.
 - Non-ASCII characters are shaped one per run at their column, because fallback fonts can have other advances than the cell.
 - Kills use `SIGHUP` (`portable-pty` default): an interactive zsh ignores `SIGTERM`.
 

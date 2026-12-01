@@ -486,6 +486,7 @@ impl Workspace {
 #[derive(Clone)]
 pub enum Launcher {
     Agent(AgentProfile),
+    Task { profile: AgentProfile, prompt: Option<String> },
     Shell(ShellProfile),
     Resume(Conversation),
     Terminal,
@@ -625,7 +626,7 @@ impl Store {
 
     pub fn launcher_name(launcher: &Launcher) -> Option<String> {
         match launcher {
-            Launcher::Agent(profile) => Some(profile.name.clone()),
+            Launcher::Agent(profile) | Launcher::Task { profile, .. } => Some(profile.name.clone()),
             Launcher::Shell(shell) => Some(shell.name.clone()),
             Launcher::Resume(conversation) => Some(conversation.profile.clone()),
             Launcher::Terminal => None,
@@ -652,12 +653,16 @@ impl Store {
         let cwd = self.workspace(workspace).filter(|state| state.host.is_none())?.project(project)?.cwd();
         let profiles = settings::get(cx).agents.clone();
         let (spec, panel) = match &launcher {
-            Launcher::Agent(profile) => {
+            Launcher::Agent(profile) | Launcher::Task { profile, .. } => {
                 let conversation = profile
                     .kind()
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
-                (spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd), false)
+                let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
+                if let Launcher::Task { prompt, .. } = &launcher {
+                    spec.prompt = prompt.clone();
+                }
+                (spec, false)
             }
             Launcher::Resume(conversation) => {
                 let profile = profiles.iter().find(|profile| profile.name == conversation.profile).cloned()?;
@@ -674,7 +679,9 @@ impl Store {
         if name.is_some() {
             self.last_launcher = name.clone();
         }
-        let agent = name.clone().filter(|_| matches!(launcher, Launcher::Agent(_) | Launcher::Resume(_)));
+        let agent = name
+            .clone()
+            .filter(|_| matches!(launcher, Launcher::Agent(_) | Launcher::Task { .. } | Launcher::Resume(_)));
         if agent.is_some() {
             self.last_agent = agent.clone();
         }
@@ -1156,7 +1163,7 @@ pub fn spec(
     resume: bool,
     cwd: PathBuf,
 ) -> Spec {
-    Spec { id: None, kind, profile, shell, conversation, resume, cwd, restored: None }
+    Spec { id: None, kind, profile, shell, conversation, resume, cwd, restored: None, prompt: None }
 }
 
 fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {

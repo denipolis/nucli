@@ -132,6 +132,27 @@ An agent profile is `{name, executable, arguments, config_dir, env, theme}` in `
 
 Running Claude Code subagents of a tab are listed under it in the Projects view (description and type), read from `<config>/projects/<cwd>/<session>/subagents/agent-*.jsonl`. A subagent counts as running until its transcript ends its turn or was not written for 10 minutes. Clicking one selects its tab.
 
+## The nucli command
+
+Every tab can run `nucli` to control Nucli from the command line, so an agent can start, read and drive other agents.
+
+- Nucli puts the folder of its own executable first in every tab's `PATH` (for agents also after the login shell's startup files ran), and sets `NUCLI_ADDRESS`, `NUCLI_TOKEN` and `NUCLI_TAB` (the tab's id). Outside Nucli's tabs `nucli` reads the address and token from `control.json` in the data folder.
+- Nucli listens on a random port of `127.0.0.1`; every request carries the token, which is new at each launch and stored readable by the user only.
+- A tab reaches the tabs of its own project (tabs without a project reach each other). `nucli` run outside Nucli reaches every open workspace.
+- Tabs are named by the first 8 characters of their id; any unique prefix works.
+- Commands:
+  - `nucli help`: the commands.
+  - `nucli tabs`: reachable projects and their tabs: id, agent or shell, program, status (`working`, `waiting`, `idle`, `done`, `exited`), title.
+  - `nucli projects`: reachable projects with their path and uncommitted changes.
+  - `nucli agents`: the agent profiles.
+  - `nucli new <agent> [-p <project>] [prompt]`: opens a tab with that profile (its name, or the agent's command such as `claude`) in the caller's project or the named one, without selecting it. The prompt is passed on the command line to Claude Code, Codex and pi, and typed into other agents (and on Windows) once their output has been quiet for 1.5 seconds.
+  - `nucli read <tab> [count]`: the agent's last turn (the last user message and everything after it), or its last `count` messages, read from its transcript: user and assistant text, and one line per tool call. Long messages are cut. Agents without a known transcript give the last 80 lines of output.
+  - `nucli screen <tab>`: the visible screen as text.
+  - `nucli send <tab> <text>`: pastes the text into the tab and presses enter 150 ms later. `-` reads the text from stdin. Refused while the tab waits for a decision, and for the caller's own tab.
+  - `nucli keys <tab> <key>...`: presses keys such as `enter`, `escape`, `up`, `tab`, `space`, `y`, `1` or `ctrl-c`.
+  - `nucli close <tab>`: closes a tab without asking.
+- An argument that is not a command opens it as a folder, so a folder named like a command opens with `nucli ./tabs`.
+
 ## Terminal
 
 - On Windows `ctrl-c` copies the selection when there is one and interrupts otherwise, and `ctrl-v` pastes, as in Windows Terminal.

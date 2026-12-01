@@ -5,8 +5,10 @@ mod awake;
 mod backend;
 mod changes;
 mod claude;
+mod cli;
 mod commands;
 mod commits;
+mod control;
 #[cfg(debug_assertions)]
 mod devtools;
 mod docks;
@@ -26,6 +28,7 @@ mod hold;
 #[cfg(target_os = "macos")]
 mod import;
 mod menu;
+mod messages;
 mod navigate;
 mod notify;
 mod onboarding;
@@ -217,6 +220,7 @@ fn open_folders(folders: Vec<std::path::PathBuf>, cx: &mut App) {
 }
 
 pub fn launch(cx: &mut App) {
+    control::start(cx);
     let store = store::init(cx);
     store.update(cx, |store, cx| {
         store.start_polling(cx);
@@ -281,6 +285,9 @@ fn clear_remote_cache(cx: &App) {
 }
 
 pub fn run() {
+    if let Some(args) = cli::arguments() {
+        std::process::exit(cli::run(args));
+    }
     let application = start_application();
     let (opened, mut opened_events) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
     application.on_open_urls(move |urls| {
