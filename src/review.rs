@@ -1,0 +1,255 @@
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
+};
+
+use crate::git::Change;
+use crate::store::{self, Store};
+use crate::ui;
+use crate::window::WorkspaceView;
+
+pub struct Review {
+    pub id: u64,
+    pub workspace: String,
+    pub project: PathBuf,
+    pub requester: Option<String>,
+    pub note: String,
+    pub files: Option<Vec<Change>>,
+}
+
+pub fn changes(dir: &Path, wanted: &[String]) -> Vec<Change> {
+    let mut merged: Vec<Change> = Vec::new();
+    for change in crate::git::status(dir).map(|status| status.changes).unwrap_or_default() {
+        if !wanted.is_empty()
+            && !wanted.iter().any(|path| change.path == *path || change.path.starts_with(&format!("{path}/")))
+        {
+            continue;
+        }
+        match merged.iter_mut().find(|known| known.path == change.path) {
+            Some(known) => {
+                known.added += change.added;
+                known.removed += change.removed;
+            }
+            None => merged.push(change),
+        }
+    }
+    merged
+}
+
+impl Store {
+    pub fn request_review(
+        &mut self,
+        workspace: String,
+        project: PathBuf,
+        requester: Option<String>,
+        note: String,
+        wanted: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.next_review += 1;
+        let id = self.next_review;
+        let dir = project.clone();
+        self.reviews.push(Review {
+            id,
+            workspace,
+            project,
+            requester: requester.clone(),
+            note: note.clone(),
+            files: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
+            let _ = this.update(cx, |store, cx| {
+                if let Some(review) = store.reviews.iter_mut().find(|review| review.id == id) {
+                    review.files = Some(files);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        if let Some(requester) = requester {
+            self.mark_attention(&requester, Some(format!("Review: {note}")), cx);
+        }
+        self.changed(cx);
+        id
+    }
+
+    fn answer_review(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+        let Some(index) = self.reviews.iter().position(|review| review.id == id) else { return };
+        let review = self.reviews.remove(index);
+        if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
+            session.update(cx, |session, _| session.inbox.push(format!("[nucli] review {id} {text}")));
+        }
+        cx.notify();
+    }
+}
+
+fn approve(id: u64, cx: &mut Context<WorkspaceView>) {
+    let store = store::store(cx);
+    let Some(review) = store.read(cx).reviews.iter().find(|review| review.id == id) else { return };
+    let (dir, paths): (PathBuf, Vec<String>) =
+        (review.project.clone(), review.files.iter().flatten().map(|change| change.path.clone()).collect());
+    cx.spawn(async move |_, cx| {
+        let count = paths.len();
+        let result = cx
+            .background_executor()
+            .spawn(async move { if paths.is_empty() { Ok(()) } else { crate::git::stage(&dir, &paths) } })
+            .await;
+        let text = match result {
+            Ok(()) => format!("approved by the user: {count} files staged."),
+            Err(error) => format!("approved by the user, but staging failed: {}", error.trim()),
+        };
+        store.update(cx, |store, cx| store.answer_review(id, text, cx));
+    })
+    .detach();
+}
+
+fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    crate::actions::prompt(view, "why decline? (sent to the orchestrator)", "", window, cx, move |reason, _, _, cx| {
+        let text = if reason.is_empty() {
+            "declined by the user.".to_string()
+        } else {
+            format!("declined by the user: {reason}")
+        };
+        store::store(cx).update(cx, |store, cx| store.answer_review(id, text, cx));
+    });
+}
+
+fn button(
+    id: SharedString,
+    label: &'static str,
+    color: gpui::Hsla,
+    cx: &Context<WorkspaceView>,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = ui::theme(cx);
+    div().id(id).flex_none().text_color(color).hover(|style| style.bg(theme.hover)).child(label)
+}
+
+pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let state = view.state(cx)?;
+    let project = state.current_project().map(|project| project.path.clone());
+    let selected = state.selected_tab().map(String::from);
+    let shown: Vec<&Review> = view
+        .store(cx)
+        .reviews
+        .iter()
+        .filter(|review| review.workspace == view.workspace)
+        .filter(|review| {
+            Some(&review.project) == project.as_ref() || (review.requester.is_some() && review.requester == selected)
+        })
+        .collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let theme = ui::theme(cx);
+    let cards: Vec<AnyElement> = shown
+        .into_iter()
+        .map(|review| {
+            let id = review.id;
+            let root = review.project.clone();
+            let project = review.project.clone();
+            let files: Vec<AnyElement> = match &review.files {
+                None => vec![div().text_color(theme.faint).child("reading changes…").into_any_element()],
+                Some(files) if files.is_empty() => {
+                    vec![div().text_color(theme.faint).child("no uncommitted changes").into_any_element()]
+                }
+                Some(files) => files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, change)| {
+                        let path = root.join(&change.path);
+                        div()
+                            .id(SharedString::from(format!("review-{id}-file-{index}")))
+                            .flex()
+                            .gap(px(6.0))
+                            .hover(|style| style.bg(theme.hover))
+                            .child(div().text_color(theme.muted).child(change.status.to_string()))
+                            .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
+                            .child(div().text_color(theme.green).child(format!("+{}", change.added)))
+                            .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
+                            .on_click(cx.listener(move |view, _, window, cx| view.open_path(&path, None, window, cx)))
+                            .into_any_element()
+                    })
+                    .collect(),
+            };
+            let from = review
+                .requester
+                .as_ref()
+                .and_then(|tab| view.store(cx).session(tab))
+                .map(|session| format!(" · from {}", session.read(cx).display_title()))
+                .unwrap_or_default();
+            let project_name = state.project(&review.project).map(|project| project.display_name()).unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .px(px(10.0))
+                .py(px(6.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(div().px(px(4.0)).bg(theme.accent).text_color(theme.on_accent).child("review"))
+                        .child(div().text_color(theme.faint).child(format!("{project_name}{from}")))
+                        .child(div().flex_1())
+                        .child(
+                            button(SharedString::from(format!("review-{id}-changes")), "[changes]", theme.muted, cx)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    crate::actions::show_project(view, &project, window, cx);
+                                    window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
+                                })),
+                        )
+                        .child(
+                            button(SharedString::from(format!("review-{id}-approve")), "[approve]", theme.green, cx)
+                                .on_click(cx.listener(move |_, _, _, cx| approve(id, cx))),
+                        )
+                        .child(
+                            button(SharedString::from(format!("review-{id}-decline")), "[decline]", theme.red, cx)
+                                .on_click(cx.listener(move |view, _, window, cx| decline(view, id, window, cx))),
+                        ),
+                )
+                .child(div().py(px(2.0)).child(review.note.clone()))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("review-{id}-files")))
+                        .flex()
+                        .flex_col()
+                        .max_h(px(160.0))
+                        .overflow_y_scroll()
+                        .children(files),
+                )
+                .into_any_element()
+        })
+        .collect();
+    Some(div().flex_none().flex().flex_col().children(cards).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_the_reviewed_changes() {
+        let dir = std::env::temp_dir().join(format!("nucli-review-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| crate::git::run_checked(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "a\nb\n").unwrap();
+        std::fs::write(dir.join("src/new.rs"), "x\ny\n").unwrap();
+        let all: Vec<(String, usize)> =
+            changes(&dir, &[]).into_iter().map(|change| (change.path, change.added)).collect();
+        assert_eq!(all, vec![("a.txt".to_string(), 1), ("src/new.rs".to_string(), 2)]);
+        let some: Vec<String> = changes(&dir, &["src".into()]).into_iter().map(|change| change.path).collect();
+        assert_eq!(some, vec!["src/new.rs".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

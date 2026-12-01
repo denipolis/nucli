@@ -42,6 +42,7 @@ mod persist;
 mod process;
 mod prompt;
 mod resize;
+mod review;
 mod search;
 mod search_view;
 mod session;

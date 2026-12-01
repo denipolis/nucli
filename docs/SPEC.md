@@ -142,6 +142,7 @@ An orchestrator is an agent tab whose job is to run other agents through the `nu
 - The orchestrator starts with a prompt telling it where it is and to run `nucli help`, which for orchestrators adds how to work: one agent per task, tasks that stand on their own, no polling, reading and checking results, answering decisions only when safe, short replies. A workspace orchestrator is also told to hand project tasks to project orchestrators.
 - Claude Code orchestrators start with `--allowedTools "Bash(nucli:*)"` and Codex orchestrators with network access in their sandbox, so `nucli` runs without asking.
 - **Events**: a tab started or last messaged by another tab (with `nucli new` or `nucli send`) reports to it. When it finishes, starts waiting for a decision or exits, Nucli types `[nucli] tab <id> (<title>): <what happened>. Read it with nucli read <id>.` into the supervising tab's prompt. Events wait while that tab is working, waiting, still has its first prompt to type, or the user typed into it in the last 4 seconds, then go in one message.
+- **Reviews**: `nucli review [-p <project>] <note> [file...]` asks the user to review the project's uncommitted changes (all of them, or the named files and folders). A card shows under the viewport while the review's project, or the tab that asked, is shown: `review`, the project and who asked, `[changes]` (shows the project's Changes view), `[approve]`, `[decline]`, the note, and the files with status letter and `+added -removed` (click: open the file with its diff). The asking tab is marked done with the notification "Review: <note>". Approve stages the files; decline asks for a reason in a prompt. Either way the card closes and the asking tab gets `[nucli] review <n> approved by the user: <count> files staged.` or `[nucli] review <n> declined by the user: <reason>` like an event. Reviews are not saved.
 - Orchestrators are saved with their tabs and come back as orchestrators.
 
 ## The nucli command
@@ -163,6 +164,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
   - `nucli send <tab> <text>`: pastes the text into the tab and presses enter 150 ms later. `-` reads the text from stdin. Refused while the tab waits for a decision, and for the caller's own tab.
   - `nucli keys <tab> <key>...`: presses keys such as `enter`, `escape`, `up`, `tab`, `space`, `y`, `1` or `ctrl-c`.
   - `nucli close <tab>`: closes a tab without asking.
+  - `nucli review [-p <project>] <note> [file...]`: asks the user to review changes (see Orchestrators).
 - An argument that is not a command opens it as a folder, so a folder named like a command opens with `nucli ./tabs`.
 
 ## Terminal

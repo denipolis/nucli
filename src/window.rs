@@ -404,6 +404,7 @@ impl Render for WorkspaceView {
             .flex_col()
             .size_full()
             .child(div().flex_1().min_h_0().child(content))
+            .children(crate::review::render(self, cx))
             .children(status)
             .children(terminal)
             .into_any_element();

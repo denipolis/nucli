@@ -130,6 +130,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "keys" => done(press(caller, &args, cx)),
         "new" => done(new(caller, &args, cx)),
         "close" => done(close(caller, &args, cx)),
+        "review" => done(review(caller, &args, cx)),
         _ => done(Err(format!("Unknown command \"{command}\". Run `nucli help`."))),
     }
 }
@@ -166,6 +167,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           (- reads the text from stdin)
   nucli keys <tab> <key>...               press keys: enter, escape, up, down, tab, space, y, 1, ctrl-c
   nucli close <tab>                       close a tab
+  nucli review [-p <project>] <note> [file...]
+                                          ask the user to review uncommitted changes (all, or these files)
 
 Statuses: working, waiting (asks for permission or input), idle, done (finished and not seen yet), exited.
 ";
@@ -539,6 +542,24 @@ fn close(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, 
     }
     store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx));
     Ok(format!("Closed {}.", short(&id)))
+}
+
+fn review(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+    let (project, rest) = match args {
+        [flag, project, rest @ ..] if flag == "-p" || flag == "--project" => (Some(project.as_str()), rest),
+        rest => (None, rest),
+    };
+    let (note, files) = rest.split_first().ok_or("Say what to review: nucli review \"<note>\" [file...]")?;
+    let (workspace, path) = target_project(caller, project, cx)?;
+    if path.as_os_str().is_empty() {
+        return Err("Name the project: nucli review -p <project> ...".into());
+    }
+    let id = store::store(cx).update(cx, |store, cx| {
+        store.request_review(workspace, path, caller.map(String::from), note.clone(), files.to_vec(), cx)
+    });
+    Ok(format!(
+        "Review {id} is waiting for the user. Nucli types the decision into your prompt as a [nucli] line; until then, stop or talk to the user."
+    ))
 }
 
 #[cfg(test)]
