@@ -20,6 +20,7 @@ struct Job {
     root: Option<u32>,
     own: Option<AgentProfile>,
     conversation: Option<String>,
+    chat: Option<Option<u64>>,
 }
 
 pub struct Probe {
@@ -28,6 +29,7 @@ pub struct Probe {
     pub subagents: Vec<Subagent>,
     pub branch: Option<String>,
     pub info: Option<AgentInfo>,
+    pub messages: Option<(u64, Vec<crate::messages::Message>)>,
 }
 
 fn config_dirs(agent: &str, own: Option<&AgentProfile>, profiles: &[AgentProfile]) -> Vec<PathBuf> {
@@ -80,7 +82,14 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
                 && !(name == "claude" && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
         })
     });
-    Probe { process, claude, subagents, branch, info }
+    let messages = job.chat.and_then(|known| {
+        let info = info.as_ref()?;
+        let path = info.transcript.as_ref()?;
+        let format = agent_info::format(&info.agent)?;
+        let length = std::fs::metadata(path).ok()?.len();
+        (Some(length) != known).then(|| (length, crate::messages::read(path, format, 4 << 20)))
+    });
+    Probe { process, claude, subagents, branch, info, messages }
 }
 
 fn capitalized(name: &str) -> String {
@@ -219,6 +228,7 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
+                    chat: session.orchestrator.then_some(session.chat.length),
                 })
             })
             .collect();
@@ -370,6 +380,10 @@ impl Session {
         self.branch = probe.branch;
         self.subagents = probe.subagents;
         self.agent_info = info;
+        if let Some((length, messages)) = probe.messages {
+            self.chat.update(length, messages);
+            cx.notify();
+        }
         let previous = self.activity;
         let now = now_ms();
         if let Some(status) = &probe.claude {

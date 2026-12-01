@@ -1405,6 +1405,12 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
             let target = current_target(view, cx);
             crate::orchestrator::open(view, &target, window, cx)
         }))
+        .on_action(cx.listener(|view, _: &ToggleChat, window, cx| {
+            if let Some(session) = view.selected_session(cx).filter(|session| session.read(cx).orchestrator) {
+                session.update(cx, |session, cx| session.toggle_chat(window, cx));
+                view.focus_current(window, cx);
+            }
+        }))
         .on_action(cx.listener(|view, _: &WorkspaceOrchestrator, window, cx| {
             crate::orchestrator::open(view, Path::new(""), window, cx)
         }))

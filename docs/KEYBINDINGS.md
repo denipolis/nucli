@@ -15,6 +15,9 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | New tab in another folder | `new_tab_in_folder` | `cmd-alt-shift-t` | `ctrl-alt-t` |
 | New tab without project | `new_tab_without_project` | | |
 | Move tab or panel terminal out of its project | `move_out_of_project` | | |
+| Project orchestrator (open, or choose its agent) | `project_orchestrator` | | |
+| Workspace orchestrator (open, or choose its agent) | `workspace_orchestrator` | | |
+| Orchestrator: switch between chat and terminal | `toggle_chat` | `cmd-j` | `ctrl-shift-j` |
 | Open project | `open_project` | `cmd-o` | `ctrl-shift-o` |
 | Quick open a file | `quick_open` | `cmd-p` | `ctrl-shift-p` |
 | Command palette | `command_palette` | `cmd-shift-p` | `ctrl-alt-shift-p` |

@@ -6,12 +6,14 @@ use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size, Style, Styled,
-    UTF16Selection, Window, anchored, deferred, div, img, point, px, relative, size,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement, Style, Styled, UTF16Selection, Window, anchored, deferred, div, img, point, px,
+    relative, size,
 };
 
 use crate::commands;
@@ -604,13 +606,22 @@ impl Session {
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
-        let focused = self.focus.is_focused(window);
         if !self.view.observing_focus {
             self.view.observing_focus = true;
-            cx.on_focus(&self.focus, window, |session, _, cx| session.focus_changed(true, cx)).detach();
+            cx.on_focus(&self.focus, window, |session, window, cx| {
+                session.focus_changed(true, cx);
+                if session.chat.shown {
+                    session.chat.focus(window, cx);
+                }
+            })
+            .detach();
             cx.on_blur(&self.focus, window, |session, _, cx| session.focus_changed(false, cx)).detach();
         }
+        if self.chat.shown {
+            return crate::chat::render(self, cx);
+        }
+        let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+        let focused = self.focus.is_focused(window);
         let bar = self.view.find.as_ref().map(|find| self.find_bar(find, cx));
         let preview = self.image_preview(window, &theme);
         let pointer = if self.view.hover.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam };
@@ -659,6 +670,22 @@ impl Render for Session {
             )
             .children(bar)
             .children(preview)
+            .when(self.orchestrator && self.agent.is_some(), |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("terminal-chat-{}", self.id)))
+                        .absolute()
+                        .top(px(4.0))
+                        .right(px(10.0))
+                        .px(px(4.0))
+                        .bg(theme.background)
+                        .text_color(theme.faint)
+                        .hover(|style| style.text_color(theme.accent))
+                        .child("[chat]")
+                        .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+                )
+            })
+            .into_any_element()
     }
 }
 

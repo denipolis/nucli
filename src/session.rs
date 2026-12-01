@@ -66,6 +66,7 @@ pub struct Session {
     pub supervisor: Option<String>,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
+    pub chat: crate::chat::Chat,
     _events: Task<()>,
 }
 
@@ -121,6 +122,7 @@ impl Session {
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
             session.orchestrator = spec.orchestrator;
+            session.chat.shown = spec.orchestrator && session.agent.is_some();
         }))
     }
 
@@ -205,6 +207,7 @@ impl Session {
                 supervisor: None,
                 inbox: Vec::new(),
                 typed: None,
+                chat: Default::default(),
                 _events: task,
             };
             setup(&mut session);

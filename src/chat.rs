@@ -1,0 +1,215 @@
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment,
+    ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+};
+
+use crate::messages::{Message, Role};
+use crate::session::{Activity, Session};
+use crate::text_input::{InputEvent, TextInput};
+use crate::{icons, ui};
+
+#[derive(Default)]
+pub struct Chat {
+    pub shown: bool,
+    pub length: Option<u64>,
+    pub messages: Vec<Message>,
+    pub outgoing: Vec<String>,
+    list: Option<ListState>,
+    composer: Option<Entity<TextInput>>,
+}
+
+impl Chat {
+    pub fn update(&mut self, length: u64, messages: Vec<Message>) {
+        self.length = Some(length);
+        let before = self.outgoing.len();
+        let users: Vec<&str> =
+            messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
+        self.outgoing.retain(|text| !users.contains(&text.trim()));
+        if self.messages != messages || before != self.outgoing.len() {
+            let first = self
+                .messages
+                .iter()
+                .zip(&messages)
+                .position(|(old, new)| old != new)
+                .unwrap_or(self.messages.len().min(messages.len()));
+            self.messages = messages;
+            self.relist(first);
+        }
+    }
+
+    fn relist(&mut self, first: usize) {
+        let count = self.messages.len() + self.outgoing.len();
+        match &self.list {
+            Some(list) => {
+                let old = list.item_count();
+                let first = first.min(old).min(count);
+                list.splice(first..old, count - first);
+            }
+            None => self.list = Some(ListState::new(count, ListAlignment::Bottom, px(400.0))),
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(composer) = &self.composer {
+            let focus = composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+}
+
+impl Session {
+    pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.shown = !self.chat.shown;
+        if self.chat.shown {
+            self.chat.focus(window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = self.chat.composer.clone() else { return };
+        let text = composer.read(cx).text.trim().to_string();
+        if text.is_empty() || !self.is_running() {
+            return;
+        }
+        composer.update(cx, |composer, cx| composer.clear(cx));
+        self.type_message(&text, cx);
+        self.chat.outgoing.push(text);
+        let last = self.chat.messages.len() + self.chat.outgoing.len() - 1;
+        self.chat.relist(last);
+        cx.notify();
+    }
+
+    fn composer(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(composer) = &self.chat.composer {
+            return composer.clone();
+        }
+        let composer = cx.new(|cx| TextInput::new("message the orchestrator", cx));
+        cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
+            InputEvent::Submit => session.send_chat(cx),
+            InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
+            _ => {}
+        })
+        .detach();
+        self.chat.composer = Some(composer.clone());
+        composer
+    }
+}
+
+fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyElement {
+    let nucli = message.role == Role::User && message.text.starts_with("[nucli]");
+    let row = div().w_full().px(px(14.0));
+    match message.role {
+        Role::Tool => row
+            .flex()
+            .gap(px(6.0))
+            .text_color(theme.faint)
+            .child(div().flex_none().child("$"))
+            .child(div().flex_1().min_w_0().truncate().child(message.text.clone()))
+            .into_any_element(),
+        Role::User if nucli => row
+            .pt(px(8.0))
+            .flex()
+            .gap(px(6.0))
+            .text_color(theme.muted)
+            .child(div().flex_none().text_color(theme.accent).child(icons::ORCHESTRATOR))
+            .child(div().flex_1().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
+            .into_any_element(),
+        Role::User => row
+            .pt(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(theme.accent)
+                    .when(pending, |this| this.opacity(0.6))
+                    .child(div().flex_1().min_w_0().child(message.text.clone())),
+            )
+            .into_any_element(),
+        Role::Assistant => row.pt(px(8.0)).child(message.text.clone()).into_any_element(),
+    }
+}
+
+pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
+    let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+    let composer = session.composer(cx);
+    if session.chat.list.is_none() {
+        session.chat.relist(0);
+    }
+    let list_state = session.chat.list.clone().expect("list state");
+    let messages = session.chat.messages.clone();
+    let outgoing = session.chat.outgoing.clone();
+    let item_theme = theme.clone();
+    let items = list(list_state, move |index, _, _| match messages.get(index) {
+        Some(message) => bubble(message, false, &item_theme),
+        None => match outgoing.get(index - messages.len()) {
+            Some(text) => bubble(&Message { role: Role::User, text: text.clone() }, true, &item_theme),
+            None => div().into_any_element(),
+        },
+    })
+    .flex_1()
+    .min_h_0();
+    let tick = crate::store::store(cx).read(cx).tick_fast;
+    let status: Option<(String, gpui::Hsla)> = match (session.exit, session.activity) {
+        (Some(_), _) => Some(("exited".into(), theme.red)),
+        (_, Activity::Working) => {
+            Some((format!("{} working  [esc] interrupt", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
+        }
+        (_, Activity::Waiting) => Some(("? waiting for a decision in the terminal".into(), theme.orange)),
+        _ if session.chat.length.is_none() => Some(("starting…".into(), theme.faint)),
+        _ => None,
+    };
+    let waiting = session.activity == Activity::Waiting;
+    let id = session.id.clone();
+    div()
+        .id(SharedString::from(format!("chat-{id}")))
+        .track_focus(&session.focus)
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme.background)
+        .on_mouse_down(MouseButton::Left, cx.listener(|session, _, window, cx| session.chat.focus(window, cx)))
+        .child(div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(8.0))
+                .px(px(14.0))
+                .py(px(2.0))
+                .children(status.map(|(text, color)| div().text_color(color).child(text)))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("chat-terminal-{id}")))
+                        .text_color(if waiting { theme.orange } else { theme.faint })
+                        .when(waiting, |this| this.font_weight(FontWeight::BOLD))
+                        .hover(|style| style.text_color(theme.accent))
+                        .child("[terminal]")
+                        .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .mx(px(10.0))
+                .mb(px(8.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(div().text_color(theme.accent).child("›"))
+                .child(div().flex_1().min_w_0().child(composer))
+                .child(div().text_color(theme.faint).child("[enter] send")),
+        )
+        .into_any_element()
+}

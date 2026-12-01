@@ -4,6 +4,7 @@ mod agents;
 mod awake;
 mod backend;
 mod changes;
+mod chat;
 mod claude;
 mod cli;
 mod commands;
