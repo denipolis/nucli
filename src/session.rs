@@ -435,9 +435,11 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         _ => Vec::new(),
     };
     let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.orchestrator);
-    let extra: Vec<String> = extra
+    let extra: Vec<String> = roles
+        .map(AgentKind::orchestrator_arguments)
+        .unwrap_or_default()
         .into_iter()
-        .chain(roles.map(AgentKind::orchestrator_arguments).unwrap_or_default())
+        .chain(extra)
         .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))
         .collect();
     match (&spec.profile, spec.kind) {
@@ -519,6 +521,31 @@ fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_the_prompt_after_an_option() {
+        let profile = AgentProfile { name: "c".into(), executable: "claude".into(), ..Default::default() };
+        let spec = Spec {
+            id: None,
+            kind: Kind::Agent,
+            profile: Some(profile),
+            shell: None,
+            conversation: Some("id".into()),
+            resume: false,
+            cwd: PathBuf::from("/"),
+            restored: None,
+            prompt: Some("go".into()),
+            orchestrator: true,
+        };
+        let (_, args, _) = command(&spec);
+        let line = args.last().unwrap();
+        if !cfg!(windows) {
+            assert!(
+                line.ends_with("exec 'claude' '--allowedTools' 'Bash(nucli:*)' '--session-id' 'id' 'go'"),
+                "{line}"
+            );
+        }
+    }
 
     #[test]
     fn strips_status_from_agent_titles() {
