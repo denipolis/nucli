@@ -499,4 +499,4 @@ On macOS, when the `uk.polishch.nucli` defaults exist, onboarding in a release b
 
 ## Privacy
 
-No telemetry and no server. Without Uplink Nucli makes no network calls: it runs local processes (the user's shells, agents and `git`), reads agents' local conversation, status and config files, and stores only the files listed above. With Uplink on, it talks only to devices the user paired, directly, end-to-end encrypted, and announces itself on the local network (see Uplink).
+No telemetry and no server. Nucli listens on `127.0.0.1` only for its own `nucli` command (see The nucli command). Without Uplink Nucli makes no network calls: it runs local processes (the user's shells, agents and `git`), reads agents' local conversation, status and config files, and stores only the files listed above. With Uplink on, it talks only to devices the user paired, directly, end-to-end encrypted, and announces itself on the local network (see Uplink).

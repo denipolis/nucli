@@ -9,6 +9,7 @@
 - Projects and workspaces with any number of agent and shell tabs, split panes and a terminal panel per project
 - Automatic agent detection with live status, notifications and resumable conversations
 - Review what agents change: live git diffs, staging, commits, a commit graph, and a file view you can edit in place
+- Orchestrators: one agent per project or workspace, shown as a chat, that starts, reads and nudges your other agents through the `nucli` command and hands you their changes to approve or decline
 - A fast square monospace UI in Rust, with themes, tree-sitter highlighting and a command palette for everything
 - Uplink: pair your computers and phone once (pick the other one, allow it there, check that both show the same number), then watch, type into and start their agents from any of them, directly and end-to-end encrypted, with no server in between
 - Nucli Uplink, an iPhone and iPad app to do the same from your phone
