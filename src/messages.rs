@@ -37,6 +37,9 @@ pub fn read(path: &Path, format: Format, tail: u64) -> Vec<Message> {
 pub fn parse<'a>(format: Format, lines: impl Iterator<Item = &'a str>) -> Vec<Message> {
     let mut messages: Vec<Message> = Vec::new();
     for line in lines {
+        if !wanted(format, line) {
+            continue;
+        }
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
         for message in match format {
             Format::Claude => claude(&json),
@@ -48,6 +51,17 @@ pub fn parse<'a>(format: Format, lines: impl Iterator<Item = &'a str>) -> Vec<Me
         }
     }
     messages
+}
+
+fn wanted(format: Format, line: &str) -> bool {
+    match format {
+        Format::Claude => {
+            (line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\""))
+                && !line.contains("\"type\":\"api-request")
+        }
+        Format::Codex => line.contains("\"response_item\""),
+        Format::Pi | Format::Gemini => true,
+    }
 }
 
 fn push(messages: &mut Vec<Message>, message: Message) {
@@ -98,7 +112,7 @@ fn tool(name: &str, input: &Value) -> Message {
 }
 
 fn claude(json: &Value) -> Vec<Message> {
-    if json["isSidechain"] == true || json["isMeta"] == true {
+    if json["isSidechain"] == true || json["isMeta"] == true || json["isCompactSummary"] == true {
         return Vec::new();
     }
     let content = &json["message"]["content"];
@@ -205,6 +219,7 @@ mod tests {
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"All green."}]}}"#,
             r#"{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued"}}"#,
         ];
         assert_eq!(
             roles(&parse(Format::Claude, lines.into_iter())),
