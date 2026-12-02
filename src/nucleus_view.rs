@@ -590,6 +590,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .gap(px(6.0))
         .child(div().text_size(px(48.0)).line_height(px(56.0)).text_color(theme.accent).child(icons::NUCLEUS))
         .child(div().font_weight(FontWeight::BOLD).child("NUCLEUS"))
+        .child(line("one agent that runs this whole workspace", theme.muted))
         .child(div().h(px(12.0)))
         .child(if starting {
             line(
