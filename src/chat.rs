@@ -737,7 +737,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
 }
 
 fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement {
-    let column = div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap(px(4.0));
+    let column = div().flex().flex_col().items_center().gap(px(4.0)).pb(px(24.0));
     if !session.nucleus {
         let executable = session.profile.as_ref().and_then(|name| {
             crate::settings::get(cx)
@@ -1026,7 +1026,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .flex_1()
     .min_h_0();
     let status = status(session, &lines, &theme, cx);
-    let body = if session.chat.messages.is_empty() && session.chat.outgoing.is_empty() {
+    let fresh = session.chat.messages.is_empty() && session.chat.outgoing.is_empty();
+    let body = if fresh {
         empty(session, &theme, cx)
     } else {
         div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items).into_any_element()
@@ -1079,7 +1080,16 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         Some((top, last)) => question(&lines, top, last, &theme, cx),
         None => composer_box(session, composer, &theme, cx),
     };
-    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body).child(bar).child(input);
+    let column = div()
+        .h_full()
+        .w_full()
+        .max_w(px(COLUMN))
+        .flex()
+        .flex_col()
+        .when(fresh, |this| this.justify_center().pb(px(80.0)))
+        .child(body)
+        .child(bar)
+        .child(input);
     div()
         .id(SharedString::from(format!("chat-{id}")))
         .relative()
