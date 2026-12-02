@@ -253,7 +253,7 @@ enum Mark {
     Code,
 }
 
-fn marks(line: &str) -> (String, Vec<(std::ops::Range<usize>, Mark)>) {
+fn marks(line: &str) -> (String, Vec<(std::ops::Range<usize>, bool, bool)>) {
     let mut text = String::new();
     let mut spans = Vec::new();
     let (mut bold, mut code): (Option<usize>, Option<usize>) = (None, None);
@@ -280,16 +280,30 @@ fn marks(line: &str) -> (String, Vec<(std::ops::Range<usize>, Mark)>) {
         index += character.len_utf8();
     }
     spans.retain(|(range, _)| !range.is_empty());
-    spans.sort_by_key(|(range, _)| range.start);
-    (text, spans)
+    let mut points: Vec<usize> = spans.iter().flat_map(|(range, _)| [range.start, range.end]).collect();
+    points.sort();
+    points.dedup();
+    let flat = points
+        .windows(2)
+        .filter_map(|pair| {
+            let range = pair[0]..pair[1];
+            let covers = |mark: Mark| {
+                spans.iter().any(|(span, kind)| *kind == mark && span.start <= range.start && range.end <= span.end)
+            };
+            let (bold, code) = (covers(Mark::Bold), covers(Mark::Code));
+            (bold || code).then_some((range, bold, code))
+        })
+        .collect();
+    (text, flat)
 }
 
 fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     let (text, spans) = marks(line);
-    StyledText::new(text).with_highlights(spans.into_iter().map(|(range, mark)| {
-        let style = match mark {
-            Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-            Mark::Code => HighlightStyle::color(theme.accent),
+    StyledText::new(text).with_highlights(spans.into_iter().map(|(range, bold, code)| {
+        let style = HighlightStyle {
+            font_weight: bold.then_some(FontWeight::BOLD),
+            color: code.then_some(theme.accent),
+            ..Default::default()
         };
         (range, style)
     }))
@@ -899,9 +913,12 @@ mod tests {
     fn reads_inline_marks() {
         let (text, spans) = marks("run `cargo test` and **check** it");
         assert_eq!(text, "run cargo test and check it");
-        assert_eq!(spans, vec![(4..14, Mark::Code), (19..24, Mark::Bold)]);
+        assert_eq!(spans, vec![(4..14, false, true), (19..24, true, false)]);
         let (text, spans) = marks("`a**b` **");
         assert_eq!(text, "a**b ");
-        assert_eq!(spans, vec![(0..4, Mark::Code)]);
+        assert_eq!(spans, vec![(0..4, false, true)]);
+        let (text, spans) = marks("**close [×] `a` ×**");
+        assert_eq!(text, "close [×] a ×");
+        assert_eq!(spans, vec![(0..11, true, false), (11..12, true, true), (12..15, true, false)]);
     }
 }
