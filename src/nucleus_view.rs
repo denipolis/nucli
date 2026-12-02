@@ -203,6 +203,17 @@ fn short_status(session: &Session) -> String {
     }
 }
 
+fn context(session: &Session, theme: &crate::theme::Theme) -> Option<(String, Hsla)> {
+    let info = session.agent_info.as_ref()?;
+    let percent = info.tokens? * 100 / info.window.filter(|window| *window > 0)?;
+    let color = match percent {
+        80.. => theme.red,
+        60.. => theme.orange,
+        _ => theme.faint,
+    };
+    Some((format!("{percent}%"), color))
+}
+
 fn glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> (SharedString, Hsla) {
     crate::sidebar::status_glyph(session, theme, tick).unwrap_or_else(|| ("·".into(), theme.faint))
 }
@@ -305,6 +316,9 @@ fn nucleus_row(view: &WorkspaceView, state: &Workspace, cx: &mut Context<Workspa
                 .child(div().font_weight(FontWeight::BOLD).text_color(text).child("nucleus"))
                 .child(div().truncate().text_color(muted).child(detail)),
         )
+        .children(session.as_ref().and_then(|session| context(session.read(cx), &theme)).map(|(text, color)| {
+            div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(text)
+        }))
         .children(status.map(|(glyph, color)| {
             div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(glyph)
         }))
@@ -328,8 +342,24 @@ fn agent_row(
     let (text, muted) = if watching { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
     let id = data.id.clone();
     let open = data.id.clone();
+    let (stop, close) = (data.id.clone(), data.id.clone());
+    let working = data.activity == Activity::Working;
+    let group = SharedString::from(format!("nucleus-agent-group-{id}"));
+    let used = context(data, &theme);
+    let action = |name: &'static str, label: &'static str| {
+        div()
+            .id(SharedString::from(format!("{name}-{}", data.id)))
+            .flex_none()
+            .invisible()
+            .group_hover(group.clone(), |style| style.visible())
+            .text_color(if watching { text } else { theme.faint })
+            .hover(|style| style.text_color(theme.accent))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(label)
+    };
     div()
         .id(SharedString::from(format!("nucleus-agent-{id}")))
+        .group(group.clone())
         .flex()
         .flex_col()
         .px(px(12.0))
@@ -344,6 +374,19 @@ fn agent_row(
                 .child(div().flex_none().w(px(14.0)).text_color(if watching { text } else { color }).child(status))
                 .child(div().flex_none().text_color(if watching { text } else { kind_color }).child(kind))
                 .child(div().flex_1().min_w_0().truncate().text_color(text).child(data.display_title()))
+                .when(working, |this| {
+                    this.child(action("nucleus-stop", "[esc]").on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(session) = view.store(cx).session(&stop).cloned() {
+                            session.update(cx, |session, _| session.terminal.write(b"\x1b"));
+                        }
+                    })))
+                })
+                .child(action("nucleus-close", "[×]").on_click(
+                    cx.listener(move |view, _, window, cx| crate::actions::close_tab(view, &close, window, cx)),
+                ))
+                .children(used.map(|(text, color)| {
+                    div().flex_none().text_color(if watching { theme.on_accent } else { color }).child(text)
+                }))
                 .when(data.supervised, |this| this.child(div().flex_none().text_color(muted).child(icons::NUCLEUS)))
                 .when(index < 9, |this| {
                     this.child(div().flex_none().text_color(if watching { text } else { theme.faint }).child(format!(
