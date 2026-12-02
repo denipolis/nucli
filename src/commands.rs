@@ -174,7 +174,7 @@ pub const COMMANDS: &[Command] = &[
     command!("new_tab_in_folder", "New Tab in Folder…", NewTabInFolder, "cmd-alt-shift-t", "ctrl-alt-t"),
     command!("new_tab_without_project", "New Tab Without Project…", NewTabWithoutProject, "", ""),
     command!("toggle_nucleus", "Nucleus", ToggleNucleus, "cmd-j", "ctrl-shift-j"),
-    command!("toggle_chat", "Nucleus: Chat or Terminal", ToggleChat, "", ""),
+    command!("toggle_chat", "Chat or Terminal", ToggleChat, "cmd-e", "ctrl-shift-e"),
     command!("restart_nucleus", "Nucleus: Restart", RestartNucleus, "", ""),
     command!("new_nucleus_conversation", "Nucleus: New Conversation", NewNucleusConversation, "", ""),
     command!("choose_nucleus_agent", "Nucleus: Choose Agent…", ChooseNucleusAgent, "", ""),

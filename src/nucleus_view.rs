@@ -671,15 +671,15 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
 }
 
 pub fn toggle_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if !nucleus::shown(view, cx) {
-        nucleus::set_shown(view, true, window, cx);
-        return;
-    }
-    nucleus::watch(view, None, window, cx);
-    if let Some(session) = nucleus::session(view, cx) {
+    let session = if nucleus::shown(view, cx) {
+        let tab = view.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
+        tab.and_then(|id| view.store(cx).session(&id).cloned())
+    } else {
+        view.selected_session(cx)
+    };
+    if let Some(session) = session {
         session.update(cx, |session, cx| session.toggle_chat(window, cx));
     }
-    view.focus_current(window, cx);
 }
 
 fn pick(

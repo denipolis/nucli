@@ -412,6 +412,12 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
                 theme,
             ))
             .child(row(
+                "Agents as chat",
+                "Show agent tabs as a chat above the agent's own input, [terminal] shows the whole terminal",
+                checkbox("agent-chat", current.agent_chat, |settings, on| settings.agent_chat = on, theme),
+                theme,
+            ))
+            .child(row(
                 "Notifications",
                 "Notify when an agent finishes or waits in the background",
                 checkbox("notifications", current.notifications, |settings, on| settings.notifications = on, theme),

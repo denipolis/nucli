@@ -125,6 +125,7 @@ impl Session {
         let launch = environment(program, args, profile_env, spec.cwd.clone());
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
+        let chat = settings.agent_chat;
         let (mut terminal, events) = Terminal::spawn(launch, size, cursor)?;
         terminal.anchor_prompt(spec.kind != Kind::Agent);
         if let Some(text) = spec.restored.as_deref().filter(|text| !text.trim().is_empty()) {
@@ -141,7 +142,10 @@ impl Session {
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
             session.nucleus = spec.nucleus;
             session.task = spec.prompt.clone();
-            session.chat.shown = spec.nucleus && session.agent.is_some();
+            session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
+                crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some()
+            });
+            session.chat.shown = session.chat.capable && (spec.nucleus || chat);
         }))
     }
 

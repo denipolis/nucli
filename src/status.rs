@@ -238,8 +238,14 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
-                    chat: (session.kind == Kind::Agent || session.running_agent.is_some())
-                        .then_some((session.chat.length, if session.nucleus { 4 << 20 } else { 256 << 10 })),
+                    chat: (session.kind == Kind::Agent || session.running_agent.is_some()).then_some((
+                        session.chat.length,
+                        match (session.nucleus, session.chat.shown) {
+                            (true, _) => 4 << 20,
+                            (false, true) => 1 << 20,
+                            (false, false) => 256 << 10,
+                        },
+                    )),
                 })
             })
             .collect();

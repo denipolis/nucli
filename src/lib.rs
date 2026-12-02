@@ -56,6 +56,7 @@ mod splits_view;
 mod status;
 mod statusbar;
 mod store;
+mod strip;
 mod switcher;
 mod terminal;
 mod text_input;

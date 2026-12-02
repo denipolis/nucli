@@ -1,8 +1,9 @@
+use alacritty_terminal::term::TermMode;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    ListAlignment, ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, div, list, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, list, px,
 };
 
 use crate::messages::{Message, Role};
@@ -12,6 +13,7 @@ use crate::{icons, ui};
 
 #[derive(Default)]
 pub struct Chat {
+    pub capable: bool,
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: Vec<Message>,
@@ -61,13 +63,25 @@ impl Chat {
 
 impl Session {
     pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat.capable {
+            return;
+        }
         self.chat.shown = !self.chat.shown;
+        if self.chat.shown {
+            self.chat.length = None;
+            self.terminal.scroll(alacritty_terminal::grid::Scroll::Bottom);
+        }
+        self.view.option = None;
         self.focus_view(window, cx);
         cx.notify();
     }
 
+    pub fn composing(&self) -> bool {
+        self.chat.shown && self.nucleus && self.exit.is_some()
+    }
+
     pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.shown {
+        if self.composing() {
             let composer = self.composer(cx);
             let focus = composer.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -199,7 +213,7 @@ fn markdown(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
     column
 }
 
-fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyElement {
+fn bubble(message: &Message, index: usize, pending: bool, theme: &crate::theme::Theme) -> AnyElement {
     let nucli = message.role == Role::User && message.text.starts_with("[nucli]");
     let row = div().w_full().px(px(14.0));
     match message.role {
@@ -231,169 +245,234 @@ fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyE
                     .child(div().flex_1().min_w_0().child(message.text.clone())),
             )
             .into_any_element(),
-        Role::Assistant => row.pt(px(8.0)).child(markdown(&message.text, theme)).into_any_element(),
+        Role::Assistant => {
+            let text = message.text.clone();
+            let group = SharedString::from(format!("chat-message-{index}"));
+            row.pt(px(8.0))
+                .relative()
+                .group(group.clone())
+                .child(markdown(&message.text, theme))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("chat-copy-{index}")))
+                        .absolute()
+                        .top(px(8.0))
+                        .right(px(14.0))
+                        .px(px(4.0))
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                        .bg(theme.background)
+                        .text_color(theme.faint)
+                        .hover(|style| style.text_color(theme.accent))
+                        .child("[copy]")
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
+                )
+                .into_any_element()
+        }
     }
 }
 
-pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
-    let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
-    let composer = session.composer(cx);
-    if session.chat.list.is_none() {
-        session.chat.relist(0);
-    }
-    let list_state = session.chat.list.clone().expect("list state");
-    let messages = session.chat.messages.clone();
-    let outgoing = session.chat.outgoing.clone();
-    let item_theme = theme.clone();
-    let items = list(list_state, move |index, _, _| match messages.get(index) {
-        Some(message) => bubble(message, false, &item_theme),
-        None => match outgoing.get(index - messages.len()) {
-            Some(text) => bubble(&Message { role: Role::User, text: text.clone() }, true, &item_theme),
-            None => div().into_any_element(),
-        },
-    })
-    .flex_1()
-    .min_h_0();
+fn status(session: &Session, theme: &crate::theme::Theme, asking: bool, cx: &App) -> Option<(String, gpui::Hsla)> {
     let tick = crate::store::store(cx).read(cx).tick_fast;
-    let status: Option<(String, gpui::Hsla)> = match (session.exit, session.activity) {
+    match (session.exit, session.activity) {
         (Some(_), _) => Some(("exited".into(), theme.red)),
+        _ if asking => Some(("? answer below: click an option or use ↑ ↓ enter".into(), theme.orange)),
+        (_, Activity::Waiting) => Some(("? answer below".into(), theme.orange)),
         (_, Activity::Working) => {
             Some((format!("{} working  [esc] interrupt", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
         }
-        (_, Activity::Waiting) => Some(("? waiting for a decision in the terminal".into(), theme.orange)),
         _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
-    };
-    let waiting = session.activity == Activity::Waiting;
-    let id = session.id.clone();
-    let empty = session.chat.messages.is_empty() && session.chat.outgoing.is_empty();
+    }
+}
+
+fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement {
+    let column = div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap(px(4.0));
+    if !session.nucleus {
+        let executable = session.profile.as_ref().and_then(|name| {
+            crate::settings::get(cx)
+                .agents
+                .iter()
+                .find(|agent| &agent.name == name)
+                .map(|agent| agent.executable.clone())
+        });
+        let (glyph, color) = icons::agent(&crate::agents::command_name(&executable.unwrap_or_default()));
+        return column
+            .child(div().text_size(px(32.0)).line_height(px(40.0)).text_color(color.color(theme.dark)).child(glyph))
+            .child(div().font_weight(FontWeight::BOLD).child(session.display_title()))
+            .child(div().text_color(theme.faint).child("type to the agent below"))
+            .into_any_element();
+    }
     let hints: Vec<(String, &str)> =
         [("toggle_nucleus", "tabs"), ("ask_nucleus", "ask from anywhere"), ("select_tab_1", "watch an agent")]
             .into_iter()
             .map(|(name, text)| (crate::commands::key_for(name, cx), text))
             .filter(|(key, _)| !key.is_empty())
             .collect();
-    let screen: Vec<String> = if empty {
-        let mut rows = session.terminal.screen_lines();
-        while rows.last().is_some_and(|row| row.trim().is_empty()) {
-            rows.pop();
-        }
-        let first = rows.iter().position(|row| !row.trim().is_empty()).unwrap_or(rows.len());
-        rows.drain(..first.max(rows.len().saturating_sub(12)));
-        rows
-    } else {
-        Vec::new()
-    };
-    let body = if empty {
-        let line = |text: &'static str| div().text_color(theme.muted).child(text);
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .child(div().text_size(px(40.0)).line_height(px(48.0)).text_color(theme.accent).child(icons::NUCLEUS))
-            .child(div().font_weight(FontWeight::BOLD).child("tell the nucleus what to get done"))
-            .child(line("it splits the work into tasks, starts an agent for each one in the right project,"))
-            .child(line("follows them, checks their results and brings you the changes to review."))
-            .child(div().pt(px(10.0)).flex().gap(px(16.0)).text_color(theme.faint).children(hints.into_iter().map(
-                |(key, text)| div().flex().gap(px(6.0)).child(div().text_color(theme.accent).child(key)).child(text),
-            )))
-            .when(!screen.is_empty(), |this| {
-                this.child(
-                    div()
-                        .mt(px(16.0))
-                        .max_w(px(760.0))
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.faint)
-                        .child(div().pb(px(4.0)).child("the agent's screen: answer its questions in [terminal]"))
-                        .children(screen.into_iter().map(|row| div().truncate().text_color(theme.muted).child(row))),
-                )
-            })
-            .into_any_element()
+    let line = |text: &'static str| div().text_color(theme.muted).child(text);
+    column
+        .child(div().text_size(px(40.0)).line_height(px(48.0)).text_color(theme.accent).child(icons::NUCLEUS))
+        .child(div().font_weight(FontWeight::BOLD).child("tell the nucleus what to get done"))
+        .child(line("it splits the work into tasks, starts an agent for each one in the right project,"))
+        .child(line("follows them, checks their results and brings you the changes to review."))
+        .child(div().pt(px(10.0)).flex().gap(px(16.0)).text_color(theme.faint).children(
+            hints.into_iter().map(|(key, text)| {
+                div().flex().gap(px(6.0)).child(div().text_color(theme.accent).child(key)).child(text)
+            }),
+        ))
+        .into_any_element()
+}
+
+pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
+    let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+    if session.chat.list.is_none() {
+        session.chat.relist(0);
+    }
+    let composing = session.composing();
+    let lines = session.terminal.screen_lines();
+    let mode = session.terminal.mode();
+    let cursor = mode
+        .contains(TermMode::SHOW_CURSOR)
+        .then(|| session.terminal.cursor_line().line.0)
+        .and_then(|line| usize::try_from(line).ok());
+    let strip = if composing { None } else { crate::strip::strip(&lines, cursor) };
+    session.view.strip = strip;
+    let asking = strip.is_some_and(|(top, last)| crate::strip::dialog(&lines, top, last));
+    let (_, cell) = crate::terminal::view::cell_size(window, cx);
+    let window_height = strip.map_or(px(0.0), |(top, last)| cell.height * (last + 1 - top) as f32 + px(PADDING));
+    let hovered = session
+        .view
+        .option
+        .zip(strip)
+        .filter(|(row, (top, last))| row >= top && row <= last)
+        .map(|(row, (_, last))| cell.height * (last - row) as f32 + px(PADDING));
+    let list_state = session.chat.list.clone().expect("list state");
+    let messages = session.chat.messages.clone();
+    let outgoing = session.chat.outgoing.clone();
+    let item_theme = theme.clone();
+    let id = session.id.clone();
+    let items = list(list_state, move |index, _, _| match messages.get(index) {
+        Some(message) => bubble(message, index, false, &item_theme),
+        None => match outgoing.get(index - messages.len()) {
+            Some(text) => bubble(&Message { role: Role::User, text: text.clone() }, index, true, &item_theme),
+            None => div().into_any_element(),
+        },
+    })
+    .flex_1()
+    .min_h_0();
+    let status = status(session, &theme, asking, cx);
+    let body = if session.chat.messages.is_empty() && session.chat.outgoing.is_empty() {
+        empty(session, &theme, cx)
     } else {
         div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items).into_any_element()
     };
-    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body);
+    let nucleus = session.nucleus;
+    let bar = div()
+        .flex_none()
+        .flex()
+        .gap(px(8.0))
+        .px(px(14.0))
+        .py(px(2.0))
+        .children(status.map(|(text, color)| div().text_color(color).child(text)))
+        .when(nucleus && session.exit.is_some(), |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-restart-{id}")))
+                    .text_color(theme.accent)
+                    .hover(|style| style.bg(theme.hover))
+                    .child("[restart]")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
+            )
+        })
+        .child(div().flex_1())
+        .when_some(session.profile.clone().filter(|_| nucleus), |this, profile| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-agent-{id}")))
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .child(format!("[{profile}]"))
+                    .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
+                    }),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-terminal-{id}")))
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child("[terminal]")
+                .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+        );
+    let composer = composing.then(|| {
+        let composer = session.composer(cx);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .mx(px(10.0))
+            .mb(px(8.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(div().text_color(theme.accent).child("›"))
+            .child(div().flex_1().min_w_0().child(composer))
+            .child(div().text_color(theme.faint).child("[enter] send"))
+    });
+    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body).child(bar).children(composer);
+    let terminal = (!composing).then(|| {
+        div().absolute().top_0().left_0().size_full().child(session.terminal_area(
+            strip.map(|(_, last)| last),
+            window,
+            cx,
+        ))
+    });
     div()
         .id(SharedString::from(format!("chat-{id}")))
-        .track_focus(&session.focus)
+        .relative()
         .size_full()
-        .flex()
-        .justify_center()
+        .overflow_hidden()
         .bg(theme.background)
-        .on_mouse_down(MouseButton::Left, cx.listener(|session, _, window, cx| session.chat.focus(window, cx)))
+        .children(terminal)
         .child(
-            column
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .flex_col()
                 .child(
                     div()
-                        .flex_none()
+                        .id(SharedString::from(format!("chat-history-{id}")))
+                        .occlude()
+                        .flex_1()
+                        .min_h_0()
                         .flex()
-                        .gap(px(8.0))
-                        .px(px(14.0))
-                        .py(px(2.0))
-                        .children(status.map(|(text, color)| div().text_color(color).child(text)))
-                        .when(session.exit.is_some(), |this| {
-                            this.child(
-                                div()
-                                    .id(SharedString::from(format!("chat-restart-{id}")))
-                                    .text_color(theme.accent)
-                                    .hover(|style| style.bg(theme.hover))
-                                    .child("[restart]")
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)
-                                    }),
-                            )
+                        .justify_center()
+                        .bg(theme.background)
+                        .when(strip.is_some(), |this| {
+                            this.border_b_1().border_color(if asking { theme.orange } else { theme.border })
                         })
-                        .child(div().flex_1())
-                        .children(session.profile.clone().map(|profile| {
-                            div()
-                                .id(SharedString::from(format!("chat-agent-{id}")))
-                                .text_color(theme.faint)
-                                .hover(|style| style.text_color(theme.accent))
-                                .child(format!("[{profile}]"))
-                                .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
-                                })
-                        }))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("chat-terminal-{id}")))
-                                .text_color(if waiting { theme.orange } else { theme.faint })
-                                .when(waiting, |this| this.font_weight(FontWeight::BOLD))
-                                .hover(|style| style.text_color(theme.accent))
-                                .child("[terminal]")
-                                .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
-                        ),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|session, _, window, cx| session.focus_view(window, cx)),
+                        )
+                        .child(column),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .mx(px(10.0))
-                        .mb(px(8.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
-                        .child(div().text_color(theme.accent).child("›"))
-                        .child(div().flex_1().min_w_0().child(composer))
-                        .child(div().text_color(theme.faint).child("[enter] send")),
-                ),
+                .child(div().flex_none().relative().h(window_height).children(hovered.map(|offset| {
+                    div().absolute().left_0().bottom(offset).w(px(3.0)).h(cell.height).bg(theme.accent)
+                }))),
         )
         .into_any_element()
 }
 
+const PADDING: f32 = 6.0;
 const COLUMN: f32 = 920.0;
 
 #[cfg(test)]

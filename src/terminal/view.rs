@@ -43,6 +43,8 @@ pub struct ViewState {
     pub focused: bool,
     pub observing_focus: bool,
     pub link_clicked: bool,
+    pub strip: Option<(usize, usize)>,
+    pub option: Option<usize>,
 }
 
 pub fn cell_size(window: &Window, cx: &App) -> (Pixels, Size<Pixels>) {
@@ -57,6 +59,7 @@ pub fn cell_size(window: &Window, cx: &App) -> (Pixels, Size<Pixels>) {
 pub struct TerminalElement {
     session: Entity<Session>,
     focused: bool,
+    bottom: Option<usize>,
 }
 
 impl IntoElement for TerminalElement {
@@ -110,7 +113,10 @@ impl Element for TerminalElement {
         let global_theme = ui::theme(cx);
         let lift = self.session.update(cx, |session, _| {
             session.terminal.resize(grid);
-            cell.height * session.terminal.prompt_lift() as f32
+            match self.bottom {
+                Some(last) => bounds.size.height - cell.height * (last + 1) as f32,
+                None => cell.height * session.terminal.prompt_lift() as f32,
+            }
         });
         let bounds = Bounds::new(point(bounds.origin.x, bounds.origin.y + lift), bounds.size);
         let (theme, marked, term, hover, cursor_hidden, found, current) = self.session.update(cx, |session, _| {
@@ -452,8 +458,29 @@ impl Session {
         Some(deferred(anchor).with_priority(2).into_any_element())
     }
 
+    fn grid_row(&self, position: Point<Pixels>) -> Option<usize> {
+        let (origin, cell) = self.view.layout?;
+        let row = f32::from(position.y - origin.y) / f32::from(cell.height);
+        (row >= 0.0).then_some(row as usize)
+    }
+
+    fn option_at(&self, position: Point<Pixels>) -> Option<Vec<u8>> {
+        let (top, last) = self.view.strip?;
+        let row = self.grid_row(position)?;
+        let application = self.terminal.mode().contains(TermMode::APP_CURSOR);
+        crate::strip::choose(&self.terminal.screen_lines(), top, last, row, application)
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.chat.shown
+            && event.button == MouseButton::Left
+            && event.modifiers == Modifiers::default()
+            && let Some(bytes) = self.option_at(event.position)
+        {
+            self.input(&bytes, cx);
+            return;
+        }
         let wants_link = event.button == MouseButton::Right || event.modifiers.secondary(cx);
         let files = if wants_link { self.remote_files(cx) } else { None };
         if event.button == MouseButton::Left
@@ -508,6 +535,13 @@ impl Session {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.update_hover(event.position, &event.modifiers, cx);
+        if self.chat.shown {
+            let option = self.option_at(event.position).and_then(|_| self.grid_row(event.position));
+            if option != self.view.option {
+                self.view.option = option;
+                cx.notify();
+            }
+        }
         if let Some(code) = self.view.mouse_button {
             if self.terminal.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
                 && let Some(bytes) = mouse_report(self, code + 32, event.position, true, &event.modifiers)
@@ -554,6 +588,9 @@ impl Session {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.shown && !reports_mouse(self, &event.modifiers) {
+            return;
+        }
         let Some(cell) = self.cell_size() else { return };
         let lines = match event.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(cell.height),
@@ -610,67 +647,30 @@ impl Render for Session {
             self.view.observing_focus = true;
             cx.on_focus(&self.focus, window, |session, window, cx| {
                 session.focus_changed(true, cx);
-                if session.chat.shown {
+                if session.composing() {
                     session.chat.focus(window, cx);
                 }
             })
             .detach();
             cx.on_blur(&self.focus, window, |session, _, cx| session.focus_changed(false, cx)).detach();
         }
-        if self.chat.shown {
-            return crate::chat::render(self, cx);
+        if self.chat.shown && !self.terminal.mode().contains(TermMode::ALT_SCREEN) {
+            return crate::chat::render(self, window, cx);
         }
+        self.view.strip = None;
         let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
-        let focused = self.focus.is_focused(window);
         let bar = self.view.find.as_ref().map(|find| self.find_bar(find, cx));
         let preview = self.image_preview(window, &theme);
-        let pointer = if self.view.hover.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam };
         div()
             .relative()
             .size_full()
             .on_action(cx.listener(|session, _: &commands::Find, window, cx| session.open_find(window, cx)))
             .on_action(cx.listener(|session, _: &commands::FindNext, _, cx| session.find_step(1, cx)))
             .on_action(cx.listener(|session, _: &commands::FindPrevious, _, cx| session.find_step(-1, cx)))
-            .child(
-                div()
-                    .id(ElementId::Name(SharedString::from(format!("terminal-{}", self.id))))
-                    .key_context("Terminal")
-                    .track_focus(&self.focus)
-                    .size_full()
-                    .bg(theme.background)
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .cursor(pointer)
-                    .on_key_down(cx.listener(Self::key_down))
-                    .on_modifiers_changed(cx.listener(|session, event: &gpui::ModifiersChangedEvent, window, cx| {
-                        session.update_hover(window.mouse_position(), &event.modifiers, cx);
-                    }))
-                    .on_action(cx.listener(Self::copy))
-                    .on_action(cx.listener(Self::paste))
-                    .on_action(cx.listener(Self::select_all))
-                    .on_action(cx.listener(Self::clear))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
-                    .on_mouse_move(cx.listener(Self::mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                    .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-                    .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-                    .on_scroll(cx.listener(Self::scroll_wheel))
-                    .on_drop(cx.listener(Self::drop_paths))
-                    .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
-                        session.type_paths(std::slice::from_ref(&drag.path), cx)
-                    }))
-                    .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
-                        let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-                        session.type_paths(&[path], cx)
-                    }))
-                    .child(TerminalElement { session: cx.entity(), focused }),
-            )
+            .child(self.terminal_area(None, window, cx))
             .children(bar)
             .children(preview)
-            .when(self.nucleus && self.agent.is_some(), |this| {
+            .when(self.chat.capable, |this| {
                 this.child(
                     div()
                         .id(SharedString::from(format!("terminal-chat-{}", self.id)))
@@ -686,6 +686,58 @@ impl Render for Session {
                 )
             })
             .into_any_element()
+    }
+}
+
+impl Session {
+    pub fn terminal_area(
+        &mut self,
+        bottom: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+        let focused = self.focus.is_focused(window);
+        let pointer = if self.view.hover.is_some() || self.view.option.is_some() {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
+        div()
+            .id(ElementId::Name(SharedString::from(format!("terminal-{}", self.id))))
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(theme.background)
+            .px(px(10.0))
+            .py(px(6.0))
+            .cursor(pointer)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(|session, event: &gpui::ModifiersChangedEvent, window, cx| {
+                session.update_hover(window.mouse_position(), &event.modifiers, cx);
+            }))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::clear))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::scroll_wheel))
+            .on_drop(cx.listener(Self::drop_paths))
+            .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
+                session.type_paths(std::slice::from_ref(&drag.path), cx)
+            }))
+            .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
+                let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
+                session.type_paths(&[path], cx)
+            }))
+            .child(TerminalElement { session: cx.entity(), focused, bottom })
     }
 }
 

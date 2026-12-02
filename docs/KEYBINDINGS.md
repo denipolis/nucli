@@ -17,7 +17,7 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Move tab or panel terminal out of its project | `move_out_of_project` | | |
 | Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-shift-j` |
 | Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-alt-shift-j` |
-| Nucleus: switch between chat and terminal | `toggle_chat` | | |
+| Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-shift-e` |
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
