@@ -95,6 +95,22 @@ fn agent_title(title: &str) -> &str {
         .trim_end()
 }
 
+fn pick_title(title: Option<&str>, task: Option<&str>, profile: Option<&str>) -> Option<String> {
+    let generic = |title: &str| {
+        let title = title.to_lowercase();
+        ["claude code", "claude", "codex", "pi", "gemini", "opencode"].contains(&title.as_str())
+            || profile.is_some_and(|profile| profile.to_lowercase() == title)
+    };
+    let task = task.and_then(|task| task.lines().map(str::trim).find(|line| !line.is_empty()));
+    if let Some(title) = title.filter(|title| !title.is_empty() && (task.is_none() || !generic(title))) {
+        return Some(title.to_string());
+    }
+    task.map(|task| match task.char_indices().nth(60) {
+        Some((end, _)) => format!("{}…", &task[..end]),
+        None => task.to_string(),
+    })
+}
+
 pub fn default_size(cx: &App) -> GridSize {
     let size = settings::get(cx).font_size();
     GridSize { cols: 100, rows: 30, cell_width: size * 0.6, cell_height: size * settings::get(cx).line_height() }
@@ -296,14 +312,8 @@ impl Session {
         }
         let agent = self.kind == Kind::Agent || self.running_agent.is_some();
         let title = self.title.as_deref().map(|title| if agent { agent_title(title) } else { title.trim() });
-        if let Some(title) = title.filter(|title| !title.is_empty()) {
-            return title.to_string();
-        }
-        if let Some(task) = self.task.as_deref().and_then(|task| task.lines().find(|line| !line.trim().is_empty())) {
-            return match task.trim().char_indices().nth(60) {
-                Some((end, _)) => format!("{}…", &task.trim()[..end]),
-                None => task.trim().to_string(),
-            };
+        if let Some(title) = pick_title(title, self.task.as_deref(), self.profile.as_deref()) {
+            return title;
         }
         match self.kind {
             Kind::Agent => self.profile.clone().unwrap_or_else(|| "agent".into()),
@@ -560,6 +570,19 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn names_agents_after_their_task() {
+        assert_eq!(
+            pick_title(Some("Claude Code"), Some("\nfix the login\nmore"), None).as_deref(),
+            Some("fix the login")
+        );
+        assert_eq!(pick_title(Some("Fix login bug"), Some("fix the login"), None).as_deref(), Some("Fix login bug"));
+        assert_eq!(pick_title(Some("work"), Some("task"), Some("Work")).as_deref(), Some("task"));
+        assert_eq!(pick_title(Some("Claude Code"), None, None).as_deref(), Some("Claude Code"));
+        assert_eq!(pick_title(None, None, None), None);
+        assert_eq!(pick_title(None, Some(&"x".repeat(70)), None).map(|title| title.chars().count()), Some(61));
     }
 
     #[test]
