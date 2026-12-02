@@ -320,6 +320,18 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
                 .px(px(14.0))
                 .py(px(2.0))
                 .children(status.map(|(text, color)| div().text_color(color).child(text)))
+                .when(session.exit.is_some(), |this| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("chat-restart-{id}")))
+                            .text_color(theme.accent)
+                            .hover(|style| style.bg(theme.hover))
+                            .child("[restart]")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)
+                            }),
+                    )
+                })
                 .child(div().flex_1())
                 .child(
                     div()

@@ -554,16 +554,41 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
             )
             .into_any_element()
         } else {
-            div()
-                .id("nucleus-choose")
-                .px(px(8.0))
-                .border_1()
-                .border_color(theme.accent)
-                .text_color(theme.accent)
-                .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
-                .child("[choose the agent that runs it]")
-                .on_click(cx.listener(|view, _, window, cx| nucleus::choose(view, window, cx)))
-                .into_any_element()
+            let button = |id: &'static str, text: String| {
+                div()
+                    .id(id)
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(theme.accent)
+                    .text_color(theme.accent)
+                    .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                    .child(text)
+            };
+            let remembered = profile.filter(|name| nucleus::profiles(cx).iter().any(|item| &item.name == name));
+            match remembered {
+                Some(name) => div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(button("nucleus-start", format!("[start with {name}]")).on_click(cx.listener(
+                        |view, _, window, cx| {
+                            let id = view.workspace.clone();
+                            crate::store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, true, cx));
+                            view.focus_current(window, cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .id("nucleus-choose")
+                            .text_color(theme.faint)
+                            .hover(|style| style.text_color(theme.accent))
+                            .child("[another agent]")
+                            .on_click(cx.listener(|view, _, window, cx| nucleus::choose(view, window, cx))),
+                    )
+                    .into_any_element(),
+                None => button("nucleus-choose", "[choose the agent that runs it]".into())
+                    .on_click(cx.listener(|view, _, window, cx| nucleus::choose(view, window, cx)))
+                    .into_any_element(),
+            }
         })
         .into_any_element()
 }
