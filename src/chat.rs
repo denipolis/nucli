@@ -224,10 +224,79 @@ fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     }))
 }
 
-fn markdown(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
+fn cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.replace("\\|", "\u{0}").split('|').map(|cell| cell.trim().replace('\u{0}', "|")).collect()
+}
+
+fn alignments(line: &str) -> Option<Vec<(bool, bool)>> {
+    let cells = cells(line);
+    cells
+        .iter()
+        .all(|cell| cell.contains('-') && cell.chars().all(|character| character == '-' || character == ':'))
+        .then(|| cells.iter().map(|cell| (cell.starts_with(':'), cell.ends_with(':'))).collect())
+}
+
+fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, theme: &crate::theme::Theme) -> AnyElement {
+    let columns = aligns.iter().enumerate().map(|(column, &(left, right))| {
+        let cells = rows.iter().enumerate().map(move |(row, cells)| {
+            let text = cells.get(column).filter(|text| !text.is_empty()).map_or(" ", String::as_str);
+            div()
+                .w_full()
+                .flex()
+                .px(px(8.0))
+                .whitespace_nowrap()
+                .when(right && left, |this| this.justify_center())
+                .when(right && !left, |this| this.justify_end())
+                .when(row == 0, |this| this.font_weight(FontWeight::BOLD).border_b_1().border_color(theme.border))
+                .child(inline(text, theme))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(column > 0, |this| this.border_l_1().border_color(theme.border))
+            .children(cells)
+    });
+    div()
+        .pt(px(2.0))
+        .pb(px(2.0))
+        .child(
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .max_w_full()
+                .overflow_x_scroll()
+                .border_1()
+                .border_color(theme.border)
+                .children(columns),
+        )
+        .into_any_element()
+}
+
+fn markdown(text: &str, index: usize, theme: &crate::theme::Theme) -> gpui::Div {
     let mut column = div().flex().flex_col();
     let mut fenced = false;
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        at += 1;
+        if !fenced
+            && line.trim_start().starts_with('|')
+            && let Some(aligns) = lines.get(at).and_then(|next| alignments(next))
+        {
+            let mut rows = vec![cells(line)];
+            at += 1;
+            while let Some(row) = lines.get(at).filter(|row| row.trim_start().starts_with('|')) {
+                rows.push(cells(row));
+                at += 1;
+            }
+            column = column.child(table(&rows, &aligns, format!("chat-table-{index}-{at}"), theme));
+            continue;
+        }
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
             continue;
@@ -343,14 +412,11 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             row.pt(px(12.0))
                 .gap(px(6.0))
                 .group(group.clone())
-                .child(
-                    div()
-                        .max_w(relative(0.85))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .bg(theme.surface)
-                        .child(markdown(&message.text, theme)),
-                )
+                .child(div().max_w(relative(0.85)).px(px(12.0)).py(px(6.0)).bg(theme.surface).child(markdown(
+                    &message.text,
+                    index,
+                    theme,
+                )))
                 .child(
                     div()
                         .id(SharedString::from(format!("chat-copy-{index}")))
@@ -660,6 +726,13 @@ const COLUMN: f32 = 920.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_table_rows() {
+        assert_eq!(cells("| Day | High \\| Low |  |"), ["Day", "High | Low", ""]);
+        assert_eq!(alignments("|---|:---:|--:|"), Some(vec![(false, false), (true, true), (false, true)]));
+        assert_eq!(alignments("| a | b |"), None);
+    }
 
     #[test]
     fn reads_inline_marks() {
