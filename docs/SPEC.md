@@ -344,7 +344,7 @@ Files, Search, Changes and History (commits) follow the current project; with no
 
 ## Status chips
 
-One row of small framed chips directly under the selected tab, in the terminal's own background with no rule above, so it reads as part of the terminal. While the tab shows its chat, the chips line up with the chat's column instead of the pane's left edge:
+One row of small framed chips directly under the selected tab, in the terminal's own background with no rule above, so it reads as part of the terminal. While the tab shows its chat, the chips are centered under the chat's column:
 
 - The shell's current folder (click: Reveal / Copy Path).
 - Git branch (click: switch to one of the 30 newest local branches or create a new one).
