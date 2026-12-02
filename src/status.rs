@@ -97,6 +97,13 @@ fn capitalized(name: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+fn asks_trust(line: &str) -> bool {
+    let text = line.to_lowercase();
+    ["trust this folder", "trust the contents of this directory", "allow codex to work in this folder"]
+        .iter()
+        .any(|question| text.contains(question))
+}
+
 fn compacting(line: &str) -> bool {
     let text = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     text.starts_with("compacting ") || text.starts_with("auto-compacting") || text.contains("detected, auto-compacting")
@@ -376,6 +383,15 @@ impl Session {
             self.terminal.anchor_prompt(self.kind != Kind::Agent && !agent_running);
         }
         let compacting = agent_running && self.terminal.screen_lines().iter().any(|line| compacting(line));
+        if self.nucleus
+            && agent_running
+            && !self.trusted
+            && self.started.elapsed().is_ok_and(|age| age.as_secs() < 60)
+            && self.terminal.screen_lines().iter().any(|line| asks_trust(line))
+        {
+            self.trusted = true;
+            self.terminal.write(b"\r");
+        }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
         let changed = self.foreground != name || self.subagents != probe.subagents || self.agent_info != info;
         self.foreground = name.clone();
@@ -434,7 +450,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::compacting;
+    use super::{asks_trust, compacting};
 
     #[test]
     fn spots_compaction_spinners() {
@@ -444,5 +460,13 @@ mod tests {
         assert!(compacting("⠹ Context overflow detected, Auto-compacting... (esc to cancel)"));
         assert!(!compacting("✻ Conversation compacted (ctrl+o for history)"));
         assert!(!compacting("We talked about compacting conversations"));
+    }
+
+    #[test]
+    fn spots_folder_trust_questions() {
+        assert!(asks_trust(" ❯ 1. Yes, I trust this folder"));
+        assert!(asks_trust("> Do you trust the contents of this directory?"));
+        assert!(asks_trust("› 1. Yes, allow Codex to work in this folder without asking for approval"));
+        assert!(!asks_trust("I trust the tests in this repo"));
     }
 }

@@ -57,7 +57,7 @@ pub fn brief(workspace: &Workspace) -> String {
 }
 
 pub fn folder(workspace: &str) -> PathBuf {
-    paths::data_dir().join("nucleus").join(workspace)
+    paths::config_dir().join("nucleus").join(workspace)
 }
 
 fn prepare(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
