@@ -172,6 +172,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
   - `nucli keys <tab> <key>...`: presses keys such as `enter`, `escape`, `up`, `tab`, `space`, `y`, `1` or `ctrl-c`.
   - `nucli close <tab>`: closes a tab without asking.
   - `nucli review [-p <project>] <note> [file...]`: asks the user to review changes (see Nucleus).
+  - `nucli open <folder>`: adds the folder (relative to the caller's folder) as a project of the Nucleus's workspace, or of the last used workspace when run outside Nucli. Refused for other tabs, and for a folder that is a project of another workspace.
 - An argument that is not a command opens it as a folder, so a folder named like a command opens with `nucli ./tabs`.
 
 ## Terminal

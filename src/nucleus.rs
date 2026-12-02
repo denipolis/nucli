@@ -33,7 +33,7 @@ impl Nucleus {
 
 pub const GUIDE: &str = "
 How you work:
-- Look before you act: `nucli projects` and `nucli tabs` show every project and agent of the workspace.
+- Look before you act: `nucli projects` and `nucli tabs` show every project and agent of the workspace. When a task needs a folder that is not a project yet, add it with nucli open <folder>.
 - Start one agent per task: nucli new <agent> -p <project> \"<task>\". Write each task so it stands on its own: the goal, where to look, the constraints and how to check the result. Pick the agent from `nucli agents`; ask the user when unsure. Do not edit project code yourself.
 - Continue an agent's work with nucli send <tab> \"<message>\" instead of starting another agent.
 - Do not poll, sleep or wait in a loop. When an agent you started or messaged finishes, waits for a decision or exits, Nucli types a line starting with [nucli] into your prompt. Until then, talk to the user or stop.
@@ -255,6 +255,7 @@ pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &m
     update(view, cx, |nucleus| nucleus.shown = on);
     if on {
         ensure(view, window, cx);
+        seen(view, cx);
     }
     view.focus_current(window, cx);
     cx.notify();
@@ -330,18 +331,21 @@ pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &
     set_shown(view, true, window, cx);
 }
 
+fn seen(view: &WorkspaceView, cx: &mut App) {
+    let shown = view.state(cx).filter(|state| state.nucleus.shown).and_then(|state| state.nucleus.shown_tab().cloned());
+    let Some(session) = shown.and_then(|id| view.store(cx).session(&id).cloned()) else { return };
+    if session.read(cx).attention {
+        session.update(cx, |session, cx| {
+            session.attention = false;
+            cx.notify();
+        });
+        store::store(cx).update(cx, |store, cx| store.update_badge(cx));
+    }
+}
+
 pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     update(view, cx, |nucleus| nucleus.watching = tab);
-    if let Some(id) = view.state(cx).and_then(|state| state.nucleus.watching.clone())
-        && let Some(session) = view.store(cx).session(&id).cloned()
-    {
-        session.update(cx, |session, cx| {
-            if session.attention {
-                session.attention = false;
-                cx.notify();
-            }
-        });
-    }
+    seen(view, cx);
     view.focus_current(window, cx);
 }
 

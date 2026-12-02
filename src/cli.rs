@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use crate::control::{Reply, Request};
 
-const COMMANDS: [&str; 11] =
-    ["help", "tabs", "projects", "agents", "new", "read", "screen", "send", "keys", "close", "review"];
+const COMMANDS: [&str; 12] =
+    ["help", "tabs", "projects", "agents", "new", "read", "screen", "send", "keys", "close", "review", "open"];
 
 pub fn arguments() -> Option<Vec<String>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +21,11 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         args.pop();
         args.push(text);
+    }
+    if args.first().map(String::as_str) == Some("open")
+        && let Some(path) = args.get(1).and_then(|path| std::fs::canonicalize(path).ok())
+    {
+        args[1] = path.to_string_lossy().into_owned();
     }
     match call(args) {
         Ok(reply) if reply.ok => {

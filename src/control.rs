@@ -131,6 +131,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "new" => done(new(caller, &args, cx)),
         "close" => done(close(caller, &args, cx)),
         "review" => done(review(caller, &args, cx)),
+        "open" => done(open(caller, &args, cx)),
         _ => done(Err(format!("Unknown command \"{command}\". Run `nucli help`."))),
     }
 }
@@ -163,6 +164,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli close <tab>                       close a tab
   nucli review [-p <project>] <note> [file...]
                                           ask the user to review uncommitted changes (all, or these files)
+  nucli open <folder>                     add a folder to the workspace as a project (the Nucleus only)
 
 Statuses: working, waiting (asks for permission or input), idle, done (finished and not seen yet), exited.
 ";
@@ -540,6 +542,30 @@ fn close(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, 
     }
     store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx));
     Ok(format!("Closed {}.", short(&id)))
+}
+
+fn open(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+    let path = PathBuf::from(args.first().ok_or("Name a folder: nucli open <folder>.")?);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!("{} is not a folder.", path.display()));
+    }
+    let store = store::store(cx);
+    if caller.and_then(|caller| caller_place(store.read(cx), caller)).is_some_and(|place| !place.nucleus) {
+        return Err("Only the Nucleus opens projects.".into());
+    }
+    let (workspace, _) = target_project(caller, None, cx)?;
+    let (owner, path) = store.update(cx, |store, cx| store.add_project(&workspace, path, cx));
+    let store = store.read(cx);
+    let name = store
+        .workspace(&owner)
+        .and_then(|state| state.project(&path))
+        .map(|project| project.display_name())
+        .unwrap_or_default();
+    if owner != workspace {
+        let other = store.workspace(&owner).map(|state| state.name.clone()).unwrap_or_default();
+        return Err(format!("{name} is a project of the workspace {other}, out of reach from here."));
+    }
+    Ok(format!("{name} is a project now: use -p {name}."))
 }
 
 fn review(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
