@@ -223,13 +223,23 @@ impl TextInput {
         if self.reversed { self.selected.start } else { self.selected.end }
     }
 
+    fn boundary(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.boundary(offset);
         self.selected = offset..offset;
         self.reversed = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.boundary(offset);
         if self.reversed {
             self.selected.start = offset
         } else {
@@ -251,9 +261,7 @@ impl TextInput {
     }
 
     fn word_start(&self, offset: usize) -> usize {
-        let before = &self.text[..offset];
-        let trimmed = before.trim_end_matches(|c: char| !c.is_alphanumeric());
-        trimmed.rfind(|c: char| !c.is_alphanumeric()).map(|index| index + 1).unwrap_or(0)
+        word_start(&self.text, offset)
     }
 
     fn word_end(&self, offset: usize) -> usize {
@@ -476,6 +484,11 @@ impl EntityInputHandler for TextInput {
         let index = layout.index_at(position - bounds.origin + point(px(0.0), layout.scroll));
         Some(self.utf8_to_utf16(index))
     }
+}
+
+fn word_start(text: &str, offset: usize) -> usize {
+    let trimmed = text[..offset].trim_end_matches(|c: char| !c.is_alphanumeric());
+    trimmed.char_indices().rev().find(|(_, c)| !c.is_alphanumeric()).map(|(index, c)| index + c.len_utf8()).unwrap_or(0)
 }
 
 struct InputElement {
@@ -726,5 +739,18 @@ impl Render for TextInput {
             .on_action(cx.listener(|_, _: &NextField, _, cx| cx.emit(InputEvent::NextField)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .child(InputElement { input: cx.entity() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_word_starts_after_wide_characters() {
+        assert_eq!(word_start("a ×b", 5), 4);
+        assert_eq!(word_start("a×b", 4), 3);
+        assert_eq!(word_start("привіт світ", "привіт світ".len()), "привіт ".len());
+        assert_eq!(word_start("word", 4), 0);
     }
 }
