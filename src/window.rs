@@ -429,7 +429,7 @@ impl Render for WorkspaceView {
             return div().into_any_element();
         }
         let body = if crate::nucleus::shown(self, cx) {
-            crate::nucleus_view::render(self, cx)
+            crate::nucleus_view::render(self, window, cx)
         } else {
             let terminal = crate::panel::terminal_panel(self, window, cx);
             let content = self.viewport(window, cx);

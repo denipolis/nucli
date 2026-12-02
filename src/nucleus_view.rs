@@ -10,7 +10,9 @@ use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus, ui};
 
-const BOARD_WIDTH: f32 = 360.0;
+fn board_width(window: &Window) -> gpui::Pixels {
+    (window.viewport_size().width * 0.3).clamp(px(260.0), px(400.0))
+}
 
 pub struct Diff {
     pub project: std::path::PathBuf,
@@ -431,7 +433,7 @@ fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &
     view.select_tab(id, window, cx);
 }
 
-fn board(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn board(view: &WorkspaceView, state: &Workspace, width: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let agents = agents(state, cx);
     let diffstats = view.store(cx).diffstats.clone();
@@ -494,7 +496,7 @@ fn board(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView
     div()
         .id("nucleus-board")
         .flex_none()
-        .w(px(BOARD_WIDTH))
+        .w(width)
         .h_full()
         .flex()
         .flex_col()
@@ -641,7 +643,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .into_any_element()
 }
 
-pub fn render(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(state) = view.state(cx).cloned() else { return div().into_any_element() };
     let watched = state.nucleus.watching.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
@@ -657,7 +659,7 @@ pub fn render(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyE
         (None, Some(session)) => div().size_full().child(session).into_any_element(),
         (None, None) => welcome(view, &state, cx),
     };
-    let board = board(view, &state, cx);
+    let board = board(view, &state, board_width(window), cx);
     div()
         .flex()
         .flex_1()
