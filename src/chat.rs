@@ -303,65 +303,70 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
     } else {
         div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items).into_any_element()
     };
+    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body);
     div()
         .id(SharedString::from(format!("chat-{id}")))
         .track_focus(&session.focus)
         .size_full()
         .flex()
-        .flex_col()
+        .justify_center()
         .bg(theme.background)
         .on_mouse_down(MouseButton::Left, cx.listener(|session, _, window, cx| session.chat.focus(window, cx)))
-        .child(body)
         .child(
-            div()
-                .flex_none()
-                .flex()
-                .gap(px(8.0))
-                .px(px(14.0))
-                .py(px(2.0))
-                .children(status.map(|(text, color)| div().text_color(color).child(text)))
-                .when(session.exit.is_some(), |this| {
-                    this.child(
-                        div()
-                            .id(SharedString::from(format!("chat-restart-{id}")))
-                            .text_color(theme.accent)
-                            .hover(|style| style.bg(theme.hover))
-                            .child("[restart]")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)
-                            }),
-                    )
-                })
-                .child(div().flex_1())
+            column
                 .child(
                     div()
-                        .id(SharedString::from(format!("chat-terminal-{id}")))
-                        .text_color(if waiting { theme.orange } else { theme.faint })
-                        .when(waiting, |this| this.font_weight(FontWeight::BOLD))
-                        .hover(|style| style.text_color(theme.accent))
-                        .child("[terminal]")
-                        .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+                        .flex_none()
+                        .flex()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .py(px(2.0))
+                        .children(status.map(|(text, color)| div().text_color(color).child(text)))
+                        .when(session.exit.is_some(), |this| {
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!("chat-restart-{id}")))
+                                    .text_color(theme.accent)
+                                    .hover(|style| style.bg(theme.hover))
+                                    .child("[restart]")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)
+                                    }),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("chat-terminal-{id}")))
+                                .text_color(if waiting { theme.orange } else { theme.faint })
+                                .when(waiting, |this| this.font_weight(FontWeight::BOLD))
+                                .hover(|style| style.text_color(theme.accent))
+                                .child("[terminal]")
+                                .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .mx(px(10.0))
+                        .mb(px(8.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface)
+                        .child(div().text_color(theme.accent).child("›"))
+                        .child(div().flex_1().min_w_0().child(composer))
+                        .child(div().text_color(theme.faint).child("[enter] send")),
                 ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .mx(px(10.0))
-                .mb(px(8.0))
-                .px(px(8.0))
-                .py(px(4.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(div().text_color(theme.accent).child("›"))
-                .child(div().flex_1().min_w_0().child(composer))
-                .child(div().text_color(theme.faint).child("[enter] send")),
         )
         .into_any_element()
 }
+
+const COLUMN: f32 = 920.0;
 
 #[cfg(test)]
 mod tests {
