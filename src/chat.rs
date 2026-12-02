@@ -1104,7 +1104,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .into_any_element()
 }
 
-pub const COLUMN: f32 = 920.0;
+pub const COLUMN: f32 = 1200.0;
 
 #[cfg(test)]
 mod tests {
