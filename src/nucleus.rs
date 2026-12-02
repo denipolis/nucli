@@ -197,12 +197,10 @@ impl Store {
         if !session.supervised {
             return;
         }
-        let line = format!(
-            "[nucli] tab {} ({}): {text}. Read it with `nucli read {}`.",
-            crate::control::short(id),
-            session.display_title(),
-            crate::control::short(id)
-        );
+        let (short, look) =
+            (crate::control::short(id), if session.activity == Activity::Waiting { "screen" } else { "read" });
+        let line =
+            format!("[nucli] tab {short} ({}): {text}. See it with `nucli {look} {short}`.", session.display_title());
         let nucleus = self.workspace_of(id).and_then(|workspace| workspace.nucleus.tab.as_ref());
         if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
             nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
