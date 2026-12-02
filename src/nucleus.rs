@@ -127,7 +127,7 @@ impl Store {
         .detach();
     }
 
-    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, cx: &mut Context<Self>) {
+    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.workspace(workspace) else { return };
         let Some(profile) = target.nucleus.profile.clone() else { return };
         let Some(profile) = settings::get(cx).agents.iter().find(|item| item.name == profile).cloned() else { return };
@@ -140,7 +140,7 @@ impl Store {
         if let Some(id) = current {
             self.close_tab(&id, cx);
         }
-        self.start_nucleus(workspace, profile, saved, None, cx);
+        self.start_nucleus(workspace, profile, saved, prompt, cx);
     }
 
     pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
@@ -295,8 +295,14 @@ pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Works
         if text.is_empty() {
             return;
         }
-        if let Some(session) = session(view, cx).filter(|session| session.read(cx).is_running()) {
-            session.update(cx, |session, cx| session.say(&text, cx));
+        if let Some(session) = session(view, cx) {
+            if session.read(cx).is_running() {
+                session.update(cx, |session, cx| session.say(&text, cx));
+            } else {
+                let id = view.workspace.clone();
+                store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, false, Some(text), cx));
+                set_shown(view, true, window, cx);
+            }
             return;
         }
         let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
@@ -328,10 +334,20 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                     let running = view.state(cx).and_then(|state| state.nucleus.tab.clone());
                     let profile = profile.clone();
                     store::store(cx).update(cx, |store, cx| {
-                        if let Some(running) = running {
-                            store.close_tab(&running, cx);
+                        let current = running.as_ref().and_then(|tab| store.session(tab)).map(|session| {
+                            let session = session.read(cx);
+                            (session.profile.as_ref() == Some(&profile.name), session.is_running())
+                        });
+                        match current {
+                            Some((true, true)) => {}
+                            Some((true, false)) => store.restart_nucleus(&id, false, None, cx),
+                            _ => {
+                                if let Some(running) = running {
+                                    store.close_tab(&running, cx);
+                                }
+                                store.start_nucleus(&id, profile, None, None, cx);
+                            }
                         }
-                        store.start_nucleus(&id, profile, None, None, cx);
                     });
                     view.focus_current(window, cx);
                 }
@@ -354,7 +370,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
 
 pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let id = view.workspace.clone();
-    store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, cx));
+    store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, None, cx));
     set_shown(view, true, window, cx);
 }
 

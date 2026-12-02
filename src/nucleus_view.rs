@@ -621,7 +621,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                     .child(button("nucleus-start", format!("[start with {name}]")).on_click(cx.listener(
                         |view, _, window, cx| {
                             let id = view.workspace.clone();
-                            crate::store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, true, cx));
+                            crate::store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, true, None, cx));
                             view.focus_current(window, cx);
                         },
                     )))

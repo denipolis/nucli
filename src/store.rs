@@ -775,6 +775,7 @@ impl Store {
         }
         match event {
             SessionEvent::Changed => cx.notify(),
+            SessionEvent::Exited(Some(0)) if entity.read(cx).nucleus => cx.notify(),
             SessionEvent::Exited(Some(0)) => self.remove_tab(&id, cx),
             SessionEvent::Exited(_) => {
                 self.mark_attention(&id, None, cx);

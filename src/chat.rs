@@ -79,11 +79,19 @@ impl Session {
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
         let text = composer.read(cx).text.trim().to_string();
-        if text.is_empty() || !self.is_running() {
+        if text.is_empty() || !(self.is_running() || self.nucleus && self.exit.is_some()) {
             return;
         }
         composer.update(cx, |composer, cx| composer.clear(cx));
-        self.say(&text, cx);
+        if self.is_running() {
+            self.say(&text, cx);
+            return;
+        }
+        let store = crate::store::store(cx);
+        let Some(workspace) = store.read(cx).workspace_of(&self.id).map(|workspace| workspace.id.clone()) else {
+            return;
+        };
+        cx.defer(move |cx| store.update(cx, |store, cx| store.restart_nucleus(&workspace, false, Some(text), cx)));
     }
 
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -344,6 +352,17 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
                             )
                         })
                         .child(div().flex_1())
+                        .children(session.profile.clone().map(|profile| {
+                            div()
+                                .id(SharedString::from(format!("chat-agent-{id}")))
+                                .text_color(theme.faint)
+                                .hover(|style| style.text_color(theme.accent))
+                                .child(format!("[{profile}]"))
+                                .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
+                                })
+                        }))
                         .child(
                             div()
                                 .id(SharedString::from(format!("chat-terminal-{id}")))
