@@ -654,7 +654,7 @@ impl Render for Session {
             .detach();
             cx.on_blur(&self.focus, window, |session, _, cx| session.focus_changed(false, cx)).detach();
         }
-        if self.chat.shown && !self.terminal.mode().contains(TermMode::ALT_SCREEN) {
+        if self.chat.shown && (self.running_agent.is_some() || !self.terminal.mode().contains(TermMode::ALT_SCREEN)) {
             return crate::chat::render(self, window, cx);
         }
         self.view.strip = None;
