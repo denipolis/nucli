@@ -23,6 +23,26 @@ pub struct Call {
     pub done: usize,
     pub result: Option<String>,
     pub failed: bool,
+    pub added: usize,
+    pub removed: usize,
+    pub diff: Vec<String>,
+}
+
+const DIFF_LINES: usize = 40;
+
+impl Call {
+    fn patch<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
+        for line in lines {
+            match line.chars().next() {
+                Some('+') => self.added += 1,
+                Some('-') => self.removed += 1,
+                _ => {}
+            }
+            if self.diff.len() < DIFF_LINES {
+                self.diff.push(line.to_string());
+            }
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -143,13 +163,13 @@ impl Log {
         Some(call)
     }
 
-    fn result(&mut self, id: &str, text: String, failed: bool) {
-        let Some(&index) = self.calls.get(id) else { return };
-        if let Some(call) = self.messages.get_mut(index).and_then(|message| message.call.as_mut()) {
-            call.done += 1;
-            call.result = Some(text);
-            call.failed |= failed;
-        }
+    fn result(&mut self, id: &str, text: String, failed: bool) -> Option<&mut Call> {
+        let index = *self.calls.get(id)?;
+        let call = self.messages.get_mut(index).and_then(|message| message.call.as_mut())?;
+        call.done += 1;
+        call.result = Some(text);
+        call.failed |= failed;
+        Some(call)
     }
 }
 
@@ -291,14 +311,34 @@ fn claude(json: &Value, log: &mut Log) {
                             .and_then(|&index| log.messages.get(index))
                             .map(|message| message.text.split(' ').next().unwrap_or_default().to_string())
                             .unwrap_or_default();
-                        let text = claude_result(&name, block, &json["toolUseResult"]);
-                        log.result(id, text, block["is_error"] == true);
+                        let result = &json["toolUseResult"];
+                        let text = claude_result(&name, block, result);
+                        if let Some(call) = log.result(id, text, block["is_error"] == true) {
+                            let hunks = result["structuredPatch"].as_array().into_iter().flatten();
+                            call.patch(
+                                hunks
+                                    .flat_map(|hunk| hunk["lines"].as_array().into_iter().flatten())
+                                    .filter_map(Value::as_str),
+                            );
+                            if result["type"] == "create" {
+                                let content = result["content"].as_str().unwrap_or_default();
+                                call.patch(
+                                    content
+                                        .lines()
+                                        .map(|line| format!("+{line}"))
+                                        .collect::<Vec<_>>()
+                                        .iter()
+                                        .map(String::as_str),
+                                );
+                            }
+                        }
                     }
                     _ => {}
                 }
             }
             log.say(Role::User, &texts.join("\n"));
         }
+        Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -325,7 +365,23 @@ fn codex(json: &Value, log: &mut Log) {
         (Some("message"), Some("assistant")) => log.say(Role::Assistant, &text_of(&payload["content"])),
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
-            log.call(payload["call_id"].as_str(), payload["name"].as_str().unwrap_or("tool"), input);
+            let name = payload["name"].as_str().unwrap_or("tool");
+            let call = log.call(payload["call_id"].as_str(), name, input);
+            if let (Some(call), Some(patch)) = (call, input.as_str().filter(|_| name == "apply_patch")) {
+                let file = patch.lines().find_map(|line| {
+                    ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+                        .iter()
+                        .find_map(|prefix| line.strip_prefix(prefix))
+                });
+                if let Some(file) = file {
+                    call.detail = file.to_string();
+                }
+                call.patch(patch.lines().filter(|line| {
+                    (line.starts_with('+') || line.starts_with('-'))
+                        && !line.starts_with("+++")
+                        && !line.starts_with("---")
+                }));
+            }
         }
         (Some("function_call_output" | "custom_tool_call_output"), _) => {
             let raw = text_of(&payload["output"]);
@@ -352,7 +408,16 @@ fn pi(json: &Value, log: &mut Log) {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
                     Some("toolCall") => {
-                        log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), &block["arguments"]);
+                        let arguments = &block["arguments"];
+                        let call = log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), arguments);
+                        if let (Some(call), Some(old), Some(new)) =
+                            (call, arguments["oldText"].as_str(), arguments["newText"].as_str())
+                        {
+                            let removed = old.lines().map(|line| format!("-{line}"));
+                            let lines: Vec<String> =
+                                removed.chain(new.lines().map(|line| format!("+{line}"))).collect();
+                            call.patch(lines.iter().map(String::as_str));
+                        }
                     }
                     _ => {}
                 }
@@ -441,6 +506,7 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"/w/a.rs"}}]}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"updated"}]},"toolUseResult":{"structuredPatch":[{"lines":[" a","-b","+c","+d"]}]}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"false"}}]}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":"<tool_use_error>Exit code 1\nmore</tool_use_error>"}]}}"#,
         ];
@@ -460,6 +526,7 @@ mod tests {
         assert_eq!(calls[0].result.as_deref(), Some("Loaded skill"));
         assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));
         assert_eq!(calls[2].result.as_deref(), Some("2 additions and 1 removal"));
+        assert_eq!((calls[2].added, calls[2].removed, calls[2].diff.len()), (2, 1, 4));
         assert_eq!((calls[3].result.as_deref(), calls[3].failed), (Some("Exit code 1  +1 line"), true));
     }
 

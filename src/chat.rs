@@ -6,9 +6,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, div, list, px, relative,
 };
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::messages::{Message, Role};
+use crate::messages::{Call, Message, Role};
 use crate::session::{Activity, Session};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
@@ -22,9 +23,44 @@ pub struct Chat {
     pub outgoing: Vec<String>,
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
+    rows: Vec<Row>,
+    expanded: HashSet<usize>,
     recall: Option<usize>,
     list: Option<ListState>,
     composer: Option<Entity<TextInput>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    Message(usize),
+    Tools(usize, usize),
+}
+
+impl Row {
+    fn end(self) -> usize {
+        match self {
+            Row::Message(index) => index + 1,
+            Row::Tools(_, end) => end,
+        }
+    }
+}
+
+fn rows(messages: &[Message]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let start = index;
+        while index < messages.len() && messages[index].role == Role::Tool {
+            index += 1;
+        }
+        if index > start {
+            rows.push(Row::Tools(start, index));
+        } else {
+            rows.push(Row::Message(index));
+            index += 1;
+        }
+    }
+    rows
 }
 
 impl Chat {
@@ -42,12 +78,30 @@ impl Chat {
                 .position(|(old, new)| old != new)
                 .unwrap_or(self.messages.len().min(messages.len()));
             self.messages = messages;
-            self.relist(first);
+            let rows = rows(&self.messages);
+            let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
+            let changed = self
+                .rows
+                .iter()
+                .zip(&rows)
+                .position(|(old, new)| old != new)
+                .unwrap_or(self.rows.len().min(rows.len()));
+            self.rows = rows;
+            self.relist(row.min(changed));
+        }
+    }
+
+    fn toggle(&mut self, start: usize, row: usize) {
+        if !self.expanded.remove(&start) {
+            self.expanded.insert(start);
+        }
+        if let Some(list) = &self.list {
+            list.splice(row..row + 1, 1);
         }
     }
 
     fn relist(&mut self, first: usize) {
-        let count = self.messages.len() + self.outgoing.len();
+        let count = self.rows.len() + self.outgoing.len();
         match &self.list {
             Some(list) => {
                 let old = list.item_count();
@@ -191,7 +245,7 @@ impl Session {
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         self.type_message(text, cx);
         self.chat.outgoing.push(text.to_string());
-        let last = self.chat.messages.len() + self.chat.outgoing.len() - 1;
+        let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
         cx.notify();
     }
@@ -419,6 +473,27 @@ struct Look<'a> {
     spinner: &'static str,
 }
 
+fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<gpui::Div> {
+    (added + removed > 0).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(6.0))
+            .child(div().text_color(theme.green).child(format!("+{added}")))
+            .child(div().text_color(theme.red).child(format!("-{removed}")))
+    })
+}
+
+fn title(call: &Call, look: &Look) -> gpui::Div {
+    let detail = call.detail.replace(&look.project, "");
+    div().flex().child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone())).when(
+        !detail.is_empty(),
+        |this| {
+            this.child(div().flex_1().min_w_0().truncate().text_color(look.theme.muted).child(format!("({detail})")))
+        },
+    )
+}
+
 fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
     let theme = look.theme;
     let call = message.call.clone().unwrap_or_default();
@@ -438,22 +513,15 @@ fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
                 HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(theme.text), ..Default::default() };
             div().text_color(theme.muted).child(StyledText::new(text).with_highlights([(bold, style)]))
         }
-        _ => {
-            let detail = call.detail.replace(&look.project, "");
-            div().flex().child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone())).when(
-                !detail.is_empty(),
-                |this| {
-                    this.child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(format!("({detail})")))
-                },
-            )
-        }
+        _ => title(&call, look),
     };
     let header = div()
         .flex()
         .gap(px(8.0))
         .child(div().flex_none().text_color(color).child(bullet))
-        .child(line.flex_1().min_w_0().truncate());
-    let result = call.result.filter(|_| call.count == 1).map(|result| {
+        .child(line.flex_1().min_w_0().truncate())
+        .children(counts(call.added, call.removed, theme));
+    let result = call.result.clone().filter(|_| call.count == 1).map(|result| {
         div()
             .flex()
             .gap(px(8.0))
@@ -462,7 +530,134 @@ fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
             .child(div().flex_none().child("⎿"))
             .child(div().flex_1().min_w_0().truncate().child(result))
     });
-    div().w_full().px(px(14.0)).pt(px(6.0)).child(header).children(result).into_any_element()
+    let diff = (!call.diff.is_empty()).then(|| {
+        div().ml(px(20.0)).mt(px(2.0)).px(px(6.0)).bg(theme.surface).children(call.diff.iter().map(|line| {
+            let color = match line.chars().next() {
+                Some('+') => theme.green,
+                Some('-') => theme.red,
+                _ => theme.muted,
+            };
+            div().whitespace_nowrap().truncate().text_color(color).child(line.replace('\t', "    "))
+        }))
+    });
+    div().w_full().px(px(6.0)).pt(px(4.0)).child(header).children(result).children(diff).into_any_element()
+}
+
+enum Tally {
+    Count(&'static str, &'static str),
+    Named(&'static str, String),
+}
+
+fn tally(call: &Call) -> Tally {
+    if let Some(server) = &call.server {
+        return Tally::Named("called", server.clone());
+    }
+    match call.name.as_str() {
+        "Bash" | "bash" | "shell" | "exec_command" | "local_shell" | "run_shell_command" => {
+            Tally::Count("ran", "command")
+        }
+        "Read" | "read" | "read_file" | "read_many_files" => Tally::Count("read", "file"),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "write" | "write_file" | "replace"
+        | "apply_patch" => Tally::Count("edited", "file"),
+        "Grep" | "Glob" | "grep" | "glob" | "find" | "ls" | "search_file_content" | "list_directory" => {
+            Tally::Count("searched for", "pattern")
+        }
+        "WebSearch" | "web_search" | "google_web_search" => Tally::Count("ran", "web search"),
+        "WebFetch" | "web_fetch" => Tally::Count("fetched", "page"),
+        "Skill" => Tally::Count("loaded", "skill"),
+        "Agent" | "Task" => Tally::Count("ran", "agent"),
+        other => Tally::Named("used", other.to_string()),
+    }
+}
+
+fn summary(calls: &[&Call]) -> String {
+    let mut parts: Vec<(Tally, usize)> = Vec::new();
+    for call in calls {
+        let kind = tally(call);
+        let same = |other: &Tally| match (other, &kind) {
+            (Tally::Count(a, b), Tally::Count(c, d)) => a == c && b == d,
+            (Tally::Named(a, b), Tally::Named(c, d)) => a == c && b == d,
+            _ => false,
+        };
+        match parts.iter_mut().find(|(other, _)| same(other)) {
+            Some((_, count)) => *count += call.count,
+            None => parts.push((kind, call.count)),
+        }
+    }
+    let text = parts
+        .iter()
+        .map(|(kind, count)| match kind {
+            Tally::Count(verb, noun) => {
+                let plural = match () {
+                    _ if *count == 1 => String::new(),
+                    _ if noun.ends_with("ch") || noun.ends_with("sh") || noun.ends_with('s') => "es".into(),
+                    _ => "s".into(),
+                };
+                format!("{verb} {count} {noun}{plural}")
+            }
+            Tally::Named(verb, name) if *count == 1 => format!("{verb} {name}"),
+            Tally::Named(verb, name) => format!("{verb} {name} {count} times"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+fn tools(
+    messages: &[Message],
+    start: usize,
+    row: usize,
+    open: bool,
+    look: &Look,
+    session: gpui::WeakEntity<Session>,
+) -> AnyElement {
+    let theme = look.theme;
+    let calls: Vec<&Call> = messages.iter().filter_map(|message| message.call.as_ref()).collect();
+    let pending = calls.iter().any(|call| call.done < call.count);
+    let live = start >= look.live && pending;
+    let (bullet, color) = match () {
+        _ if live => (look.spinner, theme.accent),
+        _ if calls.iter().any(|call| call.failed) => ("●", theme.red),
+        _ if !pending => ("●", theme.green),
+        _ => ("●", theme.faint),
+    };
+    let single = calls.len() == 1 && calls[0].count == 1 && calls[0].server.is_none();
+    let line = match calls.last() {
+        Some(call) if live || single => title(call, look),
+        _ => div().text_color(theme.muted).child(summary(&calls)),
+    };
+    let added = calls.iter().map(|call| call.added).sum();
+    let removed = calls.iter().map(|call| call.removed).sum();
+    let header = div()
+        .id(SharedString::from(format!("chat-tools-{start}")))
+        .flex()
+        .gap(px(8.0))
+        .px(px(6.0))
+        .hover(|style| style.bg(theme.hover))
+        .child(div().flex_none().text_color(color).child(bullet))
+        .child(line.flex_1().min_w_0().truncate())
+        .children(counts(added, removed, theme))
+        .child(div().flex_none().text_color(theme.muted).child(if open {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        }))
+        .on_click(move |_, _, cx| {
+            let _ = session.update(cx, |session, cx| {
+                session.chat.toggle(start, row);
+                cx.notify();
+            });
+        });
+    let body = open.then(|| {
+        div()
+            .ml(px(10.0))
+            .pl(px(4.0))
+            .border_l_1()
+            .border_color(theme.border)
+            .children(messages.iter().enumerate().map(|(offset, message)| call(message, start + offset, look)))
+    });
+    div().w_full().px(px(8.0)).pt(px(6.0)).child(header).children(body).into_any_element()
 }
 
 fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
@@ -792,6 +987,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let outgoing = session.chat.outgoing.clone();
     let item_theme = theme.clone();
     let id = session.id.clone();
+    let rows = session.chat.rows.clone();
+    let expanded = session.chat.expanded.clone();
+    let entity = cx.entity().downgrade();
     let live = match session.activity {
         Activity::Working => {
             messages.iter().rposition(|message| message.role != Role::Tool).map_or(0, |index| index + 1)
@@ -807,9 +1005,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             live,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
         };
-        match messages.get(index) {
-            Some(message) => bubble(message, index, false, &look),
-            None => match outgoing.get(index - messages.len()) {
+        match rows.get(index) {
+            Some(Row::Message(at)) => bubble(&messages[*at], *at, false, &look),
+            Some(Row::Tools(start, end)) => {
+                tools(&messages[*start..*end], *start, index, expanded.contains(start), &look, entity.clone())
+            }
+            None => match outgoing.get(index - rows.len()) {
                 Some(text) => bubble(&Message::new(Role::User, text.clone()), index, true, &look),
                 None => div().into_any_element(),
             },
@@ -901,6 +1102,27 @@ pub const COLUMN: f32 = 920.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_tool_calls_and_sums_them_up() {
+        let call = |name: &str, count: usize| Message {
+            role: Role::Tool,
+            text: name.to_string(),
+            call: Some(Call { name: name.to_string(), count, done: count, ..Default::default() }),
+        };
+        let messages = vec![
+            Message::new(Role::User, "go"),
+            call("Bash", 1),
+            call("Bash", 1),
+            call("Read", 1),
+            call("WebSearch", 2),
+            call("TodoWrite", 1),
+            Message::new(Role::Assistant, "done"),
+        ];
+        assert_eq!(rows(&messages), vec![Row::Message(0), Row::Tools(1, 6), Row::Message(6)]);
+        let calls: Vec<&Call> = messages[1..6].iter().filter_map(|message| message.call.as_ref()).collect();
+        assert_eq!(summary(&calls), "Ran 2 commands, read 1 file, ran 2 web searches, used TodoWrite");
+    }
 
     #[test]
     fn reads_table_rows() {
