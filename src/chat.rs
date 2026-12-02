@@ -304,7 +304,7 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.faint)
-                        .child(div().pb(px(4.0)).child("the agent's screen"))
+                        .child(div().pb(px(4.0)).child("the agent's screen: answer its questions in [terminal]"))
                         .children(screen.into_iter().map(|row| div().truncate().text_color(theme.muted).child(row))),
                 )
             })
