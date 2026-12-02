@@ -170,7 +170,10 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                 .requester
                 .as_ref()
                 .and_then(|tab| view.store(cx).session(tab))
-                .map(|session| format!(" · from {}", session.read(cx).display_title()))
+                .map(|session| match session.read(cx).nucleus {
+                    true => " · from the nucleus".to_string(),
+                    false => format!(" · from {}", session.read(cx).display_title()),
+                })
                 .unwrap_or_default();
             let project_name = state.project(&review.project).map(|project| project.display_name()).unwrap_or_default();
             div()

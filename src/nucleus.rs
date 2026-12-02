@@ -45,8 +45,11 @@ How you work:
 ";
 
 pub fn brief(workspace: &Workspace) -> String {
+    let path = crate::session::nucli_path()
+        .map(|path| format!(" If your shell does not find `nucli`, run it by its full path: `{path}`."))
+        .unwrap_or_default();
     format!(
-        "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done through coding agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.\n\n```\n{}```\n{GUIDE}",
+        "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done through coding agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.{path}\n\n```\n{}```\n{GUIDE}",
         workspace.name,
         crate::control::HELP.trim_start()
     )

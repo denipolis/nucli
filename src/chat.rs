@@ -87,7 +87,7 @@ impl Session {
         if let Some(composer) = &self.chat.composer {
             return composer.clone();
         }
-        let composer = cx.new(|cx| TextInput::new("tell the nucleus what to get done", cx));
+        let composer = cx.new(|cx| TextInput::new("message the nucleus", cx));
         cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
@@ -161,11 +161,56 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
             Some((format!("{} working  [esc] interrupt", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
         }
         (_, Activity::Waiting) => Some(("? waiting for a decision in the terminal".into(), theme.orange)),
-        _ if session.chat.length.is_none() => Some(("starting…".into(), theme.faint)),
+        _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
     };
     let waiting = session.activity == Activity::Waiting;
     let id = session.id.clone();
+    let empty = session.chat.messages.is_empty() && session.chat.outgoing.is_empty();
+    let screen: Vec<String> = if empty {
+        let mut rows = session.terminal.screen_lines();
+        while rows.last().is_some_and(|row| row.trim().is_empty()) {
+            rows.pop();
+        }
+        let first = rows.iter().position(|row| !row.trim().is_empty()).unwrap_or(rows.len());
+        rows.drain(..first.max(rows.len().saturating_sub(12)));
+        rows
+    } else {
+        Vec::new()
+    };
+    let body = if empty {
+        let line = |text: &'static str| div().text_color(theme.muted).child(text);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .child(div().text_size(px(40.0)).line_height(px(48.0)).text_color(theme.accent).child(icons::NUCLEUS))
+            .child(div().font_weight(FontWeight::BOLD).child("tell the nucleus what to get done"))
+            .child(line("it splits the work into tasks, starts an agent for each one in the right project,"))
+            .child(line("follows them, checks their results and brings you the changes to review."))
+            .when(!screen.is_empty(), |this| {
+                this.child(
+                    div()
+                        .mt(px(16.0))
+                        .max_w(px(760.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.faint)
+                        .child(div().pb(px(4.0)).child("the agent's screen"))
+                        .children(screen.into_iter().map(|row| div().truncate().text_color(theme.muted).child(row))),
+                )
+            })
+            .into_any_element()
+    } else {
+        div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items).into_any_element()
+    };
     div()
         .id(SharedString::from(format!("chat-{id}")))
         .track_focus(&session.focus)
@@ -174,7 +219,7 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
         .flex_col()
         .bg(theme.background)
         .on_mouse_down(MouseButton::Left, cx.listener(|session, _, window, cx| session.chat.focus(window, cx)))
-        .child(div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items))
+        .child(body)
         .child(
             div()
                 .flex_none()

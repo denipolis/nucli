@@ -82,7 +82,8 @@ fn nucleus_row(view: &WorkspaceView, state: &Workspace, cx: &mut Context<Workspa
         None if state.nucleus.starting => "starting…".into(),
         None => "not running".into(),
     };
-    let status = session.as_ref().map(|session| glyph(session.read(cx), &theme, view.store(cx).tick_fast));
+    let tick = view.store(cx).tick_fast;
+    let status = session.as_ref().and_then(|session| crate::sidebar::status_glyph(session.read(cx), &theme, tick));
     div()
         .id("nucleus-row")
         .flex()

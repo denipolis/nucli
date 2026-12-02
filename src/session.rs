@@ -64,6 +64,7 @@ pub struct Session {
     pub pending: Option<String>,
     pub nucleus: bool,
     pub supervised: bool,
+    pub task: Option<String>,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
     pub chat: crate::chat::Chat,
@@ -122,6 +123,7 @@ impl Session {
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
             session.nucleus = spec.nucleus;
+            session.task = spec.prompt.clone();
             session.chat.shown = spec.nucleus && session.agent.is_some();
         }))
     }
@@ -205,6 +207,7 @@ impl Session {
                 pending: None,
                 nucleus: false,
                 supervised: false,
+                task: None,
                 inbox: Vec::new(),
                 typed: None,
                 chat: Default::default(),
@@ -295,6 +298,12 @@ impl Session {
         let title = self.title.as_deref().map(|title| if agent { agent_title(title) } else { title.trim() });
         if let Some(title) = title.filter(|title| !title.is_empty()) {
             return title.to_string();
+        }
+        if let Some(task) = self.task.as_deref().and_then(|task| task.lines().find(|line| !line.trim().is_empty())) {
+            return match task.trim().char_indices().nth(60) {
+                Some((end, _)) => format!("{}…", &task.trim()[..end]),
+                None => task.trim().to_string(),
+            };
         }
         match self.kind {
             Kind::Agent => self.profile.clone().unwrap_or_else(|| "agent".into()),
@@ -420,6 +429,10 @@ fn nucli_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
+pub fn nucli_path() -> Option<String> {
+    std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned())
+}
+
 fn with_nucli(path: &std::ffi::OsStr) -> String {
     let dirs = nucli_dir().into_iter().chain(std::env::split_paths(path));
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
@@ -436,7 +449,7 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
     };
     let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.nucleus);
     let extra: Vec<String> = roles
-        .map(AgentKind::nucleus_arguments)
+        .map(|kind| kind.nucleus_arguments(nucli_path().as_deref()))
         .unwrap_or_default()
         .into_iter()
         .chain(extra)
@@ -541,7 +554,8 @@ mod tests {
         let line = args.last().unwrap();
         if !cfg!(windows) {
             assert!(
-                line.ends_with("exec 'claude' '--allowedTools' 'Bash(nucli:*)' '--session-id' 'id' 'go'"),
+                line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*)' 'Bash(/")
+                    && line.ends_with(":*)' '--session-id' 'id' 'go'"),
                 "{line}"
             );
         }
