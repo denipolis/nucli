@@ -264,10 +264,7 @@ impl WorkspaceView {
         if crate::nucleus::shown(self, cx) {
             let tab = self.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
             match tab.and_then(|id| self.store(cx).session(&id).cloned()) {
-                Some(session) => {
-                    let focus = session.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                }
+                Some(session) => session.update(cx, |session, cx| session.focus_view(window, cx)),
                 None => window.focus(&self.focus, cx),
             }
             return;

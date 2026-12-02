@@ -85,6 +85,7 @@ impl Store {
         workspace: &str,
         profile: AgentProfile,
         saved: Option<SavedTab>,
+        prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
@@ -109,6 +110,7 @@ impl Store {
                 let mut spec = store::spec(Kind::Agent, Some(profile), None, conversation, resume, dir);
                 spec.nucleus = true;
                 spec.id = saved.as_ref().map(|tab| tab.id.clone());
+                spec.prompt = prompt;
                 let id = store.spawn(spec, cx);
                 if let (Some(id), Some(tab)) = (&id, &saved)
                     && let Some(entity) = store.sessions.get(id)
@@ -138,7 +140,7 @@ impl Store {
         if let Some(id) = current {
             self.close_tab(&id, cx);
         }
-        self.start_nucleus(workspace, profile, saved, cx);
+        self.start_nucleus(workspace, profile, saved, None, cx);
     }
 
     pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
@@ -146,7 +148,7 @@ impl Store {
         let Some(saved) = target.nucleus.saved.take() else { return };
         let profile = saved.profile.as_ref().and_then(|name| profiles(cx).into_iter().find(|item| &item.name == name));
         if let Some(profile) = profile {
-            self.start_nucleus(workspace, profile, Some(saved), cx);
+            self.start_nucleus(workspace, profile, Some(saved), None, cx);
         }
     }
 
@@ -273,14 +275,41 @@ pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     }
     let remembered = state.nucleus.profile.clone();
     match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
-        Some(profile) => start(view, profile, cx),
+        Some(profile) => start(view, profile, None, cx),
         None => choose(view, window, cx),
     }
 }
 
-fn start(view: &WorkspaceView, profile: AgentProfile, cx: &mut App) {
+fn start(view: &WorkspaceView, profile: AgentProfile, prompt: Option<String>, cx: &mut App) {
     let id = view.workspace.clone();
-    store::store(cx).update(cx, |store, cx| store.start_nucleus(&id, profile, None, cx));
+    store::store(cx).update(cx, |store, cx| store.start_nucleus(&id, profile, None, prompt, cx));
+}
+
+pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+        return;
+    }
+    if shown(view, cx) && session(view, cx).is_some() {
+        watch(view, None, window, cx);
+        return;
+    }
+    crate::actions::prompt(view, "ask the nucleus", "", window, cx, |text, view, window, cx| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(session) = session(view, cx).filter(|session| session.read(cx).is_running()) {
+            session.update(cx, |session, cx| session.say(&text, cx));
+            return;
+        }
+        let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
+        match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
+            Some(profile) if view.state(cx).is_some_and(|state| !state.nucleus.starting) => {
+                start(view, profile, Some(text), cx);
+                set_shown(view, true, window, cx);
+            }
+            _ => set_shown(view, true, window, cx),
+        }
+    });
 }
 
 pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -304,7 +333,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         if let Some(running) = running {
                             store.close_tab(&running, cx);
                         }
-                        store.start_nucleus(&id, profile, None, cx);
+                        store.start_nucleus(&id, profile, None, None, cx);
                     });
                     view.focus_current(window, cx);
                 }

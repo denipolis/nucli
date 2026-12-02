@@ -62,12 +62,18 @@ impl Chat {
 impl Session {
     pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.shown = !self.chat.shown;
+        self.focus_view(window, cx);
+        cx.notify();
+    }
+
+    pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.shown {
-            self.chat.focus(window, cx);
+            let composer = self.composer(cx);
+            let focus = composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         } else {
             window.focus(&self.focus, cx);
         }
-        cx.notify();
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
@@ -77,8 +83,12 @@ impl Session {
             return;
         }
         composer.update(cx, |composer, cx| composer.clear(cx));
-        self.type_message(&text, cx);
-        self.chat.outgoing.push(text);
+        self.say(&text, cx);
+    }
+
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.type_message(text, cx);
+        self.chat.outgoing.push(text.to_string());
         let last = self.chat.messages.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
         cx.notify();
