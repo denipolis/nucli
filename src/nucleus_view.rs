@@ -401,7 +401,12 @@ fn agent_row(
                 .flex()
                 .gap(px(6.0))
                 .pl(px(20.0))
-                .child(div().flex_none().text_color(muted).child(short_status(data)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if data.activity == Activity::Waiting && !watching { theme.orange } else { muted })
+                        .child(short_status(data)),
+                )
                 .children(latest(data).map(|line| {
                     div()
                         .flex_1()
