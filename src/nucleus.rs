@@ -18,6 +18,7 @@ pub struct Nucleus {
     pub saved: Option<SavedTab>,
     pub watching: Option<String>,
     pub starting: bool,
+    pub notes: Option<(std::time::SystemTime, String)>,
 }
 
 impl Nucleus {
@@ -40,7 +41,7 @@ How you work:
 - On [nucli] ... waiting: nucli screen <tab>. Answer with nucli keys only when the choice is safe and inside the task; otherwise ask the user.
 - When work is ready for the user, ask for a review: nucli review -p <project> \"<what changed and why, in two lines>\" [file...]. The user sees the changed files in Nucli and approves (the files get staged) or declines with a reason; the answer arrives as a [nucli] line. On decline, send the reason to the agent. Do not commit unless the user asks.
 - Close agents whose work is done and reported with nucli close <tab>.
-- Keep NOTES.md in your folder current: each task, its tab and project, and its state. Read it when a conversation starts, so a fresh conversation picks up where the last one stopped.
+- Keep NOTES.md in your folder current: the user's goal in one line, then one line per task as `- [ ] <task> · <project> · <tab id>`, checked with `- [x]` once done and reviewed, and a few words on what blocks it if anything does. Nucli shows this file to the user as the plan, so keep it short and true. Read it when a conversation starts, so a fresh conversation picks up where the last one stopped.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
 
@@ -147,6 +148,45 @@ impl Store {
         if let Some(profile) = profile {
             self.start_nucleus(workspace, profile, Some(saved), cx);
         }
+    }
+
+    pub fn refresh_notes(&mut self, cx: &mut Context<Self>) {
+        let known: Vec<(String, Option<std::time::SystemTime>)> = self
+            .workspaces
+            .iter()
+            .filter(|workspace| workspace.nucleus.tab.is_some())
+            .map(|workspace| (workspace.id.clone(), workspace.nucleus.notes.as_ref().map(|(time, _)| *time)))
+            .collect();
+        if known.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    known
+                        .into_iter()
+                        .filter_map(|(id, stamp)| {
+                            let path = folder(&id).join("NOTES.md");
+                            let time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
+                            (Some(time) != stamp).then(|| Some((id, time, std::fs::read_to_string(path).ok()?)))?
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if read.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |store, cx| {
+                for (id, time, text) in read {
+                    if let Some(target) = store.workspace_mut(&id) {
+                        target.nucleus.notes = Some((time, text));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {

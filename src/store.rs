@@ -1056,6 +1056,7 @@ impl Store {
                     session.uplink = tab.uplink;
                     session.notifications = tab.notifications;
                     session.supervised = tab.supervised;
+                    session.task = tab.task.clone();
                 });
             }
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {

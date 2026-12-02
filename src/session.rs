@@ -372,6 +372,7 @@ impl Session {
             uplink: self.uplink,
             notifications: self.notifications,
             supervised: self.supervised,
+            task: self.task.clone(),
         }
     }
 

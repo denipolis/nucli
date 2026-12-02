@@ -210,6 +210,9 @@ impl Store {
             let projects = self.open_projects();
             self.refresh_diffstats(projects, cx);
         }
+        if self.tick.is_multiple_of(2) {
+            self.refresh_notes(cx);
+        }
         let profiles = settings::get(cx).agents.clone();
         let usage = settings::get(cx).usage_limits;
         let jobs: Vec<Job> = self

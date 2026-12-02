@@ -83,6 +83,52 @@ pub fn nucleus_glyph(view: &WorkspaceView, cx: &App) -> Option<(SharedString, Hs
     crate::sidebar::status_glyph(session, &theme, tick)
 }
 
+fn plan(state: &Workspace, theme: &crate::theme::Theme) -> Vec<AnyElement> {
+    let Some((_, text)) = &state.nucleus.notes else { return Vec::new() };
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .take(40)
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let (glyph, rest, color, done) =
+                if let Some(rest) = trimmed.strip_prefix("- [x] ").or(trimmed.strip_prefix("- [X] ")) {
+                    (icons::CHECK, rest, theme.green, true)
+                } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+                    ("○", rest, theme.muted, false)
+                } else if let Some(rest) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
+                    ("·", rest, theme.faint, false)
+                } else {
+                    ("", trimmed.trim_start_matches('#').trim(), theme.text, false)
+                };
+            let heading = glyph.is_empty();
+            div()
+                .flex()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .when(!heading, |this| this.pl(px(20.0)))
+                .when(!glyph.is_empty(), |this| {
+                    this.child(div().flex_none().w(px(14.0)).text_color(color).child(glyph))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(heading, |this| this.font_weight(FontWeight::BOLD))
+                        .text_color(if done {
+                            theme.faint
+                        } else if heading {
+                            theme.text
+                        } else {
+                            theme.muted
+                        })
+                        .child(rest.to_string()),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
 fn label(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
     div().px(px(12.0)).pt(px(12.0)).pb(px(4.0)).text_color(theme.faint).child(text.to_string())
 }
@@ -263,6 +309,7 @@ fn board(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView
         );
     }
     let reviews = crate::review::cards(view, cx);
+    let plan = plan(state, &theme);
     let nucleus = nucleus_row(view, state, cx);
     div()
         .id("nucleus-board")
@@ -276,6 +323,7 @@ fn board(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView
         .border_l_1()
         .border_color(theme.border)
         .child(nucleus)
+        .when(!plan.is_empty(), |this| this.child(label("plan", &theme)).children(plan))
         .when(!reviews.is_empty(), |this| {
             this.child(label(&format!("reviews · {}", reviews.len()), &theme)).children(reviews)
         })
