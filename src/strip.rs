@@ -1,6 +1,7 @@
 const RULE: &str = "─━═╌╍┄┅┈┉-";
 const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤'];
-const MARKERS: &[char] = &['❯', '›', '▶', '>'];
+const MARKERS: &[char] = &['❯', '›', '▶', '→'];
+const MENU_MARKERS: &[char] = &['❯', '▶'];
 const PROMPTS: [&str; 9] = [
     "enter to confirm",
     "esc to cancel",
@@ -31,13 +32,17 @@ fn numbered(line: &str) -> bool {
     digits > 0 && text[digits..].starts_with(". ")
 }
 
-pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
+fn asks(lines: &[String], top: usize, last: usize) -> bool {
     let region = &lines[top.min(last)..=last];
     region.iter().filter(|line| numbered(line)).count() >= 2
         || region.iter().any(|line| {
             let text = line.to_lowercase();
             PROMPTS.iter().any(|prompt| text.contains(prompt))
         })
+}
+
+pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
+    asks(lines, top, last) || options(lines, top, last).is_some()
 }
 
 fn block_start(lines: &[String], mut row: usize) -> usize {
@@ -47,39 +52,66 @@ fn block_start(lines: &[String], mut row: usize) -> usize {
     row
 }
 
+fn question_top(lines: &[String], floor: usize, last: usize, mut top: usize) -> usize {
+    while top > floor + 1
+        && !lines[top..=last].iter().any(|line| line.trim_end().ends_with('?'))
+        && blank(&lines[top - 1])
+        && last - top < 16
+    {
+        top = block_start(lines, top - 2);
+    }
+    top
+}
+
+fn chain(rules: &[usize], below: usize) -> Option<usize> {
+    let mut top = None;
+    let mut edge = below;
+    for &rule in rules.iter().rev().filter(|&&rule| rule < below) {
+        if edge - rule > 25 {
+            break;
+        }
+        top = Some(rule);
+        edge = rule;
+    }
+    top
+}
+
 pub fn strip(lines: &[String], cursor: Option<usize>) -> Option<(usize, usize)> {
     let last = lines.iter().rposition(|line| !blank(line))?;
     let most = (lines.len() * 7 / 10).max(3);
     let floor = (last + 1).saturating_sub(most);
     let rules: Vec<usize> = (floor..=last).filter(|&row| is_rule(&lines[row])).collect();
-    let mut top = match rules.last() {
-        Some(&rule) if dialog(lines, rule, last) => {
-            let mut top = rule;
-            for &above in rules.iter().rev().skip(1) {
-                if top - above > 25 {
-                    break;
-                }
-                top = above;
+    let input = rules
+        .windows(2)
+        .rev()
+        .find(|pair| pair[1] - pair[0] <= 12 && lines[pair[0] + 1].trim_start().starts_with(['>', '❯', '›']))
+        .map(|pair| pair[1]);
+    let menu = options(lines, input.unwrap_or(floor), last).map(|(_, rows)| rows[0]);
+    let mut top = match (menu, rules.last()) {
+        (Some(first), _) => chain(&rules, first).unwrap_or_else(|| {
+            let above =
+                |start: usize| (start > floor + 1 && blank(&lines[start - 1])).then(|| block_start(lines, start - 2));
+            let start = block_start(lines, first);
+            let title = above(start).unwrap_or(start);
+            let asked = |from: usize| lines[from..first].iter().any(|line| line.trim_end().ends_with('?'));
+            match above(title) {
+                Some(question) if !asked(title) && asked(question) => question,
+                _ => title,
             }
-            top
-        }
-        Some(&rule) => match rules.iter().rev().nth(1) {
+        }),
+        (None, Some(&rule)) if asks(lines, rule, last) => chain(&rules, rule).unwrap_or(rule),
+        (None, Some(&rule)) => match rules.iter().rev().nth(1) {
             Some(&above) if rule - above <= 12 => above,
             _ => rule,
         },
-        None => {
+        (None, None) => {
             let anchor = cursor.filter(|&row| row >= floor && row <= last).unwrap_or(last);
-            let mut top = block_start(lines, anchor);
-            if dialog(lines, (last + 1).saturating_sub(25).max(floor), last) {
-                while top > floor + 1
-                    && !lines[top..=last].iter().any(|line| line.trim_end().ends_with('?'))
-                    && blank(&lines[top - 1])
-                    && last - top < 16
-                {
-                    top = block_start(lines, top - 2);
-                }
+            let top = block_start(lines, anchor);
+            if asks(lines, (last + 1).saturating_sub(25).max(floor), last) {
+                question_top(lines, floor, last, top)
+            } else {
+                top
             }
-            top
         }
     };
     if let Some(row) = cursor.filter(|&row| row >= floor && row < top) {
@@ -89,35 +121,34 @@ pub fn strip(lines: &[String], cursor: Option<usize>) -> Option<(usize, usize)> 
 }
 
 fn indent(line: &str) -> Option<usize> {
-    let position = line.chars().position(|character| !character.is_whitespace())?;
-    Some(position)
+    line.chars().position(|character| !character.is_whitespace())
 }
 
-fn selected(line: &str) -> Option<usize> {
+fn selected(line: &str) -> Option<(usize, Option<usize>)> {
     let lead = line.chars().take_while(|character| character.is_whitespace()).count();
     let mut chars = line.chars().skip(lead);
-    if !chars.next().is_some_and(|marker| MARKERS.contains(&marker)) {
-        return None;
-    }
+    let marker = chars.next().filter(|marker| MARKERS.contains(marker))?;
     let gap = chars.clone().take_while(|character| *character == ' ').count();
-    (gap > 0 && chars.nth(gap).is_some()).then_some(lead + 1 + gap)
+    let text = chars.nth(gap)?;
+    let menu = MENU_MARKERS.contains(&marker) || (text.is_ascii_digit() && numbered(line));
+    let column = lead + 1 + gap;
+    let mark = (!text.is_alphanumeric() && chars.next() == Some(' ')).then_some(column + 2);
+    (gap > 0 && menu).then_some((column, mark))
 }
 
 pub fn options(lines: &[String], top: usize, last: usize) -> Option<(usize, Vec<usize>)> {
-    if !dialog(lines, top, last) {
-        return None;
-    }
     (top..=last).rev().find_map(|current| around(lines, top, last, current))
 }
 
 fn around(lines: &[String], top: usize, last: usize, current: usize) -> Option<(usize, Vec<usize>)> {
-    let column = selected(&lines[current])?;
+    let (column, mark) = selected(&lines[current])?;
+    let deepest = mark.unwrap_or(column);
     let walk = |rows: &mut dyn Iterator<Item = usize>| {
         let mut found = Vec::new();
         for row in rows {
             match indent(&lines[row]) {
-                Some(depth) if depth == column => found.push(row),
-                Some(depth) if depth > column => {}
+                Some(depth) if depth == column || Some(depth) == mark => found.push(row),
+                Some(depth) if depth > deepest => {}
                 _ => break,
             }
         }
@@ -221,6 +252,28 @@ mod tests {
         let lines = screen(text, 30);
         assert_eq!(strip(&lines, Some(4)), Some((4, 6)));
         assert_eq!(options(&lines, 4, 6), None);
+    }
+
+    #[test]
+    fn opens_an_unnumbered_menu_with_its_title() {
+        let dashed = "╌".repeat(60);
+        let text = format!(
+            "Welcome to Claude Code\n\n Let's get started.\n\n Choose the text style that looks best with your terminal\n To change this later, run /theme\n\n ❯ ✔ Auto (match terminal)\n     Dark mode\n     Light mode\n\n {dashed}\n  1  function greet() {{\n {dashed}\n  Syntax theme: Monokai Extended\n"
+        );
+        let lines = screen(&text, 40);
+        assert_eq!(strip(&lines, None), Some((4, 14)));
+        assert!(dialog(&lines, 4, 14));
+        assert_eq!(choose(&lines, 4, 14, 9, false), Some(b"\x1b[B\x1b[B\r".to_vec()));
+    }
+
+    #[test]
+    fn leaves_numbered_prompts_in_the_history_alone() {
+        let text = format!(
+            "> 1. fix the tests\n  2. update the docs\n⏺ Done.\n\n{RULE_LINE}\n> \n{RULE_LINE}\n  ? for shortcuts\n"
+        );
+        let lines = screen(&text, 30);
+        assert_eq!(strip(&lines, None), Some((4, 7)));
+        assert_eq!(options(&lines, 0, 7), None);
     }
 
     #[test]
