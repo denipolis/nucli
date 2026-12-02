@@ -344,6 +344,7 @@ fn seen(view: &WorkspaceView, cx: &mut App) {
 }
 
 pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    view.diff = None;
     update(view, cx, |nucleus| nucleus.watching = tab);
     seen(view, cx);
     view.focus_current(window, cx);

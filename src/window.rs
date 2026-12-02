@@ -47,6 +47,7 @@ pub struct WorkspaceView {
     pub dragging_titlebar: bool,
     pub shown_tab: Option<String>,
     pub settings: Option<crate::settings_view::SettingsPage>,
+    pub diff: Option<crate::nucleus_view::Diff>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -229,6 +230,7 @@ impl WorkspaceView {
             dragging_titlebar: false,
             shown_tab: None,
             settings: None,
+            diff: None,
             _subscriptions: subscriptions,
         }
     }

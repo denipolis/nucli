@@ -12,6 +12,138 @@ use crate::{icons, nucleus, ui};
 
 const BOARD_WIDTH: f32 = 360.0;
 
+pub struct Diff {
+    pub project: std::path::PathBuf,
+    pub file: String,
+    pub lines: Option<Vec<crate::git::DiffLine>>,
+}
+
+pub fn open_diff(view: &mut WorkspaceView, project: std::path::PathBuf, file: String, cx: &mut Context<WorkspaceView>) {
+    view.diff = Some(Diff { project: project.clone(), file: file.clone(), lines: None });
+    cx.notify();
+    cx.spawn(async move |view, cx| {
+        let (dir, path) = (project.clone(), file.clone());
+        let lines = cx.background_executor().spawn(async move { crate::git::file_diff(&dir, &path, None) }).await;
+        let _ = view.update(cx, |view, cx| {
+            if let Some(diff) = view.diff.as_mut().filter(|diff| diff.project == project && diff.file == file) {
+                diff.lines = Some(lines.unwrap_or_default());
+                cx.notify();
+            }
+        });
+    })
+    .detach();
+}
+
+fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    use crate::git::LineKind;
+    let diff = view.diff.as_ref()?;
+    let theme = ui::theme(cx);
+    let (glyph, color) = icons::file(&diff.file);
+    let project = view
+        .state(cx)
+        .and_then(|state| state.project(&diff.project))
+        .map(|project| project.display_name())
+        .unwrap_or_default();
+    let lines = diff.lines.clone();
+    let (added, removed) = lines.iter().flatten().fold((0, 0), |(added, removed), line| match line.kind {
+        LineKind::Added => (added + 1, removed),
+        LineKind::Removed => (added, removed + 1),
+        LineKind::Context => (added, removed),
+    });
+    let (path, file) = (diff.project.clone(), diff.project.join(&diff.file));
+    let header = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .id("nucleus-diff-back")
+                .flex_none()
+                .flex()
+                .gap(px(6.0))
+                .text_color(theme.accent)
+                .hover(|style| style.bg(theme.hover))
+                .child("‹")
+                .child(icons::NUCLEUS)
+                .child("nucleus")
+                .on_click(cx.listener(|view, _, window, cx| nucleus::watch(view, None, window, cx))),
+        )
+        .child(div().flex_none().text_color(theme.faint).child("│"))
+        .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+        .child(div().flex_none().max_w(px(420.0)).truncate().child(diff.file.clone()))
+        .child(div().flex_none().text_color(theme.faint).child(project))
+        .child(div().flex_none().text_color(theme.green).child(format!("+{added}")))
+        .child(div().flex_none().text_color(theme.red).child(format!("-{removed}")))
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("nucleus-diff-open")
+                .flex_none()
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child("[open in tabs]")
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.diff = None;
+                    crate::actions::show_project(view, &path, window, cx);
+                    view.open_path(&file, None, window, cx);
+                })),
+        );
+    let body = match lines {
+        None => div().p(px(12.0)).text_color(theme.faint).child("reading the diff…").into_any_element(),
+        Some(lines) if lines.is_empty() => {
+            div().p(px(12.0)).text_color(theme.faint).child("no changes to show").into_any_element()
+        }
+        Some(lines) => {
+            let count = lines.len();
+            let digits = lines.iter().filter_map(|line| line.new.or(line.old)).max().unwrap_or(1).to_string().len();
+            let height = px((crate::settings::get(cx).font_size() * crate::settings::get(cx).line_height()).round());
+            gpui::uniform_list(
+                "nucleus-diff",
+                count,
+                cx.processor(move |_: &mut WorkspaceView, range: std::ops::Range<usize>, _, cx| {
+                    let theme = ui::theme(cx);
+                    range
+                        .map(|index| {
+                            let line = &lines[index];
+                            let (marker, background, text) = match line.kind {
+                                LineKind::Added => ("+", Some(theme.added), theme.text),
+                                LineKind::Removed => ("-", Some(theme.removed), theme.text),
+                                LineKind::Context => (" ", None, theme.muted),
+                            };
+                            let number = |value: Option<usize>| {
+                                format!("{:>digits$}", value.map(|value| value.to_string()).unwrap_or_default())
+                            };
+                            div()
+                                .h(height)
+                                .w_full()
+                                .flex()
+                                .gap(px(8.0))
+                                .px(px(10.0))
+                                .when_some(background, |this, color| this.bg(color))
+                                .child(div().flex_none().text_color(theme.faint).child(number(line.old)))
+                                .child(div().flex_none().text_color(theme.faint).child(number(line.new)))
+                                .child(div().flex_none().text_color(text).child(marker))
+                                .child(div().flex_1().min_w_0().truncate().text_color(text).child(line.text.clone()))
+                                .into_any_element()
+                        })
+                        .collect()
+                }),
+            )
+            .flex_1()
+            .font_family(crate::settings::get(cx).font.clone())
+            .text_size(px(crate::settings::get(cx).font_size()))
+            .into_any_element()
+        }
+    };
+    Some(div().size_full().flex().flex_col().child(header).child(body).into_any_element())
+}
+
 pub struct Agent {
     pub session: Entity<Session>,
     pub project: String,
@@ -135,7 +267,7 @@ fn label(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
 
 fn nucleus_row(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
-    let selected = state.nucleus.watching.is_none();
+    let selected = state.nucleus.watching.is_none() && view.diff.is_none();
     let session = nucleus::session(view, cx);
     let (text, muted) = if selected { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
     let detail = match &session {
@@ -441,6 +573,7 @@ pub fn render(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyE
     let Some(state) = view.state(cx).cloned() else { return div().into_any_element() };
     let watched = state.nucleus.watching.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     let main = match (watched, nucleus::session(view, cx)) {
+        _ if view.diff.is_some() => diff_view(view, cx).unwrap_or_else(|| div().into_any_element()),
         (Some(session), _) => div()
             .size_full()
             .flex()
@@ -512,7 +645,13 @@ fn leave<A: gpui::Action>(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceV
 
 pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
     let root = root
-        .on_action(cx.listener(|view, _: &Close, window, cx| nucleus::watch(view, None, window, cx)))
+        .on_action(cx.listener(|view, _: &Close, window, cx| {
+            if view.diff.take().is_some() {
+                cx.notify();
+            } else {
+                nucleus::watch(view, None, window, cx);
+            }
+        }))
         .on_action(cx.listener(|view, _: &NextTab, window, cx| pick(view, 1, None, window, cx)))
         .on_action(cx.listener(|view, _: &PreviousTab, window, cx| pick(view, -1, None, window, cx)))
         .on_action(cx.listener(|view, _: &SelectTab1, window, cx| pick(view, 0, Some(1), window, cx)))

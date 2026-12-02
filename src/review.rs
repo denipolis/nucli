@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -147,20 +148,22 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                     .iter()
                     .enumerate()
                     .map(|(index, change)| {
-                        let path = root.join(&change.path);
+                        let file = change.path.clone();
                         let project = root.clone();
+                        let open =
+                            view.diff.as_ref().is_some_and(|diff| diff.project == root && diff.file == change.path);
                         div()
                             .id(SharedString::from(format!("review-{id}-file-{index}")))
                             .flex()
                             .gap(px(6.0))
+                            .when(open, |this| this.bg(theme.selection))
                             .hover(|style| style.bg(theme.hover))
                             .child(div().text_color(theme.muted).child(change.status.to_string()))
                             .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
                             .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                crate::actions::show_project(view, &project, window, cx);
-                                view.open_path(&path, None, window, cx);
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                crate::nucleus_view::open_diff(view, project.clone(), file.clone(), cx)
                             }))
                             .into_any_element()
                     })
