@@ -413,7 +413,7 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
             ))
             .child(row(
                 "Agents as chat",
-                "Show agent tabs as a chat above the agent's own input, [terminal] shows the whole terminal",
+                "Show agent tabs as a chat with an input box, [terminal] shows the whole terminal",
                 checkbox("agent-chat", current.agent_chat, |settings, on| settings.agent_chat = on, theme),
                 theme,
             ))

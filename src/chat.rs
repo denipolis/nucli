@@ -18,6 +18,8 @@ pub struct Chat {
     pub length: Option<u64>,
     pub messages: Vec<Message>,
     pub outgoing: Vec<String>,
+    pub asking: bool,
+    recall: Option<usize>,
     list: Option<ListState>,
     composer: Option<Entity<TextInput>>,
 }
@@ -71,13 +73,12 @@ impl Session {
             self.chat.length = None;
             self.terminal.scroll(alacritty_terminal::grid::Scroll::Bottom);
         }
-        self.view.option = None;
         self.focus_view(window, cx);
         cx.notify();
     }
 
     pub fn composing(&self) -> bool {
-        self.chat.shown && self.nucleus && self.exit.is_some()
+        self.chat.shown && !self.chat.asking
     }
 
     pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,6 +97,7 @@ impl Session {
         if text.is_empty() || !(self.is_running() || self.nucleus && self.exit.is_some()) {
             return;
         }
+        self.chat.recall = None;
         composer.update(cx, |composer, cx| composer.clear(cx));
         if self.is_running() {
             self.say(&text, cx);
@@ -116,14 +118,48 @@ impl Session {
         cx.notify();
     }
 
+    fn recall(&mut self, older: bool, cx: &mut Context<Self>) {
+        let sent: Vec<String> = self
+            .chat
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::User && !message.text.starts_with("[nucli]"))
+            .map(|message| message.text.clone())
+            .chain(self.chat.outgoing.iter().cloned())
+            .collect();
+        let Some(composer) = self.chat.composer.clone() else { return };
+        if sent.is_empty() {
+            return;
+        }
+        let index = match (self.chat.recall, older) {
+            (None, true) => Some(sent.len() - 1),
+            (None, false) => None,
+            (Some(index), true) => Some(index.saturating_sub(1)),
+            (Some(index), false) => (index + 1 < sent.len()).then_some(index + 1),
+        };
+        self.chat.recall = index;
+        let text = index.map(|index| sent[index].clone()).unwrap_or_default();
+        composer.update(cx, |composer, cx| {
+            composer.clear(cx);
+            composer.insert(&text, cx);
+        });
+    }
+
     fn composer(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
         if let Some(composer) = &self.chat.composer {
             return composer.clone();
         }
-        let composer = cx.new(|cx| TextInput::new("message the nucleus", cx));
+        let placeholder = if self.nucleus {
+            "message the nucleus".to_string()
+        } else {
+            format!("message {}", self.profile.as_deref().unwrap_or("the agent"))
+        };
+        let composer = cx.new(|cx| TextInput::new(&placeholder, cx));
         cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
+            InputEvent::Up => session.recall(true, cx),
+            InputEvent::Down => session.recall(false, cx),
             _ => {}
         })
         .detach();
@@ -272,15 +308,17 @@ fn bubble(message: &Message, index: usize, pending: bool, theme: &crate::theme::
     }
 }
 
-fn status(session: &Session, theme: &crate::theme::Theme, asking: bool, cx: &App) -> Option<(String, gpui::Hsla)> {
+fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: &App) -> Option<(String, gpui::Hsla)> {
     let tick = crate::store::store(cx).read(cx).tick_fast;
+    let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
     match (session.exit, session.activity) {
         (Some(_), _) => Some(("exited".into(), theme.red)),
-        _ if asking => Some(("? answer below: click an option or use ↑ ↓ enter".into(), theme.orange)),
-        (_, Activity::Waiting) => Some(("? answer below".into(), theme.orange)),
-        (_, Activity::Working) => {
-            Some((format!("{} working  [esc] interrupt", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
-        }
+        _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
+        (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
+        (_, Activity::Working) => Some(match crate::strip::activity(lines) {
+            Some(text) => (format!("{spinner} {text}"), theme.accent),
+            None => (format!("{spinner} working  [esc] interrupt"), theme.accent),
+        }),
         _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
     }
@@ -300,7 +338,7 @@ fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement
         return column
             .child(div().text_size(px(32.0)).line_height(px(40.0)).text_color(color.color(theme.dark)).child(glyph))
             .child(div().font_weight(FontWeight::BOLD).child(session.display_title()))
-            .child(div().text_color(theme.faint).child("type to the agent below"))
+            .child(div().text_color(theme.faint).child("what should it do?"))
             .into_any_element();
     }
     let hints: Vec<(String, &str)> =
@@ -323,29 +361,117 @@ fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement
         .into_any_element()
 }
 
+fn diff_sign(text: &str) -> Option<char> {
+    let rest = text.trim_start().trim_start_matches(|character: char| character.is_ascii_digit()).trim_start();
+    rest.chars().next().filter(|sign| (*sign == '+' || *sign == '-') && rest[1..].starts_with(' '))
+}
+
+fn question(
+    lines: &[String],
+    top: usize,
+    last: usize,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Session>,
+) -> AnyElement {
+    let options = crate::strip::options(lines, top, last);
+    let (current, rows) = options.clone().unwrap_or((usize::MAX, Vec::new()));
+    let first = rows.first().copied().unwrap_or(usize::MAX);
+    let end = rows.last().copied().unwrap_or(usize::MAX);
+    let footer = |line: &str| {
+        let text = line.to_lowercase();
+        ["to confirm", "to cancel", "to close", "to select", "to navigate"].iter().any(|hint| text.contains(hint))
+    };
+    let indent = (top..=last)
+        .filter(|&row| !lines[row].trim().is_empty() && !crate::strip::is_rule(&lines[row]))
+        .filter_map(|row| lines[row].chars().position(|character| !character.is_whitespace()))
+        .min()
+        .unwrap_or(0);
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .mx(px(10.0))
+        .mb(px(8.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .border_1()
+        .border_color(theme.orange)
+        .bg(theme.surface);
+    let mut gap = true;
+    for row in top..=last {
+        let line = &lines[row];
+        if crate::strip::is_rule(line) || (row > end && footer(line)) {
+            continue;
+        }
+        if line.trim().is_empty() {
+            if !gap {
+                card = card.child(div().h(px(6.0)));
+            }
+            gap = true;
+            continue;
+        }
+        gap = false;
+        if rows.contains(&row) {
+            let selected = row == current;
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("chat-option-{row}")))
+                    .px(px(6.0))
+                    .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
+                    .child(crate::strip::label(line))
+                    .on_click(cx.listener(move |session, _, _, cx| {
+                        let lines = session.terminal.screen_lines();
+                        let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
+                        if let Some(bytes) = crate::strip::choose(&lines, top, last, row, application) {
+                            session.input(&bytes, cx);
+                        }
+                    })),
+            );
+            continue;
+        }
+        let text: String = line.trim_end().chars().skip(indent).collect();
+        let color = match diff_sign(&text) {
+            Some('+') => theme.green,
+            Some('-') => theme.red,
+            _ if row > first => theme.muted,
+            _ => theme.text,
+        };
+        card = card.child(div().pl(px(if row > first { 12.0 } else { 0.0 })).text_color(color).child(text));
+    }
+    let hint = if options.is_some() {
+        "[↑ ↓] move  [enter] choose  [esc] cancel  or click an option"
+    } else {
+        "keys go to the agent  [enter] confirm  [esc] cancel"
+    };
+    card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+}
+
 pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
     let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
     if session.chat.list.is_none() {
         session.chat.relist(0);
     }
-    let composing = session.composing();
+    let composer = session.composer(cx);
     let lines = session.terminal.screen_lines();
-    let mode = session.terminal.mode();
-    let cursor = mode
+    let cursor = session
+        .terminal
+        .mode()
         .contains(TermMode::SHOW_CURSOR)
         .then(|| session.terminal.cursor_line().line.0)
         .and_then(|line| usize::try_from(line).ok());
-    let strip = if composing { None } else { crate::strip::strip(&lines, cursor) };
-    session.view.strip = strip;
-    let asking = strip.is_some_and(|(top, last)| crate::strip::dialog(&lines, top, last));
-    let (_, cell) = crate::terminal::view::cell_size(window, cx);
-    let window_height = strip.map_or(px(0.0), |(top, last)| cell.height * (last + 1 - top) as f32 + px(PADDING));
-    let hovered = session
-        .view
-        .option
-        .zip(strip)
-        .filter(|(row, (top, last))| row >= top && row <= last)
-        .map(|(row, (_, last))| cell.height * (last - row) as f32 + px(PADDING));
+    let asked = session
+        .is_running()
+        .then(|| crate::strip::strip(&lines, cursor))
+        .flatten()
+        .filter(|(top, last)| crate::strip::dialog(&lines, *top, *last));
+    if asked.is_some() != session.chat.asking {
+        session.chat.asking = asked.is_some();
+        let input = composer.read(cx).focus_handle(cx);
+        if input.is_focused(window) || session.focus.is_focused(window) {
+            let target = if asked.is_some() { session.focus.clone() } else { input };
+            window.defer(cx, move |window, cx| window.focus(&target, cx));
+        }
+    }
     let list_state = session.chat.list.clone().expect("list state");
     let messages = session.chat.messages.clone();
     let outgoing = session.chat.outgoing.clone();
@@ -360,7 +486,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     })
     .flex_1()
     .min_h_0();
-    let status = status(session, &theme, asking, cx);
+    let status = status(session, &lines, &theme, cx);
     let body = if session.chat.messages.is_empty() && session.chat.outgoing.is_empty() {
         empty(session, &theme, cx)
     } else {
@@ -373,7 +499,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .gap(px(8.0))
         .px(px(14.0))
         .py(px(2.0))
-        .children(status.map(|(text, color)| div().text_color(color).child(text)))
+        .children(status.map(|(text, color)| div().flex_1().min_w_0().truncate().text_color(color).child(text)))
         .when(nucleus && session.exit.is_some(), |this| {
             this.child(
                 div()
@@ -389,6 +515,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             this.child(
                 div()
                     .id(SharedString::from(format!("chat-agent-{id}")))
+                    .flex_none()
                     .text_color(theme.faint)
                     .hover(|style| style.text_color(theme.accent))
                     .child(format!("[{profile}]"))
@@ -401,14 +528,15 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .child(
             div()
                 .id(SharedString::from(format!("chat-terminal-{id}")))
+                .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
                 .child("[terminal]")
                 .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
         );
-    let composer = composing.then(|| {
-        let composer = session.composer(cx);
-        div()
+    let input = match asked {
+        Some((top, last)) => question(&lines, top, last, &theme, cx),
+        None => div()
             .flex_none()
             .flex()
             .items_center()
@@ -423,56 +551,33 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .child(div().text_color(theme.accent).child("›"))
             .child(div().flex_1().min_w_0().child(composer))
             .child(div().text_color(theme.faint).child("[enter] send"))
-    });
-    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body).child(bar).children(composer);
-    let terminal = (!composing).then(|| {
-        div().absolute().top_0().left_0().size_full().child(session.terminal_area(
-            strip.map(|(_, last)| last),
-            window,
-            cx,
-        ))
-    });
+            .into_any_element(),
+    };
+    let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body).child(bar).child(input);
     div()
         .id(SharedString::from(format!("chat-{id}")))
         .relative()
         .size_full()
         .overflow_hidden()
         .bg(theme.background)
-        .children(terminal)
+        .child(div().absolute().top_0().left_0().size_full().child(session.terminal_area(window, cx)))
         .child(
             div()
+                .id(SharedString::from(format!("chat-history-{id}")))
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("chat-history-{id}")))
-                        .occlude()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .justify_center()
-                        .bg(theme.background)
-                        .when(strip.is_some(), |this| {
-                            this.border_b_1().border_color(if asking { theme.orange } else { theme.border })
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|session, _, window, cx| session.focus_view(window, cx)),
-                        )
-                        .child(column),
-                )
-                .child(div().flex_none().relative().h(window_height).children(hovered.map(|offset| {
-                    div().absolute().left_0().bottom(offset).w(px(3.0)).h(cell.height).bg(theme.accent)
-                }))),
+                .justify_center()
+                .bg(theme.background)
+                .on_mouse_down(MouseButton::Left, cx.listener(|session, _, window, cx| session.focus_view(window, cx)))
+                .child(column),
         )
         .into_any_element()
 }
 
-const PADDING: f32 = 6.0;
 const COLUMN: f32 = 920.0;
 
 #[cfg(test)]

@@ -161,6 +161,17 @@ fn around(lines: &[String], top: usize, last: usize, current: usize) -> Option<(
     (rows.len() >= 2).then_some((current, rows))
 }
 
+pub fn label(line: &str) -> String {
+    line.trim_start().trim_start_matches(MARKERS).trim().to_string()
+}
+
+pub fn activity(lines: &[String]) -> Option<String> {
+    let last = lines.iter().rposition(|line| !blank(line))?;
+    let line =
+        lines[last.saturating_sub(15)..=last].iter().rev().find(|line| line.to_lowercase().contains("to interrupt"))?;
+    Some(line.trim().trim_start_matches(|character: char| !character.is_alphanumeric()).trim().to_string())
+}
+
 pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application: bool) -> Option<Vec<u8>> {
     let (current, rows) = options(lines, top, last)?;
     let from = rows.iter().position(|&option| option == current)? as isize;
@@ -274,6 +285,16 @@ mod tests {
         let lines = screen(&text, 30);
         assert_eq!(strip(&lines, None), Some((4, 7)));
         assert_eq!(options(&lines, 0, 7), None);
+    }
+
+    #[test]
+    fn reads_the_working_line_and_option_labels() {
+        let text =
+            format!("⏺ Reading files\n\n✻ Cogitating… (5s · esc to interrupt)\n\n{RULE_LINE}\n> \n{RULE_LINE}\n");
+        let lines = screen(&text, 20);
+        assert_eq!(activity(&lines).as_deref(), Some("Cogitating… (5s · esc to interrupt)"));
+        assert_eq!(label(" ❯ ✔ Auto (match terminal)"), "✔ Auto (match terminal)");
+        assert_eq!(label("   2. No"), "2. No");
     }
 
     #[test]
