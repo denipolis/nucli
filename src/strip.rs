@@ -167,9 +167,13 @@ pub fn label(line: &str) -> String {
 
 pub fn activity(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
-    let line =
-        lines[last.saturating_sub(15)..=last].iter().rev().find(|line| line.to_lowercase().contains("to interrupt"))?;
-    Some(line.trim().trim_start_matches(|character: char| !character.is_alphanumeric()).trim().to_string())
+    let line = lines[last.saturating_sub(15)..=last]
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '❯', '>', '›']))
+        .find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt"))?;
+    Some(line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim().to_string())
 }
 
 pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application: bool) -> Option<Vec<u8>> {
@@ -293,6 +297,11 @@ mod tests {
             format!("⏺ Reading files\n\n✻ Cogitating… (5s · esc to interrupt)\n\n{RULE_LINE}\n> \n{RULE_LINE}\n");
         let lines = screen(&text, 20);
         assert_eq!(activity(&lines).as_deref(), Some("Cogitating… (5s · esc to interrupt)"));
+        let text = format!(
+            "● Calling chrome 3 times…\n\n✶ Pondering… (12s · ↓ 300 tokens)\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n"
+        );
+        let lines = screen(&text, 20);
+        assert_eq!(activity(&lines).as_deref(), Some("Pondering… (12s · ↓ 300 tokens)"));
         assert_eq!(label(" ❯ ✔ Auto (match terminal)"), "✔ Auto (match terminal)");
         assert_eq!(label("   2. No"), "2. No");
     }

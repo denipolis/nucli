@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -12,10 +13,28 @@ pub enum Role {
     Tool,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Call {
+    pub name: String,
+    pub detail: String,
+    pub server: Option<String>,
+    pub count: usize,
+    pub done: usize,
+    pub result: Option<String>,
+    pub failed: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Message {
     pub role: Role,
     pub text: String,
+    pub call: Option<Call>,
+}
+
+impl Message {
+    pub fn new(role: Role, text: impl Into<String>) -> Self {
+        Message { role, text: text.into(), call: None }
+    }
 }
 
 pub fn read(path: &Path, format: Format, tail: u64) -> Vec<Message> {
@@ -35,22 +54,20 @@ pub fn read(path: &Path, format: Format, tail: u64) -> Vec<Message> {
 }
 
 pub fn parse<'a>(format: Format, lines: impl Iterator<Item = &'a str>) -> Vec<Message> {
-    let mut messages: Vec<Message> = Vec::new();
+    let mut log = Log::default();
     for line in lines {
         if !wanted(format, line) {
             continue;
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
-        for message in match format {
-            Format::Claude => claude(&json),
-            Format::Codex => codex(&json),
-            Format::Pi => pi(&json),
-            Format::Gemini => gemini(&json),
-        } {
-            push(&mut messages, message);
+        match format {
+            Format::Claude => claude(&json, &mut log),
+            Format::Codex => codex(&json, &mut log),
+            Format::Pi => pi(&json, &mut log),
+            Format::Gemini => gemini(&json, &mut log),
         }
     }
-    messages
+    log.messages
 }
 
 fn wanted(format: Format, line: &str) -> bool {
@@ -64,17 +81,60 @@ fn wanted(format: Format, line: &str) -> bool {
     }
 }
 
-fn push(messages: &mut Vec<Message>, message: Message) {
-    let text = message.text.trim();
-    if text.is_empty() || (message.role == Role::User && text.starts_with('<')) {
-        return;
-    }
-    match messages.last_mut() {
-        Some(last) if last.role == message.role && message.role != Role::User => {
-            last.text.push('\n');
-            last.text.push_str(text);
+#[derive(Default)]
+struct Log {
+    messages: Vec<Message>,
+    calls: HashMap<String, usize>,
+}
+
+impl Log {
+    fn say(&mut self, role: Role, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || (role == Role::User && text.starts_with('<')) {
+            return;
         }
-        _ => messages.push(Message { role: message.role, text: text.to_string() }),
+        match self.messages.last_mut() {
+            Some(last) if last.role == role && role == Role::Assistant => {
+                last.text.push('\n');
+                last.text.push_str(text);
+            }
+            _ => self.messages.push(Message::new(role, text)),
+        }
+    }
+
+    fn call(&mut self, id: Option<&str>, name: &str, input: &Value) -> Option<&mut Call> {
+        let detail = detail(input);
+        let line = format!("{name} {detail}").trim().to_string();
+        let server = crate::transcript::mcp_server(name).map(String::from);
+        let grouped = server.is_some()
+            && self.messages.last().and_then(|last| last.call.as_ref()).is_some_and(|call| call.server == server);
+        if grouped && let Some(last) = self.messages.last_mut() {
+            last.text.push('\n');
+            last.text.push_str(&line);
+        } else {
+            let shown = match &server {
+                Some(server) => format!("{server} · {}", name.rsplit("__").next().unwrap_or(name)),
+                None => name.to_string(),
+            };
+            let call = Call { name: shown, detail, server, ..Default::default() };
+            self.messages.push(Message { role: Role::Tool, text: line, call: Some(call) });
+        }
+        let index = self.messages.len() - 1;
+        if let Some(id) = id {
+            self.calls.insert(id.to_string(), index);
+        }
+        let call = self.messages[index].call.as_mut()?;
+        call.count += 1;
+        Some(call)
+    }
+
+    fn result(&mut self, id: &str, text: String, failed: bool) {
+        let Some(&index) = self.calls.get(id) else { return };
+        if let Some(call) = self.messages.get_mut(index).and_then(|message| message.call.as_mut()) {
+            call.done += 1;
+            call.result = Some(text);
+            call.failed |= failed;
+        }
     }
 }
 
@@ -93,12 +153,12 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-fn tool(name: &str, input: &Value) -> Message {
+fn detail(input: &Value) -> String {
     let input = match input {
         Value::String(text) => serde_json::from_str(text).unwrap_or(Value::String(text.clone())),
         other => other.clone(),
     };
-    let detail = ["command", "cmd", "description", "file_path", "path", "pattern", "prompt", "query", "url"]
+    let detail = ["command", "cmd", "skill", "description", "file_path", "path", "pattern", "prompt", "query", "url"]
         .iter()
         .find_map(|key| match &input[*key] {
             Value::String(text) => Some(text.clone()),
@@ -107,95 +167,209 @@ fn tool(name: &str, input: &Value) -> Message {
         })
         .or_else(|| input.as_str().map(String::from))
         .unwrap_or_default();
-    let detail = detail.lines().next().unwrap_or_default();
-    Message { role: Role::Tool, text: format!("{name} {detail}").trim().to_string() }
+    detail.lines().next().unwrap_or_default().to_string()
 }
 
-fn claude(json: &Value) -> Vec<Message> {
+fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+fn summary(text: &str) -> String {
+    let text = text.replace("<tool_use_error>", "").replace("</tool_use_error>", "");
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    match lines.as_slice() {
+        [] => "(no output)".to_string(),
+        [line] => line.to_string(),
+        [line, rest @ ..] => format!("{line}  +{}", plural(rest.len(), "line")),
+    }
+}
+
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let start = text.find(&format!("<{name}>"))? + name.len() + 2;
+    let end = text[start..].find(&format!("</{name}>"))? + start;
+    Some(text[start..end].trim())
+}
+
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut escape = false;
+    for character in text.chars() {
+        match (escape, character) {
+            (false, '\x1b') => escape = true,
+            (true, character) if character.is_ascii_alphabetic() => escape = false,
+            (true, _) => {}
+            (false, character) => out.push(character),
+        }
+    }
+    out
+}
+
+fn claude_command(log: &mut Log, text: &str) -> bool {
+    if let Some(name) = tag(text, "command-name") {
+        log.say(Role::User, &format!("{name} {}", tag(text, "command-args").unwrap_or_default()));
+    } else if let Some(input) = tag(text, "bash-input") {
+        log.say(Role::User, &format!("!{input}"));
+    } else if let Some(output) = tag(text, "local-command-stdout") {
+        log.say(Role::Assistant, &plain(output));
+    } else if let Some(output) = tag(text, "bash-stdout") {
+        let output = [output, tag(text, "bash-stderr").unwrap_or_default()].join("\n");
+        let output = plain(output.trim());
+        if !output.is_empty() {
+            log.say(Role::Assistant, &format!("```\n{output}\n```"));
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+fn claude_result(name: &str, block: &Value, result: &Value) -> String {
+    let patch = || {
+        let lines: Vec<&str> = result["structuredPatch"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|hunk| hunk["lines"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let count = |sign: char| lines.iter().filter(|line| line.starts_with(sign)).count();
+        format!("{} and {}", plural(count('+'), "addition"), plural(count('-'), "removal"))
+    };
+    match name {
+        _ if block["is_error"] == true => summary(&text_of(&block["content"])),
+        "Read" => match result["file"]["numLines"].as_u64() {
+            Some(lines) => format!("Read {}", plural(lines as usize, "line")),
+            None => "Read".to_string(),
+        },
+        "Write" if result["type"] == "create" => {
+            format!("Wrote {}", plural(result["content"].as_str().unwrap_or_default().lines().count(), "line"))
+        }
+        "Edit" | "MultiEdit" | "Write" if result["structuredPatch"].is_array() => patch(),
+        "Skill" => "Loaded skill".to_string(),
+        "Agent" | "Task" => "Done".to_string(),
+        _ => summary(&text_of(&block["content"])),
+    }
+}
+
+fn claude(json: &Value, log: &mut Log) {
     if json["isSidechain"] == true || json["isMeta"] == true || json["isCompactSummary"] == true {
-        return Vec::new();
+        return;
     }
     let content = &json["message"]["content"];
     match json["type"].as_str() {
-        Some("user") if content.is_string() => vec![Message { role: Role::User, text: text_of(content) }],
-        Some("user") => {
-            let text = content
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            vec![Message { role: Role::User, text }]
+        Some("user") if content.is_string() => {
+            let text = text_of(content);
+            if !claude_command(log, &text) {
+                log.say(Role::User, &text);
+            }
         }
-        Some("assistant") => content
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| match block["type"].as_str() {
-                Some("text") => Some(Message { role: Role::Assistant, text: block["text"].as_str()?.to_string() }),
-                Some("tool_use") => Some(tool(block["name"].as_str()?, &block["input"])),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+        Some("user") => {
+            let mut texts = Vec::new();
+            for block in content.as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => texts.extend(block["text"].as_str()),
+                    Some("tool_result") => {
+                        let id = block["tool_use_id"].as_str().unwrap_or_default();
+                        let name = log
+                            .calls
+                            .get(id)
+                            .and_then(|&index| log.messages.get(index))
+                            .map(|message| message.text.split(' ').next().unwrap_or_default().to_string())
+                            .unwrap_or_default();
+                        let text = claude_result(&name, block, &json["toolUseResult"]);
+                        log.result(id, text, block["is_error"] == true);
+                    }
+                    _ => {}
+                }
+            }
+            log.say(Role::User, &texts.join("\n"));
+        }
+        Some("assistant") => {
+            for block in content.as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
+                    Some("tool_use") if block["name"] == "ToolSearch" => {}
+                    Some("tool_use") => {
+                        log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), &block["input"]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
-fn codex(json: &Value) -> Vec<Message> {
+fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
     if json["type"] != "response_item" {
-        return Vec::new();
+        return;
     }
     match (payload["type"].as_str(), payload["role"].as_str()) {
-        (Some("message"), Some("user")) => vec![Message { role: Role::User, text: text_of(&payload["content"]) }],
-        (Some("message"), Some("assistant")) => {
-            vec![Message { role: Role::Assistant, text: text_of(&payload["content"]) }]
-        }
+        (Some("message"), Some("user")) => log.say(Role::User, &text_of(&payload["content"])),
+        (Some("message"), Some("assistant")) => log.say(Role::Assistant, &text_of(&payload["content"])),
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
-            vec![tool(payload["name"].as_str().unwrap_or("tool"), input)]
+            log.call(payload["call_id"].as_str(), payload["name"].as_str().unwrap_or("tool"), input);
         }
-        _ => Vec::new(),
+        (Some("function_call_output" | "custom_tool_call_output"), _) => {
+            let raw = text_of(&payload["output"]);
+            let parsed = serde_json::from_str::<Value>(&raw).ok();
+            let output = parsed.as_ref().and_then(|value| value["output"].as_str()).unwrap_or(&raw);
+            let failed =
+                parsed.as_ref().and_then(|value| value["metadata"]["exit_code"].as_i64()).is_some_and(|code| code != 0);
+            log.result(payload["call_id"].as_str().unwrap_or_default(), summary(output), failed);
+        }
+        _ => {}
     }
 }
 
-fn pi(json: &Value) -> Vec<Message> {
+fn pi(json: &Value, log: &mut Log) {
     let message = &json["message"];
     if json["type"] != "message" {
-        return Vec::new();
+        return;
     }
     let content = &message["content"];
     match message["role"].as_str() {
-        Some("user") => vec![Message { role: Role::User, text: text_of(content) }],
-        Some("assistant") => content
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| match block["type"].as_str() {
-                Some("text") => Some(Message { role: Role::Assistant, text: block["text"].as_str()?.to_string() }),
-                Some("toolCall") => Some(tool(block["name"].as_str()?, &block["arguments"])),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+        Some("user") => log.say(Role::User, &text_of(content)),
+        Some("assistant") => {
+            for block in content.as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
+                    Some("toolCall") => {
+                        log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), &block["arguments"]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some("toolResult") => {
+            let id = message["toolCallId"].as_str().unwrap_or_default();
+            log.result(id, summary(&text_of(content)), message["isError"] == true);
+        }
+        _ => {}
     }
 }
 
-fn gemini(json: &Value) -> Vec<Message> {
+fn gemini(json: &Value, log: &mut Log) {
     let role = match json["type"].as_str() {
         Some("user") => Role::User,
         Some("gemini") => Role::Assistant,
-        _ => return Vec::new(),
+        _ => return,
     };
-    let mut messages = vec![Message { role, text: text_of(&json["content"]) }];
+    log.say(role, &text_of(&json["content"]));
     for call in json["toolCalls"].as_array().into_iter().flatten() {
-        if let Some(name) = call["name"].as_str() {
-            messages.push(tool(name, &call["args"]));
+        let Some(name) = call["name"].as_str() else { continue };
+        let status = call["status"].as_str().map(String::from);
+        let display = call["resultDisplay"].as_str().map(summary);
+        if let Some(entry) = log.call(None, name, &call["args"])
+            && let Some(status) = status
+        {
+            entry.done += 1;
+            entry.failed = status == "error";
+            entry.result = Some(display.unwrap_or(status));
         }
     }
-    messages
 }
 
 #[cfg(test)]
@@ -223,8 +397,47 @@ mod tests {
         ];
         assert_eq!(
             roles(&parse(Format::Claude, lines.into_iter())),
-            vec![(Role::User, "fix the bug"), (Role::Tool, "Bash cargo test"), (Role::Assistant, "Fixed.\nAll green."),]
+            vec![
+                (Role::User, "fix the bug"),
+                (Role::User, "/clear"),
+                (Role::Tool, "Bash cargo test"),
+                (Role::Assistant, "Fixed.\nAll green.")
+            ]
         );
+    }
+
+    #[test]
+    fn follows_claude_tool_calls_and_commands() {
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to \u001b[1mOpus\u001b[22m</local-command-stdout>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"claude-in-chrome"}},{"type":"tool_use","id":"t2","name":"ToolSearch","input":{"query":"x"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Launching skill"}]},"toolUseResult":{"success":true}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"m1","name":"mcp__chrome__navigate","input":{"url":"https://a.b"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"m2","name":"mcp__chrome__read_page","input":{}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"/w/a.rs"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"updated"}]},"toolUseResult":{"structuredPatch":[{"lines":[" a","-b","+c","+d"]}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"false"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":"<tool_use_error>Exit code 1\nmore</tool_use_error>"}]}}"#,
+        ];
+        let messages = parse(Format::Claude, lines.into_iter());
+        assert_eq!(
+            roles(&messages),
+            vec![
+                (Role::User, "/model opus"),
+                (Role::Assistant, "Set model to Opus"),
+                (Role::Tool, "Skill claude-in-chrome"),
+                (Role::Tool, "mcp__chrome__navigate https://a.b\nmcp__chrome__read_page"),
+                (Role::Tool, "Edit /w/a.rs"),
+                (Role::Tool, "Bash false"),
+            ]
+        );
+        let calls: Vec<_> = messages.iter().filter_map(|message| message.call.clone()).collect();
+        assert_eq!(calls[0].result.as_deref(), Some("Loaded skill"));
+        assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));
+        assert_eq!(calls[2].result.as_deref(), Some("2 additions and 1 removal"));
+        assert_eq!((calls[3].result.as_deref(), calls[3].failed), (Some("Exit code 1  +1 line"), true));
     }
 
     #[test]

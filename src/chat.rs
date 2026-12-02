@@ -3,7 +3,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, list, px,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, list, px, relative,
 };
 
 use crate::messages::{Message, Role};
@@ -30,7 +30,7 @@ impl Chat {
         let before = self.outgoing.len();
         let users: Vec<&str> =
             messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
-        self.outgoing.retain(|text| !users.contains(&text.trim()));
+        self.outgoing.retain(|text| !users.iter().any(|user| user.ends_with(text.trim())));
         if self.messages != messages || before != self.outgoing.len() {
             let first = self
                 .messages
@@ -89,6 +89,14 @@ impl Session {
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+
+    pub fn compose(&mut self, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer(cx);
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            composer.update(cx, |composer, cx| composer.insert(text, cx));
+        }
+        self.focus_view(window, cx);
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
@@ -225,7 +233,8 @@ fn markdown(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
             continue;
         }
         if fenced {
-            column = column.child(div().px(px(8.0)).bg(theme.surface).text_color(theme.muted).child(line.to_string()));
+            column =
+                column.child(div().px(px(8.0)).bg(theme.background).text_color(theme.muted).child(line.to_string()));
             continue;
         }
         let trimmed = line.trim_start();
@@ -249,55 +258,105 @@ fn markdown(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
     column
 }
 
-fn bubble(message: &Message, index: usize, pending: bool, theme: &crate::theme::Theme) -> AnyElement {
-    let nucli = message.role == Role::User && message.text.starts_with("[nucli]");
-    let row = div().w_full().px(px(14.0));
-    match message.role {
-        Role::Tool => row
+struct Look<'a> {
+    theme: &'a crate::theme::Theme,
+    project: String,
+    live: usize,
+    spinner: &'static str,
+}
+
+fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
+    let theme = look.theme;
+    let call = message.call.clone().unwrap_or_default();
+    let running = call.done < call.count && index >= look.live;
+    let (bullet, color) = match () {
+        _ if call.failed => ("●", theme.red),
+        _ if running => (look.spinner, theme.accent),
+        _ if call.result.is_some() => ("●", theme.green),
+        _ => ("●", theme.faint),
+    };
+    let line = match &call.server {
+        Some(server) if call.count > 1 => {
+            let (verb, end) = if running { ("Calling", "…") } else { ("Called", "") };
+            let text = format!("{verb} {server} {} times{end}", call.count);
+            let bold = verb.len() + 1..verb.len() + 1 + server.len();
+            let style =
+                HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(theme.text), ..Default::default() };
+            div().text_color(theme.muted).child(StyledText::new(text).with_highlights([(bold, style)]))
+        }
+        _ => {
+            let detail = call.detail.replace(&look.project, "");
+            div().flex().child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone())).when(
+                !detail.is_empty(),
+                |this| {
+                    this.child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(format!("({detail})")))
+                },
+            )
+        }
+    };
+    let header = div()
+        .flex()
+        .gap(px(8.0))
+        .child(div().flex_none().text_color(color).child(bullet))
+        .child(line.flex_1().min_w_0().truncate());
+    let result = call.result.filter(|_| call.count == 1).map(|result| {
+        div()
             .flex()
+            .gap(px(8.0))
+            .pl(px(4.0))
+            .text_color(if call.failed { theme.red } else { theme.faint })
+            .child(div().flex_none().child("⎿"))
+            .child(div().flex_1().min_w_0().truncate().child(result))
+    });
+    div().w_full().px(px(14.0)).pt(px(6.0)).child(header).children(result).into_any_element()
+}
+
+fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
+    let theme = look.theme;
+    let row = div().w_full().px(px(14.0)).flex();
+    match message.role {
+        Role::Tool => call(message, index, look),
+        Role::User if message.text.starts_with("[nucli]") => row
+            .pt(px(10.0))
+            .justify_center()
             .gap(px(6.0))
             .text_color(theme.faint)
-            .child(div().flex_none().child("$"))
-            .child(div().flex_1().min_w_0().truncate().child(message.text.clone()))
-            .into_any_element(),
-        Role::User if nucli => row
-            .pt(px(8.0))
-            .flex()
-            .gap(px(6.0))
-            .text_color(theme.muted)
             .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
-            .child(div().flex_1().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
+            .child(div().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
             .into_any_element(),
         Role::User => row
             .pt(px(12.0))
+            .justify_end()
             .child(
                 div()
-                    .flex()
-                    .gap(px(8.0))
-                    .pl(px(8.0))
-                    .border_l_2()
-                    .border_color(theme.accent)
+                    .max_w(relative(0.8))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .bg(theme.selection)
                     .when(pending, |this| this.opacity(0.6))
-                    .child(div().flex_1().min_w_0().child(message.text.clone())),
+                    .child(message.text.clone()),
             )
             .into_any_element(),
         Role::Assistant => {
             let text = message.text.clone();
             let group = SharedString::from(format!("chat-message-{index}"));
-            row.pt(px(8.0))
-                .relative()
+            row.pt(px(12.0))
+                .gap(px(6.0))
                 .group(group.clone())
-                .child(markdown(&message.text, theme))
+                .child(
+                    div()
+                        .max_w(relative(0.85))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .bg(theme.surface)
+                        .child(markdown(&message.text, theme)),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("chat-copy-{index}")))
-                        .absolute()
-                        .top(px(8.0))
-                        .right(px(14.0))
-                        .px(px(4.0))
+                        .flex_none()
                         .invisible()
                         .group_hover(group, |style| style.visible())
-                        .bg(theme.background)
                         .text_color(theme.faint)
                         .hover(|style| style.text_color(theme.accent))
                         .child("[copy]")
@@ -390,7 +449,7 @@ fn question(
         .flex()
         .flex_col()
         .mx(px(10.0))
-        .mb(px(8.0))
+        .mb(px(10.0))
         .px(px(10.0))
         .py(px(6.0))
         .border_1()
@@ -464,25 +523,43 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .then(|| crate::strip::strip(&lines, cursor))
         .flatten()
         .filter(|(top, last)| crate::strip::dialog(&lines, *top, *last));
-    if asked.is_some() != session.chat.asking {
-        session.chat.asking = asked.is_some();
-        let input = composer.read(cx).focus_handle(cx);
-        if input.is_focused(window) || session.focus.is_focused(window) {
-            let target = if asked.is_some() { session.focus.clone() } else { input };
-            window.defer(cx, move |window, cx| window.focus(&target, cx));
-        }
+    session.chat.asking = asked.is_some();
+    let input = composer.read(cx).focus_handle(cx);
+    let target = match asked {
+        Some(_) if input.is_focused(window) => Some(session.focus.clone()),
+        None if session.focus.is_focused(window) => Some(input),
+        _ => None,
+    };
+    if let Some(target) = target {
+        window.defer(cx, move |window, cx| window.focus(&target, cx));
     }
     let list_state = session.chat.list.clone().expect("list state");
     let messages = session.chat.messages.clone();
     let outgoing = session.chat.outgoing.clone();
     let item_theme = theme.clone();
     let id = session.id.clone();
-    let items = list(list_state, move |index, _, _| match messages.get(index) {
-        Some(message) => bubble(message, index, false, &item_theme),
-        None => match outgoing.get(index - messages.len()) {
-            Some(text) => bubble(&Message { role: Role::User, text: text.clone() }, index, true, &item_theme),
-            None => div().into_any_element(),
-        },
+    let live = match session.activity {
+        Activity::Working => {
+            messages.iter().rposition(|message| message.role != Role::Tool).map_or(0, |index| index + 1)
+        }
+        _ => usize::MAX,
+    };
+    let project = format!("{}/", session.project.display());
+    let tick = crate::store::store(cx).read(cx).tick_fast;
+    let items = list(list_state, move |index, _, _| {
+        let look = Look {
+            theme: &item_theme,
+            project: project.clone(),
+            live,
+            spinner: icons::SPINNER[tick % icons::SPINNER.len()],
+        };
+        match messages.get(index) {
+            Some(message) => bubble(message, index, false, &look),
+            None => match outgoing.get(index - messages.len()) {
+                Some(text) => bubble(&Message::new(Role::User, text.clone()), index, true, &look),
+                None => div().into_any_element(),
+            },
+        }
     })
     .flex_1()
     .min_h_0();
@@ -542,7 +619,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .items_center()
             .gap(px(8.0))
             .mx(px(10.0))
-            .mb(px(8.0))
+            .mb(px(10.0))
             .px(px(8.0))
             .py(px(4.0))
             .border_1()

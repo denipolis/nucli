@@ -249,7 +249,7 @@ impl Session {
         cx.notify();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let image_paste =
             keys::plain_control(keystroke, "v") || (keystroke.key == "v" && keystroke.modifiers == Modifiers::alt());
@@ -276,6 +276,15 @@ impl Session {
         let mode = self.terminal.mode();
         if let Some(bytes) = keys::encode(&event.keystroke, mode, true) {
             cx.stop_propagation();
+            if self.composing() {
+                let modifiers = event.keystroke.modifiers;
+                let text =
+                    event.keystroke.key_char.clone().filter(|text| {
+                        !modifiers.control && !modifiers.platform && !text.chars().any(char::is_control)
+                    });
+                self.compose(text.as_deref(), window, cx);
+                return;
+            }
             self.input(&bytes, cx);
         }
     }
@@ -617,7 +626,7 @@ impl Render for Session {
             .detach();
             cx.on_blur(&self.focus, window, |session, _, cx| session.focus_changed(false, cx)).detach();
         }
-        if self.chat.shown && (self.running_agent.is_some() || !self.terminal.mode().contains(TermMode::ALT_SCREEN)) {
+        if self.chat.shown {
             return crate::chat::render(self, window, cx);
         }
         let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
@@ -727,10 +736,14 @@ impl EntityInputHandler for Session {
         &mut self,
         _range: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.view.marked = None;
+        if self.composing() {
+            self.compose(Some(text), window, cx);
+            return;
+        }
         if !text.is_empty() {
             self.input(text.as_bytes(), cx);
         }
