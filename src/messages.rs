@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
@@ -37,37 +38,38 @@ impl Message {
     }
 }
 
-pub fn read(path: &Path, format: Format, tail: u64) -> Vec<Message> {
-    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
-    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let start = len.saturating_sub(tail);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
-    }
-    let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let lines = text.lines().skip(usize::from(start > 0));
-    parse(format, lines)
+#[derive(Default)]
+struct Tail {
+    offset: u64,
+    log: Log,
 }
 
-pub fn parse<'a>(format: Format, lines: impl Iterator<Item = &'a str>) -> Vec<Message> {
-    let mut log = Log::default();
-    for line in lines {
-        if !wanted(format, line) {
-            continue;
-        }
-        let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
-        match format {
-            Format::Claude => claude(&json, &mut log),
-            Format::Codex => codex(&json, &mut log),
-            Format::Pi => pi(&json, &mut log),
-            Format::Gemini => gemini(&json, &mut log),
-        }
+static TAILS: Mutex<Option<HashMap<PathBuf, Tail>>> = Mutex::new(None);
+
+pub fn read(path: &Path, format: Format) -> Vec<Message> {
+    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let mut guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
+    let tails = guard.get_or_insert_with(HashMap::new);
+    if tails.len() >= 64 && !tails.contains_key(path) {
+        tails.clear();
     }
-    log.messages
+    let tail = tails.entry(path.to_path_buf()).or_default();
+    if len < tail.offset {
+        *tail = Tail::default();
+    }
+    let mut bytes = Vec::new();
+    if len > tail.offset
+        && file.seek(SeekFrom::Start(tail.offset)).is_ok()
+        && file.take(len - tail.offset).read_to_end(&mut bytes).is_ok()
+        && let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n')
+    {
+        for line in String::from_utf8_lossy(&bytes[..end]).lines() {
+            tail.log.line(format, line);
+        }
+        tail.offset += end as u64 + 1;
+    }
+    tail.log.messages.clone()
 }
 
 fn wanted(format: Format, line: &str) -> bool {
@@ -88,6 +90,19 @@ struct Log {
 }
 
 impl Log {
+    fn line(&mut self, format: Format, line: &str) {
+        if !wanted(format, line) {
+            return;
+        }
+        let Ok(json) = serde_json::from_str::<Value>(line) else { return };
+        match format {
+            Format::Claude => claude(&json, self),
+            Format::Codex => codex(&json, self),
+            Format::Pi => pi(&json, self),
+            Format::Gemini => gemini(&json, self),
+        }
+    }
+
     fn say(&mut self, role: Role, text: &str) {
         let text = text.trim();
         if text.is_empty() || (role == Role::User && text.starts_with('<')) {
@@ -376,6 +391,14 @@ fn gemini(json: &Value, log: &mut Log) {
 mod tests {
     use super::*;
 
+    fn parse<'a>(format: Format, lines: impl Iterator<Item = &'a str>) -> Vec<Message> {
+        let mut log = Log::default();
+        for line in lines {
+            log.line(format, line);
+        }
+        log.messages
+    }
+
     fn roles(messages: &[Message]) -> Vec<(Role, &str)> {
         messages.iter().map(|message| (message.role, message.text.as_str())).collect()
     }
@@ -438,6 +461,23 @@ mod tests {
         assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));
         assert_eq!(calls[2].result.as_deref(), Some("2 additions and 1 removal"));
         assert_eq!((calls[3].result.as_deref(), calls[3].failed), (Some("Exit code 1  +1 line"), true));
+    }
+
+    #[test]
+    fn reads_whole_transcripts_as_they_grow() {
+        let path = std::env::temp_dir().join("nucli-messages-tail.jsonl");
+        let user = |text: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":"{text}"}}}}"#);
+        let big = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"x","content":"{}"}}]}}}}"#,
+            "a".repeat(2 << 20)
+        );
+        std::fs::write(&path, format!("{}\n{big}\n{}", user("first"), &user("second")[..10])).unwrap();
+        assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "first")]);
+        std::fs::write(&path, format!("{}\n{big}\n{}\n", user("first"), user("second"))).unwrap();
+        assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "first"), (Role::User, "second")]);
+        std::fs::write(&path, format!("{}\n", user("again"))).unwrap();
+        assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "again")]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

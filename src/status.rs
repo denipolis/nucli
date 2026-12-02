@@ -20,7 +20,7 @@ struct Job {
     root: Option<u32>,
     own: Option<AgentProfile>,
     conversation: Option<String>,
-    chat: Option<(Option<u64>, u64)>,
+    chat: Option<Option<u64>>,
 }
 
 pub struct Probe {
@@ -82,12 +82,12 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
                 && !(name == "claude" && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
         })
     });
-    let messages = job.chat.and_then(|(known, tail)| {
+    let messages = job.chat.and_then(|known| {
         let info = info.as_ref()?;
         let path = info.transcript.as_ref()?;
         let format = agent_info::format(&info.agent)?;
         let length = std::fs::metadata(path).ok()?.len();
-        (Some(length) != known).then(|| (length, crate::messages::read(path, format, tail)))
+        (Some(length) != known).then(|| (length, crate::messages::read(path, format)))
     });
     Probe { process, claude, subagents, branch, info, messages }
 }
@@ -238,14 +238,8 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
-                    chat: (session.kind == Kind::Agent || session.running_agent.is_some()).then_some((
-                        session.chat.length,
-                        match (session.nucleus, session.chat.shown) {
-                            (true, _) => 4 << 20,
-                            (false, true) => 1 << 20,
-                            (false, false) => 256 << 10,
-                        },
-                    )),
+                    chat: (session.kind == Kind::Agent || session.running_agent.is_some())
+                        .then_some(session.chat.length),
                 })
             })
             .collect();

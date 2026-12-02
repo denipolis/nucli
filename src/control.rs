@@ -370,7 +370,7 @@ fn read(caller: Option<&str>, args: &[String], cx: &App) -> Answer {
     Box::new(move || {
         let body = match transcript {
             Some((path, format)) => {
-                let messages = last_turn(messages::read(&path, format, 4 << 20), count);
+                let messages = last_turn(messages::read(&path, format), count);
                 if messages.is_empty() { "(no messages yet)".to_string() } else { render(&messages) }
             }
             None => fallback,
