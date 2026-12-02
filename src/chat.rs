@@ -486,12 +486,12 @@ fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<g
 
 fn title(call: &Call, look: &Look) -> gpui::Div {
     let detail = call.detail.replace(&look.project, "");
-    div().flex().child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone())).when(
-        !detail.is_empty(),
-        |this| {
-            this.child(div().flex_1().min_w_0().truncate().text_color(look.theme.muted).child(format!("({detail})")))
-        },
-    )
+    div()
+        .flex()
+        .child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone()))
+        .when(!detail.is_empty(), |this| {
+            this.child(div().min_w_0().truncate().text_color(look.theme.muted).child(format!("({detail})")))
+        })
 }
 
 fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
@@ -519,7 +519,7 @@ fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
         .flex()
         .gap(px(8.0))
         .child(div().flex_none().text_color(color).child(bullet))
-        .child(line.flex_1().min_w_0().truncate())
+        .child(line.min_w_0().truncate())
         .children(counts(call.added, call.removed, theme));
     let result = call.result.clone().filter(|_| call.count == 1).map(|result| {
         div()
@@ -636,7 +636,8 @@ fn tools(
         .px(px(6.0))
         .hover(|style| style.bg(theme.hover))
         .child(div().flex_none().text_color(color).child(bullet))
-        .child(line.flex_1().min_w_0().truncate())
+        .max_w_full()
+        .child(line.min_w_0().truncate())
         .children(counts(added, removed, theme))
         .child(div().flex_none().text_color(theme.muted).child(if open {
             icons::CHEVRON_DOWN
@@ -651,13 +652,19 @@ fn tools(
         });
     let body = open.then(|| {
         div()
+            .w_full()
             .ml(px(10.0))
             .pl(px(4.0))
             .border_l_1()
             .border_color(theme.border)
             .children(messages.iter().enumerate().map(|(offset, message)| call(message, start + offset, look)))
     });
-    div().w_full().px(px(8.0)).pt(px(6.0)).child(header).children(body).into_any_element()
+    div()
+        .w_full()
+        .px(px(8.0))
+        .pt(px(6.0))
+        .child(div().flex().flex_col().items_start().max_w(relative(0.85)).child(header).children(body))
+        .into_any_element()
 }
 
 fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
