@@ -1,7 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment,
-    ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ListAlignment, ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Window, div, list, px,
 };
 
 use crate::messages::{Message, Role};
@@ -99,6 +100,87 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Bold,
+    Code,
+}
+
+fn marks(line: &str) -> (String, Vec<(std::ops::Range<usize>, Mark)>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let (mut bold, mut code): (Option<usize>, Option<usize>) = (None, None);
+    let mut index = 0;
+    while let Some(rest) = line.get(index..).filter(|rest| !rest.is_empty()) {
+        if code.is_none() && rest.starts_with("**") {
+            match bold.take() {
+                Some(start) => spans.push((start..text.len(), Mark::Bold)),
+                None => bold = Some(text.len()),
+            }
+            index += 2;
+            continue;
+        }
+        if rest.starts_with('`') {
+            match code.take() {
+                Some(start) => spans.push((start..text.len(), Mark::Code)),
+                None => code = Some(text.len()),
+            }
+            index += 1;
+            continue;
+        }
+        let character = rest.chars().next().unwrap_or(' ');
+        text.push(character);
+        index += character.len_utf8();
+    }
+    spans.retain(|(range, _)| !range.is_empty());
+    spans.sort_by_key(|(range, _)| range.start);
+    (text, spans)
+}
+
+fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
+    let (text, spans) = marks(line);
+    StyledText::new(text).with_highlights(spans.into_iter().map(|(range, mark)| {
+        let style = match mark {
+            Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
+            Mark::Code => HighlightStyle::color(theme.accent),
+        };
+        (range, style)
+    }))
+}
+
+fn markdown(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
+    let mut column = div().flex().flex_col();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            column = column.child(div().px(px(8.0)).bg(theme.surface).text_color(theme.muted).child(line.to_string()));
+            continue;
+        }
+        let trimmed = line.trim_start();
+        column = column.child(if trimmed.is_empty() {
+            div().h(px(6.0))
+        } else if let Some(heading) =
+            trimmed.strip_prefix("### ").or(trimmed.strip_prefix("## ")).or(trimmed.strip_prefix("# "))
+        {
+            div().pt(px(4.0)).font_weight(FontWeight::BOLD).child(inline(heading, theme))
+        } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
+            let depth = (line.len() - trimmed.len()) as f32;
+            div()
+                .flex()
+                .pl(px(depth * 4.0))
+                .child(div().flex_none().w(px(16.0)).text_color(theme.faint).child("•"))
+                .child(div().flex_1().min_w_0().child(inline(item, theme)))
+        } else {
+            div().child(inline(line, theme))
+        });
+    }
+    column
+}
+
 fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyElement {
     let nucli = message.role == Role::User && message.text.starts_with("[nucli]");
     let row = div().w_full().px(px(14.0));
@@ -131,7 +213,7 @@ fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyE
                     .child(div().flex_1().min_w_0().child(message.text.clone())),
             )
             .into_any_element(),
-        Role::Assistant => row.pt(px(8.0)).child(message.text.clone()).into_any_element(),
+        Role::Assistant => row.pt(px(8.0)).child(markdown(&message.text, theme)).into_any_element(),
     }
 }
 
@@ -257,4 +339,19 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
                 .child(div().text_color(theme.faint).child("[enter] send")),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_inline_marks() {
+        let (text, spans) = marks("run `cargo test` and **check** it");
+        assert_eq!(text, "run cargo test and check it");
+        assert_eq!(spans, vec![(4..14, Mark::Code), (19..24, Mark::Bold)]);
+        let (text, spans) = marks("`a**b` **");
+        assert_eq!(text, "a**b ");
+        assert_eq!(spans, vec![(0..4, Mark::Code)]);
+    }
 }
