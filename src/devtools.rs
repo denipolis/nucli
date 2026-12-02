@@ -214,6 +214,14 @@ fn run(line: &str, cx: &mut App) {
                 eprintln!("TEXT {}", session.read(cx).terminal.text(40));
             }
         }
+        "send" => {
+            let (prefix, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            let store = crate::store::store(cx);
+            let found = store.read(cx).sessions.iter().find(|(id, _)| id.starts_with(prefix)).map(|(_, s)| s.clone());
+            if let Some(session) = found {
+                session.update(cx, |session, cx| session.type_message(text, cx));
+            }
+        }
         "screen" => {
             let store = crate::store::store(cx);
             if let Some(session) = store.read(cx).sessions.get(rest.trim()) {
@@ -269,6 +277,22 @@ fn send_event(line: &str) {
         if *kind == "front" {
             let _: () = msg_send![window, orderFrontRegardless];
             let _: () = msg_send![window, makeKeyWindow];
+            return;
+        }
+        if *kind == "paint" {
+            let content: *mut Object = msg_send![window, contentView];
+            let subviews: *mut Object = msg_send![content, subviews];
+            let count: usize = msg_send![subviews, count];
+            let views = std::iter::once(content)
+                .chain((0..count).map(|index| -> *mut Object { msg_send![subviews, objectAtIndex: index] }));
+            for view in views {
+                let answers: BOOL = msg_send![view, respondsToSelector: sel!(displayLayer:)];
+                if answers != NO {
+                    let layer: *mut Object = msg_send![view, layer];
+                    let _: () = msg_send![view, displayLayer: layer];
+                    break;
+                }
+            }
             return;
         }
         if *kind == "key" {
