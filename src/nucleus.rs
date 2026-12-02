@@ -253,11 +253,11 @@ pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &m
     }
     view.settings = None;
     update(view, cx, |nucleus| nucleus.shown = on);
+    view.focus_current(window, cx);
     if on {
         ensure(view, window, cx);
         seen(view, cx);
     }
-    view.focus_current(window, cx);
     cx.notify();
 }
 

@@ -108,8 +108,8 @@ pub fn open(workspace: &str, cx: &mut App) -> Option<WindowHandle<WorkspaceView>
         }
     });
     let _ = handle.update(cx, |view, window, cx| {
-        crate::nucleus::ensure(view, window, cx);
         view.focus_current(window, cx);
+        crate::nucleus::ensure(view, window, cx);
     });
     store.update(cx, |store, cx| {
         if store.ui.docks.shown(View::History) && store.history.is_none() {
