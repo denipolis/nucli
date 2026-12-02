@@ -1282,6 +1282,7 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                         state
                             .all_projects()
                             .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
+                            .chain(state.nucleus.tab.clone())
                             .collect()
                     })
                     .unwrap_or_default();
