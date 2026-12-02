@@ -75,7 +75,7 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `splits.rs`, `splits_view.rs` | Layout tree, panes with their headers, drop rules and the drop preview. |
 | `menu.rs` | Context menu overlay. |
 | `prompt.rs` | Confirmation dialogs, installed with `set_prompt_builder`. |
-| `text_input.rs` | Single line input with IME. |
+| `text_input.rs` | Text input with IME, single line or (`TextInput::multiline`) wrapped lines growing to 10 rows: shaped with `shape_text` into one `WrappedLine` per line, cursor, selection, clicks and IME bounds mapped through `Layout`, scrolled so the cursor stays visible. A single line input turns newlines into spaces. Paste without text propagates, so a parent can take files or images. |
 | `resize.rs` | Resize handles of stacks, panels and the terminal panel. A drag keeps its start point and start sizes, so sizes follow the pointer's distance from where the drag began. |
 | `titlebar.rs` | Title bar: workspace name, menus on Linux and Windows, location, status messages and their list, the keep awake cup, Windows caption buttons. |
 | `awake.rs` | Keep awake (`Awake`, one global): on macOS and Linux a child process holds the system's sleep lock (`caffeinate -i cat`, `systemd-inhibit … cat`) with its stdin piped from Nucli, so the lock ends when the child is killed or when Nucli exits or crashes and `cat` reads end of file. On Windows `SetThreadExecutionState`, which is per thread, so it is set and cleared on the main thread. |

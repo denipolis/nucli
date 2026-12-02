@@ -83,6 +83,8 @@ Find and replace in the file view: `enter` / `shift-enter` next and previous mat
 
 Search view: `enter` searches at once, `tab` moves between the fields, `cmd-enter` (`ctrl-enter`) replaces all, `esc` returns focus to the viewport. The toggles use the same keys as the file view's find bar, without `cmd-alt-l`.
 
+Chat input of an agent tab: `enter` sends, `shift-enter` or `alt-enter` starts a new line, `up` and `down` move between lines and recall earlier messages from the first or last line, `esc` interrupts a working agent.
+
 New tab picker: arrows, `enter`, `1`–`9` launch the numbered agent or shell, `esc` closes. Rows under CONVERSATIONS resume that conversation.
 
 Projects view: double-click a project or tab to rename it inline (`enter` saves, `esc` cancels, empty restores the default name).

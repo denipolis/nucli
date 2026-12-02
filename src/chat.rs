@@ -6,6 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, div, list, px, relative,
 };
 
+use std::path::PathBuf;
+
 use crate::messages::{Message, Role};
 use crate::session::{Activity, Session};
 use crate::text_input::{InputEvent, TextInput};
@@ -19,6 +21,7 @@ pub struct Chat {
     pub messages: Vec<Message>,
     pub outgoing: Vec<String>,
     pub asking: bool,
+    pub attachments: Vec<PathBuf>,
     recall: Option<usize>,
     list: Option<ListState>,
     composer: Option<Entity<TextInput>>,
@@ -99,13 +102,80 @@ impl Session {
         self.focus_view(window, cx);
     }
 
+    pub fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if !self.chat.attachments.contains(&path) {
+                self.chat.attachments.push(path);
+            }
+        }
+        cx.notify();
+    }
+
+    fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |session, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let _ = session.update(cx, |session, cx| session.attach(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn paste_attachment(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::ExternalPaths(paths) => self.attach(paths.paths().to_vec(), cx),
+                gpui::ClipboardEntry::Image(image) => {
+                    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
+                    let file = folder.join(format!("image.{}", image.format.extension()));
+                    let bytes = image.bytes.clone();
+                    cx.spawn(async move |session, cx| {
+                        let written = cx
+                            .background_executor()
+                            .spawn(async move {
+                                std::fs::create_dir_all(&folder)
+                                    .and_then(|_| std::fs::write(&file, bytes))
+                                    .map(|_| file)
+                            })
+                            .await;
+                        if let Ok(file) = written {
+                            let _ = session.update(cx, |session, cx| session.attach(vec![file], cx));
+                        }
+                    })
+                    .detach();
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
         let text = composer.read(cx).text.trim().to_string();
-        if text.is_empty() || !(self.is_running() || self.nucleus && self.exit.is_some()) {
+        let paths: Vec<String> = self
+            .chat
+            .attachments
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .map(|path| if path.contains(char::is_whitespace) { crate::agents::quote(&path) } else { path })
+            .collect();
+        let text = match (text.is_empty(), paths.is_empty()) {
+            (true, true) => return,
+            (_, true) => text,
+            (true, false) => paths.join(" "),
+            (false, false) => format!("{text}\n\n{}", paths.join(" ")),
+        };
+        if !(self.is_running() || self.nucleus && self.exit.is_some()) {
             return;
         }
         self.chat.recall = None;
+        self.chat.attachments.clear();
         composer.update(cx, |composer, cx| composer.clear(cx));
         if self.is_running() {
             self.say(&text, cx);
@@ -162,8 +232,9 @@ impl Session {
         } else {
             format!("message {}", self.profile.as_deref().unwrap_or("the agent"))
         };
-        let composer = cx.new(|cx| TextInput::new(&placeholder, cx));
+        let composer = cx.new(|cx| TextInput::new(&placeholder, cx).multiline());
         cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
+            InputEvent::Changed => cx.notify(),
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
             InputEvent::Up => session.recall(true, cx),
@@ -571,6 +642,109 @@ fn question(
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
 }
 
+fn attachment(
+    path: &std::path::Path,
+    index: usize,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Session>,
+) -> AnyElement {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let (glyph, color) =
+        if path.is_dir() { (icons::FOLDER, None) } else { (icons::file(&name).0, Some(icons::file(&name).1)) };
+    let target = path.to_path_buf();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .max_w(px(260.0))
+        .bg(theme.elevated)
+        .border_1()
+        .border_color(theme.border)
+        .child(div().flex_none().text_color(color.map_or(theme.muted, |color| color.color(theme.dark))).child(glyph))
+        .child(div().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-detach-{index}")))
+                .flex_none()
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.red))
+                .child(icons::CROSS)
+                .on_click(cx.listener(move |session, _, _, cx| {
+                    session.chat.attachments.retain(|path| *path != target);
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
+}
+
+fn composer_box(
+    session: &Session,
+    composer: Entity<TextInput>,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Session>,
+) -> AnyElement {
+    let id = session.id.clone();
+    let attachments: Vec<AnyElement> =
+        session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
+    let ready = !composer.read(cx).text.trim().is_empty() || !session.chat.attachments.is_empty();
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .mx(px(10.0))
+        .mb(px(10.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
+        .on_drop(cx.listener(|session, paths: &gpui::ExternalPaths, _, cx| session.attach(paths.paths().to_vec(), cx)))
+        .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
+            session.attach(vec![drag.path.clone()], cx)
+        }))
+        .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
+            let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
+            session.attach(vec![path], cx)
+        }))
+        .when(!attachments.is_empty(), |this| {
+            this.child(div().flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
+        })
+        .child(div().px(px(10.0)).pt(px(8.0)).pb(px(4.0)).child(composer))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .pl(px(4.0))
+                .pr(px(4.0))
+                .pb(px(4.0))
+                .text_color(theme.faint)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("chat-attach-{id}")))
+                        .px(px(6.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .hover(|style| style.bg(theme.hover).text_color(theme.accent))
+                        .child("+")
+                        .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
+                        .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("chat-send-{id}")))
+                        .px(px(6.0))
+                        .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                        .when(!ready, |this| this.text_color(theme.faint))
+                        .child("[enter] send")
+                        .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
     let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
     if session.chat.list.is_none() {
@@ -668,33 +842,20 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     }),
             )
         })
-        .child(
-            div()
-                .id(SharedString::from(format!("chat-terminal-{id}")))
-                .flex_none()
-                .text_color(theme.faint)
-                .hover(|style| style.text_color(theme.accent))
-                .child("[terminal]")
-                .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
-        );
+        .when(nucleus, |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-terminal-{id}")))
+                    .flex_none()
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .child("[terminal]")
+                    .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+            )
+        });
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, &theme, cx),
-        None => div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .mx(px(10.0))
-            .mb(px(10.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .child(div().text_color(theme.accent).child("›"))
-            .child(div().flex_1().min_w_0().child(composer))
-            .child(div().text_color(theme.faint).child("[enter] send"))
-            .into_any_element(),
+        None => composer_box(session, composer, &theme, cx),
     };
     let column = div().h_full().w_full().max_w(px(COLUMN)).flex().flex_col().child(body).child(bar).child(input);
     div()
@@ -721,7 +882,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .into_any_element()
 }
 
-const COLUMN: f32 = 920.0;
+pub const COLUMN: f32 = 920.0;
 
 #[cfg(test)]
 mod tests {

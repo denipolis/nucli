@@ -641,7 +641,7 @@ impl Render for Session {
             .child(self.terminal_area(window, cx))
             .children(bar)
             .children(preview)
-            .when(self.chat.capable, |this| {
+            .when(self.chat.capable && self.nucleus, |this| {
                 this.child(
                     div()
                         .id(SharedString::from(format!("terminal-chat-{}", self.id)))

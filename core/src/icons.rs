@@ -11,6 +11,7 @@ pub const FOLDER: &str = "\u{e5ff}";
 pub const FOLDER_OPEN: &str = "\u{e5fe}";
 pub const FILE: &str = "\u{ea7b}";
 pub const TERMINAL: &str = "\u{f489}";
+pub const CHAT: &str = "\u{f0365}";
 pub const AGENT: &str = "\u{ec10}";
 pub const NUCLEUS: &str = "\u{f0768}";
 pub const BRANCH: &str = "\u{e725}";
