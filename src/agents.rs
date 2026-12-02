@@ -85,10 +85,12 @@ impl AgentKind {
 
     pub fn nucleus_arguments(self, nucli: Option<&str>) -> Vec<String> {
         match self {
-            AgentKind::Claude => ["--allowedTools".to_string(), "Bash(nucli:*)".to_string()]
-                .into_iter()
-                .chain(nucli.map(|path| format!("Bash({path}:*)")))
-                .collect(),
+            AgentKind::Claude => {
+                ["--allowedTools".to_string(), "Bash(nucli:*)".to_string(), "Edit(./NOTES.md)".to_string()]
+                    .into_iter()
+                    .chain(nucli.map(|path| format!("Bash({path}:*)")))
+                    .collect()
+            }
             AgentKind::Codex => vec!["-c".into(), "sandbox_workspace_write.network_access=true".into()],
             AgentKind::Pi => Vec::new(),
         }

@@ -555,7 +555,7 @@ mod tests {
         let line = args.last().unwrap();
         if !cfg!(windows) {
             assert!(
-                line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*)' 'Bash(/")
+                line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*)' 'Edit(./NOTES.md)' 'Bash(/")
                     && line.ends_with(":*)' '--session-id' 'id' 'go'"),
                 "{line}"
             );
