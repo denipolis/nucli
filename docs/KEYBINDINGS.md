@@ -15,9 +15,11 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | New tab in another folder | `new_tab_in_folder` | `cmd-alt-shift-t` | `ctrl-alt-t` |
 | New tab without project | `new_tab_without_project` | | |
 | Move tab or panel terminal out of its project | `move_out_of_project` | | |
-| Project orchestrator (open, or choose its agent) | `project_orchestrator` | | |
-| Workspace orchestrator (open, or choose its agent) | `workspace_orchestrator` | | |
-| Orchestrator: switch between chat and terminal | `toggle_chat` | `cmd-j` | `ctrl-shift-j` |
+| Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-shift-j` |
+| Nucleus: switch between chat and terminal | `toggle_chat` | `cmd-shift-j` | `ctrl-alt-shift-j` |
+| Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
+| Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
+| Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
 | Open project | `open_project` | `cmd-o` | `ctrl-shift-o` |
 | Quick open a file | `quick_open` | `cmd-p` | `ctrl-shift-p` |
 | Command palette | `command_palette` | `cmd-shift-p` | `ctrl-alt-shift-p` |
@@ -71,6 +73,8 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Quit | `quit` | `cmd-q` | `ctrl-shift-q` |
 
 While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab`, `previous_tab` and `select_tab_1` … `select_tab_9` act on the panel's shells instead of the tabs.
+
+In Nucleus mode `select_tab_1` … `select_tab_9`, `next_tab` and `previous_tab` walk the agents on the board, and `close` goes back to the Nucleus chat.
 
 Terminal keys on macOS (fixed): `cmd-left` / `cmd-right` line start / end, `cmd-backspace` delete to line start, `alt-left` / `alt-right` word back / forward, `alt-backspace` delete word back, `alt` + key sends Meta (`ESC` prefix).
 
