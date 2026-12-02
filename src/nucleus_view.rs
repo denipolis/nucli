@@ -53,6 +53,24 @@ fn status_text(session: &Session) -> String {
     }
 }
 
+pub fn latest(session: &Session) -> Option<String> {
+    use crate::messages::Role;
+    let message = session.chat.messages.last()?;
+    let line = message.text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(match message.role {
+        Role::Tool => format!("$ {line}"),
+        Role::User => format!("› {line}"),
+        Role::Assistant => line.to_string(),
+    })
+}
+
+fn short_status(session: &Session) -> String {
+    match (session.exit, session.activity, session.notice.as_ref().filter(|_| session.attention)) {
+        (None, Activity::Idle, Some((_, time))) => format!("done {}", crate::history::relative_age(*time)),
+        _ => status_text(session),
+    }
+}
+
 fn glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> (SharedString, Hsla) {
     crate::sidebar::status_glyph(session, theme, tick).unwrap_or_else(|| ("·".into(), theme.faint))
 }
@@ -157,7 +175,21 @@ fn agent_row(
                     )))
                 }),
         )
-        .child(div().pl(px(20.0)).truncate().text_color(muted).child(status_text(data)))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.0))
+                .pl(px(20.0))
+                .child(div().flex_none().text_color(muted).child(short_status(data)))
+                .children(latest(data).map(|line| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if watching { text } else { theme.faint })
+                        .child(line)
+                })),
+        )
         .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
             if event.click_count() == 2 {
                 open_in_normal(view, &open, window, cx);
