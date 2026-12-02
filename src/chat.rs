@@ -259,6 +259,12 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
     let waiting = session.activity == Activity::Waiting;
     let id = session.id.clone();
     let empty = session.chat.messages.is_empty() && session.chat.outgoing.is_empty();
+    let hints: Vec<(String, &str)> =
+        [("toggle_nucleus", "tabs"), ("ask_nucleus", "ask from anywhere"), ("select_tab_1", "watch an agent")]
+            .into_iter()
+            .map(|(name, text)| (crate::commands::key_for(name, cx), text))
+            .filter(|(key, _)| !key.is_empty())
+            .collect();
     let screen: Vec<String> = if empty {
         let mut rows = session.terminal.screen_lines();
         while rows.last().is_some_and(|row| row.trim().is_empty()) {
@@ -284,6 +290,9 @@ pub fn render(session: &mut Session, cx: &mut Context<Session>) -> AnyElement {
             .child(div().font_weight(FontWeight::BOLD).child("tell the nucleus what to get done"))
             .child(line("it splits the work into tasks, starts an agent for each one in the right project,"))
             .child(line("follows them, checks their results and brings you the changes to review."))
+            .child(div().pt(px(10.0)).flex().gap(px(16.0)).text_color(theme.faint).children(hints.into_iter().map(
+                |(key, text)| div().flex().gap(px(6.0)).child(div().text_color(theme.accent).child(key)).child(text),
+            )))
             .when(!screen.is_empty(), |this| {
                 this.child(
                     div()
