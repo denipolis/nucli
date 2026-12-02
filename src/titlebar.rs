@@ -19,11 +19,22 @@ const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 fn location(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let project = view.state(cx).map(|state| state.current_project().unwrap_or(&state.scratch));
-    let tint = project.and_then(|project| project.color).map(|color| color.color(theme.dark));
+    let mut tint = project.and_then(|project| project.color).map(|color| color.color(theme.dark));
     let mut name = project.map(|project| project.display_name()).unwrap_or_default();
     let remote = view.selected_session(cx).and_then(|session| session.read(cx).remote.clone());
-    let glyph = if remote.is_some() { icons::UPLINK } else { icons::FOLDER };
-    let detail = if let Some(remote) = remote.as_ref().filter(|_| view.settings.is_none()) {
+    let mut glyph = if remote.is_some() { icons::UPLINK } else { icons::FOLDER };
+    let nucleus = crate::nucleus::shown(view, cx);
+    let detail = if nucleus {
+        glyph = icons::NUCLEUS;
+        tint = None;
+        name = "nucleus".into();
+        let state = view.state(cx);
+        let watched = state.and_then(|state| state.nucleus.watching.as_ref()).and_then(|id| view.store(cx).session(id));
+        match watched {
+            Some(session) => Some(session.read(cx).display_title()),
+            None => state.and_then(|state| state.nucleus.profile.clone()),
+        }
+    } else if let Some(remote) = remote.as_ref().filter(|_| view.settings.is_none()) {
         name = remote.device.clone();
         let title = view.selected_session(cx).map(|session| session.read(cx).display_title()).unwrap_or_default();
         Some(if remote.project.is_empty() { title } else { format!("{} › {title}", remote.project) })
@@ -277,6 +288,69 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     line.child(chip)
 }
 
+fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let state = view.state(cx).filter(|state| state.host.is_none())?;
+    let on = state.nucleus.shown;
+    let theme = ui::theme(cx);
+    let reviews = view.store(cx).reviews.iter().filter(|review| review.workspace == view.workspace).count();
+    let status = crate::nucleus_view::nucleus_glyph(view, cx);
+    let working = status.is_some();
+    let attention = crate::nucleus::session(view, cx).is_some_and(|session| session.read(cx).attention);
+    let segment = |id: &'static str, active: bool| {
+        div()
+            .id(id)
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h_full()
+            .px(px(7.0))
+            .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+            .when(!active, |this| {
+                this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+            })
+    };
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .h(height - px(10.0))
+            .when(cfg!(target_os = "macos"), |this| {
+                this.relative().top(px(TRAFFIC_LIGHT_CENTER) - (height - px(1.0)) / 2.0)
+            })
+            .border_1()
+            .border_color(if on { theme.accent } else { theme.border })
+            .child(
+                segment("mode-normal", !on)
+                    .child("tabs")
+                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::set_shown(view, false, window, cx))),
+            )
+            .child(
+                segment("mode-nucleus", on)
+                    .child(icons::NUCLEUS)
+                    .child("nucleus")
+                    .children(
+                        status.map(|(glyph, color)| {
+                            div().text_color(if on { theme.on_accent } else { color }).child(glyph)
+                        }),
+                    )
+                    .when(attention && !working && !on, |this| this.child(div().text_color(theme.green).child("●")))
+                    .when(reviews > 0, |this| {
+                        this.child(
+                            div()
+                                .px(px(4.0))
+                                .bg(if on { theme.on_accent } else { theme.orange })
+                                .text_color(if on { theme.accent } else { theme.on_accent })
+                                .child(reviews.to_string()),
+                        )
+                    })
+                    .tooltip(ui::tooltip("Nucleus: one agent that runs the whole workspace"))
+                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::set_shown(view, true, window, cx))),
+            )
+            .into_any_element(),
+    )
+}
+
 fn keep_awake(cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let on = crate::awake::is_on(cx);
@@ -408,6 +482,9 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                             let items = crate::actions::workspace_menu(view, cx);
                             view.open_menu(position, items, cx);
                         })),
+                )
+                .children(
+                    mode_switch(view, height, cx).map(|switch| div().flex().items_center().pl(px(10.0)).child(switch)),
                 )
                 .children(menus.map(|menus| div().flex().h_full().pl(px(8.0)).child(menus)))
                 .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center().overflow_hidden()),

@@ -748,7 +748,7 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
         return items;
     }
     items.push(menu::command("Open Project…", "open_project", cx));
-    items.push(menu::command("Workspace Orchestrator", "workspace_orchestrator", cx));
+    items.push(menu::command("Nucleus", "toggle_nucleus", cx));
     items.push(menu::command("New Workspace…", "new_workspace", cx));
     items.push(menu::command("Rename Workspace…", "rename_workspace", cx));
     items.push(menu::command("Delete Workspace…", "delete_workspace", cx));
@@ -817,7 +817,6 @@ pub fn add_menu(cx: &App) -> Vec<Item> {
         menu::command("New Agent", "new_agent", cx),
         menu::command("New Tab…", "new_tab_picker", cx),
         menu::command("New Tab Without Project…", "new_tab_without_project", cx),
-        menu::command("Orchestrator", "project_orchestrator", cx),
         menu::command("New Terminal", "new_terminal", cx),
         menu::command("Open Project…", "open_project", cx),
     ]
@@ -837,12 +836,6 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     {
         let target = target.clone();
         items.push(menu::action("New Tab…", move |view, window, cx| picker(view, &target, window, cx)));
-    }
-    {
-        let target = target.clone();
-        items.push(menu::action("Orchestrator", move |view, window, cx| {
-            crate::orchestrator::open(view, &target, window, cx)
-        }));
     }
     items.push(Item::Separator);
     {
@@ -1384,11 +1377,64 @@ pub fn command_palette(view: &mut WorkspaceView, window: &mut Window, cx: &mut C
     view.show_palette(palette, window, cx);
 }
 
-pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
+pub fn register(root: Stateful<gpui::Div>, nucleus: bool, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
+    let root = shared(root, cx);
+    if nucleus { crate::nucleus_view::register(root, cx) } else { normal(root, cx) }
+}
+
+fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
     root.on_action(cx.listener(|view, _: &NewWorkspace, window, cx| new_workspace(view, window, cx)))
         .on_action(cx.listener(|view, _: &RenameWorkspace, window, cx| rename_workspace(view, window, cx)))
         .on_action(cx.listener(|view, _: &DeleteWorkspace, window, cx| delete_workspace(view, window, cx)))
-        .capture_key_up(cx.listener(|view, _: &gpui::KeyUpEvent, window, cx| hold::release(view, window, cx)))
+        .on_action(cx.listener(|view, _: &CommandPalette, window, cx| command_palette(view, window, cx)))
+        .on_action(cx.listener(|view, _: &SelectTheme, window, cx| crate::palettes::themes(view, window, cx)))
+        .on_action(cx.listener(|_, _: &ImportTheme, window, cx| import_theme(window, cx)))
+        .on_action(cx.listener(|_, _: &OpenThemesFolder, _, cx| {
+            let dir = crate::paths::themes_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            cx.open_with_system(&dir);
+        }))
+        .on_action(cx.listener(|_, _: &ToggleUplink, _, cx| crate::uplink::Uplink::toggle(cx)))
+        .on_action(cx.listener(|view, _: &PairDevice, window, cx| {
+            settings::update(cx, |settings| settings.uplink.enabled = true);
+            crate::uplink::pairing::show(view, window, cx);
+        }))
+        .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
+        .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+        .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
+        .on_action(cx.listener(|_, _: &FontBigger, _, cx| change_font(1.0, cx)))
+        .on_action(cx.listener(|_, _: &FontSmaller, _, cx| change_font(-1.0, cx)))
+        .on_action(cx.listener(|_, _: &FontReset, _, cx| change_font(0.0, cx)))
+        .on_action(cx.listener(|_, _: &DetectAgents, _, cx| detect(cx, true)))
+        .on_action(cx.listener(|_, _: &DetectShells, _, cx| detect(cx, false)))
+        .on_action(cx.listener(|_, _: &ToggleKeepAwake, _, cx| crate::awake::toggle(cx)))
+        .on_action(cx.listener(|_, _: &ToggleNotifications, _, cx| {
+            settings::update(cx, |settings| settings.notifications = !settings.notifications)
+        }))
+        .on_action(
+            cx.listener(|view, _: &ConfigureStatusChips, window, cx| {
+                crate::palettes::status_chips(view, 0, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|_, _: &Hide, _, cx| cx.hide()))
+        .on_action(cx.listener(|_, _: &HideOthers, _, cx| cx.hide_other_apps()))
+        .on_action(cx.listener(|_, _: &ShowAll, _, cx| cx.unhide_other_apps()))
+        .on_action(cx.listener(|_, _: &About, window, cx| {
+            let detail =
+                format!("Version {}\nMIT License. Maple Mono NF font under SIL OFL 1.1.", env!("CARGO_PKG_VERSION"));
+            drop(window.prompt(PromptLevel::Info, crate::paths::app_name(), Some(&detail), &["OK"], cx));
+        }))
+        .on_action(cx.listener(|view, _: &ToggleNucleus, window, cx| crate::nucleus::toggle(view, window, cx)))
+        .on_action(cx.listener(|view, _: &ToggleChat, window, cx| crate::nucleus_view::toggle_chat(view, window, cx)))
+        .on_action(cx.listener(|view, _: &RestartNucleus, window, cx| crate::nucleus::restart(view, false, window, cx)))
+        .on_action(
+            cx.listener(|view, _: &NewNucleusConversation, window, cx| crate::nucleus::restart(view, true, window, cx)),
+        )
+        .on_action(cx.listener(|view, _: &ChooseNucleusAgent, window, cx| crate::nucleus::choose(view, window, cx)))
+}
+
+fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
+    root.capture_key_up(cx.listener(|view, _: &gpui::KeyUpEvent, window, cx| hold::release(view, window, cx)))
         .on_modifiers_changed(
             cx.listener(|view, _: &gpui::ModifiersChangedEvent, window, cx| hold::release(view, window, cx)),
         )
@@ -1401,19 +1447,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
             picker(view, &target, window, cx)
         }))
         .on_action(cx.listener(|view, _: &NewTabWithoutProject, window, cx| picker(view, Path::new(""), window, cx)))
-        .on_action(cx.listener(|view, _: &ProjectOrchestrator, window, cx| {
-            let target = current_target(view, cx);
-            crate::orchestrator::open(view, &target, window, cx)
-        }))
-        .on_action(cx.listener(|view, _: &ToggleChat, window, cx| {
-            if let Some(session) = view.selected_session(cx).filter(|session| session.read(cx).orchestrator) {
-                session.update(cx, |session, cx| session.toggle_chat(window, cx));
-                view.focus_current(window, cx);
-            }
-        }))
-        .on_action(cx.listener(|view, _: &WorkspaceOrchestrator, window, cx| {
-            crate::orchestrator::open(view, Path::new(""), window, cx)
-        }))
         .on_action(cx.listener(|view, _: &MoveOutOfProject, window, cx| {
             let focused = crate::panel::focused_terminal(view, window, cx);
             let selected = view.state(cx).and_then(|state| state.selected_tab()).map(String::from);
@@ -1435,15 +1468,7 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
                 open_folder(view, path, window, cx);
             })
         }))
-        .on_action(cx.listener(|view, _: &CommandPalette, window, cx| command_palette(view, window, cx)))
         .on_action(cx.listener(|view, _: &QuickOpen, window, cx| crate::palettes::quick_open(view, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTheme, window, cx| crate::palettes::themes(view, window, cx)))
-        .on_action(cx.listener(|_, _: &ImportTheme, window, cx| import_theme(window, cx)))
-        .on_action(cx.listener(|_, _: &OpenThemesFolder, _, cx| {
-            let dir = crate::paths::themes_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            cx.open_with_system(&dir);
-        }))
         .on_action(cx.listener(|view, _: &SelectLanguage, window, cx| crate::palettes::languages(view, window, cx)))
         .on_action(cx.listener(|view, _: &crate::commands::GoBack, window, cx| {
             crate::file_view::go_back(view, false, window, cx)
@@ -1521,11 +1546,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
         .on_action(cx.listener(|_, _: &ShowProjects, _, cx| docks_view::show(View::Projects, cx)))
         .on_action(cx.listener(|_, _: &ShowAgents, _, cx| docks_view::show(View::Agents, cx)))
         .on_action(cx.listener(|_, _: &ShowHistory, _, cx| docks_view::show(View::History, cx)))
-        .on_action(cx.listener(|_, _: &ToggleUplink, _, cx| crate::uplink::Uplink::toggle(cx)))
-        .on_action(cx.listener(|view, _: &PairDevice, window, cx| {
-            settings::update(cx, |settings| settings.uplink.enabled = true);
-            crate::uplink::pairing::show(view, window, cx);
-        }))
         .on_action(cx.listener(|_, _: &ShowFiles, _, cx| docks_view::show(View::Files, cx)))
         .on_action(cx.listener(|_, _: &ShowChanges, _, cx| docks_view::show(View::Changes, cx)))
         .on_action(cx.listener(|_, _: &ShowCommits, _, cx| docks_view::show(View::Commits, cx)))
@@ -1533,27 +1553,10 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
         .on_action(cx.listener(|view, _: &ReplaceInFiles, window, cx| crate::search_view::open(view, true, window, cx)))
         .on_action(cx.listener(|view, _: &NextSearchResult, _, cx| crate::search_view::step(view, 1, cx)))
         .on_action(cx.listener(|view, _: &PreviousSearchResult, _, cx| crate::search_view::step(view, -1, cx)))
-        .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
-        .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
-        .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
-        .on_action(cx.listener(|_, _: &FontBigger, _, cx| change_font(1.0, cx)))
-        .on_action(cx.listener(|_, _: &FontSmaller, _, cx| change_font(-1.0, cx)))
-        .on_action(cx.listener(|_, _: &FontReset, _, cx| change_font(0.0, cx)))
-        .on_action(cx.listener(|_, _: &DetectAgents, _, cx| detect(cx, true)))
-        .on_action(cx.listener(|_, _: &DetectShells, _, cx| detect(cx, false)))
-        .on_action(cx.listener(|_, _: &ToggleKeepAwake, _, cx| crate::awake::toggle(cx)))
-        .on_action(cx.listener(|_, _: &ToggleNotifications, _, cx| {
-            settings::update(cx, |settings| settings.notifications = !settings.notifications)
-        }))
         .on_action(cx.listener(|view, _: &OpenSettings, window, cx| crate::settings_view::toggle(view, window, cx)))
         .on_action(cx.listener(|view, _: &OpenSettingsFile, window, cx| {
             crate::file_view::open_config(view, crate::paths::settings_file(), window, cx)
         }))
-        .on_action(
-            cx.listener(|view, _: &ConfigureStatusChips, window, cx| {
-                crate::palettes::status_chips(view, 0, window, cx)
-            }),
-        )
         .on_action(cx.listener(|view, _: &OpenKeybindings, window, cx| {
             crate::settings_view::show(view, Some(crate::persist::SettingsSection::Keybindings), window, cx)
         }))
@@ -1582,12 +1585,4 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
         }))
         .on_action(cx.listener(|view, _: &TabSwitcher, window, cx| crate::switcher::open(view, 1, window, cx)))
         .on_action(cx.listener(|view, _: &TabSwitcherBack, window, cx| crate::switcher::open(view, -1, window, cx)))
-        .on_action(cx.listener(|_, _: &Hide, _, cx| cx.hide()))
-        .on_action(cx.listener(|_, _: &HideOthers, _, cx| cx.hide_other_apps()))
-        .on_action(cx.listener(|_, _: &ShowAll, _, cx| cx.unhide_other_apps()))
-        .on_action(cx.listener(|_, _: &About, window, cx| {
-            let detail =
-                format!("Version {}\nMIT License. Maple Mono NF font under SIL OFL 1.1.", env!("CARGO_PKG_VERSION"));
-            drop(window.prompt(PromptLevel::Info, crate::paths::app_name(), Some(&detail), &["OK"], cx));
-        }))
 }

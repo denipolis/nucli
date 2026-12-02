@@ -670,7 +670,7 @@ impl Render for Session {
             )
             .children(bar)
             .children(preview)
-            .when(self.orchestrator && self.agent.is_some(), |this| {
+            .when(self.nucleus && self.agent.is_some(), |this| {
                 this.child(
                     div()
                         .id(SharedString::from(format!("terminal-chat-{}", self.id)))

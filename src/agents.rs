@@ -83,7 +83,7 @@ impl AgentKind {
         if self.assigns_conversation_id() { vec!["--session-id".into(), id.into()] } else { Vec::new() }
     }
 
-    pub fn orchestrator_arguments(self) -> Vec<String> {
+    pub fn nucleus_arguments(self) -> Vec<String> {
         match self {
             AgentKind::Claude => vec!["--allowedTools".into(), "Bash(nucli:*)".into()],
             AgentKind::Codex => vec!["-c".into(), "sandbox_workspace_write.network_access=true".into()],

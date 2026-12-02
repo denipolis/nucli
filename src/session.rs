@@ -30,7 +30,7 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub restored: Option<String>,
     pub prompt: Option<String>,
-    pub orchestrator: bool,
+    pub nucleus: bool,
 }
 
 pub struct Session {
@@ -62,8 +62,8 @@ pub struct Session {
     pub notifications: Option<bool>,
     pub remote: Option<Remote>,
     pub pending: Option<String>,
-    pub orchestrator: bool,
-    pub supervisor: Option<String>,
+    pub nucleus: bool,
+    pub supervised: bool,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
     pub chat: crate::chat::Chat,
@@ -121,8 +121,8 @@ impl Session {
             session.conversation = spec.conversation.clone();
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
-            session.orchestrator = spec.orchestrator;
-            session.chat.shown = spec.orchestrator && session.agent.is_some();
+            session.nucleus = spec.nucleus;
+            session.chat.shown = spec.nucleus && session.agent.is_some();
         }))
     }
 
@@ -203,8 +203,8 @@ impl Session {
                 notifications: None,
                 remote: None,
                 pending: None,
-                orchestrator: false,
-                supervisor: None,
+                nucleus: false,
+                supervised: false,
                 inbox: Vec::new(),
                 typed: None,
                 chat: Default::default(),
@@ -362,7 +362,7 @@ impl Session {
             cwd: self.cwd.clone(),
             uplink: self.uplink,
             notifications: self.notifications,
-            orchestrator: self.orchestrator,
+            supervised: self.supervised,
         }
     }
 
@@ -434,9 +434,9 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         },
         _ => Vec::new(),
     };
-    let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.orchestrator);
+    let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.nucleus);
     let extra: Vec<String> = roles
-        .map(AgentKind::orchestrator_arguments)
+        .map(AgentKind::nucleus_arguments)
         .unwrap_or_default()
         .into_iter()
         .chain(extra)
@@ -535,7 +535,7 @@ mod tests {
             cwd: PathBuf::from("/"),
             restored: None,
             prompt: Some("go".into()),
-            orchestrator: true,
+            nucleus: true,
         };
         let (_, args, _) = command(&spec);
         let line = args.last().unwrap();

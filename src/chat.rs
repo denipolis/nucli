@@ -87,7 +87,7 @@ impl Session {
         if let Some(composer) = &self.chat.composer {
             return composer.clone();
         }
-        let composer = cx.new(|cx| TextInput::new("message the orchestrator", cx));
+        let composer = cx.new(|cx| TextInput::new("tell the nucleus what to get done", cx));
         cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
@@ -115,7 +115,7 @@ fn bubble(message: &Message, pending: bool, theme: &crate::theme::Theme) -> AnyE
             .flex()
             .gap(px(6.0))
             .text_color(theme.muted)
-            .child(div().flex_none().text_color(theme.accent).child(icons::ORCHESTRATOR))
+            .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
             .child(div().flex_1().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
             .into_any_element(),
         Role::User => row

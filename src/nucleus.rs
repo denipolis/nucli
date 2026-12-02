@@ -1,0 +1,342 @@
+use std::path::PathBuf;
+
+use gpui::{App, AppContext, Context, Window};
+
+use crate::agents::{self, AgentProfile};
+use crate::palette::{self, Palette};
+use crate::persist::{NucleusFile, SavedTab};
+use crate::session::{Activity, Kind, Session};
+use crate::store::{self, Store, Workspace};
+use crate::window::WorkspaceView;
+use crate::{icons, paths, settings};
+
+#[derive(Clone, Debug, Default)]
+pub struct Nucleus {
+    pub shown: bool,
+    pub profile: Option<String>,
+    pub tab: Option<String>,
+    pub saved: Option<SavedTab>,
+    pub watching: Option<String>,
+    pub starting: bool,
+}
+
+impl Nucleus {
+    pub fn from_file(file: NucleusFile) -> Nucleus {
+        Nucleus { shown: file.shown, profile: file.profile, saved: file.tab, ..Default::default() }
+    }
+
+    pub fn shown_tab(&self) -> Option<&String> {
+        self.watching.as_ref().or(self.tab.as_ref())
+    }
+}
+
+pub const GUIDE: &str = "
+How you work:
+- Look before you act: `nucli projects` and `nucli tabs` show every project and agent of the workspace.
+- Start one agent per task: nucli new <agent> -p <project> \"<task>\". Write each task so it stands on its own: the goal, where to look, the constraints and how to check the result. Pick the agent from `nucli agents`; ask the user when unsure. Do not edit project code yourself.
+- Continue an agent's work with nucli send <tab> \"<message>\" instead of starting another agent.
+- Do not poll, sleep or wait in a loop. When an agent you started or messaged finishes, waits for a decision or exits, Nucli types a line starting with [nucli] into your prompt. Until then, talk to the user or stop.
+- On [nucli] ... finished: nucli read <tab>, check the result against the task, send the agent what is missing, and report to the user in a few lines.
+- On [nucli] ... waiting: nucli screen <tab>. Answer with nucli keys only when the choice is safe and inside the task; otherwise ask the user.
+- When work is ready for the user, ask for a review: nucli review -p <project> \"<what changed and why, in two lines>\" [file...]. The user sees the changed files in Nucli and approves (the files get staged) or declines with a reason; the answer arrives as a [nucli] line. On decline, send the reason to the agent. Do not commit unless the user asks.
+- Close agents whose work is done and reported with nucli close <tab>.
+- Keep NOTES.md in your folder current: each task, its tab and project, and its state. Read it when a conversation starts, so a fresh conversation picks up where the last one stopped.
+- Keep your replies short: what runs where, what finished, what needs the user.
+";
+
+pub fn brief(workspace: &Workspace) -> String {
+    format!(
+        "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done through coding agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.\n\n```\n{}```\n{GUIDE}",
+        workspace.name,
+        crate::control::HELP.trim_start()
+    )
+}
+
+pub fn folder(workspace: &str) -> PathBuf {
+    paths::data_dir().join("nucleus").join(workspace)
+}
+
+fn prepare(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            std::fs::write(path, text)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn profiles(cx: &App) -> Vec<AgentProfile> {
+    settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()).cloned().collect()
+}
+
+impl Store {
+    pub fn nucleus_of(&self, tab: &str) -> Option<&Workspace> {
+        self.workspaces.iter().find(|workspace| workspace.nucleus.tab.as_deref() == Some(tab))
+    }
+
+    pub fn start_nucleus(
+        &mut self,
+        workspace: &str,
+        profile: AgentProfile,
+        saved: Option<SavedTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
+        if target.nucleus.tab.is_some() || target.nucleus.starting {
+            return;
+        }
+        target.nucleus.profile = Some(profile.name.clone());
+        target.nucleus.starting = true;
+        let dir = folder(workspace);
+        let text = brief(target);
+        let workspace = workspace.to_string();
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let write = dir.clone();
+            let ready = cx.background_executor().spawn(async move { prepare(&write, &text) }).await;
+            let _ = this.update(cx, |store, cx| {
+                if let Err(error) = ready {
+                    eprintln!("nucleus folder: {error}");
+                }
+                let (conversation, resume) =
+                    store::resume_target(&profile, &dir, saved.as_ref().and_then(|tab| tab.conversation.clone()));
+                let mut spec = store::spec(Kind::Agent, Some(profile), None, conversation, resume, dir);
+                spec.nucleus = true;
+                spec.id = saved.as_ref().map(|tab| tab.id.clone());
+                let id = store.spawn(spec, cx);
+                if let (Some(id), Some(tab)) = (&id, &saved)
+                    && let Some(entity) = store.sessions.get(id)
+                {
+                    entity.update(cx, |session, _| session.name = tab.name.clone());
+                }
+                if let Some(target) = store.workspace_mut(&workspace) {
+                    target.nucleus.tab = id;
+                    target.nucleus.starting = false;
+                }
+                store.changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace(workspace) else { return };
+        let Some(profile) = target.nucleus.profile.clone() else { return };
+        let Some(profile) = settings::get(cx).agents.iter().find(|item| item.name == profile).cloned() else { return };
+        let current = target.nucleus.tab.clone();
+        let saved = current
+            .as_ref()
+            .and_then(|id| self.sessions.get(id))
+            .map(|session| session.read(cx).saved_tab())
+            .filter(|_| !fresh);
+        if let Some(id) = current {
+            self.close_tab(&id, cx);
+        }
+        self.start_nucleus(workspace, profile, saved, cx);
+    }
+
+    pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace_mut(workspace) else { return };
+        let Some(saved) = target.nucleus.saved.take() else { return };
+        let profile = saved.profile.as_ref().and_then(|name| profiles(cx).into_iter().find(|item| &item.name == name));
+        if let Some(profile) = profile {
+            self.start_nucleus(workspace, profile, Some(saved), cx);
+        }
+    }
+
+    pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.get(id) else { return };
+        let session = session.read(cx);
+        if !session.supervised {
+            return;
+        }
+        let line = format!(
+            "[nucli] tab {} ({}): {text}. Read it with `nucli read {}`.",
+            crate::control::short(id),
+            session.display_title(),
+            crate::control::short(id)
+        );
+        let nucleus = self.workspace_of(id).and_then(|workspace| workspace.nucleus.tab.as_ref());
+        if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
+            nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        }
+    }
+
+    pub fn deliver(&mut self, cx: &mut Context<Self>) {
+        for session in self.sessions.values() {
+            session.update(cx, |session, cx| session.flush_inbox(cx));
+        }
+    }
+}
+
+impl Session {
+    fn flush_inbox(&mut self, cx: &mut Context<Self>) {
+        let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
+        if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() {
+            return;
+        }
+        if self.activity != Activity::Idle {
+            return;
+        }
+        let text = std::mem::take(&mut self.inbox).join("\n");
+        self.type_message(&text, cx);
+    }
+}
+
+fn update(view: &WorkspaceView, cx: &mut App, change: impl FnOnce(&mut Nucleus)) {
+    let id = view.workspace.clone();
+    store::store(cx).update(cx, |store, cx| {
+        if let Some(target) = store.workspace_mut(&id) {
+            change(&mut target.nucleus);
+        }
+        store.changed(cx);
+    });
+}
+
+pub fn shown(view: &WorkspaceView, cx: &App) -> bool {
+    view.state(cx).is_some_and(|state| state.nucleus.shown && state.host.is_none())
+}
+
+pub fn session(view: &WorkspaceView, cx: &App) -> Option<gpui::Entity<Session>> {
+    let id = view.state(cx)?.nucleus.tab.as_ref()?;
+    view.store(cx).session(id).cloned()
+}
+
+pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+        return;
+    }
+    view.settings = None;
+    update(view, cx, |nucleus| nucleus.shown = on);
+    if on {
+        ensure(view, window, cx);
+    }
+    view.focus_current(window, cx);
+    cx.notify();
+}
+
+pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let on = !shown(view, cx);
+    set_shown(view, on, window, cx);
+}
+
+pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx).filter(|state| state.nucleus.shown && state.host.is_none()) else { return };
+    if state.nucleus.tab.is_some() || state.nucleus.saved.is_some() || state.nucleus.starting {
+        return;
+    }
+    let remembered = state.nucleus.profile.clone();
+    match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
+        Some(profile) => start(view, profile, cx),
+        None => choose(view, window, cx),
+    }
+}
+
+fn start(view: &WorkspaceView, profile: AgentProfile, cx: &mut App) {
+    let id = view.workspace.clone();
+    store::store(cx).update(cx, |store, cx| store.start_nucleus(&id, profile, None, cx));
+}
+
+pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let theme = crate::ui::theme(cx);
+    let profiles = profiles(cx);
+    let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
+    let last = remembered.or(view.store(cx).last_agent.clone());
+    let initial = profiles.iter().position(|profile| Some(&profile.name) == last.as_ref()).unwrap_or(0);
+    let items = profiles
+        .into_iter()
+        .enumerate()
+        .map(|(index, profile)| {
+            let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
+            let mut item = palette::Item::new(profile.name.clone(), {
+                let profile = profile.clone();
+                move |view, window, cx| {
+                    let id = view.workspace.clone();
+                    let running = view.state(cx).and_then(|state| state.nucleus.tab.clone());
+                    let profile = profile.clone();
+                    store::store(cx).update(cx, |store, cx| {
+                        if let Some(running) = running {
+                            store.close_tab(&running, cx);
+                        }
+                        store.start_nucleus(&id, profile, None, cx);
+                    });
+                    view.focus_current(window, cx);
+                }
+            })
+            .subtitle(profile.summary())
+            .glyph(glyph, Some(color.color(theme.dark)))
+            .detail(if index < 9 { (index + 1).to_string() } else { String::new() });
+            item.digit = Some(index + 1);
+            item
+        })
+        .collect();
+    let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
+    let palette = cx.new(|cx| {
+        let mut palette = Palette::new("nucleus agent", &format!("runs the Nucleus of {name}"), items, initial, cx);
+        palette.digits = true;
+        palette
+    });
+    view.show_palette(palette, window, cx);
+}
+
+pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let id = view.workspace.clone();
+    store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, cx));
+    set_shown(view, true, window, cx);
+}
+
+pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    update(view, cx, |nucleus| nucleus.watching = tab);
+    if let Some(id) = view.state(cx).and_then(|state| state.nucleus.watching.clone())
+        && let Some(session) = view.store(cx).session(&id).cloned()
+    {
+        session.update(cx, |session, cx| {
+            if session.attention {
+                session.attention = false;
+                cx.notify();
+            }
+        });
+    }
+    view.focus_current(window, cx);
+}
+
+pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
+    let Some(state) = view.state(cx) else { return false };
+    if state.nucleus.tab.as_deref() == Some(id) {
+        set_shown(view, true, window, cx);
+        watch(view, None, window, cx);
+        return true;
+    }
+    if state.nucleus.shown && state.project_of(id).is_some_and(|project| project.tabs.iter().any(|tab| tab == id)) {
+        watch(view, Some(id.to_string()), window, cx);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_nucleus_between_launches() {
+        let file = NucleusFile {
+            shown: true,
+            profile: Some("claude".into()),
+            tab: Some(SavedTab { id: "t".into(), ..Default::default() }),
+        };
+        let back: NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(back, file);
+        assert_eq!(serde_json::to_string(&NucleusFile::default()).unwrap(), "{}");
+        let mut nucleus = Nucleus::from_file(back);
+        assert!(nucleus.shown && nucleus.tab.is_none() && nucleus.saved.is_some());
+        nucleus.tab = Some("n".into());
+        assert_eq!(nucleus.shown_tab().map(String::as_str), Some("n"));
+        nucleus.watching = Some("a".into());
+        assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
+        let text = brief(&Workspace::new("Work"));
+        assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("NOTES.md"));
+    }
+}

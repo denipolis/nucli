@@ -128,7 +128,7 @@ pub struct SavedTab {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub orchestrator: bool,
+    pub supervised: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
@@ -202,6 +202,25 @@ pub struct WorkspaceFile {
     pub notifications: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<bool>,
+    #[serde(skip_serializing_if = "NucleusFile::is_empty")]
+    pub nucleus: NucleusFile,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct NucleusFile {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<SavedTab>,
+}
+
+impl NucleusFile {
+    fn is_empty(&self) -> bool {
+        *self == NucleusFile::default()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]

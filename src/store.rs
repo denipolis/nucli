@@ -324,6 +324,7 @@ pub struct Workspace {
     pub layouts: Vec<Layout>,
     pub notifications: Option<bool>,
     pub uplink: Option<bool>,
+    pub nucleus: crate::nucleus::Nucleus,
 }
 
 impl Workspace {
@@ -341,6 +342,7 @@ impl Workspace {
             layouts: Vec::new(),
             notifications: None,
             uplink: None,
+            nucleus: Default::default(),
         }
     }
 
@@ -430,6 +432,9 @@ impl Workspace {
     }
 
     pub fn visible_tabs(&self) -> Vec<String> {
+        if self.nucleus.shown {
+            return self.nucleus.shown_tab().cloned().into_iter().collect();
+        }
         let mut tabs: Vec<String> = match self.selected_tab() {
             Some(id) => match crate::splits::group(&self.layouts, id) {
                 Some(index) => crate::splits::tabs(&self.layouts[index]),
@@ -462,7 +467,7 @@ impl Workspace {
     }
 
     pub fn shows(&self, id: &str) -> bool {
-        self.visible_tabs().iter().any(|tab| tab == id) && !self.file_shown()
+        self.visible_tabs().iter().any(|tab| tab == id) && (self.nucleus.shown || !self.file_shown())
     }
 
     fn from_file(file: WorkspaceFile) -> Workspace {
@@ -479,6 +484,7 @@ impl Workspace {
             layouts: file.layouts,
             notifications: file.notifications,
             uplink: file.uplink,
+            nucleus: crate::nucleus::Nucleus::from_file(file.nucleus),
         }
     }
 }
@@ -486,7 +492,7 @@ impl Workspace {
 #[derive(Clone)]
 pub enum Launcher {
     Agent(AgentProfile),
-    Task { profile: AgentProfile, prompt: Option<String>, orchestrator: bool },
+    Task { profile: AgentProfile, prompt: Option<String> },
     Shell(ShellProfile),
     Resume(Conversation),
     Terminal,
@@ -591,7 +597,8 @@ impl Store {
     }
 
     pub fn workspace_of(&self, tab: &str) -> Option<&Workspace> {
-        self.every_workspace().find(|workspace| workspace.project_of(tab).is_some())
+        self.every_workspace()
+            .find(|workspace| workspace.project_of(tab).is_some() || workspace.nucleus.tab.as_deref() == Some(tab))
     }
 
     pub fn workspace_of_project(&self, path: &Path) -> Option<&Workspace> {
@@ -663,9 +670,8 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, orchestrator, .. } = &launcher {
+                if let Launcher::Task { prompt, .. } = &launcher {
                     spec.prompt = prompt.clone();
-                    spec.orchestrator = *orchestrator;
                 }
                 (spec, false)
             }
@@ -739,6 +745,9 @@ impl Store {
         }
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {
             workspace.forget_tab(id);
+            if workspace.nucleus.watching.as_deref() == Some(id) {
+                workspace.nucleus.watching = None;
+            }
             if matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id) {
                 workspace.selected = None;
             }
@@ -829,6 +838,15 @@ impl Store {
     }
 
     pub fn remove_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(target) = self.workspaces.iter_mut().find(|workspace| workspace.nucleus.tab.as_deref() == Some(id))
+        {
+            target.nucleus.tab = None;
+            if let Some(entity) = self.sessions.remove(id) {
+                entity.update(cx, |session, _| session.kill());
+            }
+            self.changed(cx);
+            return;
+        }
         let Some(workspace) = self.workspace_of(id).map(|workspace| workspace.id.clone()) else {
             self.remove_mirror(id, cx);
             return;
@@ -856,6 +874,9 @@ impl Store {
             }
         }
         target.forget_tab(id);
+        if target.nucleus.watching.as_deref() == Some(id) {
+            target.nucleus.watching = None;
+        }
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {
             target.selected = Some(match next {
@@ -943,6 +964,14 @@ impl Store {
                     layouts: workspace.layouts.clone(),
                     notifications: workspace.notifications,
                     uplink: workspace.uplink,
+                    nucleus: crate::persist::NucleusFile {
+                        shown: workspace.nucleus.shown,
+                        profile: workspace.nucleus.profile.clone(),
+                        tab: match workspace.nucleus.tab.as_ref().and_then(|id| self.sessions.get(id)) {
+                            Some(session) => restore.then(|| session.read(cx).saved_tab()),
+                            None => workspace.nucleus.saved.clone(),
+                        },
+                    },
                 })
                 .collect(),
             remotes: self
@@ -1009,9 +1038,7 @@ impl Store {
                         continue;
                     };
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
-                    let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
-                    spec.orchestrator = tab.orchestrator;
-                    spec
+                    spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd)
                 }
                 _ => {
                     let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
@@ -1028,6 +1055,7 @@ impl Store {
                     session.color = tab.color;
                     session.uplink = tab.uplink;
                     session.notifications = tab.notifications;
+                    session.supervised = tab.supervised;
                 });
             }
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {
@@ -1051,6 +1079,7 @@ impl Store {
             }
             target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(|tab| valid.contains(tab)));
         }
+        self.restore_nucleus(workspace, cx);
         cx.notify();
     }
 
@@ -1079,6 +1108,7 @@ impl Store {
                 workspace
                     .all_projects()
                     .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
+                    .chain(workspace.nucleus.tab.clone())
                     .collect()
             })
             .unwrap_or_default();
@@ -1174,18 +1204,7 @@ pub fn spec(
     resume: bool,
     cwd: PathBuf,
 ) -> Spec {
-    Spec {
-        id: None,
-        kind,
-        profile,
-        shell,
-        conversation,
-        resume,
-        cwd,
-        restored: None,
-        prompt: None,
-        orchestrator: false,
-    }
+    Spec { id: None, kind, profile, shell, conversation, resume, cwd, restored: None, prompt: None, nucleus: false }
 }
 
 fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {
@@ -1194,7 +1213,7 @@ fn codex_conversation(session: &Session, taken: &std::collections::HashSet<Strin
     crate::history::newest_codex_conversation(&profile.data_dir()?, &session.project, session.started, taken)
 }
 
-fn resume_target(profile: &AgentProfile, cwd: &Path, conversation: Option<String>) -> (Option<String>, bool) {
+pub fn resume_target(profile: &AgentProfile, cwd: &Path, conversation: Option<String>) -> (Option<String>, bool) {
     use crate::agents::AgentKind;
     match (profile.kind(), conversation) {
         (Some(AgentKind::Claude), Some(id)) => {

@@ -107,7 +107,7 @@ fn approve(id: u64, cx: &mut Context<WorkspaceView>) {
 }
 
 fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    crate::actions::prompt(view, "why decline? (sent to the orchestrator)", "", window, cx, move |reason, _, _, cx| {
+    crate::actions::prompt(view, "why decline? (sent to the nucleus)", "", window, cx, move |reason, _, _, cx| {
         let text = if reason.is_empty() {
             "declined by the user.".to_string()
         } else {
@@ -127,24 +127,12 @@ fn button(
     div().id(id).flex_none().text_color(color).hover(|style| style.bg(theme.hover)).child(label)
 }
 
-pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
-    let state = view.state(cx)?;
-    let project = state.current_project().map(|project| project.path.clone());
-    let selected = state.selected_tab().map(String::from);
-    let shown: Vec<&Review> = view
-        .store(cx)
-        .reviews
-        .iter()
-        .filter(|review| review.workspace == view.workspace)
-        .filter(|review| {
-            Some(&review.project) == project.as_ref() || (review.requester.is_some() && review.requester == selected)
-        })
-        .collect();
-    if shown.is_empty() {
-        return None;
-    }
+pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    let shown: Vec<&Review> =
+        view.store(cx).reviews.iter().filter(|review| review.workspace == view.workspace).collect();
     let theme = ui::theme(cx);
-    let cards: Vec<AnyElement> = shown
+    shown
         .into_iter()
         .map(|review| {
             let id = review.id;
@@ -160,6 +148,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
                     .enumerate()
                     .map(|(index, change)| {
                         let path = root.join(&change.path);
+                        let project = root.clone();
                         div()
                             .id(SharedString::from(format!("review-{id}-file-{index}")))
                             .flex()
@@ -169,7 +158,10 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
                             .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
                             .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
-                            .on_click(cx.listener(move |view, _, window, cx| view.open_path(&path, None, window, cx)))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                crate::actions::show_project(view, &project, window, cx);
+                                view.open_path(&path, None, window, cx);
+                            }))
                             .into_any_element()
                     })
                     .collect(),
@@ -184,18 +176,32 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
             div()
                 .flex()
                 .flex_col()
-                .px(px(10.0))
+                .mx(px(8.0))
+                .mb(px(6.0))
+                .px(px(8.0))
                 .py(px(6.0))
-                .border_t_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.orange)
+                .bg(theme.background)
                 .child(
                     div()
                         .flex()
                         .gap(px(8.0))
-                        .child(div().px(px(4.0)).bg(theme.accent).text_color(theme.on_accent).child("review"))
-                        .child(div().text_color(theme.faint).child(format!("{project_name}{from}")))
-                        .child(div().flex_1())
+                        .child(div().px(px(4.0)).bg(theme.orange).text_color(theme.on_accent).child("review"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.faint)
+                                .child(format!("{project_name}{from}")),
+                        ),
+                )
+                .child(div().py(px(2.0)).child(review.note.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
                         .child(
                             button(SharedString::from(format!("review-{id}-changes")), "[changes]", theme.muted, cx)
                                 .on_click(cx.listener(move |view, _, window, cx| {
@@ -212,7 +218,6 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
                                 .on_click(cx.listener(move |view, _, window, cx| decline(view, id, window, cx))),
                         ),
                 )
-                .child(div().py(px(2.0)).child(review.note.clone()))
                 .child(
                     div()
                         .id(SharedString::from(format!("review-{id}-files")))
@@ -224,8 +229,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
                 )
                 .into_any_element()
         })
-        .collect();
-    Some(div().flex_none().flex().flex_col().children(cards).into_any_element())
+        .collect()
 }
 
 #[cfg(test)]

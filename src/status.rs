@@ -228,7 +228,7 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
-                    chat: session.orchestrator.then_some(session.chat.length),
+                    chat: session.nucleus.then_some(session.chat.length),
                 })
             })
             .collect();

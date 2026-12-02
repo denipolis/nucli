@@ -139,19 +139,13 @@ fn help(caller: Option<&str>, cx: &App) -> String {
     let store = store::store(cx).read(cx);
     let session = caller.and_then(|caller| store.session(caller)).map(|session| session.read(cx));
     let mut text = HELP.trim_start().to_string();
-    if session.is_some_and(|session| session.orchestrator) {
-        text.push_str(crate::orchestrator::GUIDE);
-        if caller
-            .and_then(|caller| caller_place(store, caller))
-            .is_some_and(|place| place.project.as_os_str().is_empty())
-        {
-            text.push_str(crate::orchestrator::WORKSPACE_GUIDE);
-        }
+    if session.is_some_and(|session| session.nucleus) {
+        text.push_str(crate::nucleus::GUIDE);
     }
     text
 }
 
-const HELP: &str = "
+pub const HELP: &str = "
 nucli controls Nucli, the terminal this tab runs in.
 
 Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix works.
@@ -190,34 +184,40 @@ pub fn status(session: &Session) -> &'static str {
 struct Place {
     workspace: String,
     project: PathBuf,
+    nucleus: bool,
 }
 
 fn caller_place(store: &Store, caller: &str) -> Option<Place> {
-    let workspace = store.workspaces.iter().find(|workspace| workspace.project_of(caller).is_some())?;
-    Some(Place { workspace: workspace.id.clone(), project: workspace.project_of(caller)?.path.clone() })
+    store.workspaces.iter().find_map(|workspace| {
+        let place = |project: PathBuf, nucleus: bool| Place { workspace: workspace.id.clone(), project, nucleus };
+        if workspace.nucleus.tab.as_deref() == Some(caller) {
+            return Some(place(PathBuf::new(), true));
+        }
+        workspace.project_of(caller).map(|project| place(project.path.clone(), false))
+    })
 }
 
-fn reachable(store: &Store, caller: Option<&str>, cx: &App) -> Vec<Place> {
+fn is_nucleus(caller: Option<&str>, cx: &App) -> bool {
+    caller.is_some_and(|caller| store::store(cx).read(cx).nucleus_of(caller).is_some())
+}
+
+fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
     let own = caller.and_then(|caller| caller_place(store, caller));
     let whole = |workspace: &crate::store::Workspace| -> Vec<Place> {
         workspace
             .all_projects()
-            .map(|project| Place { workspace: workspace.id.clone(), project: project.path.clone() })
+            .map(|project| Place { workspace: workspace.id.clone(), project: project.path.clone(), nucleus: false })
             .collect()
     };
-    let orchestrator =
-        caller.and_then(|caller| store.session(caller)).is_some_and(|session| session.read(cx).orchestrator);
     match own {
-        Some(place) if orchestrator && place.project.as_os_str().is_empty() => {
-            store.workspace(&place.workspace).map(whole).unwrap_or_default()
-        }
+        Some(place) if place.nucleus => store.workspace(&place.workspace).map(whole).unwrap_or_default(),
         Some(place) => vec![place],
         None => store.workspaces.iter().filter(|workspace| !workspace.closed).flat_map(whole).collect(),
     }
 }
 
-fn reachable_tabs(store: &Store, caller: Option<&str>, cx: &App) -> Vec<String> {
-    reachable(store, caller, cx)
+fn reachable_tabs(store: &Store, caller: Option<&str>) -> Vec<String> {
+    reachable(store, caller)
         .iter()
         .filter_map(|place| store.workspace(&place.workspace)?.project(&place.project))
         .flat_map(|project| project.tabs.iter().cloned())
@@ -228,7 +228,7 @@ fn find(caller: Option<&str>, query: Option<&String>, cx: &App) -> Result<gpui::
     let query = query.ok_or("Name a tab: run `nucli tabs` for the ids.")?;
     let store = store::store(cx).read(cx);
     let hits: Vec<String> =
-        reachable_tabs(store, caller, cx).into_iter().filter(|id| id.starts_with(query.as_str())).collect();
+        reachable_tabs(store, caller).into_iter().filter(|id| id.starts_with(query.as_str())).collect();
     match hits.as_slice() {
         [id] => store.session(id).cloned().ok_or_else(|| format!("Tab {query} is gone.")),
         [] => Err(format!("No tab {query} here. Run `nucli tabs`.")),
@@ -237,9 +237,6 @@ fn find(caller: Option<&str>, query: Option<&String>, cx: &App) -> Result<gpui::
 }
 
 fn kind_label(session: &Session) -> &'static str {
-    if session.orchestrator {
-        return "orchestrator";
-    }
     match session.kind {
         Kind::Agent => "agent",
         _ if session.running_agent.is_some() => "agent",
@@ -260,7 +257,7 @@ fn program(session: &Session) -> String {
 fn tabs(caller: Option<&str>, cx: &App) -> String {
     let store = store::store(cx).read(cx);
     let mut lines = Vec::new();
-    for place in reachable(store, caller, cx) {
+    for place in reachable(store, caller) {
         let Some(project) = store.workspace(&place.workspace).and_then(|workspace| workspace.project(&place.project))
         else {
             continue;
@@ -300,7 +297,7 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
 
 fn projects(caller: Option<&str>, cx: &App) -> String {
     let store = store::store(cx).read(cx);
-    let lines: Vec<String> = reachable(store, caller, cx)
+    let lines: Vec<String> = reachable(store, caller)
         .iter()
         .filter(|place| !place.project.as_os_str().is_empty())
         .filter_map(|place| {
@@ -412,9 +409,9 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         ));
     }
     let id = short(&session.id).to_string();
-    let supervisor = caller.map(String::from);
+    let supervised = is_nucleus(caller, cx);
     entity.update(cx, |session, cx| {
-        session.supervisor = supervisor.or(session.supervisor.take());
+        session.supervised |= supervised;
         session.type_message(&text, cx);
     });
     Ok(format!("Sent to {id}."))
@@ -476,7 +473,7 @@ fn profiles_list(cx: &App) -> String {
 
 fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> Result<(String, PathBuf), String> {
     let store = store::store(cx);
-    let places = reachable(store.read(cx), caller, cx);
+    let places = reachable(store.read(cx), caller);
     let workspace = caller
         .and_then(|caller| caller_place(store.read(cx), caller))
         .map(|place| place.workspace)
@@ -516,13 +513,14 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, St
     let profile = profile_named(name, cx)?;
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    let launcher = Launcher::Task { profile: profile.clone(), prompt, orchestrator: false };
+    let launcher = Launcher::Task { profile: profile.clone(), prompt };
+    let supervised = is_nucleus(caller, cx);
     let store = store::store(cx);
     let id = store
         .update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx))
         .ok_or("The agent did not start.")?;
     if let Some(session) = store.read(cx).session(&id).cloned() {
-        session.update(cx, |session, _| session.supervisor = caller.map(String::from));
+        session.update(cx, |session, _| session.supervised = supervised);
     }
     let place = store
         .read(cx)
