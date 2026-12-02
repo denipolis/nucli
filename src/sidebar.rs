@@ -49,6 +49,7 @@ pub struct TabInfo {
     pub terminal: bool,
     pub loose: bool,
     pub watched: bool,
+    pub supervised: bool,
     pub subagents: Vec<crate::claude::Subagent>,
 }
 
@@ -77,6 +78,7 @@ impl TabInfo {
             terminal: session.kind == Kind::Terminal,
             loose: false,
             watched: false,
+            supervised: session.supervised,
             subagents: session.subagents.clone(),
         }
     }
@@ -385,6 +387,15 @@ fn tab_row(
                 )
                 .into_any_element()
         }))
+        .when(info.supervised, |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("tab-nucleus-{id}")))
+                    .text_color(if selected { theme.on_accent } else { theme.faint })
+                    .child(icons::NUCLEUS)
+                    .tooltip(ui::tooltip("Reports to the Nucleus")),
+            )
+        })
         .when(info.watched, |this| {
             this.child(
                 div()
