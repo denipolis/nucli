@@ -1149,6 +1149,10 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                 .gap(px(6.0))
                 .group(group.clone())
                 .when(!pending, |this| this.child(actions(message, index, false, group, look)))
+                .when(pending, |this| {
+                    let label = if look.live == usize::MAX { "sending…" } else { "queued" };
+                    this.child(div().flex_none().text_color(theme.faint).child(label))
+                })
                 .child(
                     div()
                         .max_w(relative(0.8))
@@ -1442,6 +1446,7 @@ fn composer_box(
     let id = session.id.clone();
     let attachments: Vec<AnyElement> =
         session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
+    let working = session.activity == Activity::Working;
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
         || session.chat.reply.is_some();
@@ -1523,13 +1528,25 @@ fn composer_box(
                         .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
                 )
                 .child(div().flex_1())
+                .when(working, |this| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("chat-stop-{id}")))
+                            .px(px(6.0))
+                            .text_color(theme.red)
+                            .hover(|style| style.bg(theme.hover))
+                            .child("[esc] stop")
+                            .tooltip(ui::tooltip("Interrupt the agent"))
+                            .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b"))),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("chat-send-{id}")))
                         .px(px(6.0))
                         .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                         .when(!ready, |this| this.text_color(theme.faint))
-                        .child("[enter] send")
+                        .child(if working { "[enter] queue" } else { "[enter] send" })
                         .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
                 ),
         )
