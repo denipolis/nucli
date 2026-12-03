@@ -173,6 +173,30 @@ fn marker(text: &str) -> bool {
 }
 
 impl Chat {
+    pub fn markdown(&self, agent: &str) -> String {
+        let mut parts = Vec::new();
+        let mut speaker = None;
+        for row in &self.rows {
+            let (role, text) = match *row {
+                Row::Message(at) if !marker(&self.messages[at].text) && !self.messages[at].text.is_empty() => {
+                    (self.messages[at].role, self.messages[at].text.clone())
+                }
+                Row::Tools(start, end) => {
+                    let calls: Vec<&Call> =
+                        self.messages[start..end].iter().filter_map(|message| message.call.as_ref()).collect();
+                    (Role::Assistant, format!("_{}_", summary(&calls)))
+                }
+                Row::Message(_) => continue,
+            };
+            if speaker.as_ref() != Some(&role) {
+                parts.push(format!("**{}**", if role == Role::User { "You" } else { agent }));
+                speaker = Some(role);
+            }
+            parts.push(text);
+        }
+        parts.join("\n\n")
+    }
+
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
         let before = self.outgoing.len();
@@ -2468,6 +2492,16 @@ mod tests {
         assert_eq!(rows(&messages), vec![Row::Message(0), Row::Tools(1, 6), Row::Message(6)]);
         let calls: Vec<&Call> = messages[1..6].iter().filter_map(|message| message.call.as_ref()).collect();
         assert_eq!(summary(&calls), "Ran 2 commands, read 1 file, ran 2 web searches, used TodoWrite");
+        let mut chat = Chat::default();
+        chat.update(
+            1,
+            [messages.clone(), vec![Message::new(Role::User, "[nucli] note"), Message::new(Role::Assistant, "more")]]
+                .concat(),
+        );
+        assert_eq!(
+            chat.markdown("claude"),
+            "**You**\n\ngo\n\n**claude**\n\n_Ran 2 commands, read 1 file, ran 2 web searches, used TodoWrite_\n\ndone\n\nmore"
+        );
     }
 
     #[test]

@@ -1428,6 +1428,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|view, _: &ToggleNucleus, window, cx| crate::nucleus::toggle(view, window, cx)))
         .on_action(cx.listener(|view, _: &ToggleChat, window, cx| crate::nucleus_view::toggle_chat(view, window, cx)))
         .on_action(cx.listener(|view, _: &AddToChat, window, cx| crate::file_view::add_to_chat(view, window, cx)))
+        .on_action(cx.listener(|view, _: &CopyChat, _, cx| crate::nucleus_view::copy_chat(view, cx)))
         .on_action(cx.listener(|view, _: &RestartNucleus, window, cx| crate::nucleus::restart(view, false, window, cx)))
         .on_action(
             cx.listener(|view, _: &NewNucleusConversation, window, cx| crate::nucleus::restart(view, true, window, cx)),

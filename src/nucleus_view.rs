@@ -670,16 +670,29 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
         .into_any_element()
 }
 
-pub fn toggle_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let session = if nucleus::shown(view, cx) {
+fn shown_session(view: &WorkspaceView, cx: &App) -> Option<Entity<Session>> {
+    if nucleus::shown(view, cx) {
         let tab = view.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
         tab.and_then(|id| view.store(cx).session(&id).cloned())
     } else {
         view.selected_session(cx)
-    };
-    if let Some(session) = session {
+    }
+}
+
+pub fn toggle_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if let Some(session) = shown_session(view, cx) {
         session.update(cx, |session, cx| session.toggle_chat(window, cx));
     }
+}
+
+pub fn copy_chat(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    let Some(session) = shown_session(view, cx) else { return };
+    let session = session.read(cx);
+    if session.chat.messages.is_empty() {
+        return;
+    }
+    let text = session.chat.markdown(&session.display_title());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
 }
 
 fn pick(
