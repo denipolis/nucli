@@ -248,6 +248,16 @@ fn run(line: &str, cx: &mut App) {
             window.dispatch_event(gpui::FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
             window.dispatch_event(gpui::FileDropEvent::Submit { position }.to_platform_input(), cx);
         }
+        "hover" => {
+            let mut parts = rest.split_whitespace().filter_map(|part| part.parse::<f32>().ok());
+            let (Some(x), Some(y)) = (parts.next(), parts.next()) else { return };
+            let event = gpui::MouseMoveEvent {
+                position: gpui::point(gpui::px(x), gpui::px(y)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
         "action" => {
             if let Some(command) = commands::find(rest.trim()) {
                 window.dispatch_action((command.action)(), cx);
