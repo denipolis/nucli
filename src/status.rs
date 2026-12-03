@@ -104,6 +104,15 @@ fn asks_trust(line: &str) -> bool {
         .any(|question| text.contains(question))
 }
 
+fn trust_keys(lines: &[String], application: bool) -> Option<Vec<u8>> {
+    if !lines.iter().any(|line| asks_trust(line)) {
+        return None;
+    }
+    let yes = lines.iter().position(|line| asks_trust(line) && line.to_lowercase().contains("yes"));
+    let last = lines.len().checked_sub(1)?;
+    Some(yes.and_then(|row| crate::strip::choose(lines, 0, last, row, application)).unwrap_or(b"\r".to_vec()))
+}
+
 fn compacting(line: &str) -> bool {
     let text = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     text.starts_with("compacting ") || text.starts_with("auto-compacting") || text.contains("detected, auto-compacting")
@@ -394,10 +403,13 @@ impl Session {
             && agent_running
             && !self.trusted
             && self.started.elapsed().is_ok_and(|age| age.as_secs() < 60)
-            && self.terminal.screen_lines().iter().any(|line| asks_trust(line))
+            && let Some(keys) = trust_keys(
+                &self.terminal.screen_lines(),
+                self.terminal.mode().contains(alacritty_terminal::term::TermMode::APP_CURSOR),
+            )
         {
             self.trusted = true;
-            self.terminal.write(b"\r");
+            self.terminal.write(&keys);
         }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
         let changed = self.foreground != name || self.subagents != probe.subagents || self.agent_info != info;
@@ -423,6 +435,9 @@ impl Session {
             if self.kind == Kind::Agent && self.conversation.as_deref() != Some(&status.session_id) {
                 self.conversation = Some(status.session_id.clone());
             }
+        } else if agent_running && !self.nucleus && self.terminal.screen_lines().iter().any(|line| asks_trust(line)) {
+            self.activity = Activity::Waiting;
+            self.pending = self.argument.take().or(self.pending.take());
         } else if agent_running {
             let last = self.terminal.activity.last_output.load(Ordering::Acquire);
             let since = self.terminal.activity.busy_since.load(Ordering::Acquire);
@@ -458,7 +473,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_trust, compacting};
+    use super::{asks_trust, compacting, trust_keys};
 
     #[test]
     fn spots_compaction_spinners() {
@@ -476,5 +491,18 @@ mod tests {
         assert!(asks_trust("> Do you trust the contents of this directory?"));
         assert!(asks_trust("› 1. Yes, allow Codex to work in this folder without asking for approval"));
         assert!(!asks_trust("I trust the tests in this repo"));
+    }
+
+    #[test]
+    fn says_yes_to_folder_trust() {
+        let screen = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        let no_first = screen(
+            " Claude Code'll be able to read, edit, and execute files here.\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel",
+        );
+        assert_eq!(trust_keys(&no_first, false), Some(b"\x1b[B\r".to_vec()));
+        let yes_first = screen(" ❯ 1. Yes, I trust this folder\n   2. No, exit");
+        assert_eq!(trust_keys(&yes_first, false), Some(b"\r".to_vec()));
+        assert_eq!(trust_keys(&screen(" > Do you trust the contents of this directory?"), false), Some(b"\r".to_vec()));
+        assert_eq!(trust_keys(&screen(" ❯ hello"), false), None);
     }
 }

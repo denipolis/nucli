@@ -68,6 +68,7 @@ pub struct Session {
     pub supervised: bool,
     pub trusted: bool,
     pub task: Option<String>,
+    pub argument: Option<String>,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
     pub chat: crate::chat::Chat,
@@ -142,6 +143,7 @@ impl Session {
             session.conversation = spec.conversation.clone();
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
+            session.argument = spec.prompt.clone().filter(|_| prompt_argument(&spec));
             session.nucleus = spec.nucleus;
             session.task = spec.prompt.clone();
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
@@ -232,6 +234,7 @@ impl Session {
                 supervised: false,
                 trusted: false,
                 task: None,
+                argument: None,
                 inbox: Vec::new(),
                 typed: None,
                 chat: Default::default(),
@@ -436,6 +439,10 @@ impl Session {
         let last = self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
         let settled = last > 0 && crate::terminal::now_ms().saturating_sub(last) >= 1500;
         if !settled || self.running_agent.is_none() || self.activity == Activity::Waiting {
+            return;
+        }
+        if !self.chat.messages.is_empty() {
+            self.pending = None;
             return;
         }
         if let Some(text) = self.pending.take() {
