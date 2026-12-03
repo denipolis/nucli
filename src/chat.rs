@@ -82,6 +82,17 @@ fn rows(messages: &[Message]) -> Vec<Row> {
     rows
 }
 
+fn clip(line: &str) -> String {
+    match line.char_indices().nth(80) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
+    }
+}
+
+fn marker(text: &str) -> bool {
+    ["[nucli]", "[Request interrupted", "[context compacted"].iter().any(|prefix| text.starts_with(prefix))
+}
+
 fn behind(list: &ListState) -> bool {
     let count = list.item_count();
     let viewport = list.viewport_bounds();
@@ -572,12 +583,7 @@ impl Session {
             .chat
             .messages
             .iter()
-            .filter(|message| {
-                message.role == Role::User
-                    && !["[nucli]", "[Request interrupted", "[context compacted"]
-                        .iter()
-                        .any(|prefix| message.text.starts_with(prefix))
-            })
+            .filter(|message| message.role == Role::User && !marker(&message.text))
             .map(|message| message.text.clone())
             .chain(self.chat.outgoing.iter().map(|(text, _)| text.clone()))
             .collect();
@@ -1795,6 +1801,18 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
         None => (String::new(), None),
     };
+    let total = rows.len().max(1) as f32;
+    let prompts: Vec<(usize, String)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row, item)| match item {
+            Row::Message(at) if messages[*at].role == Role::User && !marker(&messages[*at].text) => {
+                Some((row, clip(messages[*at].text.lines().find(|line| !line.trim().is_empty()).unwrap_or("image"))))
+            }
+            _ => None,
+        })
+        .collect();
+    let rail_list = list_state.clone();
     let items = list(list_state, move |index, _, _| {
         let look = Look {
             theme: &item_theme,
@@ -1838,6 +1856,30 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .flex_col()
             .pb(px(8.0))
             .child(items)
+            .when(prompts.len() > 1, |this| {
+                this.child(div().absolute().top(px(8.0)).bottom(px(16.0)).right(px(2.0)).w(px(10.0)).children(
+                    prompts.into_iter().map(|(row, first)| {
+                        let list = rail_list.clone();
+                        div()
+                            .id(SharedString::from(format!("chat-rail-{}-{row}", session.id)))
+                            .absolute()
+                            .top(relative(row as f32 / total))
+                            .left_0()
+                            .w_full()
+                            .h(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .child(div().w_full().h(px(2.0)).bg(theme.border).hover(|style| style.bg(theme.accent)))
+                            .tooltip(ui::tooltip(first))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) });
+                                cx.refresh_windows();
+                            })
+                    }),
+                ))
+            })
             .when(behind, |this| {
                 this.child(
                     div()
