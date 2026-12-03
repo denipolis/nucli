@@ -626,6 +626,7 @@ impl Render for Session {
             .detach();
             cx.on_blur(&self.focus, window, |session, _, cx| session.focus_changed(false, cx)).detach();
         }
+        self.follow_panel(window, cx);
         if self.chat.shown {
             return crate::chat::render(self, window, cx);
         }

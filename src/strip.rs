@@ -22,6 +22,11 @@ pub fn is_rule(line: &str) -> bool {
         && text.chars().filter(|character| RULE.contains(*character)).count() * 10 >= count * 8
 }
 
+pub fn input_box(lines: &[String]) -> bool {
+    let rules: Vec<usize> = (0..lines.len()).filter(|&row| is_rule(&lines[row])).collect();
+    rules.windows(2).any(|pair| pair[1] - pair[0] <= 12 && lines[pair[0] + 1].trim_start().starts_with(['>', '❯', '›']))
+}
+
 fn blank(line: &str) -> bool {
     line.trim().is_empty()
 }
@@ -217,6 +222,16 @@ mod tests {
     }
 
     const RULE_LINE: &str = "────────────────────────────────────────";
+
+    #[test]
+    fn sees_the_input_box_only_when_the_agent_shows_it() {
+        let prompt = format!("hello\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ? for shortcuts");
+        assert!(input_box(&screen(&prompt, 20)));
+        let panel = format!(
+            "{RULE_LINE}\n\n  Settings  Status  Config\n\n  ╭{RULE_LINE}╮\n  │ ⌕ Search settings…\n  ╰{RULE_LINE}╯\n\n  ❯ Auto-compact   on\n    Show tips      on\n\n  Esc to go back"
+        );
+        assert!(!input_box(&screen(&panel, 20)));
+    }
 
     #[test]
     fn reads_the_permission_mode() {

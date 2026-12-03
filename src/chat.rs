@@ -26,6 +26,7 @@ pub struct Chat {
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
+    peeking: bool,
     pub selection: Selection,
     pub reply: Option<String>,
     links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
@@ -303,6 +304,9 @@ impl Session {
             return;
         }
         self.chat.shown = !self.chat.shown;
+        if std::mem::take(&mut self.chat.peeking) {
+            self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
+        }
         if self.chat.shown {
             self.chat.length = None;
             self.terminal.scroll(alacritty_terminal::grid::Scroll::Bottom);
@@ -635,6 +639,28 @@ impl Session {
             composer.update(cx, |composer, _| composer.menu = menu);
         }
         cx.notify();
+    }
+
+    pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let peeking = self.chat.peeking;
+        let now = crate::terminal::now_ms();
+        let sent = self.chat.shown
+            && self.chat.outgoing.iter().any(|(text, at)| text.starts_with('/') && now.saturating_sub(*at) < 10000);
+        if !(peeking || sent) || !self.is_running() || self.agent_kind() != "claude" {
+            return;
+        }
+        let boxed = crate::strip::input_box(&self.terminal.screen_lines());
+        if peeking == boxed {
+            if peeking {
+                self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
+                let count = self.chat.rows.len() + self.chat.outgoing.len();
+                self.chat.relist(count);
+            }
+            self.chat.peeking = !peeking;
+            self.chat.shown = peeking;
+            cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
+            cx.notify();
+        }
     }
 
     fn agent_kind(&self) -> &'static str {
