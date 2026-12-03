@@ -37,6 +37,7 @@ pub struct Chat {
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
     pub draft: String,
+    code: std::rc::Rc<crate::chat_text::Code>,
     mode: Option<String>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
@@ -787,7 +788,6 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
         at += 1;
         let key = Some((index, at - 1));
         if line.trim_start().starts_with('|')
-            && line.trim_start().starts_with('|')
             && let Some(aligns) = lines.get(at).and_then(|next| alignments(next))
         {
             let mut rows = vec![cells(line)];
@@ -805,8 +805,17 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 at += 1;
             }
             let code: String = lines[start..at].join("\n");
-            let body =
-                (start..at).map(|row| div().min_h(px(4.0)).child(run(lines[row], Some((index, row)), false, paint)));
+            let syntax = crate::chat_text::code_tokens(language, &lines[start..at], paint);
+            let body = (start..at).map(|row| {
+                let tokens = syntax.as_ref().and_then(|syntax| syntax.get(row - start)).map_or(&[][..], Vec::as_slice);
+                div().min_h(px(4.0)).child(crate::chat_text::colored(
+                    lines[row],
+                    Some((index, row)),
+                    false,
+                    tokens,
+                    paint,
+                ))
+            });
             column = column.child(
                 div()
                     .my(px(4.0))
@@ -832,7 +841,13 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                                     }),
                             ),
                     )
-                    .child(div().px(px(8.0)).py(px(2.0)).text_color(theme.muted).children(body)),
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .text_color(if syntax.is_some() { theme.text } else { theme.muted })
+                            .children(body),
+                    ),
             );
             at += 1;
             continue;
@@ -1883,6 +1898,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let runs = session.chat.selection.runs.clone();
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
+    let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
         None => (String::new(), None),
@@ -1916,6 +1932,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 session: entity.clone(),
                 query: &query,
                 current,
+                code: &code,
             },
         };
         match rows.get(index) {

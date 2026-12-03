@@ -188,6 +188,10 @@ pub fn highlight(name: &str, text: &str) -> Option<Vec<(Range<usize>, Token)>> {
     Some(ranges)
 }
 
+pub fn language_for(tag: &str) -> Option<&'static str> {
+    language(&tag.trim().to_lowercase())
+}
+
 fn language(key: &str) -> Option<&'static str> {
     Some(match key {
         "rs" | "rust" => "Rust",

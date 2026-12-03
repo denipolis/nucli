@@ -8,6 +8,7 @@ use gpui::{
     TextLayout, UnderlineStyle, WeakEntity, px,
 };
 
+use crate::highlight::Token;
 use crate::messages::{Message, Role};
 use crate::session::{Session, SessionEvent};
 use crate::terminal::links::{Target, tokens};
@@ -317,6 +318,43 @@ pub struct Paint<'a> {
     pub session: WeakEntity<Session>,
     pub query: &'a str,
     pub current: Option<Spot>,
+    pub code: &'a Code,
+}
+
+pub type Colors = Vec<Vec<(Range<usize>, Token)>>;
+pub type Code = RefCell<HashMap<u64, Rc<Colors>>>;
+
+pub fn code_tokens(language: &str, lines: &[&str], paint: &Paint) -> Option<Rc<Colors>> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (language, lines).hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(found) = paint.code.borrow().get(&key) {
+        return Some(found.clone());
+    }
+    let found = Rc::new(line_tokens(language, lines)?);
+    paint.code.borrow_mut().insert(key, found.clone());
+    Some(found)
+}
+
+fn line_tokens(language: &str, lines: &[&str]) -> Option<Colors> {
+    let ranges = crate::highlight::highlight(crate::highlight::language_for(language)?, &lines.join("\n"))?;
+    let mut start = 0;
+    Some(
+        lines
+            .iter()
+            .map(|line| {
+                let end = start + line.len();
+                let inside = ranges
+                    .iter()
+                    .filter(|(range, _)| range.start < end && start < range.end)
+                    .map(|(range, token)| (range.start.max(start) - start..range.end.min(end) - start, *token))
+                    .collect();
+                start = end + 1;
+                inside
+            })
+            .collect(),
+    )
 }
 
 pub fn hits(text: &str, query: &str) -> Vec<usize> {
@@ -328,6 +366,16 @@ pub fn hits(text: &str, query: &str) -> Vec<usize> {
 }
 
 pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyElement {
+    colored(text, key, markdown, &[], paint)
+}
+
+pub fn colored(
+    text: &str,
+    key: Option<Key>,
+    markdown: bool,
+    syntax: &[(Range<usize>, Token)],
+    paint: &Paint,
+) -> AnyElement {
     let theme = paint.theme;
     let (shown, spans, named) = if markdown { marked(text) } else { (text.to_string(), Vec::new(), Vec::new()) };
     let selected = key.and_then(|key| selected(paint.range, key, shown.len()));
@@ -351,6 +399,7 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
         paint.current.filter(|spot| (spot.message, spot.line) == (message, line)).map(|spot| spot.offset)
     });
     points.extend(found.iter().flat_map(|range| [range.start, range.end]));
+    points.extend(syntax.iter().flat_map(|(range, _)| [range.start, range.end]).filter(|point| *point <= shown.len()));
     points.sort();
     points.dedup();
     let within = |outer: &Range<usize>, inner: &Range<usize>| outer.start <= inner.start && inner.end <= outer.end;
@@ -365,10 +414,15 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
             let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
             let hit = found.iter().find(|found| within(found, &range));
             let current = hit.is_some_and(|hit| Some(hit.start) == now);
-            (bold || code || link || chosen || hit.is_some()).then(|| {
+            let token = syntax.iter().find(|(token, _)| within(token, &range)).map(|(_, token)| *token);
+            (bold || code || link || chosen || hit.is_some() || token.is_some()).then(|| {
                 let style = HighlightStyle {
                     font_weight: bold.then_some(FontWeight::BOLD),
-                    color: (code || link).then_some(theme.accent),
+                    color: if code || link {
+                        Some(theme.accent)
+                    } else {
+                        token.map(|token| crate::editor::token_color(token, theme))
+                    },
                     background_color: if chosen {
                         Some(theme.accent.opacity(0.3))
                     } else if current {
@@ -411,6 +465,16 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_code_by_line() {
+        let lines = line_tokens("rust", &["fn main() {", "    let x = 1;", "}"]).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains(&(0..2, Token::Keyword)));
+        assert!(lines[1].contains(&(4..7, Token::Keyword)));
+        assert!(lines[1].iter().all(|(range, _)| range.end <= "    let x = 1;".len()));
+        assert!(line_tokens("nonsense", &["x"]).is_none());
+    }
 
     #[test]
     fn shows_the_selectable_lines() {

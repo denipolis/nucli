@@ -260,7 +260,7 @@ fn highlights(language: Option<&str>, rows: &[Row]) -> Vec<Vec<(Range<usize>, To
     result
 }
 
-fn token_color(token: Token, theme: &Theme) -> Hsla {
+pub(crate) fn token_color(token: Token, theme: &Theme) -> Hsla {
     let syntax = &theme.syntax;
     match token {
         Token::Keyword => syntax.keyword,
