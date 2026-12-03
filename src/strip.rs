@@ -177,7 +177,8 @@ pub fn activity(lines: &[String]) -> Option<String> {
 }
 
 pub fn mode(lines: &[String]) -> Option<String> {
-    let line = lines.iter().rev().take(15).find(|line| line.contains("(shift+tab to cycle)"))?;
+    let last = lines.iter().rposition(|line| !blank(line))?;
+    let line = lines[last.saturating_sub(15)..=last].iter().rev().find(|line| line.contains("(shift+tab to cycle)"))?;
     let name = line[..line.find(" on (shift+tab")?].trim_start_matches(|character: char| !character.is_alphanumeric());
     Some(name.trim().to_string()).filter(|name| !name.is_empty())
 }
@@ -218,6 +219,9 @@ mod tests {
         );
         assert_eq!(mode(&lines("  ⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan mode"));
         assert_eq!(mode(&lines("  ? for shortcuts")), None);
+        let mut tall = lines("  ⏸ plan mode on (shift+tab to cycle)");
+        tall.extend(std::iter::repeat_n(String::new(), 30));
+        assert_eq!(mode(&tall).as_deref(), Some("plan mode"));
     }
 
     #[test]
