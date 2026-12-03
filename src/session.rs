@@ -20,6 +20,7 @@ pub enum SessionEvent {
     Run(String),
     Watch(String),
     Menu(gpui::Point<gpui::Pixels>, Option<crate::terminal::links::Target>),
+    CanvasMenu(gpui::Point<gpui::Pixels>),
 }
 
 pub struct Spec {

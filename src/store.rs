@@ -820,6 +820,16 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::CanvasMenu(position) => {
+                if let Some(window) = self.window_of(&id) {
+                    let position = *position;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, _, cx| {
+                            view.open_menu(position, crate::nucleus_view::canvas_menu(position), cx)
+                        });
+                    });
+                }
+            }
         }
     }
 

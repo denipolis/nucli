@@ -326,13 +326,21 @@ fn note_at(view: &WorkspaceView, drag: &DraggedNote, mouse: gpui::Point<gpui::Pi
     mouse - origin - drag.grab.get()
 }
 
+pub fn anchor(view: &WorkspaceView, at: gpui::Point<gpui::Pixels>, window: &Window) -> ([f32; 2], Side) {
+    let area = view.pane_bounds.borrow().get(NOTES_AREA).copied().unwrap_or_default();
+    let at = at - area.origin;
+    let side = if at.x + notes_width(window) / 2.0 > area.size.width / 2.0 { Side::Right } else { Side::Left };
+    let x = if side == Side::Right { area.size.width - at.x } else { at.x };
+    ([f32::from(x).max(0.0), f32::from(at.y).max(0.0)], side)
+}
+
+pub fn canvas_menu(position: gpui::Point<gpui::Pixels>) -> Vec<menu::Item> {
+    vec![menu::action("New Note Here…", move |view, window, cx| nucleus::new_note(view, Some(position), window, cx))]
+}
+
 fn place_note(view: &mut WorkspaceView, drag: &DraggedNote, window: &Window, cx: &mut App) {
     view.moving_note = None;
-    let area = view.pane_bounds.borrow().get(NOTES_AREA).map(|area| area.size.width).unwrap_or_default();
-    let at = note_at(view, drag, window.mouse_position());
-    let side = if at.x + notes_width(window) / 2.0 > area / 2.0 { Side::Right } else { Side::Left };
-    let x = if side == Side::Right { area - at.x } else { at.x };
-    let position = [f32::from(x).max(0.0), f32::from(at.y).max(0.0)];
+    let (position, side) = anchor(view, window.mouse_position() - drag.grab.get(), window);
     let workspace = view.workspace.clone();
     crate::store::store(cx).update(cx, |store, cx| store.place_note(&workspace, &drag.name, position, side, cx));
 }

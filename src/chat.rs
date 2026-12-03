@@ -2315,15 +2315,6 @@ fn composer_box(
                 .when_some(context, |this, (text, color)| this.child(div().flex_none().text_color(color).child(text)))
                 .when(session.nucleus, |this| {
                     this.child(
-                        chip("note", theme.faint)
-                            .child(icons::NOTE)
-                            .child("note")
-                            .tooltip(ui::tooltip("Pin a note of your own; the Nucleus sees it"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::commands::NewNucleusNote), cx)
-                            }),
-                    )
-                    .child(
                         chip("terminal", theme.faint)
                             .child(icons::TERMINAL)
                             .child("terminal")
@@ -2599,6 +2590,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             div()
                 .id(SharedString::from(format!("chat-history-{id}")))
                 .occlude()
+                .when(session.nucleus, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.emit(crate::session::SessionEvent::CanvasMenu(event.position))
+                        }),
+                    )
+                })
                 .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(tint))
                 .drag_over::<crate::file_ops::DraggedPath>(move |style, _, _, _| style.bg(tint))
                 .drag_over::<crate::file_view::DraggedFile>(move |style, _, _, _| style.bg(tint))

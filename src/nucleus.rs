@@ -375,11 +375,23 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     view.show_palette(palette, window, cx);
 }
 
-pub fn new_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+pub fn new_note(
+    view: &mut WorkspaceView,
+    at: Option<gpui::Point<gpui::Pixels>>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     if view.state(cx).is_none_or(|state| state.host.is_some()) {
         return;
     }
-    crate::actions::prompt(view, "note (the nucleus sees it)", "", window, cx, |text, view, window, cx| {
+    let (position, side) = match at {
+        Some(at) => {
+            let (position, side) = crate::nucleus_view::anchor(view, at, window);
+            (Some(position), side)
+        }
+        None => (None, Side::Left),
+    };
+    crate::actions::prompt(view, "note (the nucleus sees it)", "", window, cx, move |text, view, window, cx| {
         if text.is_empty() {
             return;
         }
@@ -391,7 +403,7 @@ pub fn new_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<
             .unwrap_or_default();
         let note = Note { name: name.clone(), title: "your note".into(), text: text.clone(), ..Default::default() };
         store::store(cx).update(cx, |store, cx| {
-            store.set_note(&workspace, Note { side: Side::Left, ..note }, cx);
+            store.set_note(&workspace, Note { side, position, ..note }, cx);
             store.tell_nucleus(&workspace, format!("[nucli] the user added the note {name}: {text}"), cx);
         });
         set_shown(view, true, window, cx);
