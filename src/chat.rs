@@ -1214,11 +1214,22 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                 .child(
                     div()
                         .max_w(relative(0.85))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .bg(theme.surface)
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .child(markdown(&message.text, index, &look.paint)),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .bg(theme.surface)
+                                .cursor(gpui::CursorStyle::IBeam)
+                                .child(markdown(&message.text, index, &look.paint)),
+                        )
+                        .children(message.took.map(|took| {
+                            div()
+                                .pt(px(2.0))
+                                .text_color(theme.faint)
+                                .child(format!("worked {}", nucli_core::chips::duration(took / 1000)))
+                        })),
                 )
                 .child(actions(message, index, true, group, look))
                 .into_any_element()
@@ -1250,6 +1261,9 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
             }))
         })
         .child(button("copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))))
+        .children(
+            message.at.map(|at| div().flex_none().text_color(theme.faint).child(crate::history::relative_age(at))),
+        )
         .into_any_element()
 }
 
@@ -1865,9 +1879,8 @@ mod tests {
     #[test]
     fn groups_tool_calls_and_sums_them_up() {
         let call = |name: &str, count: usize| Message {
-            role: Role::Tool,
-            text: name.to_string(),
             call: Some(Call { name: name.to_string(), count, done: count, ..Default::default() }),
+            ..Message::new(Role::Tool, name)
         };
         let messages = vec![
             Message::new(Role::User, "go"),
@@ -1886,8 +1899,6 @@ mod tests {
     #[test]
     fn sums_edits_per_file() {
         let edit = |name: &str, file: &str, added: usize, removed: usize, failed: bool| Message {
-            role: Role::Tool,
-            text: name.to_string(),
             call: Some(Call {
                 name: name.to_string(),
                 detail: file.to_string(),
@@ -1898,6 +1909,7 @@ mod tests {
                 done: 1,
                 ..Default::default()
             }),
+            ..Message::new(Role::Tool, name)
         };
         let messages = vec![
             edit("Edit", "/p/a.rs", 2, 1, false),

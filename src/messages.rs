@@ -79,11 +79,13 @@ pub struct Message {
     pub role: Role,
     pub text: String,
     pub call: Option<Call>,
+    pub at: Option<std::time::SystemTime>,
+    pub took: Option<u64>,
 }
 
 impl Message {
     pub fn new(role: Role, text: impl Into<String>) -> Self {
-        Message { role, text: text.into(), call: None }
+        Message { role, text: text.into(), call: None, at: None, took: None }
     }
 }
 
@@ -126,7 +128,8 @@ fn wanted(format: Format, line: &str) -> bool {
         Format::Claude => {
             (line.contains("\"type\":\"user\"")
                 || line.contains("\"type\":\"assistant\"")
-                || line.contains("\"subtype\":\"compact_boundary\""))
+                || line.contains("\"subtype\":\"compact_boundary\"")
+                || line.contains("\"subtype\":\"turn_duration\""))
                 && !line.contains("\"type\":\"api-request")
         }
         Format::Codex => line.contains("\"response_item\""),
@@ -137,6 +140,7 @@ fn wanted(format: Format, line: &str) -> bool {
 #[derive(Default)]
 struct Log {
     messages: Vec<Message>,
+    time: Option<std::time::SystemTime>,
     calls: HashMap<String, usize>,
 }
 
@@ -146,6 +150,7 @@ impl Log {
             return;
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
+        self.time = json["timestamp"].as_str().and_then(crate::usage::parse_time);
         match format {
             Format::Claude => claude(&json, self),
             Format::Codex => codex(&json, self),
@@ -164,7 +169,7 @@ impl Log {
                 last.text.push('\n');
                 last.text.push_str(text);
             }
-            _ => self.messages.push(Message::new(role, text)),
+            _ => self.messages.push(Message { at: self.time, ..Message::new(role, text) }),
         }
     }
 
@@ -183,7 +188,7 @@ impl Log {
                 None => name.to_string(),
             };
             let call = Call { name: shown, detail, server, input: capped(&full_input(input)), ..Default::default() };
-            self.messages.push(Message { role: Role::Tool, text: line, call: Some(call) });
+            self.messages.push(Message { call: Some(call), at: self.time, ..Message::new(Role::Tool, line) });
         }
         let index = self.messages.len() - 1;
         if let Some(id) = id {
@@ -327,6 +332,11 @@ fn claude(json: &Value, log: &mut Log) {
         Some("system") if json["subtype"] == "compact_boundary" => {
             let how = if json["compactMetadata"]["trigger"] == "auto" { " automatically" } else { "" };
             log.say(Role::User, &format!("[context compacted{how}]"));
+        }
+        Some("system") if json["subtype"] == "turn_duration" => {
+            if let Some(last) = log.messages.last_mut().filter(|message| message.role == Role::Assistant) {
+                last.took = json["durationMs"].as_u64();
+            }
         }
         Some("user") if content.is_string() => {
             let text = text_of(content);
@@ -529,7 +539,7 @@ mod tests {
     #[test]
     fn reads_claude_turns() {
         let lines = [
-            r#"{"type":"user","message":{"role":"user","content":"fix the bug"}}"#,
+            r#"{"type":"user","timestamp":"2026-12-01T20:55:07.080Z","message":{"role":"user","content":"fix the bug"}}"#,
             r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"Caveat"}}"#,
             r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"}]}}"#,
@@ -540,10 +550,14 @@ mod tests {
             r#"{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}"#,
             r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued"}}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":95000}"#,
             r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}"#,
         ];
+        let messages = parse(Format::Claude, lines.into_iter());
+        assert_eq!(messages[0].at, crate::usage::parse_time("2026-12-01T20:55:07Z"));
+        assert_eq!(messages[3].took, Some(95000));
         assert_eq!(
-            roles(&parse(Format::Claude, lines.into_iter())),
+            roles(&messages),
             vec![
                 (Role::User, "fix the bug"),
                 (Role::User, "/clear"),
