@@ -124,7 +124,7 @@ impl Chat {
             self.expanded.insert(start);
         }
         if let Some(list) = &self.list {
-            list.splice(row..row + 1, 1);
+            list.remeasure_items(row..row + 1);
         }
     }
 
@@ -133,7 +133,7 @@ impl Chat {
             self.opened.insert(index);
         }
         if let Some(list) = &self.list {
-            list.splice(row..row + 1, 1);
+            list.remeasure_items(row..row + 1);
         }
     }
 
@@ -402,10 +402,6 @@ impl Session {
                 let mut links = (*session.chat.links).clone();
                 links.extend(found);
                 session.chat.links = std::rc::Rc::new(links);
-                let count = session.chat.rows.len() + session.chat.outgoing.len();
-                if let Some(list) = &session.chat.list {
-                    list.splice(0..list.item_count(), count);
-                }
                 cx.notify();
             });
         })
