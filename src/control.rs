@@ -109,6 +109,22 @@ fn serve(stream: TcpStream, token: &str, calls: futures::channel::mpsc::Unbounde
     }
 }
 
+fn seen(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) {
+    if !matches!(command, "read" | "screen" | "close") {
+        return;
+    }
+    let (Some(caller), Ok(target)) = (caller, find(caller, args.first(), cx)) else { return };
+    let id = short(&target.read(cx).id).to_string();
+    if let Some(session) = store::store(cx).read(cx).sessions.get(caller).cloned() {
+        session.update(cx, |session, _| session.inbox.retain(|line| !stale(line, &id, command)));
+    }
+}
+
+fn stale(line: &str, id: &str, command: &str) -> bool {
+    line.starts_with(&format!("[nucli] tab {id} "))
+        && (command == "close" || line.contains(&format!("`nucli {command} {id}`")))
+}
+
 fn done(result: Result<String, String>) -> Answer {
     Box::new(move || result)
 }
@@ -120,6 +136,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
     let command = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
     let caller = caller.as_deref();
+    seen(caller, &command, &args, cx);
     match command.as_str() {
         "help" => done(Ok(help(caller, cx))),
         "tabs" => done(Ok(tabs(caller, cx))),
@@ -712,6 +729,15 @@ mod tests {
 
     fn message(role: Role, text: &str) -> Message {
         Message::new(role, text)
+    }
+
+    #[test]
+    fn drops_lines_the_nucleus_already_handled() {
+        let line = "[nucli] tab c2437f2a (count): Claude finished. See it with `nucli read c2437f2a`.";
+        assert!(stale(line, "c2437f2a", "read"));
+        assert!(stale(line, "c2437f2a", "close"));
+        assert!(!stale(line, "c2437f2a", "screen"));
+        assert!(!stale(line, "d8e25878", "close"));
     }
 
     #[test]
