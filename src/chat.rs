@@ -32,6 +32,7 @@ pub struct Chat {
     checked: HashSet<String>,
     scanned: usize,
     unseen: usize,
+    stepped: Option<usize>,
     hooked: bool,
     files_open: bool,
     pub completion: Option<crate::chat_complete::Completion>,
@@ -90,13 +91,37 @@ fn clip(line: &str) -> String {
     }
 }
 
-gpui::actions!(chat, [PageUp, PageDown]);
+gpui::actions!(chat, [PageUp, PageDown, PreviousPrompt, NextPrompt]);
 
 pub fn bindings() -> Vec<gpui::KeyBinding> {
     vec![
         gpui::KeyBinding::new("pageup", PageUp, Some("Chat")),
         gpui::KeyBinding::new("pagedown", PageDown, Some("Chat")),
+        gpui::KeyBinding::new(crate::commands::primary!("up"), PreviousPrompt, Some("Chat")),
+        gpui::KeyBinding::new(crate::commands::primary!("down"), NextPrompt, Some("Chat")),
     ]
+}
+
+fn step_prompt(session: &mut Session, down: bool, cx: &mut Context<Session>) {
+    let Some(list) = &session.chat.list else { return };
+    let top = list.logical_scroll_top();
+    let (base, inside) = match session.chat.stepped {
+        Some(row) => (row, false),
+        None => (top.item_ix, top.offset_in_item > px(0.0)),
+    };
+    let rows = session.chat.prompt_rows();
+    let target = if down {
+        rows.into_iter().find(|row| *row > base)
+    } else {
+        rows.into_iter().rev().find(|row| *row < base || *row == base && inside)
+    };
+    match target {
+        Some(row) => list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) }),
+        None if down => to_latest(list),
+        None => return,
+    }
+    session.chat.stepped = target;
+    cx.notify();
 }
 
 fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
@@ -105,7 +130,12 @@ fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
     let top = -list.scroll_px_offset_for_scrollbar().y;
     let target = if down { top + step } else { (top - step).max(px(0.0)) };
     list.set_offset_from_scrollbar(gpui::point(px(0.0), -target));
+    session.chat.stepped = None;
     cx.notify();
+}
+
+fn to_latest(list: &ListState) {
+    list.set_offset_from_scrollbar(gpui::point(px(0.0), px(-1.0e9)));
 }
 
 fn behind(list: &ListState) -> bool {
@@ -170,6 +200,19 @@ impl Chat {
             return;
         };
         self.toggle_call(index, row);
+    }
+
+    fn prompt_rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row, item)| match item {
+                Row::Message(at) if self.messages[*at].role == Role::User && !marker(&self.messages[*at].text) => {
+                    Some(row)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn relist(&mut self, first: usize) {
@@ -618,6 +661,10 @@ impl Session {
         self.chat.outgoing.push((text.to_string(), crate::terminal::now_ms()));
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
+        if let Some(list) = &self.chat.list {
+            to_latest(list);
+        }
+        self.chat.stepped = None;
         cx.notify();
     }
 
@@ -1894,7 +1941,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         session.chat.hooked = true;
         let weak = cx.entity().downgrade();
         list_state.set_scroll_handler(move |_, _, cx| {
-            let _ = weak.update(cx, |_, cx| cx.notify());
+            let _ = weak.update(cx, |session, cx| {
+                session.chat.stepped = None;
+                cx.notify();
+            });
         });
     }
     let behind = behind(&list_state);
@@ -1929,14 +1979,15 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         None => (String::new(), None),
     };
     let total = rows.len().max(1) as f32;
-    let prompts: Vec<(usize, String)> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(row, item)| match item {
-            Row::Message(at) if messages[*at].role == Role::User && !marker(&messages[*at].text) => {
-                Some((row, clip(messages[*at].text.lines().find(|line| !line.trim().is_empty()).unwrap_or("image"))))
+    let prompts: Vec<(usize, String)> = session
+        .chat
+        .prompt_rows()
+        .into_iter()
+        .filter_map(|row| match rows[row] {
+            Row::Message(at) => {
+                Some((row, clip(messages[at].text.lines().find(|line| !line.trim().is_empty()).unwrap_or("image"))))
             }
-            _ => None,
+            Row::Tools(..) => None,
         })
         .collect();
     let rail_list = list_state.clone();
@@ -2003,10 +2054,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                             .child(div().w_full().h(px(2.0)).bg(theme.border).hover(|style| style.bg(theme.accent)))
                             .tooltip(ui::tooltip(first))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, _, cx| {
+                            .on_click(cx.listener(move |session, _, _, cx| {
                                 list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) });
-                                cx.refresh_windows();
-                            })
+                                session.chat.stepped = Some(row);
+                                cx.notify();
+                            }))
                     }),
                 ))
             })
@@ -2026,7 +2078,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         .child(if unseen > 0 { format!("↓ {unseen} new") } else { "↓ latest".to_string() })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |session, _, _, cx| {
-                            jump.reset(jump.item_count());
+                            to_latest(&jump);
+                            session.chat.stepped = None;
                             session.chat.unseen = 0;
                             cx.notify();
                         })),
@@ -2147,6 +2200,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .key_context("Chat")
         .on_action(cx.listener(|session, _: &PageUp, _, cx| page(session, false, cx)))
         .on_action(cx.listener(|session, _: &PageDown, _, cx| page(session, true, cx)))
+        .on_action(cx.listener(|session, _: &PreviousPrompt, _, cx| step_prompt(session, false, cx)))
+        .on_action(cx.listener(|session, _: &NextPrompt, _, cx| step_prompt(session, true, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::Find, window, cx| session.open_find(window, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::FindNext, _, cx| session.find_step(1, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::FindPrevious, _, cx| session.find_step(-1, cx)))
