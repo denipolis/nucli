@@ -33,7 +33,6 @@ pub enum Chip {
     Branch,
     Changes,
     Program,
-    View,
     Uplink,
     Skills,
     Instructions,
@@ -49,12 +48,11 @@ pub enum Chip {
 }
 
 impl Chip {
-    pub const ALL: [Chip; 17] = [
+    pub const ALL: [Chip; 16] = [
         Chip::Folder,
         Chip::Branch,
         Chip::Changes,
         Chip::Program,
-        Chip::View,
         Chip::Uplink,
         Chip::Skills,
         Chip::Instructions,
@@ -75,7 +73,6 @@ impl Chip {
             Chip::Branch => "branch",
             Chip::Changes => "changes",
             Chip::Program => "program",
-            Chip::View => "view",
             Chip::Uplink => "uplink",
             Chip::Skills => "skills",
             Chip::Instructions => "instructions",
@@ -121,7 +118,6 @@ impl Chip {
             Chip::Branch => "Branch",
             Chip::Changes => "Changes",
             Chip::Program => "Program",
-            Chip::View => "Chat or terminal",
             Chip::Uplink => "Uplink",
             Chip::Skills => "Skills",
             Chip::Instructions => "Instruction files",
@@ -143,7 +139,6 @@ impl Chip {
             Chip::Branch => "Git branch of that folder",
             Chip::Changes => "Uncommitted changes of the project",
             Chip::Program => "The program running in the tab",
-            Chip::View => "Whether an agent tab shows its chat or its terminal; click to switch",
             Chip::Uplink => "The computer a remote tab runs on, or the devices watching this tab",
             Chip::Skills => "Skills the agent can load, the used ones first",
             Chip::Instructions => "Instruction files the agent loaded (CLAUDE.md, AGENTS.md, …)",
@@ -362,30 +357,12 @@ fn program_chip(session: &Session, theme: &Theme, cx: &Context<WorkspaceView>) -
     Some((Chip::Program, element.into_any_element()))
 }
 
-fn view_chip(
-    entity: &Entity<Session>,
-    session: &Session,
-    theme: &Theme,
-    cx: &Context<WorkspaceView>,
-) -> Option<(Chip, AnyElement)> {
-    if !session.chat.capable || !Chip::View.shown(cx) {
-        return None;
-    }
-    let (glyph, label) = if session.chat.shown { (icons::CHAT, "chat") } else { (icons::TERMINAL, "terminal") };
-    let entity = entity.clone();
-    let element = clickable(chip("status-view", glyph, theme), Chip::View, theme, cx)
-        .child(label)
-        .on_click(move |_, window, cx| entity.update(cx, |session, cx| session.toggle_chat(window, cx)));
-    Some((Chip::View, element.into_any_element()))
-}
-
 fn session_chips(
     view: &WorkspaceView,
     session: &Entity<Session>,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Chips {
-    let entity = session.clone();
     let session = session.read(cx);
     if let Some(remote) = session.remote.clone() {
         return mirror_chips(session, remote, theme, cx);
@@ -429,7 +406,6 @@ fn session_chips(
         chips.push((Chip::Changes, element.into_any_element()));
     }
     chips.extend(program_chip(session, theme, cx));
-    chips.extend(view_chip(&entity, session, theme, cx));
     chips.extend(watched_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
         let root = project.unwrap_or_else(|| folder.clone());

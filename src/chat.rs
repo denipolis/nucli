@@ -16,6 +16,14 @@ use crate::session::{Activity, Session};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Peek {
+    #[default]
+    Off,
+    Terminal,
+    Declined,
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub capable: bool,
@@ -26,7 +34,7 @@ pub struct Chat {
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
-    peeking: bool,
+    peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
     links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
@@ -304,8 +312,8 @@ impl Session {
             return;
         }
         self.chat.shown = !self.chat.shown;
-        if std::mem::take(&mut self.chat.peeking) {
-            self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
+        if self.chat.peek != Peek::Off {
+            self.chat.peek = Peek::Declined;
         }
         if self.chat.shown {
             self.chat.length = None;
@@ -641,26 +649,51 @@ impl Session {
         cx.notify();
     }
 
+    fn asked(&self, lines: &[String]) -> Option<(usize, usize)> {
+        let cursor = self
+            .terminal
+            .mode()
+            .contains(TermMode::SHOW_CURSOR)
+            .then(|| self.terminal.cursor_line().line.0)
+            .and_then(|line| usize::try_from(line).ok());
+        self.is_running()
+            .then(|| crate::strip::strip(lines, cursor))
+            .flatten()
+            .filter(|(top, last)| crate::strip::dialog(lines, *top, *last))
+    }
+
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let peeking = self.chat.peeking;
         let now = crate::terminal::now_ms();
-        let sent = self.chat.shown
-            && self.chat.outgoing.iter().any(|(text, at)| text.starts_with('/') && now.saturating_sub(*at) < 10000);
-        if !(peeking || sent) || !self.is_running() || self.agent_kind() != "claude" {
+        let slash =
+            self.chat.outgoing.iter().any(|(text, at)| text.starts_with('/') && now.saturating_sub(*at) < 10000);
+        let waiting = self.activity == Activity::Waiting;
+        let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting));
+        if !watch || !self.is_running() || self.agent_kind() != "claude" {
             return;
         }
-        let boxed = crate::strip::input_box(&self.terminal.screen_lines());
-        if peeking == boxed {
-            if peeking {
-                self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
-                let count = self.chat.rows.len() + self.chat.outgoing.len();
-                self.chat.relist(count);
+        let lines = self.terminal.screen_lines();
+        let peek = self.chat.peek;
+        if crate::strip::input_box(&lines) {
+            if peek == Peek::Off {
+                return;
             }
-            self.chat.peeking = !peeking;
-            self.chat.shown = peeking;
-            cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
-            cx.notify();
+            self.chat.peek = Peek::Off;
+            self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
+            let count = self.chat.rows.len() + self.chat.outgoing.len();
+            self.chat.relist(count);
+            if peek == Peek::Declined {
+                cx.notify();
+                return;
+            }
+            self.chat.shown = true;
+        } else if peek == Peek::Off && (slash || self.asked(&lines).is_none()) {
+            self.chat.peek = Peek::Terminal;
+            self.chat.shown = false;
+        } else {
+            return;
         }
+        cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
+        cx.notify();
     }
 
     fn agent_kind(&self) -> &'static str {
@@ -2247,17 +2280,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         None if lines.iter().any(|line| line.contains("? for shortcuts")) => session.chat.mode = None,
         None => {}
     }
-    let cursor = session
-        .terminal
-        .mode()
-        .contains(TermMode::SHOW_CURSOR)
-        .then(|| session.terminal.cursor_line().line.0)
-        .and_then(|line| usize::try_from(line).ok());
-    let asked = session
-        .is_running()
-        .then(|| crate::strip::strip(&lines, cursor))
-        .flatten()
-        .filter(|(top, last)| crate::strip::dialog(&lines, *top, *last));
+    let asked = session.asked(&lines);
     session.chat.asking = asked.is_some();
     let input = composer.read(cx).focus_handle(cx);
     let target = match asked {
