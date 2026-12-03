@@ -142,9 +142,38 @@ fn word(text: &str, offset: usize) -> (usize, usize) {
 enum Mark {
     Bold,
     Code,
+    Italic,
+    Strike,
 }
 
-pub fn marks(line: &str) -> (String, Vec<(Range<usize>, bool, bool)>) {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inline {
+    pub bold: bool,
+    pub code: bool,
+    pub italic: bool,
+    pub strike: bool,
+}
+
+fn emphasis(line: &str, at: usize, marker: char) -> bool {
+    let word = |character: Option<char>| character.is_some_and(char::is_alphanumeric);
+    let before = line[..at].chars().next_back();
+    let after = line[at + 1..].chars().next();
+    if after.is_none_or(|after| after.is_whitespace() || after == marker) || (marker == '_' && word(before)) {
+        return false;
+    }
+    line[at + 1..].char_indices().any(|(offset, character)| {
+        let close = at + 1 + offset;
+        let before = line[..close].chars().next_back();
+        let after = line[close + 1..].chars().next();
+        character == marker
+            && offset > 0
+            && before.is_some_and(|before| !before.is_whitespace() && before != marker)
+            && after != Some(marker)
+            && (marker == '*' || !word(after))
+    })
+}
+
+pub fn marks(line: &str) -> (String, Spans) {
     let (text, spans, _) = marked(line);
     (text, spans)
 }
@@ -163,13 +192,14 @@ fn link(rest: &str) -> Option<(&str, &str, usize)> {
 }
 
 type Links = Vec<(Range<usize>, String)>;
-type Spans = Vec<(Range<usize>, bool, bool)>;
+type Spans = Vec<(Range<usize>, Inline)>;
 
 pub fn marked(line: &str) -> (String, Spans, Links) {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut links = Vec::new();
     let (mut bold, mut code): (Option<usize>, Option<usize>) = (None, None);
+    let (mut italic, mut strike): (Option<(usize, char)>, Option<usize>) = (None, None);
     let mut index = 0;
     while let Some(rest) = line.get(index..).filter(|rest| !rest.is_empty()) {
         if code.is_none()
@@ -189,6 +219,32 @@ pub fn marked(line: &str) -> (String, Spans, Links) {
             }
             index += 2;
             continue;
+        }
+        if code.is_none() && rest.starts_with("~~") && (strike.is_some() || rest[2..].contains("~~")) {
+            match strike.take() {
+                Some(start) => spans.push((start..text.len(), Mark::Strike)),
+                None => strike = Some(text.len()),
+            }
+            index += 2;
+            continue;
+        }
+        if code.is_none()
+            && let Some(marker) = rest.chars().next().filter(|marker| matches!(marker, '*' | '_'))
+        {
+            match italic {
+                Some((start, open)) if open == marker => {
+                    spans.push((start..text.len(), Mark::Italic));
+                    italic = None;
+                    index += 1;
+                    continue;
+                }
+                None if emphasis(line, index, marker) => {
+                    italic = Some((text.len(), marker));
+                    index += 1;
+                    continue;
+                }
+                _ => {}
+            }
         }
         if rest.starts_with('`') {
             match code.take() {
@@ -213,8 +269,13 @@ pub fn marked(line: &str) -> (String, Spans, Links) {
             let covers = |mark: Mark| {
                 spans.iter().any(|(span, kind)| *kind == mark && span.start <= range.start && range.end <= span.end)
             };
-            let (bold, code) = (covers(Mark::Bold), covers(Mark::Code));
-            (bold || code).then_some((range, bold, code))
+            let inline = Inline {
+                bold: covers(Mark::Bold),
+                code: covers(Mark::Code),
+                italic: covers(Mark::Italic),
+                strike: covers(Mark::Strike),
+            };
+            (inline != Inline::default()).then_some((range, inline))
         })
         .collect();
     (text, flat, links)
@@ -224,6 +285,7 @@ pub enum Block<'a> {
     Heading(&'a str),
     Item(usize, &'a str, &'a str),
     Quote(&'a str),
+    Rule,
     Text(&'a str),
 }
 
@@ -240,8 +302,17 @@ pub fn block(line: &str) -> Block<'_> {
         trimmed.strip_prefix("### ").or(trimmed.strip_prefix("## ")).or(trimmed.strip_prefix("# "))
     {
         Block::Heading(heading)
+    } else if trimmed.trim_end().len() >= 3
+        && ['-', '*', '_'].iter().any(|mark| trimmed.trim_end().chars().all(|c| c == *mark))
+    {
+        Block::Rule
     } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
-        Block::Item(line.len() - trimmed.len(), "•", item)
+        let depth = line.len() - trimmed.len();
+        match (item.strip_prefix("[ ] "), item.strip_prefix("[x] ").or(item.strip_prefix("[X] "))) {
+            (Some(open), _) => Block::Item(depth, "○", open),
+            (_, Some(done)) => Block::Item(depth, "✓", done),
+            _ => Block::Item(depth, "•", item),
+        }
     } else if let Some((number, item)) = trimmed.split_once(". ").filter(|(number, _)| {
         !number.is_empty() && number.len() <= 3 && number.bytes().all(|byte| byte.is_ascii_digit())
     }) {
@@ -286,6 +357,7 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
         }
         let body = match block(line) {
             Block::Heading(text) | Block::Item(_, _, text) | Block::Quote(text) | Block::Text(text) => text,
+            Block::Rule => continue,
         };
         out.push((index, marks(body).0));
     }
@@ -391,7 +463,7 @@ pub fn colored(
         .chain(named.iter().map(|(range, url)| (range.clone(), Target::Url(url.clone()))))
         .collect();
     let mut points: Vec<usize> = vec![0, shown.len()];
-    points.extend(spans.iter().flat_map(|(range, _, _)| [range.start, range.end]));
+    points.extend(spans.iter().flat_map(|(range, _)| [range.start, range.end]));
     points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
     points.extend(links.iter().flat_map(|(range, _)| [range.start, range.end]));
     let found: Vec<Range<usize>> = match key {
@@ -410,17 +482,20 @@ pub fn colored(
         .windows(2)
         .filter_map(|pair| {
             let range = pair[0]..pair[1];
-            let span = spans.iter().find(|(span, _, _)| within(span, &range));
-            let bold = span.is_some_and(|(_, bold, _)| *bold);
-            let code = span.is_some_and(|(_, _, code)| *code);
+            let inline =
+                spans.iter().find(|(span, _)| within(span, &range)).map(|(_, inline)| *inline).unwrap_or_default();
+            let Inline { bold, code, italic, strike } = inline;
             let link = links.iter().any(|(link, _)| within(link, &range));
             let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
             let hit = found.iter().find(|found| within(found, &range));
             let current = hit.is_some_and(|hit| Some(hit.start) == now);
             let token = syntax.iter().find(|(token, _)| within(token, &range)).map(|(_, token)| *token);
-            (bold || code || link || chosen || hit.is_some() || token.is_some()).then(|| {
+            (inline != Inline::default() || link || chosen || hit.is_some() || token.is_some()).then(|| {
                 let style = HighlightStyle {
                     font_weight: bold.then_some(FontWeight::BOLD),
+                    font_style: italic.then_some(gpui::FontStyle::Italic),
+                    strikethrough: strike
+                        .then_some(gpui::StrikethroughStyle { thickness: px(1.0), color: Some(theme.muted) }),
                     color: if code || link {
                         Some(theme.accent)
                     } else {
@@ -509,13 +584,19 @@ mod tests {
         assert!(matches!(block("12. twelve"), Block::Item(0, "12.", "twelve")));
         assert!(matches!(block("3.5 is a number"), Block::Text(_)));
         assert!(matches!(block("2026. A year"), Block::Text(_)));
+        assert!(matches!(block("- [ ] docs"), Block::Item(0, "○", "docs")));
+        assert!(matches!(block("  - [x] crash"), Block::Item(2, "✓", "crash")));
+        assert!(matches!(block("---"), Block::Rule));
+        assert!(matches!(block("***"), Block::Rule));
+        assert!(matches!(block("--"), Block::Text(_)));
+        assert!(matches!(block("-*-"), Block::Text(_)));
     }
 
     #[test]
     fn reads_markdown_links() {
         let (text, spans, links) = marked("see **[the docs](https://x.dev/a)** and [b](not a url) [c](https://y.io)");
         assert_eq!(text, "see the docs and [b](not a url) c");
-        assert_eq!(spans, vec![(4..12, true, false)]);
+        assert_eq!(spans, vec![(4..12, Inline { bold: true, ..Inline::default() })]);
         assert_eq!(links, vec![(4..12, "https://x.dev/a".to_string()), (32..33, "https://y.io".to_string())]);
         assert_eq!(marked("`[a](https://x)`").2, Vec::new());
     }

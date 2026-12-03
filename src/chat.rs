@@ -780,10 +780,14 @@ impl Session {
 
 fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     let (text, spans) = marks(line);
-    StyledText::new(text).with_highlights(spans.into_iter().map(|(range, bold, code)| {
+    StyledText::new(text).with_highlights(spans.into_iter().map(|(range, inline)| {
         let style = HighlightStyle {
-            font_weight: bold.then_some(FontWeight::BOLD),
-            color: code.then_some(theme.accent),
+            font_weight: inline.bold.then_some(FontWeight::BOLD),
+            font_style: inline.italic.then_some(gpui::FontStyle::Italic),
+            strikethrough: inline
+                .strike
+                .then_some(gpui::StrikethroughStyle { thickness: px(1.0), color: Some(theme.muted) }),
+            color: inline.code.then_some(theme.accent),
             ..Default::default()
         };
         (range, style)
@@ -926,10 +930,11 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 crate::chat_text::Block::Item(depth, marker, item) => div()
                     .flex()
                     .gap(px(6.0))
-                    .pl(px(depth as f32 * 4.0))
+                    .pl(px(depth as f32 * 8.0))
                     .child(div().flex_none().min_w(px(10.0)).text_color(theme.faint).child(marker.to_string()))
                     .child(div().flex_1().min_w_0().child(run(item, key, true, paint))),
                 crate::chat_text::Block::Quote(text) => quote_line(run(text, key, true, paint), theme),
+                crate::chat_text::Block::Rule => div().py(px(8.0)).child(div().h(px(1.0)).bg(theme.border)),
                 crate::chat_text::Block::Text(text) => div().child(run(text, key, true, paint)),
             }
         });
@@ -2357,6 +2362,7 @@ const FRESH_COLUMN: f32 = 720.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat_text::Inline;
 
     #[test]
     fn groups_tool_calls_and_sums_them_up() {
@@ -2414,12 +2420,27 @@ mod tests {
     fn reads_inline_marks() {
         let (text, spans) = marks("run `cargo test` and **check** it");
         assert_eq!(text, "run cargo test and check it");
-        assert_eq!(spans, vec![(4..14, false, true), (19..24, true, false)]);
+        let bold = Inline { bold: true, ..Inline::default() };
+        let code = Inline { code: true, ..Inline::default() };
+        let italic = Inline { italic: true, ..Inline::default() };
+        assert_eq!(spans, vec![(4..14, code), (19..24, bold)]);
         let (text, spans) = marks("`a**b` **");
         assert_eq!(text, "a**b ");
-        assert_eq!(spans, vec![(0..4, false, true)]);
+        assert_eq!(spans, vec![(0..4, code)]);
         let (text, spans) = marks("**close [×] `a` ×**");
         assert_eq!(text, "close [×] a ×");
-        assert_eq!(spans, vec![(0..11, true, false), (11..12, true, true), (12..15, true, false)]);
+        assert_eq!(
+            spans,
+            vec![(0..11, bold), (11..12, Inline { bold: true, code: true, ..Inline::default() }), (12..15, bold)]
+        );
+        let (text, spans) = marks("a *loader* and _twice_ and ~~old~~");
+        assert_eq!(text, "a loader and twice and old");
+        assert_eq!(
+            spans,
+            vec![(2..8, italic), (13..18, italic), (23..26, Inline { strike: true, ..Inline::default() })]
+        );
+        for plain in ["5 * 3 * 2", "my_file_name.rs", "__init__", "a ~~ b", "*", "x_"] {
+            assert_eq!(marks(plain), (plain.to_string(), Vec::new()), "{plain}");
+        }
     }
 }
