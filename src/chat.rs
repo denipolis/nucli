@@ -2014,7 +2014,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .into_iter()
         .filter_map(|row| match rows[row] {
             Row::Message(at) => {
-                Some((row, clip(messages[at].text.lines().find(|line| !line.trim().is_empty()).unwrap_or("image"))))
+                let text = &messages[at].text;
+                let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+                let first = lines.clone().find(|line| crate::chat_text::quoted(line).is_none()).or(lines.next());
+                Some((row, clip(first.unwrap_or("image"))))
             }
             Row::Tools(..) => None,
         })
