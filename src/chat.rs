@@ -150,6 +150,24 @@ fn behind(list: &ListState) -> bool {
     list.bounds_for_item(count - 1).is_none_or(|bounds| bounds.bottom() > list.viewport_bounds().bottom() + px(2.0))
 }
 
+type Edits = Vec<(String, usize, usize)>;
+
+fn turn_edits(messages: &[Message]) -> std::collections::HashMap<usize, Edits> {
+    let starts =
+        messages.iter().enumerate().filter(|(_, message)| message.role == Role::User && !marker(&message.text));
+    let bounds: Vec<usize> =
+        std::iter::once(0).chain(starts.map(|(at, _)| at)).chain(std::iter::once(messages.len())).collect();
+    bounds
+        .windows(2)
+        .filter_map(|pair| {
+            let turn = &messages[pair[0]..pair[1]];
+            let reply = turn.iter().rposition(|message| message.role == Role::Assistant)?;
+            let files = edited(turn);
+            (!files.is_empty()).then_some((pair[0] + reply, files))
+        })
+        .collect()
+}
+
 fn marker(text: &str) -> bool {
     ["[nucli]", "[Request interrupted", "[context compacted"].iter().any(|prefix| text.starts_with(prefix))
 }
@@ -962,6 +980,7 @@ struct Look<'a> {
     last: usize,
     spinner: &'static str,
     opened: &'a HashSet<usize>,
+    edits: &'a std::collections::HashMap<usize, Edits>,
     subagents: &'a [crate::claude::Subagent],
     paint: Paint<'a>,
 }
@@ -1206,8 +1225,8 @@ enum Tally {
     Named(&'static str, String),
 }
 
-fn edited(messages: &[Message]) -> Vec<(String, usize, usize)> {
-    let mut files: Vec<(String, usize, usize)> = Vec::new();
+fn edited(messages: &[Message]) -> Edits {
+    let mut files = Edits::new();
     for call in messages.iter().filter_map(|message| message.call.as_ref()) {
         if !matches!(tally(call), Tally::Count("edited", _)) || call.detail.is_empty() || call.failed {
             continue;
@@ -1575,17 +1594,53 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                                 .cursor(gpui::CursorStyle::IBeam)
                                 .child(markdown(&message.text, index, &look.paint)),
                         )
-                        .children(message.took.map(|took| {
-                            div()
-                                .pt(px(2.0))
-                                .text_color(theme.faint)
-                                .child(format!("worked {}", nucli_core::chips::duration(took / 1000)))
-                        })),
+                        .children(turn_footer(message, index, look)),
                 )
                 .child(actions(message, index, true, group, look))
                 .into_any_element()
         }
     }
+}
+
+fn turn_footer(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
+    let theme = look.theme;
+    let edits = look.edits.get(&index);
+    if message.took.is_none() && edits.is_none() {
+        return None;
+    }
+    let worked = message.took.map(|took| div().child(format!("worked {}", nucli_core::chips::duration(took / 1000))));
+    let files = edits.into_iter().flatten().enumerate().map(|(at, (path, added, removed))| {
+        let relative = path.strip_prefix(&look.project).unwrap_or(path).to_string();
+        let name =
+            std::path::Path::new(path).file_name().map_or(relative.clone(), |name| name.to_string_lossy().into_owned());
+        let target = std::path::Path::new(&look.project).join(path);
+        let session = look.paint.session.clone();
+        div()
+            .id(SharedString::from(format!("chat-turn-file-{index}-{at}")))
+            .flex()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .child(div().text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(name))
+            .children(counts(*added, *removed, theme))
+            .tooltip(ui::tooltip(relative))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                let _ = session.update(cx, |_, cx| {
+                    cx.emit(crate::session::SessionEvent::OpenPath(target.clone(), None));
+                });
+            })
+    });
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(12.0))
+            .pt(px(2.0))
+            .text_color(theme.faint)
+            .children(worked)
+            .children(edits.map(|_| div().text_color(theme.accent).child(icons::CHANGES)))
+            .children(files),
+    )
 }
 
 fn actions(message: &Message, index: usize, reply: bool, group: SharedString, look: &Look) -> AnyElement {
@@ -2073,6 +2128,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pin_list = list_state.clone();
     let rail_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
+    let edits = turn_edits(&messages);
     let items = list(list_state, move |index, _, _| {
         let look = Look {
             theme: &item_theme,
@@ -2081,6 +2137,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
+            edits: &edits,
             subagents: &subagents,
             paint: Paint {
                 theme: &item_theme,
@@ -2410,6 +2467,17 @@ mod tests {
             edit("Edit", "/p/d.rs", 1, 1, true),
         ];
         assert_eq!(edited(&messages), vec![("/p/a.rs".to_string(), 5, 4), ("/p/c.rs".to_string(), 5, 0)]);
+        let turns = vec![
+            Message::new(Role::User, "fix it"),
+            edit("Edit", "/p/a.rs", 2, 1, false),
+            Message::new(Role::Assistant, "fixed"),
+            Message::new(Role::User, "[Request interrupted by user]"),
+            edit("Edit", "/p/a.rs", 1, 0, false),
+            Message::new(Role::Assistant, "and more"),
+            Message::new(Role::User, "explain"),
+            Message::new(Role::Assistant, "it works"),
+        ];
+        assert_eq!(turn_edits(&turns), [(5, vec![("/p/a.rs".to_string(), 3, 1)])].into_iter().collect());
     }
 
     #[test]
