@@ -124,7 +124,9 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
 fn wanted(format: Format, line: &str) -> bool {
     match format {
         Format::Claude => {
-            (line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\""))
+            (line.contains("\"type\":\"user\"")
+                || line.contains("\"type\":\"assistant\"")
+                || line.contains("\"subtype\":\"compact_boundary\""))
                 && !line.contains("\"type\":\"api-request")
         }
         Format::Codex => line.contains("\"response_item\""),
@@ -322,6 +324,10 @@ fn claude(json: &Value, log: &mut Log) {
     }
     let content = &json["message"]["content"];
     match json["type"].as_str() {
+        Some("system") if json["subtype"] == "compact_boundary" => {
+            let how = if json["compactMetadata"]["trigger"] == "auto" { " automatically" } else { "" };
+            log.say(Role::User, &format!("[context compacted{how}]"));
+        }
         Some("user") if content.is_string() => {
             let text = text_of(content);
             if !claude_command(log, &text) {
@@ -534,6 +540,7 @@ mod tests {
             r#"{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}"#,
             r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued"}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}"#,
         ];
         assert_eq!(
             roles(&parse(Format::Claude, lines.into_iter())),
@@ -541,7 +548,8 @@ mod tests {
                 (Role::User, "fix the bug"),
                 (Role::User, "/clear"),
                 (Role::Tool, "Bash cargo test"),
-                (Role::Assistant, "Fixed.\nAll green.")
+                (Role::Assistant, "Fixed.\nAll green."),
+                (Role::User, "[context compacted automatically]")
             ]
         );
     }

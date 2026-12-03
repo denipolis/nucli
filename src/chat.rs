@@ -508,7 +508,9 @@ impl Session {
             .iter()
             .filter(|message| {
                 message.role == Role::User
-                    && !["[nucli]", "[Request interrupted"].iter().any(|prefix| message.text.starts_with(prefix))
+                    && !["[nucli]", "[Request interrupted", "[context compacted"]
+                        .iter()
+                        .any(|prefix| message.text.starts_with(prefix))
             })
             .map(|message| message.text.clone())
             .chain(self.chat.outgoing.iter().map(|(text, _)| text.clone()))
@@ -1129,6 +1131,15 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             .justify_center()
             .text_color(theme.faint)
             .child(if message.text.contains("for tool use") { "interrupted during a tool call" } else { "interrupted" })
+            .into_any_element(),
+        Role::User if message.text.starts_with("[context compacted") => row
+            .pt(px(10.0))
+            .items_center()
+            .gap(px(8.0))
+            .text_color(theme.faint)
+            .child(div().flex_1().h(px(1.0)).bg(theme.border))
+            .child(div().flex_none().child(message.text.trim_matches(['[', ']']).to_string()))
+            .child(div().flex_1().h(px(1.0)).bg(theme.border))
             .into_any_element(),
         Role::User if message.text.starts_with("[nucli]") => row
             .pt(px(10.0))
