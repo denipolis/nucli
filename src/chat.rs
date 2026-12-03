@@ -137,6 +137,13 @@ impl Chat {
         }
     }
 
+    fn toggle_message(&mut self, index: usize) {
+        let Some(row) = self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index)) else {
+            return;
+        };
+        self.toggle_call(index, row);
+    }
+
     fn relist(&mut self, first: usize) {
         let count = self.rows.len() + self.outgoing.len();
         match &self.list {
@@ -760,6 +767,8 @@ fn title(call: &Call, look: &Look) -> gpui::Div {
 }
 
 const DIFF_SHOWN: usize = 12;
+const FOLD_LINES: usize = 14;
+const FOLD_SHOWN: usize = 8;
 
 fn diff_lines<'a>(lines: impl Iterator<Item = &'a String>, theme: &crate::theme::Theme) -> Vec<gpui::Div> {
     lines
@@ -1151,9 +1160,29 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             .into_any_element(),
         Role::User => {
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
-            let lines = message.text.lines().enumerate().map(|(line, text)| {
-                let key = (!pending).then_some((index, line));
-                div().min_h(px(4.0)).child(run(text, key, false, &look.paint))
+            let total = message.text.lines().count();
+            let folded = total > FOLD_LINES && !look.opened.contains(&index);
+            let lines =
+                message.text.lines().take(if folded { FOLD_SHOWN } else { total }).enumerate().map(|(line, text)| {
+                    let key = (!pending).then_some((index, line));
+                    div().min_h(px(4.0)).child(run(text, key, false, &look.paint))
+                });
+            let fold = (total > FOLD_LINES && !pending).then(|| {
+                let session = look.paint.session.clone();
+                div()
+                    .id(SharedString::from(format!("chat-fold-{index}")))
+                    .pt(px(4.0))
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .cursor_pointer()
+                    .child(if folded { format!("[+{} lines]", total - FOLD_SHOWN) } else { "[show less]".to_string() })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = session.update(cx, |session, cx| {
+                            session.chat.toggle_message(index);
+                            cx.notify();
+                        });
+                    })
             });
             row.pt(px(12.0))
                 .justify_end()
@@ -1172,7 +1201,8 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                         .bg(theme.selection)
                         .cursor(gpui::CursorStyle::IBeam)
                         .when(pending, |this| this.opacity(0.6))
-                        .children(lines),
+                        .children(lines)
+                        .children(fold),
                 )
                 .into_any_element()
         }
