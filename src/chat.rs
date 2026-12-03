@@ -1933,6 +1933,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => Some(match crate::strip::activity(lines) {
+            Some(text) if crate::strip::retrying(&text) => (format!("{spinner} {text}"), theme.red),
             Some(text) => (format!("{spinner} {text}"), theme.accent),
             None => (format!("{spinner} working"), theme.accent),
         }),

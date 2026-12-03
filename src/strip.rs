@@ -176,17 +176,25 @@ pub fn label(line: &str) -> String {
 
 pub fn activity(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
-    let line = lines[last.saturating_sub(15)..=last]
+    let recent: Vec<&str> = lines[last.saturating_sub(15)..=last]
         .iter()
         .rev()
         .map(|line| line.trim())
         .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '⏸', '❯', '>', '›']))
-        .find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt"))?;
+        .collect();
+    let line = recent
+        .iter()
+        .find(|line| retrying(line))
+        .or_else(|| recent.iter().find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt")))?;
     let text = line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim();
     let text = ["esc to interrupt · ", " · esc to interrupt", " • esc to interrupt", "esc to interrupt"]
         .iter()
         .fold(text.to_string(), |text, hint| text.replace(hint, ""));
     Some(text.replace("()", "").trim().to_string())
+}
+
+pub fn retrying(line: &str) -> bool {
+    line.contains("retrying in")
 }
 
 pub fn mode(lines: &[String]) -> Option<String> {
@@ -363,6 +371,13 @@ mod tests {
             "❯ slow two\n· Transfiguring…\n  ⎿  Tip: Send a message mid-task to steer Claude\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏸ manual mode on · esc to interrupt\n"
         );
         assert_eq!(activity(&screen(&text, 20)).as_deref(), Some("Transfiguring…"));
+        let text = format!(
+            "✻ Thinking… (esc to interrupt)\n* Connection refused (ECONNREFUSED) · retrying in 1s · attempt 4/10\n{RULE_LINE}\n❯ \n{RULE_LINE}\n"
+        );
+        assert_eq!(
+            activity(&screen(&text, 20)).as_deref(),
+            Some("Connection refused (ECONNREFUSED) · retrying in 1s · attempt 4/10")
+        );
         assert_eq!(label(" ❯ ✔ Auto (match terminal)"), "✔ Auto (match terminal)");
         assert_eq!(label("   2. No"), "2. No");
     }
