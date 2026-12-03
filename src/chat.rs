@@ -1586,7 +1586,10 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                 .gap(px(6.0))
                 .text_color(theme.faint)
                 .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
-                .child(div().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
+                .child(div().min_w_0().child({
+                    let text = message.text.trim_start_matches("[nucli]").trim();
+                    text.split(" See it with `nucli ").next().unwrap_or(text).to_string()
+                }))
                 .when_some(tab.map(str::to_string), |this, tab| {
                     this.cursor_pointer().hover(|style| style.text_color(theme.text)).on_click(move |_, _, cx| {
                         let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::Watch(tab.clone())));
