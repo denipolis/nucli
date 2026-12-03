@@ -2504,6 +2504,16 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             )
         })
         .child(div().flex_1())
+        .when_some(crate::nucleus_view::context(session, &theme).filter(|_| nucleus), |this, (text, color)| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-context-{id}")))
+                    .flex_none()
+                    .text_color(color)
+                    .child(text)
+                    .tooltip(ui::tooltip("Context used by the Nucleus")),
+            )
+        })
         .when_some(session.profile.clone().filter(|_| nucleus), |this, profile| {
             this.child(
                 div()
