@@ -1667,10 +1667,11 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
 fn turn_footer(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
     let theme = look.theme;
     let edits = look.edits.get(&index);
-    if message.took.is_none() && edits.is_none() {
+    let took = message.took.filter(|took| *took >= 10000);
+    if took.is_none() && edits.is_none() {
         return None;
     }
-    let worked = message.took.map(|took| div().child(format!("worked {}", nucli_core::chips::duration(took / 1000))));
+    let worked = took.map(|took| div().child(format!("worked {}", nucli_core::chips::duration(took / 1000))));
     let files = edits.into_iter().flatten().enumerate().map(|(at, (path, added, removed))| {
         let relative = path.strip_prefix(&look.project).unwrap_or(path).to_string();
         let name =
