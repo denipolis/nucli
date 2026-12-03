@@ -1245,6 +1245,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
         div()
             .flex_none()
             .mx(px(10.0))
+            .mt(px(4.0))
             .mb(px(4.0))
             .border_1()
             .border_color(theme.border)
