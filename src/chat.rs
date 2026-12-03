@@ -33,6 +33,7 @@ pub struct Chat {
     scanned: usize,
     unseen: usize,
     hooked: bool,
+    files_open: bool,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     opened: HashSet<usize>,
@@ -790,6 +791,102 @@ enum Tally {
     Named(&'static str, String),
 }
 
+fn edited(messages: &[Message]) -> Vec<(String, usize, usize)> {
+    let mut files: Vec<(String, usize, usize)> = Vec::new();
+    for call in messages.iter().filter_map(|message| message.call.as_ref()) {
+        if !matches!(tally(call), Tally::Count("edited", _)) || call.detail.is_empty() || call.failed {
+            continue;
+        }
+        match files.iter_mut().find(|(file, _, _)| *file == call.detail) {
+            Some((_, added, removed)) => {
+                *added += call.added;
+                *removed += call.removed;
+            }
+            None => files.push((call.detail.clone(), call.added, call.removed)),
+        }
+    }
+    files
+}
+
+fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
+    let files = edited(&session.chat.messages);
+    if files.is_empty() {
+        return None;
+    }
+    let open = session.chat.files_open;
+    let (added, removed) = files.iter().fold((0, 0), |(a, r), (_, added, removed)| (a + added, r + removed));
+    let project = format!("{}/", session.project.display());
+    let id = session.id.clone();
+    let header = div()
+        .id(SharedString::from(format!("chat-edits-{id}")))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(8.0))
+        .hover(|style| style.bg(theme.hover))
+        .child(div().flex_none().text_color(theme.accent).child(icons::CHANGES))
+        .child(div().text_color(theme.muted).child(format!(
+            "{} {} edited",
+            files.len(),
+            if files.len() == 1 { "file" } else { "files" }
+        )))
+        .children(counts(added, removed, theme))
+        .child(div().flex_none().text_color(theme.faint).child(if open {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        }))
+        .child(div().flex_1())
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-edits-changes-{id}")))
+                .flex_none()
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child("[changes]")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::ShowChanges), cx)),
+        )
+        .on_click(cx.listener(|session, _, _, cx| {
+            session.chat.files_open = !session.chat.files_open;
+            cx.notify();
+        }));
+    let rows = open.then(|| {
+        div().id(SharedString::from(format!("chat-edits-list-{id}"))).max_h(px(160.0)).overflow_y_scroll().children(
+            files.into_iter().enumerate().map(|(index, (file, added, removed))| {
+                let path = PathBuf::from(&file);
+                let shown = file.strip_prefix(&project).unwrap_or(&file).to_string();
+                let (glyph, color) = icons::file(&shown);
+                div()
+                    .id(SharedString::from(format!("chat-edit-{id}-{index}")))
+                    .flex()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .pl(px(24.0))
+                    .hover(|style| style.bg(theme.hover))
+                    .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+                    .child(div().min_w_0().truncate().child(shown))
+                    .children(counts(added, removed, theme))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                    }))
+            }),
+        )
+    });
+    Some(
+        div()
+            .flex_none()
+            .mx(px(10.0))
+            .mb(px(4.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(header)
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 fn tally(call: &Call) -> Tally {
     if let Some(server) = &call.server {
         return Tally::Named("called", server.clone());
@@ -1440,6 +1537,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
             )
         });
+    let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, &theme, cx),
         None => composer_box(session, composer, &theme, cx),
@@ -1453,6 +1551,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)).justify_center().pb(px(80.0)))
         .child(body)
         .child(bar)
+        .children(edits)
         .child(input);
     div()
         .id(SharedString::from(format!("chat-{id}")))
@@ -1560,6 +1659,32 @@ mod tests {
         assert_eq!(rows(&messages), vec![Row::Message(0), Row::Tools(1, 6), Row::Message(6)]);
         let calls: Vec<&Call> = messages[1..6].iter().filter_map(|message| message.call.as_ref()).collect();
         assert_eq!(summary(&calls), "Ran 2 commands, read 1 file, ran 2 web searches, used TodoWrite");
+    }
+
+    #[test]
+    fn sums_edits_per_file() {
+        let edit = |name: &str, file: &str, added: usize, removed: usize, failed: bool| Message {
+            role: Role::Tool,
+            text: name.to_string(),
+            call: Some(Call {
+                name: name.to_string(),
+                detail: file.to_string(),
+                added,
+                removed,
+                failed,
+                count: 1,
+                done: 1,
+                ..Default::default()
+            }),
+        };
+        let messages = vec![
+            edit("Edit", "/p/a.rs", 2, 1, false),
+            edit("Read", "/p/b.rs", 0, 0, false),
+            edit("Write", "/p/c.rs", 5, 0, false),
+            edit("Edit", "/p/a.rs", 3, 3, false),
+            edit("Edit", "/p/d.rs", 1, 1, true),
+        ];
+        assert_eq!(edited(&messages), vec![("/p/a.rs".to_string(), 5, 4), ("/p/c.rs".to_string(), 5, 0)]);
     }
 
     #[test]
