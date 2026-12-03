@@ -266,6 +266,7 @@ impl Store {
                     let event = entity.update(cx, |session, cx| {
                         let event = session.apply(probe, &commands, cx);
                         session.flush_pending(cx);
+                        session.return_unsent(cx);
                         event
                     });
                     if let Some(text) = event {

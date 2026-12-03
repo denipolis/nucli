@@ -20,9 +20,10 @@ pub struct Chat {
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: Vec<Message>,
-    pub outgoing: Vec<String>,
+    pub outgoing: Vec<(String, u64)>,
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
+    pub unsent: bool,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     recall: Option<usize>,
@@ -69,7 +70,7 @@ impl Chat {
         let before = self.outgoing.len();
         let users: Vec<&str> =
             messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
-        self.outgoing.retain(|text| !users.iter().any(|user| user.ends_with(text.trim())));
+        self.outgoing.retain(|(text, _)| !users.iter().any(|user| user.ends_with(text.trim())));
         if self.messages != messages || before != self.outgoing.len() {
             let first = self
                 .messages
@@ -229,6 +230,7 @@ impl Session {
             return;
         }
         self.chat.recall = None;
+        self.chat.unsent = false;
         self.chat.attachments.clear();
         composer.update(cx, |composer, cx| composer.clear(cx));
         if self.is_running() {
@@ -242,9 +244,38 @@ impl Session {
         cx.defer(move |cx| store.update(cx, |store, cx| store.restart_nucleus(&workspace, false, Some(text), cx)));
     }
 
+    pub fn return_unsent(&mut self, cx: &mut Context<Self>) {
+        let now = crate::terminal::now_ms();
+        let quiet = now.saturating_sub(self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire));
+        if self.activity != Activity::Idle || self.chat.asking || quiet < 2000 || !self.is_running() {
+            return;
+        }
+        let stuck = |(text, at): &(String, u64)| now.saturating_sub(*at) >= 4000 && !text.starts_with(['/', '!']);
+        if !self.chat.outgoing.iter().any(stuck) {
+            return;
+        }
+        let (unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
+        self.chat.outgoing = kept;
+        let lines: usize = unsent.iter().map(|(text, _)| text.lines().count() + 1).sum();
+        let clear: Vec<u8> = std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect();
+        self.terminal.write(&clear);
+        let composer = self.composer(cx);
+        composer.update(cx, |composer, cx| {
+            let draft = composer.text.trim().to_string();
+            let text = unsent.into_iter().map(|(text, _)| text).chain((!draft.is_empty()).then_some(draft));
+            let text = text.collect::<Vec<_>>().join("\n\n");
+            composer.clear(cx);
+            composer.insert(&text, cx);
+        });
+        self.chat.unsent = true;
+        let count = self.chat.rows.len() + self.chat.outgoing.len();
+        self.chat.relist(count);
+        cx.notify();
+    }
+
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         self.type_message(text, cx);
-        self.chat.outgoing.push(text.to_string());
+        self.chat.outgoing.push((text.to_string(), crate::terminal::now_ms()));
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
         cx.notify();
@@ -255,9 +286,12 @@ impl Session {
             .chat
             .messages
             .iter()
-            .filter(|message| message.role == Role::User && !message.text.starts_with("[nucli]"))
+            .filter(|message| {
+                message.role == Role::User
+                    && !["[nucli]", "[Request interrupted"].iter().any(|prefix| message.text.starts_with(prefix))
+            })
             .map(|message| message.text.clone())
-            .chain(self.chat.outgoing.iter().cloned())
+            .chain(self.chat.outgoing.iter().map(|(text, _)| text.clone()))
             .collect();
         let Some(composer) = self.chat.composer.clone() else { return };
         if sent.is_empty() {
@@ -672,6 +706,12 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
     let row = div().w_full().px(px(14.0)).flex();
     match message.role {
         Role::Tool => call(message, index, look),
+        Role::User if message.text.starts_with("[Request interrupted by user") => row
+            .pt(px(10.0))
+            .justify_center()
+            .text_color(theme.faint)
+            .child(if message.text.contains("for tool use") { "interrupted during a tool call" } else { "interrupted" })
+            .into_any_element(),
         Role::User if message.text.starts_with("[nucli]") => row
             .pt(px(10.0))
             .justify_center()
@@ -726,6 +766,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
     match (session.exit, session.activity) {
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
+        _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => Some(match crate::strip::activity(lines) {
             Some(text) => (format!("{spinner} {text}"), theme.accent),
@@ -1017,7 +1058,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 tools(&messages[*start..*end], *start, index, expanded.contains(start), &look, entity.clone())
             }
             None => match outgoing.get(index - rows.len()) {
-                Some(text) => bubble(&Message::new(Role::User, text.clone()), index, true, &look),
+                Some((text, _)) => bubble(&Message::new(Role::User, text.clone()), index, true, &look),
                 None => div().into_any_element(),
             },
         }
