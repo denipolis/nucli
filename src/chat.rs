@@ -8,6 +8,7 @@ use gpui::{
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::chat_text::{Paint, Selection, marks, run};
 use crate::messages::{Call, Message, Role};
@@ -32,6 +33,7 @@ pub struct Chat {
     scanned: usize,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
+    opened: HashSet<usize>,
     recall: Option<usize>,
     list: Option<ListState>,
     composer: Option<Entity<TextInput>>,
@@ -101,6 +103,15 @@ impl Chat {
     fn toggle(&mut self, start: usize, row: usize) {
         if !self.expanded.remove(&start) {
             self.expanded.insert(start);
+        }
+        if let Some(list) = &self.list {
+            list.splice(row..row + 1, 1);
+        }
+    }
+
+    fn toggle_call(&mut self, index: usize, row: usize) {
+        if !self.opened.remove(&index) {
+            self.opened.insert(index);
         }
         if let Some(list) = &self.list {
             list.splice(row..row + 1, 1);
@@ -566,6 +577,7 @@ struct Look<'a> {
     project: String,
     live: usize,
     spinner: &'static str,
+    opened: &'a HashSet<usize>,
     paint: Paint<'a>,
 }
 
@@ -590,10 +602,61 @@ fn title(call: &Call, look: &Look) -> gpui::Div {
         })
 }
 
-fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
+const DIFF_SHOWN: usize = 12;
+
+fn diff_lines<'a>(lines: impl Iterator<Item = &'a String>, theme: &crate::theme::Theme) -> Vec<gpui::Div> {
+    lines
+        .map(|line| {
+            let color = match line.chars().next() {
+                Some('+') => theme.green,
+                Some('-') => theme.red,
+                _ => theme.muted,
+            };
+            div().whitespace_nowrap().truncate().text_color(color).child(line.replace('\t', "    "))
+        })
+        .collect()
+}
+
+fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::Theme) -> gpui::Div {
+    let copy = text.clone();
+    div()
+        .flex()
+        .flex_col()
+        .mt(px(4.0))
+        .child(
+            div()
+                .flex()
+                .gap(px(8.0))
+                .text_color(theme.faint)
+                .child(label)
+                .child(format!("{} lines", text.lines().count()))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-copy")))
+                        .hover(|style| style.text_color(theme.accent))
+                        .child("[copy]")
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))),
+                ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(id))
+                .max_h(px(360.0))
+                .overflow_y_scroll()
+                .px(px(8.0))
+                .py(px(4.0))
+                .bg(theme.background)
+                .text_color(theme.muted)
+                .child(SharedString::from(text.replace('\t', "    "))),
+        )
+}
+
+fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement {
     let theme = look.theme;
     let call = message.call.clone().unwrap_or_default();
     let running = call.done < call.count && index >= look.live;
+    let open = look.opened.contains(&index);
     let (bullet, color) = match () {
         _ if call.failed => ("●", theme.red),
         _ if running => (look.spinner, theme.accent),
@@ -611,13 +674,32 @@ fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
         }
         _ => title(&call, look),
     };
+    let long_input = call.input.contains('\n') || call.input.chars().count() > call.detail.chars().count() + 2;
+    let more = !call.output.is_empty() || long_input || call.diff.len() > DIFF_SHOWN;
+    let session = look.paint.session.clone();
     let header = div()
+        .id(SharedString::from(format!("chat-call-{index}")))
         .flex()
         .gap(px(8.0))
+        .when(more, |this| {
+            this.hover(|style| style.bg(theme.hover)).on_click(move |_, _, cx| {
+                let _ = session.update(cx, |session, cx| {
+                    session.chat.toggle_call(index, row);
+                    cx.notify();
+                });
+            })
+        })
         .child(div().flex_none().text_color(color).child(bullet))
         .child(line.min_w_0().truncate())
-        .children(counts(call.added, call.removed, theme));
-    let result = call.result.clone().filter(|_| call.count == 1).map(|result| {
+        .children(counts(call.added, call.removed, theme))
+        .when(more, |this| {
+            this.child(div().flex_none().text_color(theme.faint).child(if open {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            }))
+        });
+    let result = call.result.clone().filter(|_| call.count == 1 && !open).map(|result| {
         div()
             .flex()
             .gap(px(8.0))
@@ -626,17 +708,40 @@ fn call(message: &Message, index: usize, look: &Look) -> AnyElement {
             .child(div().flex_none().child("⎿"))
             .child(div().flex_1().min_w_0().truncate().child(result))
     });
+    let shown = if open { call.diff.len() } else { DIFF_SHOWN };
     let diff = (!call.diff.is_empty()).then(|| {
-        div().ml(px(20.0)).mt(px(2.0)).px(px(6.0)).bg(theme.surface).children(call.diff.iter().map(|line| {
-            let color = match line.chars().next() {
-                Some('+') => theme.green,
-                Some('-') => theme.red,
-                _ => theme.muted,
-            };
-            div().whitespace_nowrap().truncate().text_color(color).child(line.replace('\t', "    "))
-        }))
+        let hidden = call.diff.len().saturating_sub(shown);
+        div()
+            .id(SharedString::from(format!("chat-diff-{index}")))
+            .ml(px(20.0))
+            .mt(px(2.0))
+            .px(px(6.0))
+            .bg(theme.surface)
+            .when(open, |this| this.max_h(px(360.0)).overflow_y_scroll())
+            .children(diff_lines(call.diff.iter().take(shown), theme))
+            .when(hidden > 0, |this| this.child(div().text_color(theme.faint).child(format!("… {hidden} more lines"))))
     });
-    div().w_full().px(px(6.0)).pt(px(4.0)).child(header).children(result).children(diff).into_any_element()
+    let panes = open.then(|| {
+        div()
+            .ml(px(20.0))
+            .flex()
+            .flex_col()
+            .when(long_input, |this| {
+                this.child(pane(format!("chat-input-{index}"), "input", call.input.clone(), theme))
+            })
+            .when(!call.output.is_empty(), |this| {
+                this.child(pane(format!("chat-output-{index}"), "output", call.output.clone(), theme))
+            })
+    });
+    div()
+        .w_full()
+        .px(px(6.0))
+        .pt(px(4.0))
+        .child(header)
+        .children(result)
+        .children(diff)
+        .children(panes)
+        .into_any_element()
 }
 
 enum Tally {
@@ -753,7 +858,7 @@ fn tools(
             .pl(px(4.0))
             .border_l_1()
             .border_color(theme.border)
-            .children(messages.iter().enumerate().map(|(offset, message)| call(message, start + offset, look)))
+            .children(messages.iter().enumerate().map(|(offset, message)| call(message, start + offset, row, look)))
     });
     div()
         .w_full()
@@ -767,7 +872,7 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
     let theme = look.theme;
     let row = div().w_full().px(px(14.0)).flex();
     match message.role {
-        Role::Tool => call(message, index, look),
+        Role::Tool => call(message, index, index, look),
         Role::User if message.text.starts_with("[Request interrupted by user") => row
             .pt(px(10.0))
             .justify_center()
@@ -1164,6 +1269,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let id = session.id.clone();
     let rows = session.chat.rows.clone();
     let expanded = session.chat.expanded.clone();
+    let opened = session.chat.opened.clone();
     let entity = cx.entity().downgrade();
     let live = match session.activity {
         Activity::Working => {
@@ -1183,6 +1289,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             project: project.clone(),
             live,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
+            opened: &opened,
             paint: Paint { theme: &item_theme, range, runs: &runs, links: &links, session: entity.clone() },
         };
         match rows.get(index) {

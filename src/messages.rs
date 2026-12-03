@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 
@@ -26,9 +26,38 @@ pub struct Call {
     pub added: usize,
     pub removed: usize,
     pub diff: Vec<String>,
+    pub input: Arc<str>,
+    pub output: Arc<str>,
 }
 
-const DIFF_LINES: usize = 40;
+const DIFF_LINES: usize = 400;
+const OUTPUT_LINES: usize = 2000;
+const OUTPUT_BYTES: usize = 64000;
+
+fn capped(text: &str) -> Arc<str> {
+    let mut end = text.len().min(OUTPUT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = &text[..end];
+    let end = text.match_indices('\n').nth(OUTPUT_LINES - 1).map_or(text.len(), |(index, _)| index);
+    Arc::from(text[..end].trim_end())
+}
+
+fn full_input(input: &Value) -> String {
+    let input = match input {
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::String(text.clone())),
+        other => other.clone(),
+    };
+    match &input {
+        Value::String(text) => text.clone(),
+        Value::Object(map) if map.len() <= 2 && input["command"].is_string() => {
+            input["command"].as_str().unwrap_or_default().to_string()
+        }
+        Value::Object(map) if map.is_empty() => String::new(),
+        _ => serde_json::to_string_pretty(&input).unwrap_or_default(),
+    }
+}
 
 impl Call {
     fn patch<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
@@ -151,7 +180,7 @@ impl Log {
                 Some(server) => format!("{server} · {}", name.rsplit("__").next().unwrap_or(name)),
                 None => name.to_string(),
             };
-            let call = Call { name: shown, detail, server, ..Default::default() };
+            let call = Call { name: shown, detail, server, input: capped(&full_input(input)), ..Default::default() };
             self.messages.push(Message { role: Role::Tool, text: line, call: Some(call) });
         }
         let index = self.messages.len() - 1;
@@ -163,11 +192,12 @@ impl Log {
         Some(call)
     }
 
-    fn result(&mut self, id: &str, text: String, failed: bool) -> Option<&mut Call> {
+    fn result(&mut self, id: &str, text: String, output: &str, failed: bool) -> Option<&mut Call> {
         let index = *self.calls.get(id)?;
         let call = self.messages.get_mut(index).and_then(|message| message.call.as_mut())?;
         call.done += 1;
         call.result = Some(text);
+        call.output = capped(output);
         call.failed |= failed;
         Some(call)
     }
@@ -313,7 +343,8 @@ fn claude(json: &Value, log: &mut Log) {
                             .unwrap_or_default();
                         let result = &json["toolUseResult"];
                         let text = claude_result(&name, block, result);
-                        if let Some(call) = log.result(id, text, block["is_error"] == true) {
+                        let output = text_of(&block["content"]);
+                        if let Some(call) = log.result(id, text, &output, block["is_error"] == true) {
                             let hunks = result["structuredPatch"].as_array().into_iter().flatten();
                             call.patch(
                                 hunks
@@ -389,7 +420,7 @@ fn codex(json: &Value, log: &mut Log) {
             let output = parsed.as_ref().and_then(|value| value["output"].as_str()).unwrap_or(&raw);
             let failed =
                 parsed.as_ref().and_then(|value| value["metadata"]["exit_code"].as_i64()).is_some_and(|code| code != 0);
-            log.result(payload["call_id"].as_str().unwrap_or_default(), summary(output), failed);
+            log.result(payload["call_id"].as_str().unwrap_or_default(), summary(output), output, failed);
         }
         _ => {}
     }
@@ -425,7 +456,8 @@ fn pi(json: &Value, log: &mut Log) {
         }
         Some("toolResult") => {
             let id = message["toolCallId"].as_str().unwrap_or_default();
-            log.result(id, summary(&text_of(content)), message["isError"] == true);
+            let output = text_of(content);
+            log.result(id, summary(&output), &output, message["isError"] == true);
         }
         _ => {}
     }
@@ -447,6 +479,7 @@ fn gemini(json: &Value, log: &mut Log) {
         {
             entry.done += 1;
             entry.failed = status == "error";
+            entry.output = capped(call["resultDisplay"].as_str().unwrap_or_default());
             entry.result = Some(display.unwrap_or(status));
         }
     }
@@ -462,6 +495,25 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn keeps_full_tool_input_and_output() {
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"for i in 1 2\ndo echo $i\ndone","description":"Loop"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"1\n2"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"x","path":"src"}}]}}"#,
+        ];
+        let messages = parse(Format::Claude, lines.into_iter());
+        let bash = messages[0].call.as_ref().unwrap();
+        assert_eq!(&*bash.input, "for i in 1 2\ndo echo $i\ndone");
+        assert_eq!(&*bash.output, "1\n2");
+        assert_eq!(bash.result.as_deref(), Some("1  +1 line"));
+        let grep = messages[1].call.as_ref().unwrap();
+        assert!(grep.input.contains("\"pattern\": \"x\""));
+        let long: String = (0..3000).map(|line| format!("{line}\n")).collect();
+        assert_eq!(capped(&long).lines().count(), OUTPUT_LINES);
+        assert!(capped(&"é".repeat(OUTPUT_BYTES)).len() <= OUTPUT_BYTES);
     }
 
     fn roles(messages: &[Message]) -> Vec<(Role, &str)> {
