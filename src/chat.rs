@@ -2066,6 +2066,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             Row::Tools(..) => None,
         })
         .collect();
+    let pinned = (top.item_ix < rows.len())
+        .then(|| prompts.iter().rev().find(|(row, _)| *row <= top.item_ix).cloned())
+        .flatten()
+        .filter(|(row, _)| *row < top.item_ix);
+    let pin_list = list_state.clone();
     let rail_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let items = list(list_state, move |index, _, _| {
@@ -2114,6 +2119,31 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .flex_col()
             .pb(px(8.0))
             .child(items)
+            .children(pinned.map(|(row, text)| {
+                div()
+                    .id(SharedString::from(format!("chat-pinned-{}", session.id)))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right(px(14.0))
+                    .flex()
+                    .gap(px(6.0))
+                    .px(px(14.0))
+                    .bg(theme.background)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .child(div().flex_none().text_color(theme.faint).child("↑"))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |session, _, _, cx| {
+                        pin_list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) });
+                        session.chat.stepped = Some(row);
+                        cx.notify();
+                    }))
+            }))
             .when(prompts.len() > 1, |this| {
                 this.child(div().absolute().top(px(8.0)).bottom(px(16.0)).right(px(2.0)).w(px(10.0)).children(
                     prompts.into_iter().map(|(row, first)| {
