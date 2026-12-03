@@ -917,6 +917,14 @@ const IMAGE_WIDTH: f32 = 240.0;
 const IMAGE_HEIGHT: f32 = 160.0;
 const FOLD_SHOWN: usize = 8;
 
+fn thumbnail(width: u32, height: u32) -> (f32, f32) {
+    if width == 0 || height == 0 {
+        return (IMAGE_WIDTH, IMAGE_HEIGHT);
+    }
+    let scale = (IMAGE_WIDTH / width as f32).min(IMAGE_HEIGHT / height as f32).min(1.0);
+    ((width as f32 * scale).round(), (height as f32 * scale).round())
+}
+
 fn diff_lines<'a>(lines: impl Iterator<Item = &'a String>, theme: &crate::theme::Theme) -> Vec<gpui::Div> {
     lines
         .map(|line| {
@@ -1386,21 +1394,16 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             });
             let images = (!message.images.is_empty()).then(|| {
                 div().flex().flex_wrap().justify_end().gap(px(6.0)).pb(px(4.0)).children(
-                    message.images.iter().enumerate().map(|(at, image)| {
-                        let (session, image) = (look.paint.session.clone(), image.clone());
+                    message.images.iter().enumerate().map(|(at, picture)| {
+                        let (session, image) = (look.paint.session.clone(), picture.image.clone());
+                        let (width, height) = thumbnail(picture.width, picture.height);
                         div()
                             .id(SharedString::from(format!("chat-image-{index}-{at}")))
                             .border_1()
                             .border_color(theme.border)
-                            .bg(theme.background)
                             .cursor_pointer()
                             .hover(|style| style.border_color(theme.accent))
-                            .child(
-                                img(image.clone())
-                                    .w(px(IMAGE_WIDTH))
-                                    .h(px(IMAGE_HEIGHT))
-                                    .object_fit(ObjectFit::Contain),
-                            )
+                            .child(img(image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))
                             .tooltip(ui::tooltip("Open the image"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, _, cx| {

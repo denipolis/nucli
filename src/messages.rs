@@ -75,13 +75,20 @@ impl Call {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Picture {
+    pub image: Arc<gpui::Image>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Message {
     pub role: Role,
     pub text: String,
     pub call: Option<Call>,
     pub at: Option<std::time::SystemTime>,
     pub took: Option<u64>,
-    pub images: Vec<std::sync::Arc<gpui::Image>>,
+    pub images: Vec<Picture>,
     pub error: bool,
 }
 
@@ -325,11 +332,16 @@ fn claude_result(name: &str, block: &Value, result: &Value) -> String {
     }
 }
 
-fn image(source: &Value) -> Option<Arc<gpui::Image>> {
+fn image(source: &Value) -> Option<Picture> {
     use base64::Engine;
     let format = gpui::ImageFormat::from_mime_type(source["media_type"].as_str()?)?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(source["data"].as_str()?).ok()?;
-    Some(Arc::new(gpui::Image::from_bytes(format, bytes)))
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .unwrap_or((0, 0));
+    Some(Picture { image: Arc::new(gpui::Image::from_bytes(format, bytes)), width, height })
 }
 
 fn claude(json: &Value, log: &mut Log) {
@@ -603,7 +615,8 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text, "[Image #1] look");
         assert_eq!(messages[0].images.len(), 1);
-        assert_eq!(messages[0].images[0].format, gpui::ImageFormat::Png);
+        assert_eq!(messages[0].images[0].image.format, gpui::ImageFormat::Png);
+        assert_eq!((messages[0].images[0].width, messages[0].images[0].height), (1, 1));
         assert_eq!((messages[1].text.as_str(), messages[1].images.len()), ("", 2));
     }
 
