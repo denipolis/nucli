@@ -91,6 +91,7 @@ pub struct TextInput {
     reversed: bool,
     marked: Option<Range<usize>>,
     multiline: bool,
+    pub menu: bool,
     layout: Option<Layout>,
     bounds: Option<Bounds<Pixels>>,
 }
@@ -173,9 +174,18 @@ impl TextInput {
             reversed: false,
             marked: None,
             multiline: false,
+            menu: false,
             layout: None,
             bounds: None,
         }
+    }
+
+    pub fn cursor_offset(&self) -> usize {
+        self.cursor()
+    }
+
+    pub fn splice(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.replace(range, text, cx);
     }
 
     pub fn multiline(mut self) -> Self {
@@ -724,12 +734,12 @@ impl Render for TextInput {
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(InputEvent::Submit)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(InputEvent::Cancel)))
             .on_action(cx.listener(|input, _: &Up, _, cx| {
-                if !input.vertical(false, cx) {
+                if input.menu || !input.vertical(false, cx) {
                     cx.emit(InputEvent::Up)
                 }
             }))
             .on_action(cx.listener(|input, _: &Down, _, cx| {
-                if !input.vertical(true, cx) {
+                if input.menu || !input.vertical(true, cx) {
                     cx.emit(InputEvent::Down)
                 }
             }))

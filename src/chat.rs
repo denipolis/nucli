@@ -34,6 +34,10 @@ pub struct Chat {
     unseen: usize,
     hooked: bool,
     files_open: bool,
+    pub completion: Option<crate::chat_complete::Completion>,
+    files: Option<std::rc::Rc<Vec<String>>>,
+    loading_files: bool,
+    dismissed: Option<usize>,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     opened: HashSet<usize>,
@@ -401,6 +405,94 @@ impl Session {
         .detach();
     }
 
+    fn set_completion(&mut self, completion: Option<crate::chat_complete::Completion>, cx: &mut Context<Self>) {
+        let menu = completion.is_some();
+        self.chat.completion = completion;
+        if let Some(composer) = self.chat.composer.clone() {
+            composer.update(cx, |composer, _| composer.menu = menu);
+        }
+        cx.notify();
+    }
+
+    fn agent_kind(&self) -> &'static str {
+        let name = self.running_agent.clone().or_else(|| self.profile.clone()).unwrap_or_default().to_lowercase();
+        ["claude", "codex", "gemini", "pi"].into_iter().find(|kind| name.contains(kind)).unwrap_or("")
+    }
+
+    fn complete(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = self.chat.composer.clone() else { return };
+        let (text, cursor) = {
+            let composer = composer.read(cx);
+            (composer.text.clone(), composer.cursor_offset())
+        };
+        let found =
+            crate::chat_complete::token(&text, cursor).map(|(start, file, query)| (start, file, query.to_string()));
+        if found.as_ref().map(|(start, ..)| *start) != self.chat.dismissed {
+            self.chat.dismissed = None;
+        }
+        let Some((start, file, query)) = found.filter(|(start, ..)| self.chat.dismissed != Some(*start)) else {
+            if self.chat.completion.is_some() {
+                self.set_completion(None, cx);
+            }
+            return;
+        };
+        let items = if file {
+            match self.chat.files.clone() {
+                Some(files) => crate::chat_complete::files(&query, &files),
+                None => {
+                    self.load_files(cx);
+                    Vec::new()
+                }
+            }
+        } else {
+            let skills: Vec<(String, String)> = self
+                .agent_info
+                .iter()
+                .flat_map(|info| info.skills.iter().map(|entry| (entry.name.clone(), entry.description.clone())))
+                .collect();
+            crate::chat_complete::commands(&query, self.agent_kind(), &skills)
+        };
+        let selected = match &self.chat.completion {
+            Some(previous) if previous.start == start => previous.selected.min(items.len().saturating_sub(1)),
+            _ => 0,
+        };
+        let completion = (!items.is_empty()).then_some(crate::chat_complete::Completion {
+            start,
+            end: cursor,
+            file,
+            items,
+            selected,
+        });
+        self.set_completion(completion, cx);
+    }
+
+    fn load_files(&mut self, cx: &mut Context<Self>) {
+        if self.chat.loading_files {
+            return;
+        }
+        self.chat.loading_files = true;
+        let root = self.project.clone();
+        cx.spawn(async move |session, cx| {
+            let files = cx.background_executor().spawn(async move { crate::palettes::list_files(&root) }).await;
+            let _ = session.update(cx, |session, cx| {
+                session.chat.files = Some(std::rc::Rc::new(files));
+                session.complete(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn accept_completion(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(completion) = self.chat.completion.clone() else { return };
+        let Some(item) = completion.items.get(index) else { return };
+        let sigil = if completion.file { '@' } else { '/' };
+        let text = format!("{sigil}{} ", item.text);
+        self.set_completion(None, cx);
+        if let Some(composer) = self.chat.composer.clone() {
+            composer.update(cx, |composer, cx| composer.splice(completion.start..completion.end, &text, cx));
+        }
+    }
+
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         self.type_message(text, cx);
         self.chat.outgoing.push((text.to_string(), crate::terminal::now_ms()));
@@ -450,7 +542,28 @@ impl Session {
         };
         let composer = cx.new(|cx| TextInput::new(&placeholder, cx).multiline());
         cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
-            InputEvent::Changed => cx.notify(),
+            InputEvent::Changed => {
+                session.complete(cx);
+                cx.notify();
+            }
+            InputEvent::Submit | InputEvent::NextField if session.chat.completion.is_some() => {
+                let index = session.chat.completion.as_ref().map_or(0, |completion| completion.selected);
+                session.accept_completion(index, cx);
+            }
+            InputEvent::Up | InputEvent::Down if session.chat.completion.is_some() => {
+                if let Some(completion) = session.chat.completion.as_mut() {
+                    let count = completion.items.len();
+                    completion.selected = match event {
+                        InputEvent::Up => (completion.selected + count - 1) % count,
+                        _ => (completion.selected + 1) % count,
+                    };
+                }
+                cx.notify();
+            }
+            InputEvent::Cancel if session.chat.completion.is_some() => {
+                session.chat.dismissed = session.chat.completion.as_ref().map(|completion| completion.start);
+                session.set_completion(None, cx);
+            }
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
             InputEvent::Cancel if session.chat.selection.range.is_some() => {
@@ -1270,6 +1383,56 @@ fn attachment(
         .into_any_element()
 }
 
+fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
+    let completion = session.chat.completion.as_ref()?;
+    let id = session.id.clone();
+    let rows = completion.items.iter().enumerate().map(|(index, item)| {
+        let selected = index == completion.selected;
+        let (glyph, color) = if completion.file {
+            let (glyph, color) = icons::file(&item.text);
+            (glyph, color.color(theme.dark))
+        } else {
+            ("/", theme.accent)
+        };
+        div()
+            .id(SharedString::from(format!("chat-complete-{id}-{index}")))
+            .flex()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
+            .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
+            .child(div().flex_none().when(!selected, |this| this.text_color(color)).child(glyph))
+            .child(div().flex_none().child(item.text.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(!selected, |this| this.text_color(theme.faint))
+                    .child(item.detail.clone()),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |session, _, _, cx| session.accept_completion(index, cx)))
+    });
+    let hint = if completion.file { "files" } else { "commands" };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(theme.border)
+            .py(px(4.0))
+            .children(rows)
+            .child(
+                div()
+                    .px(px(8.0))
+                    .pt(px(2.0))
+                    .text_color(theme.faint)
+                    .child(format!("{hint}  [↑ ↓] move  [tab] or [enter] insert  [esc] close")),
+            )
+            .into_any_element(),
+    )
+}
+
 fn composer_box(
     session: &Session,
     composer: Entity<TextInput>,
@@ -1337,6 +1500,7 @@ fn composer_box(
         .when(!attachments.is_empty(), |this| {
             this.child(div().flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
         })
+        .children(completion_list(session, theme, cx))
         .child(div().px(px(12.0)).pt(px(10.0)).pb(px(12.0)).child(composer))
         .child(
             div()
