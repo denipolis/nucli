@@ -1086,7 +1086,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .max_w(px(COLUMN))
         .flex()
         .flex_col()
-        .when(fresh, |this| this.justify_center().pb(px(80.0)))
+        .when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)).justify_center().pb(px(80.0)))
         .child(body)
         .child(bar)
         .child(input);
@@ -1115,6 +1115,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
 }
 
 pub const COLUMN: f32 = 1040.0;
+const FRESH_COLUMN: f32 = 720.0;
 
 #[cfg(test)]
 mod tests {
