@@ -248,6 +248,8 @@ pub struct Note {
     pub color: Option<ItemColor>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 2]>,
 }
 
 impl NucleusFile {

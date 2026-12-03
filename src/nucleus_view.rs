@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 
 use crate::commands::*;
@@ -9,7 +9,7 @@ use crate::persist::{Note, Side};
 use crate::session::{Activity, Session};
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, nucleus, ui};
+use crate::{icons, menu, nucleus, ui};
 
 pub struct Diff {
     pub project: std::path::PathBuf,
@@ -314,11 +314,95 @@ fn text_lines(text: &str, theme: &crate::theme::Theme) -> Vec<AnyElement> {
 }
 
 #[derive(Clone)]
-pub struct DraggedNote(pub String);
+pub struct DraggedNote {
+    pub name: String,
+    pub grab: std::rc::Rc<std::cell::Cell<gpui::Point<gpui::Pixels>>>,
+}
+
+const NOTES_AREA: &str = "nucleus-notes";
 
 fn move_note(view: &WorkspaceView, name: &str, before: Option<String>, side: Side, cx: &mut App) {
     let workspace = view.workspace.clone();
     crate::store::store(cx).update(cx, |store, cx| store.move_note(&workspace, name, before.as_deref(), side, cx));
+}
+
+fn place_note(view: &WorkspaceView, drag: &DraggedNote, window: &Window, cx: &mut App) {
+    let Some(area) = view.pane_bounds.borrow().get(NOTES_AREA).copied() else { return };
+    let at = window.mouse_position() - area.origin - drag.grab.get();
+    let position = [f32::from(at.x).max(0.0), f32::from(at.y).max(0.0)];
+    let workspace = view.workspace.clone();
+    crate::store::store(cx).update(cx, |store, cx| store.place_note(&workspace, &drag.name, position, cx));
+}
+
+fn remove_note(view: &WorkspaceView, name: &str, cx: &mut App) {
+    let workspace = view.workspace.clone();
+    crate::store::store(cx).update(cx, |store, cx| {
+        if store.remove_note(&workspace, name, cx) {
+            store.tell_nucleus(&workspace, format!("[nucli] the user removed the note {name}."), cx);
+        }
+    });
+}
+
+fn note_menu(note: &Note) -> Vec<menu::Item> {
+    let name = note.name.clone();
+    let named = move || name.clone();
+    let mut items = Vec::new();
+    let (title, rename) = (note.title.clone(), named());
+    items.push(menu::action("Rename…", move |view, window, cx| {
+        let name = rename.clone();
+        crate::actions::prompt(
+            view,
+            "note title (empty for the default)",
+            &title,
+            window,
+            cx,
+            move |text, view, _, cx| change_note(view, &name, cx, |note| note.title = text),
+        );
+    }));
+    let (text, edit) = (crate::control::escape(&note.text), named());
+    items.push(menu::action("Edit Text…", move |view, window, cx| {
+        let name = edit.clone();
+        crate::actions::prompt(
+            view,
+            "note text (\\n starts a new line)",
+            &text,
+            window,
+            cx,
+            move |text, view, _, cx| {
+                let text = crate::control::unescape(&text);
+                change_note(view, &name, cx, |note| note.text = text.clone());
+                let workspace = view.workspace.clone();
+                crate::store::store(cx).update(cx, |store, cx| {
+                    store.tell_nucleus(&workspace, format!("[nucli] the user edited the note {name}: {text}"), cx)
+                });
+            },
+        );
+    }));
+    let colors = named();
+    items.push(menu::Item::Colors {
+        current: note.color,
+        run: std::rc::Rc::new(move |color, view, _, cx| change_note(view, &colors, cx, |note| note.color = color)),
+    });
+    items.push(menu::Item::Separator);
+    let fold = named();
+    items.push(menu::action(if note.folded { "Unfold" } else { "Fold" }, move |view, _, cx| {
+        change_note(view, &fold, cx, |note| note.folded = !note.folded)
+    }));
+    for (side, label) in [(Side::Left, "Move to the Left Column"), (Side::Right, "Move to the Right Column")] {
+        if note.position.is_some() || note.side != side {
+            let dock = named();
+            items.push(menu::action(label, move |view, _, cx| {
+                change_note(view, &dock, cx, |note| {
+                    note.side = side;
+                    note.position = None;
+                })
+            }));
+        }
+    }
+    items.push(menu::Item::Separator);
+    let remove = named();
+    items.push(menu::action("Remove", move |view, _, cx| remove_note(view, &remove, cx)));
+    items
 }
 
 fn progress(text: &str) -> (usize, usize) {
@@ -471,7 +555,13 @@ fn note_card(
     let preview = format!("{glyph} {title}");
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
-        .on_drag(DraggedNote(name.clone()), move |_, _, _, cx| cx.new(|_| crate::sidebar::DragPreview(preview.clone())))
+        .on_drag(
+            DraggedNote { name: name.clone(), grab: Default::default() },
+            move |drag: &DraggedNote, offset, _, cx| {
+                drag.grab.set(offset);
+                cx.new(|_| crate::sidebar::DragPreview(preview.clone()))
+            },
+        )
         .when(total > 0, |this| {
             let color = if watched {
                 theme.on_accent
@@ -492,18 +582,15 @@ fn note_card(
         .child(action("side", if note.side == Side::Left { "[›]" } else { "[‹]" }, "Move to the other side").on_click(
             cx.listener(move |view, _, _, cx| {
                 change_note(view, &side, cx, |note| {
-                    note.side = if note.side == Side::Left { Side::Right } else { Side::Left }
+                    note.side = if note.side == Side::Left { Side::Right } else { Side::Left };
+                    note.position = None;
                 })
             }),
         ))
-        .child(action("remove", "[×]", "Remove the note").on_click(cx.listener(move |view, _, _, cx| {
-            let workspace = view.workspace.clone();
-            crate::store::store(cx).update(cx, |store, cx| {
-                if store.remove_note(&workspace, &remove, cx) {
-                    store.tell_nucleus(&workspace, format!("[nucli] the user removed the note {remove}."), cx);
-                }
-            });
-        })))
+        .child(
+            action("remove", "[×]", "Remove the note")
+                .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
+        )
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             change_note(view, &fold, cx, |note| note.folded = !note.folded)
@@ -519,14 +606,26 @@ fn note_card(
         lines.extend(text_lines(&note.text, &theme));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
-    let (target, side, accent) = (note.name.clone(), note.side, theme.accent);
+    let (target, side, accent, floating) = (note.name.clone(), note.side, theme.accent, note.position.is_some());
+    let items = note_menu(note);
     frame(id.clone(), tint, watched, &theme)
-        .drag_over::<DraggedNote>(move |style, _, _, _| style.border_t_2().border_color(accent))
-        .on_drop(cx.listener(move |view, drag: &DraggedNote, _, cx| {
-            if drag.0 != target {
-                move_note(view, &drag.0, Some(target.clone()), side, cx);
+        .when(!floating, |this| {
+            this.drag_over::<DraggedNote>(move |style, _, _, _| style.border_t_2().border_color(accent))
+        })
+        .on_drop(cx.listener(move |view, drag: &DraggedNote, window, cx| {
+            if floating {
+                place_note(view, drag, window, cx);
+            } else if drag.name != target {
+                move_note(view, &drag.name, Some(target.clone()), side, cx);
             }
         }))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.open_menu(event.position, items.clone(), cx);
+            }),
+        )
         .child(bar)
         .when(!lines.is_empty(), |this| {
             this.child(div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(4.0)).children(lines))
@@ -582,7 +681,7 @@ fn gutter(
                 let hover = theme.hover;
                 move |style, _, _, _| style.bg(hover)
             })
-            .on_drop(cx.listener(move |view, drag: &DraggedNote, _, cx| move_note(view, &drag.0, None, side, cx)))
+            .on_drop(cx.listener(move |view, drag: &DraggedNote, _, cx| move_note(view, &drag.name, None, side, cx)))
             .children(cards)
             .when(dragging, |this| {
                 this.child(
@@ -602,28 +701,52 @@ fn gutter(
     })
 }
 
-fn notes(
-    view: &WorkspaceView,
-    state: &Workspace,
-    window: &Window,
-    cx: &mut Context<WorkspaceView>,
-) -> (Option<AnyElement>, Option<AnyElement>) {
+struct Notes {
+    left: Option<AnyElement>,
+    right: Option<AnyElement>,
+    placed: Vec<AnyElement>,
+}
+
+fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Context<WorkspaceView>) -> Notes {
     let width = notes_width(window);
     let numbers = tasks(state, cx);
-    let viewport = window.viewport_size().width;
-    let has = |side: Side| state.nucleus.notes.iter().any(|note| note.side == side);
-    let merged = has(Side::Left) && has(Side::Right) && viewport - width * 2.0 < px(560.0);
+    let viewport = window.viewport_size();
+    let area = view.pane_bounds.borrow().get(NOTES_AREA).map_or(viewport, |bounds| bounds.size);
+    let has = |side: Side| state.nucleus.notes.iter().any(|note| note.side == side && note.position.is_none());
+    let merged = has(Side::Left) && has(Side::Right) && viewport.width - width * 2.0 < px(560.0);
     let mut left = Vec::new();
     let mut right = crate::review::cards(view, cx);
+    let mut placed = Vec::new();
     for note in &state.nucleus.notes {
         let number = note.tab.as_ref().and_then(|tab| numbers.iter().position(|item| item == tab)).map(|at| at + 1);
         let card = note_card(view, state, note, number.filter(|number| *number <= 9), cx);
-        if note.side == Side::Left && !merged { left.push(card) } else { right.push(card) }
+        match note.position {
+            Some([x, y]) => {
+                let x = px(x).min(area.width - width).max(px(0.0));
+                let y = px(y).min(area.height - px(40.0)).max(px(0.0));
+                placed.push(
+                    div()
+                        .id(SharedString::from(format!("note-placed-{}", note.name)))
+                        .absolute()
+                        .left(x)
+                        .top(y)
+                        .w(width)
+                        .max_h(area.height - y)
+                        .overflow_y_scroll()
+                        .occlude()
+                        .child(card)
+                        .into_any_element(),
+                );
+            }
+            None if note.side == Side::Left && !merged => left.push(card),
+            None => right.push(card),
+        }
     }
-    (
-        gutter("nucleus-notes-left", Side::Left, width, left, cx),
-        gutter("nucleus-notes-right", Side::Right, width, right, cx),
-    )
+    Notes {
+        left: gutter("nucleus-notes-left", Side::Left, width, left, cx),
+        right: gutter("nucleus-notes-right", Side::Right, width, right, cx),
+        placed,
+    }
 }
 
 fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -763,16 +886,36 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
         (None, Some(session)) => div().size_full().child(session).into_any_element(),
         (None, None) => welcome(view, &state, cx),
     };
-    let (left, right) = notes(view, &state, window, cx);
+    let Notes { left, right, placed } = notes(view, &state, window, cx);
+    let bounds = view.pane_bounds.clone();
     div()
+        .relative()
         .flex()
         .flex_1()
         .min_h_0()
         .w_full()
         .bg(theme.background)
+        .child(
+            canvas(move |area, _, _| _ = bounds.borrow_mut().insert(NOTES_AREA.into(), area), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
         .children(left)
-        .child(div().flex_1().min_w_0().h_full().child(main))
+        .child(div().relative().flex_1().min_w_0().h_full().child(main).when(cx.has_active_drag(), |this| {
+            this.child(
+                div()
+                    .id("nucleus-drop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_drop(cx.listener(|view, drag: &DraggedNote, window, cx| place_note(view, drag, window, cx))),
+            )
+        }))
         .children(right)
+        .children(placed)
         .into_any_element()
 }
 

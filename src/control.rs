@@ -598,7 +598,15 @@ fn color_named(name: &str) -> Result<crate::theme::ItemColor, String> {
 }
 
 fn note_text(words: &[String]) -> String {
-    words.join(" ").replace("\\n", "\n").trim_end().to_string()
+    unescape(&words.join(" ")).trim_end().to_string()
+}
+
+pub fn unescape(text: &str) -> String {
+    text.replace("\\\\n", "\u{0}").replace("\\n", "\n").replace('\u{0}', "\\n")
+}
+
+pub fn escape(text: &str) -> String {
+    text.replace("\\n", "\\\\n").replace('\n', "\\n")
 }
 
 fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
@@ -637,6 +645,9 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     if !words.is_empty() {
         note.text = note_text(&words);
     }
+    if side.is_some() {
+        note.position = None;
+    }
     note.side = side.unwrap_or(match fresh {
         true if note.tab.is_none() && note.changes.is_none() => Side::Left,
         true => Side::Right,
@@ -665,7 +676,11 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
                 let name = state.project(path).map(|project| project.display_name()).unwrap_or_default();
                 head.push(format!("changes of {name}"));
             }
-            head.push(if note.side == Side::Left { "left" } else { "right" }.into());
+            head.push(match (note.position, note.side) {
+                (Some(_), _) => "placed by the user".into(),
+                (None, Side::Left) => "left".into(),
+                (None, Side::Right) => "right".into(),
+            });
             let body: String = note.text.lines().map(|line| format!("\n  {line}").trim_end().to_string()).collect();
             format!("{}{body}", head.join(" · "))
         })
@@ -716,6 +731,10 @@ mod tests {
         );
         assert_eq!(clip("abcdef", 3), "abc… (3 more characters)");
         assert_eq!(note_text(&["- [ ] a\\n- [x]".into(), "b ".into()]), "- [ ] a\n- [x] b");
+        assert_eq!(note_text(&["a.txt: a\\\\nb".into()]), "a.txt: a\\nb");
+        for text in ["one\ntwo", "a\\nb\nc"] {
+            assert_eq!(unescape(&escape(text)), text);
+        }
     }
 
     #[test]
