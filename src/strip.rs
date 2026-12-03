@@ -176,6 +176,12 @@ pub fn activity(lines: &[String]) -> Option<String> {
     Some(line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim().to_string())
 }
 
+pub fn mode(lines: &[String]) -> Option<String> {
+    let line = lines.iter().rev().take(15).find(|line| line.contains("(shift+tab to cycle)"))?;
+    let name = line[..line.find(" on (shift+tab")?].trim_start_matches(|character: char| !character.is_alphanumeric());
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
 pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application: bool) -> Option<Vec<u8>> {
     let (current, rows) = options(lines, top, last)?;
     let from = rows.iter().position(|&option| option == current)? as isize;
@@ -202,6 +208,17 @@ mod tests {
     }
 
     const RULE_LINE: &str = "────────────────────────────────────────";
+
+    #[test]
+    fn reads_the_permission_mode() {
+        let lines = |last: &str| vec!["❯ ".to_string(), last.to_string()];
+        assert_eq!(
+            mode(&lines("  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt")).as_deref(),
+            Some("auto mode")
+        );
+        assert_eq!(mode(&lines("  ⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan mode"));
+        assert_eq!(mode(&lines("  ? for shortcuts")), None);
+    }
 
     #[test]
     fn keeps_claude_input_box() {

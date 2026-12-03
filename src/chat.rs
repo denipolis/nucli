@@ -36,6 +36,7 @@ pub struct Chat {
     files_open: bool,
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
+    mode: Option<String>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
@@ -1580,10 +1581,12 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
 fn composer_box(
     session: &Session,
     composer: Entity<TextInput>,
+    mode: Option<String>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
     let id = session.id.clone();
+    let mode = mode.or_else(|| (session.agent_kind() == "claude").then(|| "default mode".to_string()));
     let attachments: Vec<AnyElement> =
         session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
     let working = session.activity == Activity::Working;
@@ -1667,6 +1670,23 @@ fn composer_box(
                         .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
                         .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
                 )
+                .children(mode.map(|mode| {
+                    let color = match mode.as_str() {
+                        "plan mode" => theme.accent,
+                        "accept edits" => theme.yellow,
+                        "bypass permissions" => theme.red,
+                        "auto mode" => theme.green,
+                        _ => theme.muted,
+                    };
+                    div()
+                        .id(SharedString::from(format!("chat-mode-{id}")))
+                        .px(px(6.0))
+                        .text_color(color)
+                        .hover(|style| style.bg(theme.hover))
+                        .child(format!("{} {mode}", icons::CHEVRON_RIGHT))
+                        .tooltip(ui::tooltip("Next permission mode (shift+tab in the terminal)"))
+                        .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b[Z")))
+                }))
                 .child(div().flex_1())
                 .when(working, |this| {
                     this.child(
@@ -1700,6 +1720,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     }
     let composer = session.composer(cx);
     let lines = session.terminal.screen_lines();
+    match crate::strip::mode(&lines) {
+        Some(mode) => session.chat.mode = Some(mode),
+        None if lines.iter().any(|line| line.contains("? for shortcuts")) => session.chat.mode = None,
+        None => {}
+    }
     let cursor = session
         .terminal
         .mode()
@@ -1873,7 +1898,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, &theme, cx),
-        None => composer_box(session, composer, &theme, cx),
+        None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
     };
     let column = div()
         .h_full()
