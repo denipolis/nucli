@@ -1354,6 +1354,7 @@ impl gpui::Render for DiffPreview {
             code: &self.code,
         };
         div()
+            .occlude()
             .font_family(crate::settings::FONT)
             .text_size(px(size))
             .line_height(px((size * 1.5).round()))
