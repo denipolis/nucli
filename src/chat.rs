@@ -869,15 +869,17 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
         }
         if let Some(language) = line.trim_start().strip_prefix("```") {
             let start = at;
+            let indent = line.len() - line.trim_start().len();
             while lines.get(at).is_some_and(|line| !line.trim_start().starts_with("```")) {
                 at += 1;
             }
-            let code: String = lines[start..at].join("\n");
-            let syntax = crate::chat_text::code_tokens(language, &lines[start..at], paint);
+            let rows: Vec<&str> = lines[start..at].iter().map(|line| crate::chat_text::dedent(line, indent)).collect();
+            let code: String = rows.join("\n");
+            let syntax = crate::chat_text::code_tokens(language, &rows, paint);
             let body = (start..at).map(|row| {
                 let tokens = syntax.as_ref().and_then(|syntax| syntax.get(row - start)).map_or(&[][..], Vec::as_slice);
                 div().min_h(px(4.0)).child(crate::chat_text::colored(
-                    lines[row],
+                    rows[row - start],
                     Some((index, row)),
                     false,
                     tokens,
@@ -887,6 +889,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
             column = column.child(
                 div()
                     .my(px(4.0))
+                    .ml(px(indent as f32 * 8.0))
                     .bg(theme.background)
                     .border_1()
                     .border_color(theme.border)

@@ -322,6 +322,11 @@ pub fn block(line: &str) -> Block<'_> {
     }
 }
 
+pub fn dedent(line: &str, indent: usize) -> &str {
+    let spaces = line.len() - line.trim_start_matches(' ').len();
+    &line[spaces.min(indent)..]
+}
+
 pub fn table_start(line: &str, next: Option<&&str>) -> bool {
     line.trim_start().starts_with('|') && next.is_some_and(|next| crate::chat::alignments(next).is_some())
 }
@@ -332,12 +337,12 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
     }
     let lines: Vec<&str> = message.text.lines().collect();
     let mut out = Vec::new();
-    let mut fenced = false;
+    let mut fenced: Option<usize> = None;
     let mut at = 0;
     while at < lines.len() {
         let (index, line) = (at, lines[at]);
         at += 1;
-        if !fenced && table_start(line, lines.get(at)) {
+        if fenced.is_none() && table_start(line, lines.get(at)) {
             at += 1;
             while lines.get(at).is_some_and(|row| row.trim_start().starts_with('|')) {
                 at += 1;
@@ -345,11 +350,14 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
             continue;
         }
         if line.trim_start().starts_with("```") {
-            fenced = !fenced;
+            fenced = match fenced {
+                Some(_) => None,
+                None => Some(line.len() - line.trim_start().len()),
+            };
             continue;
         }
-        if fenced {
-            out.push((index, line.to_string()));
+        if let Some(indent) = fenced {
+            out.push((index, dedent(line, indent).to_string()));
             continue;
         }
         if line.trim().is_empty() {
@@ -587,6 +595,7 @@ mod tests {
         assert!(matches!(block("- [ ] docs"), Block::Item(0, "○", "docs")));
         assert!(matches!(block("  - [x] crash"), Block::Item(2, "✓", "crash")));
         assert!(matches!(block("---"), Block::Rule));
+        assert_eq!((dedent("   cargo", 3), dedent(" x", 3), dedent("     y", 3)), ("cargo", "x", "  y"));
         assert!(matches!(block("***"), Block::Rule));
         assert!(matches!(block("--"), Block::Text(_)));
         assert!(matches!(block("-*-"), Block::Text(_)));
