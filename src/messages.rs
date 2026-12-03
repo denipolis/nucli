@@ -502,7 +502,13 @@ fn claude(json: &Value, log: &mut Log) {
         Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
         Some("assistant") if json["isApiErrorMessage"] == true => {
             let text = text_of(content);
-            if !text.trim().is_empty() {
+            let repeated = log
+                .messages
+                .iter()
+                .rev()
+                .take_while(|message| message.role != Role::User || message.text.starts_with('['))
+                .any(|message| message.error && message.text == text.trim());
+            if !text.trim().is_empty() && !repeated {
                 log.messages.push(Message { at: log.time, error: true, ..Message::new(Role::Assistant, text.trim()) });
             }
         }
@@ -812,8 +818,11 @@ mod tests {
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."}]}}"#,
             r#"{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}"#,
             r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"[nucli] tab 1 finished"}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}"#,
         ];
         let messages = parse(Format::Claude, lines.into_iter());
+        let messages: Vec<Message> = messages.into_iter().filter(|message| !message.text.starts_with('[')).collect();
         assert_eq!(
             roles(&messages),
             vec![(Role::Assistant, "Working on it."), (Role::Assistant, "You've hit your 5-hour limit")]
