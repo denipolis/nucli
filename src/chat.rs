@@ -934,7 +934,26 @@ struct Look<'a> {
     last: usize,
     spinner: &'static str,
     opened: &'a HashSet<usize>,
+    subagents: &'a [crate::claude::Subagent],
     paint: Paint<'a>,
+}
+
+fn outcome(text: String, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .flex()
+        .gap(px(8.0))
+        .pl(px(4.0))
+        .text_color(color)
+        .child(div().flex_none().child("⎿"))
+        .child(div().flex_1().min_w_0().truncate().child(text))
+}
+
+fn subagent_step(call: &Call, look: &Look) -> Option<String> {
+    if !matches!(call.name.as_str(), "Agent" | "Task") {
+        return None;
+    }
+    let subagent = look.subagents.iter().find(|subagent| subagent.description == call.detail)?;
+    Some(subagent.latest.as_deref()?.replace(&look.project, ""))
 }
 
 fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<gpui::Div> {
@@ -1092,15 +1111,13 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
             }))
         })
         .children(open_file);
-    let result = call.result.clone().filter(|_| call.count == 1 && !open).map(|result| {
-        div()
-            .flex()
-            .gap(px(8.0))
-            .pl(px(4.0))
-            .text_color(if call.failed { theme.red } else { theme.faint })
-            .child(div().flex_none().child("⎿"))
-            .child(div().flex_1().min_w_0().truncate().child(result))
-    });
+    let step = running.then(|| subagent_step(&call, look)).flatten();
+    let result = call
+        .result
+        .clone()
+        .or(step)
+        .filter(|_| call.count == 1 && !open)
+        .map(|result| outcome(result, if call.failed { theme.red } else { theme.faint }));
     let shown = if open { call.diff.len() } else { DIFF_SHOWN };
     let diff = (!call.diff.is_empty()).then(|| {
         let hidden = call.diff.len().saturating_sub(shown);
@@ -1340,6 +1357,7 @@ fn tools(
                 cx.notify();
             });
         });
+    let step = calls.last().filter(|_| live && !open).and_then(|call| subagent_step(call, look));
     let body = open.then(|| {
         div()
             .w_full()
@@ -1353,7 +1371,16 @@ fn tools(
         .w_full()
         .px(px(8.0))
         .pt(px(6.0))
-        .child(div().flex().flex_col().items_start().max_w(relative(0.85)).child(header).children(body))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .max_w(relative(0.85))
+                .child(header)
+                .children(step.map(|step| outcome(step, theme.faint).ml(px(6.0))))
+                .children(body),
+        )
         .into_any_element()
 }
 
@@ -1960,6 +1987,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let rows = session.chat.rows.clone();
     let expanded = session.chat.expanded.clone();
     let opened = session.chat.opened.clone();
+    let subagents = session.subagents.clone();
     let entity = cx.entity().downgrade();
     let live = match session.activity {
         Activity::Working => {
@@ -2000,6 +2028,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
+            subagents: &subagents,
             paint: Paint {
                 theme: &item_theme,
                 range,

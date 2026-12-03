@@ -19,6 +19,7 @@ pub struct Subagent {
     pub id: String,
     pub description: String,
     pub kind: String,
+    pub latest: Option<String>,
 }
 
 pub fn process(pid: u32, dirs: &[PathBuf]) -> Option<ClaudeProcess> {
@@ -46,14 +47,23 @@ pub fn running_subagents(folder: &Path) -> Vec<Subagent> {
             let base = name.strip_suffix(".jsonl")?;
             let id = base.strip_prefix("agent-")?;
             let modified = entry.metadata().ok()?.modified().ok()?;
-            if now.duration_since(modified).unwrap_or_default() >= Duration::from_secs(600) || finished(&entry.path()) {
+            if now.duration_since(modified).unwrap_or_default() >= Duration::from_secs(600) {
+                return None;
+            }
+            let tail = tail(&entry.path())?;
+            if finished(&tail) {
                 return None;
             }
             let meta = read_json(&folder.join(format!("{base}.meta.json"))).unwrap_or_default();
             let description = meta["description"].as_str().unwrap_or(id).to_string();
             Some((
                 modified,
-                Subagent { id: id.into(), description, kind: meta["agentType"].as_str().unwrap_or_default().into() },
+                Subagent {
+                    id: id.into(),
+                    description,
+                    kind: meta["agentType"].as_str().unwrap_or_default().into(),
+                    latest: latest(&tail),
+                },
             ))
         })
         .collect();
@@ -65,14 +75,27 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn finished(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else { return true };
+fn tail(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
     let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
     let mut bytes = Vec::new();
-    if file.seek(SeekFrom::Start(size.saturating_sub(65536))).is_err() || file.read_to_end(&mut bytes).is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&bytes);
+    file.seek(SeekFrom::Start(size.saturating_sub(65536))).ok()?;
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn latest(text: &str) -> Option<String> {
+    text.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|json| {
+        if json["type"] != "assistant" {
+            return None;
+        }
+        let block = json["message"]["content"].as_array()?.iter().rev().find(|block| block["type"] == "tool_use")?;
+        let name = block["name"].as_str().unwrap_or_default();
+        Some(format!("{}({})", name.rsplit("__").next().unwrap_or(name), crate::messages::detail(&block["input"])))
+    })
+}
+
+fn finished(text: &str) -> bool {
     let Some(last) = text.lines().map(str::trim).rfind(|line| !line.is_empty()) else { return false };
     let Ok(json) = serde_json::from_str::<Value>(last) else { return false };
     json["toolEndsTurn"] == true || (json["type"] == "assistant" && json["message"]["stop_reason"] == "end_turn")
@@ -119,7 +142,8 @@ mod tests {
     fn lists_running_subagents() {
         let folder = temp_dir("subagents");
         let busy = r#"{"type":"assistant","message":{"stop_reason":"tool_use"}}"#;
-        write(&folder.join("agent-new.jsonl"), &format!("{}\n{busy}\n\n", "x".repeat(70000)), 5);
+        let grep = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"fn main"}}]}}"#;
+        write(&folder.join("agent-new.jsonl"), &format!("{}\n{grep}\n{busy}\n\n", "x".repeat(70000)), 5);
         write(&folder.join("agent-new.meta.json"), r#"{"description":"Search code","agentType":"Explore"}"#, 5);
         write(&folder.join("agent-old.jsonl"), "{\"type\":\"user\"}\n{\"type\":\"assistant\",\"message\":", 60);
         write(&folder.join("agent-done.jsonl"), r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#, 1);
@@ -129,8 +153,13 @@ mod tests {
         assert_eq!(
             running_subagents(&folder),
             [
-                Subagent { id: "old".into(), description: "old".into(), kind: String::new() },
-                Subagent { id: "new".into(), description: "Search code".into(), kind: "Explore".into() },
+                Subagent { id: "old".into(), description: "old".into(), kind: String::new(), latest: None },
+                Subagent {
+                    id: "new".into(),
+                    description: "Search code".into(),
+                    kind: "Explore".into(),
+                    latest: Some("Grep(fn main)".into()),
+                },
             ]
         );
         assert!(running_subagents(&folder.join("missing")).is_empty());

@@ -234,7 +234,7 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-fn detail(input: &Value) -> String {
+pub(crate) fn detail(input: &Value) -> String {
     let input = match input {
         Value::String(text) => serde_json::from_str(text).unwrap_or(Value::String(text.clone())),
         other => other.clone(),
