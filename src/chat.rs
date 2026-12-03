@@ -993,8 +993,32 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
     let long_input = call.input.contains('\n') || call.input.chars().count() > call.detail.chars().count() + 2;
     let more = !call.output.is_empty() || long_input || call.diff.len() > DIFF_SHOWN;
     let session = look.paint.session.clone();
+    let file = match look.paint.links.get(call.detail.as_str()) {
+        Some(crate::terminal::links::Target::File(path, line)) => Some((path.clone(), *line)),
+        _ => None,
+    };
+    let group = SharedString::from(format!("chat-call-group-{index}"));
+    let open_file = file.map(|(path, line)| {
+        let session = look.paint.session.clone();
+        div()
+            .id(SharedString::from(format!("chat-call-open-{index}")))
+            .flex_none()
+            .invisible()
+            .group_hover(group.clone(), |style| style.visible())
+            .text_color(theme.faint)
+            .hover(|style| style.text_color(theme.accent))
+            .child("[open]")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let _ = session.update(cx, |_, cx| {
+                    cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), line));
+                });
+            })
+    });
     let header = div()
         .id(SharedString::from(format!("chat-call-{index}")))
+        .group(group)
         .flex()
         .gap(px(8.0))
         .when(more, |this| {
@@ -1008,6 +1032,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         .child(div().flex_none().text_color(color).child(bullet))
         .child(line.min_w_0().truncate())
         .children(counts(call.added, call.removed, theme))
+        .children(open_file)
         .when(more, |this| {
             this.child(div().flex_none().text_color(theme.faint).child(if open {
                 icons::CHEVRON_DOWN
