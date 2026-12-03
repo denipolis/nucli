@@ -264,6 +264,28 @@ pub fn select_focused_number(
     true
 }
 
+pub fn run(view: &mut WorkspaceView, command: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let path = panel_target(view, cx);
+    if panel_terminals(view, cx).is_empty() {
+        crate::actions::new_terminal_in(view, &path, window, cx);
+    } else {
+        set_shown(view, true, cx);
+        focus_active_terminal(view, window, cx);
+    }
+    let active = view
+        .state(cx)
+        .and_then(|state| state.project(&path))
+        .and_then(|project| project.active_terminal.clone().or_else(|| project.terminals.first().cloned()));
+    let Some(session) = active.and_then(|id| view.store(cx).session(&id).cloned()) else { return };
+    session.update(cx, |session, cx| {
+        session.paste_text(command, cx);
+        if !command.contains('\n') {
+            session.input(b"\r", cx);
+        }
+    });
+    cx.notify();
+}
+
 fn panel_target(view: &WorkspaceView, cx: &App) -> PathBuf {
     view.current_project_path(cx).unwrap_or_default()
 }

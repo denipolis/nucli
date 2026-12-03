@@ -790,6 +790,14 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::Run(command) => {
+                if let Some(window) = self.window_of(&id) {
+                    let command = command.clone();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, window, cx| crate::panel::run(view, &command, window, cx));
+                    });
+                }
+            }
             SessionEvent::Menu(position, target) => {
                 if let Some(window) = self.window_of(&id) {
                     let (position, target) = (*position, target.clone());

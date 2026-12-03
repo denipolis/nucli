@@ -893,6 +893,26 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
             }
             let rows: Vec<&str> = lines[start..at].iter().map(|line| crate::chat_text::dedent(line, indent)).collect();
             let code: String = rows.join("\n");
+            let shell = matches!(
+                language.trim().to_lowercase().as_str(),
+                "bash" | "sh" | "shell" | "zsh" | "fish" | "console" | "powershell" | "pwsh" | "ps1" | "cmd" | "bat"
+            );
+            let run = shell.then(|| {
+                let (session, command) = (paint.session.clone(), code.trim().to_string());
+                div()
+                    .id(SharedString::from(format!("chat-code-run-{index}-{start}")))
+                    .hover(|style| style.text_color(theme.accent))
+                    .child("[run]")
+                    .tooltip(ui::tooltip(if command.contains('\n') {
+                        "Paste into the project's terminal"
+                    } else {
+                        "Run in the project's terminal"
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::Run(command.clone())));
+                    })
+            });
             let syntax = crate::chat_text::code_tokens(language, &rows, paint);
             let body = (start..at).map(|row| {
                 let tokens = syntax.as_ref().and_then(|syntax| syntax.get(row - start)).map_or(&[][..], Vec::as_slice);
@@ -918,8 +938,10 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                             .text_color(theme.faint)
                             .border_b_1()
                             .border_color(theme.border)
+                            .gap(px(8.0))
                             .child(if language.trim().is_empty() { "code" } else { language.trim() }.to_string())
                             .child(div().flex_1())
+                            .children(run)
                             .child(
                                 div()
                                     .id(SharedString::from(format!("chat-code-{index}-{start}")))
