@@ -845,6 +845,7 @@ struct Look<'a> {
     theme: &'a crate::theme::Theme,
     project: String,
     live: usize,
+    last: usize,
     spinner: &'static str,
     opened: &'a HashSet<usize>,
     paint: Paint<'a>,
@@ -1248,6 +1249,31 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             .text_color(theme.faint)
             .child(if message.text.contains("for tool use") { "interrupted during a tool call" } else { "interrupted" })
             .into_any_element(),
+        Role::Assistant if message.error => {
+            let last = look.last == index;
+            let session = look.paint.session.clone();
+            row.pt(px(10.0))
+                .justify_center()
+                .gap(px(8.0))
+                .text_color(theme.orange)
+                .child(div().flex_none().child(icons::LIMITS))
+                .child(div().min_w_0().child(message.text.clone()))
+                .when(last, |this| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("chat-continue-{index}")))
+                            .flex_none()
+                            .text_color(theme.faint)
+                            .hover(|style| style.text_color(theme.accent))
+                            .child("[continue]")
+                            .tooltip(ui::tooltip("Send \"continue\" to pick the work up again"))
+                            .on_click(move |_, _, cx| {
+                                let _ = session.update(cx, |session, cx| session.say("continue", cx));
+                            }),
+                    )
+                })
+                .into_any_element()
+        }
         Role::User if message.text.starts_with("[context compacted") => row
             .pt(px(10.0))
             .items_center()
@@ -1843,11 +1869,13 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         })
         .collect();
     let rail_list = list_state.clone();
+    let last_message = messages.len().saturating_sub(1);
     let items = list(list_state, move |index, _, _| {
         let look = Look {
             theme: &item_theme,
             project: project.clone(),
             live,
+            last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
             paint: Paint {

@@ -82,11 +82,12 @@ pub struct Message {
     pub at: Option<std::time::SystemTime>,
     pub took: Option<u64>,
     pub images: Vec<std::sync::Arc<gpui::Image>>,
+    pub error: bool,
 }
 
 impl Message {
     pub fn new(role: Role, text: impl Into<String>) -> Self {
-        Message { role, text: text.into(), call: None, at: None, took: None, images: Vec::new() }
+        Message { role, text: text.into(), call: None, at: None, took: None, images: Vec::new(), error: false }
     }
 }
 
@@ -405,6 +406,12 @@ fn claude(json: &Value, log: &mut Log) {
             }
         }
         Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
+        Some("assistant") if json["isApiErrorMessage"] == true => {
+            let text = text_of(content);
+            if !text.trim().is_empty() {
+                log.messages.push(Message { at: log.time, error: true, ..Message::new(Role::Assistant, text.trim()) });
+            }
+        }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -683,6 +690,21 @@ mod tests {
         std::fs::write(&path, format!("{}\n", user("again"))).unwrap();
         assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "again")]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn keeps_api_errors_apart() {
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."}]}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
+        ];
+        let messages = parse(Format::Claude, lines.into_iter());
+        assert_eq!(
+            roles(&messages),
+            vec![(Role::Assistant, "Working on it."), (Role::Assistant, "You've hit your 5-hour limit")]
+        );
+        assert_eq!((messages[0].error, messages[1].error), (false, true));
     }
 
     #[test]
