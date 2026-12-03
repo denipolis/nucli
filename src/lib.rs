@@ -179,6 +179,7 @@ fn quit_on_terminate(_: &mut App) {}
 fn apply_keys(cx: &mut App) {
     let mut bindings = text_input::bindings();
     bindings.extend(editor::bindings());
+    bindings.extend(chat::bindings());
     commands::apply(cx, bindings);
 }
 

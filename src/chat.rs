@@ -89,6 +89,22 @@ fn clip(line: &str) -> String {
     }
 }
 
+gpui::actions!(chat, [PageUp, PageDown]);
+
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    vec![
+        gpui::KeyBinding::new("pageup", PageUp, Some("Chat")),
+        gpui::KeyBinding::new("pagedown", PageDown, Some("Chat")),
+    ]
+}
+
+fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
+    let Some(list) = &session.chat.list else { return };
+    let step = list.viewport_bounds().size.height * 0.85;
+    list.scroll_by(if down { step } else { -step });
+    cx.notify();
+}
+
 fn marker(text: &str) -> bool {
     ["[nucli]", "[Request interrupted", "[context compacted"].iter().any(|prefix| text.starts_with(prefix))
 }
@@ -2028,6 +2044,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .children(selection_menu(session, &theme, cx)),
         )
         .children(session.view.find.as_ref().map(|find| session.find_bar(find, cx)))
+        .key_context("Chat")
+        .on_action(cx.listener(|session, _: &PageUp, _, cx| page(session, false, cx)))
+        .on_action(cx.listener(|session, _: &PageDown, _, cx| page(session, true, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::Find, window, cx| session.open_find(window, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::FindNext, _, cx| session.find_step(1, cx)))
         .on_action(cx.listener(|session, _: &crate::commands::FindPrevious, _, cx| session.find_step(-1, cx)))
