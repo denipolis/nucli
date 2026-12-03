@@ -151,6 +151,52 @@ struct Log {
     messages: Vec<Message>,
     time: Option<std::time::SystemTime>,
     calls: HashMap<String, usize>,
+    questions: std::collections::HashSet<String>,
+}
+
+fn questions(input: &Value) -> String {
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|question| {
+            let options = question["options"].as_array().into_iter().flatten().map(|option| {
+                let label = option["label"].as_str().unwrap_or_default();
+                match option["description"].as_str().filter(|text| !text.is_empty()) {
+                    Some(description) => format!("- **{label}**: {description}"),
+                    None => format!("- **{label}**"),
+                }
+            });
+            std::iter::once(format!("**{}**", question["question"].as_str().unwrap_or_default()))
+                .chain(options)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn answers(input: &Value) -> String {
+    let Some(answers) = input["answers"].as_object() else { return String::new() };
+    let many = answers.len() > 1;
+    let header = |question: &str| {
+        input["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|asked| asked["question"] == question)
+            .and_then(|asked| asked["header"].as_str())
+            .unwrap_or(question)
+            .to_string()
+    };
+    answers
+        .iter()
+        .map(|(question, answer)| {
+            let answer = answer.as_str().unwrap_or_default();
+            if many { format!("{}: {answer}", header(question)) } else { answer.to_string() }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Log {
@@ -367,11 +413,17 @@ fn claude(json: &Value, log: &mut Log) {
         }
         Some("user") => {
             let mut texts = Vec::new();
+            let mut answered: Vec<String> = Vec::new();
             let mut images = Vec::new();
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("text") => texts.extend(block["text"].as_str()),
                     Some("image") => images.extend(image(&block["source"])),
+                    Some("tool_result")
+                        if log.questions.contains(block["tool_use_id"].as_str().unwrap_or_default()) =>
+                    {
+                        answered.push(answers(&json["toolUseResult"]));
+                    }
                     Some("tool_result") => {
                         let id = block["tool_use_id"].as_str().unwrap_or_default();
                         let name = log
@@ -407,6 +459,7 @@ fn claude(json: &Value, log: &mut Log) {
                 }
             }
             let count = log.messages.len();
+            texts.extend(answered.iter().map(String::as_str));
             log.say(Role::User, &texts.join("\n"));
             if !images.is_empty() {
                 if log.messages.len() == count {
@@ -429,6 +482,12 @@ fn claude(json: &Value, log: &mut Log) {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
                     Some("tool_use") if block["name"] == "ToolSearch" => {}
+                    Some("tool_use")
+                        if block["name"] == "AskUserQuestion" && block["input"]["questions"].is_array() =>
+                    {
+                        log.questions.extend(block["id"].as_str().map(String::from));
+                        log.say(Role::Assistant, &questions(&block["input"]));
+                    }
                     Some("tool_use") if block["name"] == "ExitPlanMode" && block["input"]["plan"].is_string() => {
                         log.say(
                             Role::Assistant,
@@ -718,6 +777,24 @@ mod tests {
             vec![(Role::Assistant, "Working on it."), (Role::Assistant, "You've hit your 5-hour limit")]
         );
         assert_eq!((messages[0].error, messages[1].error), (false, true));
+    }
+
+    #[test]
+    fn shows_questions_and_answers_as_messages() {
+        let claude = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"A","description":"first"},{"label":"B","description":""}]}]}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q","content":"The user answered"}]},"toolUseResult":{"questions":[{"question":"Which one?","header":"Pick"}],"answers":{"Which one?":"B"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"AskUserQuestion","input":{"questions":[{"question":"Again?","header":"Again","options":[]}]}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r","content":"rejected","is_error":true}]},"toolUseResult":"User rejected tool use"}"#,
+        ];
+        assert_eq!(
+            roles(&parse(Format::Claude, claude.into_iter())),
+            vec![
+                (Role::Assistant, "**Which one?**\n- **A**: first\n- **B**"),
+                (Role::User, "B"),
+                (Role::Assistant, "**Again?**")
+            ]
+        );
     }
 
     #[test]
