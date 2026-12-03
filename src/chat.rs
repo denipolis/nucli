@@ -102,21 +102,18 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
 fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
     let Some(list) = &session.chat.list else { return };
     let step = list.viewport_bounds().size.height * 0.85;
-    list.scroll_by(if down { step } else { -step });
+    let top = -list.scroll_px_offset_for_scrollbar().y;
+    let target = if down { top + step } else { (top - step).max(px(0.0)) };
+    list.set_offset_from_scrollbar(gpui::point(px(0.0), -target));
     cx.notify();
+}
+
+fn behind(list: &ListState) -> bool {
+    list.is_scrolled_to_end().map_or(list.logical_scroll_top().item_ix < list.item_count(), |end| !end)
 }
 
 fn marker(text: &str) -> bool {
     ["[nucli]", "[Request interrupted", "[context compacted"].iter().any(|prefix| text.starts_with(prefix))
-}
-
-fn behind(list: &ListState) -> bool {
-    let count = list.item_count();
-    let viewport = list.viewport_bounds();
-    if count == 0 || viewport.size.height <= px(0.0) {
-        return false;
-    }
-    list.bounds_for_item(count - 1).is_none_or(|bounds| bounds.bottom() > viewport.bottom() + px(2.0))
 }
 
 impl Chat {
@@ -2026,7 +2023,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         .child(if unseen > 0 { format!("↓ {unseen} new") } else { "↓ latest".to_string() })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |session, _, _, cx| {
-                            jump.scroll_to_end();
+                            jump.reset(jump.item_count());
                             session.chat.unseen = 0;
                             cx.notify();
                         })),
