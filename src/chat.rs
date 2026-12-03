@@ -36,6 +36,7 @@ pub struct Chat {
     files_open: bool,
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
+    pub draft: String,
     mode: Option<String>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
@@ -607,9 +608,19 @@ impl Session {
         } else {
             format!("message {}", self.profile.as_deref().unwrap_or("the agent"))
         };
-        let composer = cx.new(|cx| TextInput::new(&placeholder, cx).multiline());
-        cx.subscribe(&composer, |session, _, event: &InputEvent, cx| match event {
+        let draft = self.chat.draft.clone();
+        let composer = cx.new(|cx| {
+            let mut composer = TextInput::new(&placeholder, cx).multiline();
+            composer.insert(&draft, cx);
+            composer
+        });
+        cx.subscribe(&composer, |session, composer, event: &InputEvent, cx| match event {
             InputEvent::Changed => {
+                let text = composer.read(cx).text.clone();
+                if text != session.chat.draft {
+                    session.chat.draft = text;
+                    crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx));
+                }
                 session.complete(cx);
                 cx.notify();
             }

@@ -389,6 +389,7 @@ impl Session {
             notifications: self.notifications,
             supervised: self.supervised,
             task: self.task.clone(),
+            draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
         }
     }
 
