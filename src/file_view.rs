@@ -479,23 +479,37 @@ pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
     view.files.open.get(&key(&project.path, file)).cloned()
 }
 
-pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(editor) = active_editor(view, cx).filter(|_| view.file_shown(cx)) else { return };
-    let reference = {
-        let editor = editor.read(cx);
-        match editor.selection() {
-            Some((start, end)) => {
-                let last = if end.col == 0 && end.row > start.row { end.row } else { end.row + 1 };
-                if last == start.row + 1 {
-                    format!("{}:{last}", editor.path)
-                } else {
-                    format!("{}:{}-{last}", editor.path, start.row + 1)
-                }
+fn reference(editor: &Editor) -> String {
+    match editor.selection() {
+        Some((start, end)) => {
+            let last = if end.col == 0 && end.row > start.row { end.row } else { end.row + 1 };
+            if last == start.row + 1 {
+                format!("{}:{last}", editor.path)
+            } else {
+                format!("{}:{}-{last}", editor.path, start.row + 1)
             }
-            None => editor.path.clone(),
         }
-    };
+        None => editor.path.clone(),
+    }
+}
+
+pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else { return };
+    let store = view.store(cx);
+    let quoted = project
+        .terminals
+        .iter()
+        .chain(&project.tabs)
+        .filter_map(|id| store.session(id))
+        .find(|session| session.read(cx).focus.is_focused(window))
+        .and_then(|session| session.read(cx).terminal.selection_text());
+    let reference = match quoted {
+        Some(_) => None,
+        None => active_editor(view, cx).filter(|_| view.file_shown(cx)).map(|editor| reference(editor.read(cx))),
+    };
+    if quoted.is_none() && reference.is_none() {
+        return;
+    }
     let store = view.store(cx);
     let target = project
         .active_tab
@@ -506,7 +520,11 @@ pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
     let Some(session) = target else { return };
     let id = session.read(cx).id.clone();
     view.select(Some(Selected::Tab(id)), window, cx);
-    session.update(cx, |session, cx| session.mention(&reference, window, cx));
+    session.update(cx, |session, cx| match (quoted, reference) {
+        (Some(text), _) => session.quote_in_chat(text, window, cx),
+        (None, Some(reference)) => session.mention(&reference, window, cx),
+        (None, None) => {}
+    });
 }
 
 pub fn focus_active(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {

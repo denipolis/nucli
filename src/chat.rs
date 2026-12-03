@@ -441,6 +441,13 @@ impl Session {
         cx.notify();
     }
 
+    pub fn quote_in_chat(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.capable {
+            self.chat.shown = true;
+            self.quote(text, window, cx);
+        }
+    }
+
     fn quote(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.reply = Some(text);
         self.chat.selection.clear();
