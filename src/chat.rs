@@ -2168,7 +2168,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
         None => (String::new(), None),
     };
-    let total = rows.len().max(1) as f32;
     let prompts: Vec<(usize, String)> = session
         .chat
         .prompt_rows()
@@ -2188,7 +2187,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .flatten()
         .filter(|(row, _)| *row < top.item_ix);
     let pin_list = list_state.clone();
-    let rail_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages);
     let items = list(list_state, move |index, _, _| {
@@ -2263,31 +2261,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         cx.notify();
                     }))
             }))
-            .when(prompts.len() > 1, |this| {
-                this.child(div().absolute().top(px(8.0)).bottom(px(16.0)).right(px(2.0)).w(px(10.0)).children(
-                    prompts.into_iter().map(|(row, first)| {
-                        let list = rail_list.clone();
-                        div()
-                            .id(SharedString::from(format!("chat-rail-{}-{row}", session.id)))
-                            .absolute()
-                            .top(relative(row as f32 / total))
-                            .left_0()
-                            .w_full()
-                            .h(px(6.0))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .child(div().w_full().h(px(2.0)).bg(theme.border).hover(|style| style.bg(theme.accent)))
-                            .tooltip(ui::tooltip(first))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |session, _, _, cx| {
-                                list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) });
-                                session.chat.stepped = Some(row);
-                                cx.notify();
-                            }))
-                    }),
-                ))
-            })
             .when(behind, |this| {
                 this.child(
                     div()
