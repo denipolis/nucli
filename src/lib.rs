@@ -326,7 +326,9 @@ pub fn run() {
         } else {
             launch(cx);
         }
-        cx.activate(true);
+        if std::env::var_os("NUCLI_CONTROL").is_none() {
+            cx.activate(true);
+        }
     });
 }
 
