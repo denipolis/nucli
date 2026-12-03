@@ -1717,21 +1717,25 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
             .hover(|style| style.text_color(theme.accent))
             .child(format!("[{name}]"))
     };
-    div()
+    let copy = div()
         .flex()
-        .flex_none()
         .gap(px(6.0))
-        .invisible()
-        .group_hover(group, |style| style.visible())
-        .when(reply, |this| {
-            this.child(button("reply").on_click(move |_, window, cx| {
-                let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
-            }))
-        })
         .child(button("copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))))
         .children(
             message.at.map(|at| div().flex_none().text_color(theme.faint).child(crate::history::relative_age(at))),
-        )
+        );
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .invisible()
+        .group_hover(group, |style| style.visible())
+        .child(copy)
+        .when(reply, |this| {
+            this.child(div().flex().child(button("reply").on_click(move |_, window, cx| {
+                let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
+            })))
+        })
         .into_any_element()
 }
 
