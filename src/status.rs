@@ -403,6 +403,7 @@ impl Session {
         self.agent_info = info;
         if let Some((length, messages)) = probe.messages {
             self.chat.update(length, messages);
+            self.scan_links(cx);
             cx.notify();
         }
         let previous = self.activity;

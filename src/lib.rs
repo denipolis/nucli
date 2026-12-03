@@ -5,6 +5,7 @@ mod awake;
 mod backend;
 mod changes;
 mod chat;
+mod chat_text;
 mod claude;
 mod cli;
 mod commands;

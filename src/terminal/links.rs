@@ -43,6 +43,41 @@ pub fn token_at(line: &[char], column: usize) -> Option<(usize, usize, String)> 
     Some((start, end, line[start..=end].iter().collect()))
 }
 
+pub fn tokens(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut start = None;
+    for (index, character) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (start, is_boundary(character)) {
+            (None, false) => start = Some(index),
+            (Some(from), true) => {
+                let token = &text[from..index];
+                let trimmed = token.trim_start_matches(['(', '[', '{']);
+                let begin = from + token.len() - trimmed.len();
+                let trimmed = trimmed.trim_end_matches([')', ']', '}', '.', ',', ';', ':', '!', '?']);
+                if !trimmed.is_empty() {
+                    found.push((begin..begin + trimmed.len(), trimmed));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+pub fn might_be_target(token: &str) -> bool {
+    if ["http://", "https://", "file://"].iter().any(|scheme| token.starts_with(scheme)) {
+        return true;
+    }
+    let (path, _) = split_position(token);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name.rsplit_once('.');
+    let named = extension.is_some_and(|(stem, extension)| {
+        !stem.is_empty() && extension.len() <= 10 && extension.chars().any(|character| character.is_ascii_alphabetic())
+    });
+    (path.contains('/') && path.len() > 1 && !path.contains("://")) || named
+}
+
 fn split_position(token: &str) -> (&str, Option<usize>) {
     let mut path = token;
     let mut numbers = Vec::new();
@@ -102,6 +137,21 @@ mod tests {
             token_at(&chars("at src/main.rs:12:4,"), 5).map(|token| token.2),
             Some("src/main.rs:12:4".to_string())
         );
+    }
+
+    #[test]
+    fn splits_text_into_tokens() {
+        let text = "see `src/a.rs:3`, (https://x.io/y). and e.g. 1.2 done";
+        let found: Vec<&str> = tokens(text).into_iter().map(|(_, token)| token).collect();
+        assert_eq!(found, ["see", "src/a.rs:3", "https://x.io/y", "and", "e.g", "1.2", "done"]);
+        let (range, token) = tokens("» héllo src/b.rs").pop().unwrap();
+        assert_eq!(&"» héllo src/b.rs"[range], token);
+        assert!(might_be_target("src/a.rs:3"));
+        assert!(might_be_target("README.md"));
+        assert!(might_be_target("https://x.io/y"));
+        assert!(!might_be_target("1.2"));
+        assert!(!might_be_target("and"));
+        assert!(!might_be_target("/"));
     }
 
     #[test]

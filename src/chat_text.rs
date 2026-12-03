@@ -1,0 +1,375 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, FontWeight, HighlightStyle, InteractiveText, IntoElement, Pixels, Point, SharedString, StyledText,
+    TextLayout, UnderlineStyle, WeakEntity, px,
+};
+
+use crate::messages::{Message, Role};
+use crate::session::{Session, SessionEvent};
+use crate::terminal::links::{Target, tokens};
+use crate::theme::Theme;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub struct Spot {
+    pub message: usize,
+    pub line: usize,
+    pub offset: usize,
+}
+
+type Key = (usize, usize);
+
+#[derive(Default)]
+pub struct Selection {
+    pub range: Option<(Spot, Spot)>,
+    pub dragging: bool,
+    pub menu: Option<Point<Pixels>>,
+    pub runs: Runs,
+}
+
+impl Selection {
+    pub fn ordered(&self) -> Option<(Spot, Spot)> {
+        let (anchor, head) = self.range?;
+        match anchor.cmp(&head) {
+            std::cmp::Ordering::Less => Some((anchor, head)),
+            std::cmp::Ordering::Greater => Some((head, anchor)),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
+    fn spot_at(&self, position: Point<Pixels>, exact: bool) -> Option<Spot> {
+        let runs = self.runs.borrow();
+        let distance = |layout: &TextLayout| {
+            let bounds = layout.bounds();
+            if position.y < bounds.top() {
+                bounds.top() - position.y
+            } else if position.y > bounds.bottom() {
+                position.y - bounds.bottom()
+            } else {
+                px(0.0)
+            }
+        };
+        let (key, layout) =
+            runs.iter().min_by(|a, b| f32::from(distance(&a.1)).total_cmp(&f32::from(distance(&b.1))))?;
+        let bounds = layout.bounds();
+        if exact && !bounds.contains(&position) {
+            return None;
+        }
+        let offset = if position.y < bounds.top() {
+            0
+        } else if position.y > bounds.bottom() {
+            layout.len()
+        } else {
+            let clamped = Point::new(position.x.clamp(bounds.left(), bounds.right()), position.y);
+            match layout.index_for_position(clamped) {
+                Ok(index) | Err(index) => index.min(layout.len()),
+            }
+        };
+        Some(Spot { message: key.0, line: key.1, offset })
+    }
+
+    fn text_of(&self, key: Key) -> Option<String> {
+        self.runs.borrow().iter().find(|(other, _)| *other == key).map(|(_, layout)| layout.text())
+    }
+
+    pub fn press(&mut self, position: Point<Pixels>, clicks: usize) {
+        self.menu = None;
+        let Some(spot) = self.spot_at(position, true) else {
+            self.range = None;
+            return;
+        };
+        let text = self.text_of((spot.message, spot.line)).unwrap_or_default();
+        let (start, end) = match clicks {
+            2 => word(&text, spot.offset),
+            3.. => (0, text.len()),
+            _ => (spot.offset, spot.offset),
+        };
+        self.range = Some((Spot { offset: start, ..spot }, Spot { offset: end, ..spot }));
+        self.dragging = clicks < 3;
+    }
+
+    pub fn drag(&mut self, position: Point<Pixels>) {
+        if let (Some((anchor, _)), Some(head)) = (self.range, self.spot_at(position, false)) {
+            self.range = Some((anchor, head));
+        }
+    }
+
+    pub fn release(&mut self, position: Point<Pixels>) {
+        self.dragging = false;
+        self.menu = self.ordered().map(|_| position);
+    }
+
+    pub fn clear(&mut self) {
+        self.range = None;
+        self.menu = None;
+        self.dragging = false;
+    }
+}
+
+fn selected(range: Option<(Spot, Spot)>, key: Key, len: usize) -> Option<Range<usize>> {
+    let (from, to) = range?;
+    if key < (from.message, from.line) || key > (to.message, to.line) {
+        return None;
+    }
+    let start = if key == (from.message, from.line) { from.offset } else { 0 };
+    let end = if key == (to.message, to.line) { to.offset } else { len };
+    (start < end).then_some(start.min(len)..end.min(len))
+}
+
+fn word(text: &str, offset: usize) -> (usize, usize) {
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+    let start = text[..offset.min(text.len())]
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| is_word(*character))
+        .last()
+        .map_or(offset, |(index, _)| index);
+    let end = text[offset.min(text.len())..]
+        .char_indices()
+        .find(|(_, character)| !is_word(*character))
+        .map_or(text.len(), |(index, _)| offset + index);
+    (start, end)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Bold,
+    Code,
+}
+
+pub fn marks(line: &str) -> (String, Vec<(Range<usize>, bool, bool)>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let (mut bold, mut code): (Option<usize>, Option<usize>) = (None, None);
+    let mut index = 0;
+    while let Some(rest) = line.get(index..).filter(|rest| !rest.is_empty()) {
+        if code.is_none() && rest.starts_with("**") {
+            match bold.take() {
+                Some(start) => spans.push((start..text.len(), Mark::Bold)),
+                None => bold = Some(text.len()),
+            }
+            index += 2;
+            continue;
+        }
+        if rest.starts_with('`') {
+            match code.take() {
+                Some(start) => spans.push((start..text.len(), Mark::Code)),
+                None => code = Some(text.len()),
+            }
+            index += 1;
+            continue;
+        }
+        let character = rest.chars().next().unwrap_or(' ');
+        text.push(character);
+        index += character.len_utf8();
+    }
+    spans.retain(|(range, _)| !range.is_empty());
+    let mut points: Vec<usize> = spans.iter().flat_map(|(range, _)| [range.start, range.end]).collect();
+    points.sort();
+    points.dedup();
+    let flat = points
+        .windows(2)
+        .filter_map(|pair| {
+            let range = pair[0]..pair[1];
+            let covers = |mark: Mark| {
+                spans.iter().any(|(span, kind)| *kind == mark && span.start <= range.start && range.end <= span.end)
+            };
+            let (bold, code) = (covers(Mark::Bold), covers(Mark::Code));
+            (bold || code).then_some((range, bold, code))
+        })
+        .collect();
+    (text, flat)
+}
+
+pub enum Block<'a> {
+    Heading(&'a str),
+    Item(usize, &'a str),
+    Text(&'a str),
+}
+
+pub fn block(line: &str) -> Block<'_> {
+    let trimmed = line.trim_start();
+    if let Some(heading) = trimmed.strip_prefix("### ").or(trimmed.strip_prefix("## ")).or(trimmed.strip_prefix("# ")) {
+        Block::Heading(heading)
+    } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
+        Block::Item(line.len() - trimmed.len(), item)
+    } else {
+        Block::Text(line)
+    }
+}
+
+pub fn table_start(line: &str, next: Option<&&str>) -> bool {
+    line.trim_start().starts_with('|') && next.is_some_and(|next| crate::chat::alignments(next).is_some())
+}
+
+pub fn shown(message: &Message) -> Vec<(usize, String)> {
+    if message.role == Role::User {
+        return message.text.lines().map(String::from).enumerate().collect();
+    }
+    let lines: Vec<&str> = message.text.lines().collect();
+    let mut out = Vec::new();
+    let mut fenced = false;
+    let mut at = 0;
+    while at < lines.len() {
+        let (index, line) = (at, lines[at]);
+        at += 1;
+        if !fenced && table_start(line, lines.get(at)) {
+            at += 1;
+            while lines.get(at).is_some_and(|row| row.trim_start().starts_with('|')) {
+                at += 1;
+            }
+            continue;
+        }
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            out.push((index, line.to_string()));
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let body = match block(line) {
+            Block::Heading(text) | Block::Item(_, text) | Block::Text(text) => text,
+        };
+        out.push((index, marks(body).0));
+    }
+    out
+}
+
+pub fn copied(messages: &[Message], from: Spot, to: Spot) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (index, message) in messages.iter().enumerate().take(to.message + 1).skip(from.message) {
+        let lines: Vec<String> = shown(message)
+            .into_iter()
+            .filter(|(line, _)| (index, *line) >= (from.message, from.line) && (index, *line) <= (to.message, to.line))
+            .map(|(line, text)| {
+                let start = if (index, line) == (from.message, from.line) { from.offset.min(text.len()) } else { 0 };
+                let end = if (index, line) == (to.message, to.line) { to.offset.min(text.len()) } else { text.len() };
+                text.get(start..end.max(start)).unwrap_or_default().to_string()
+            })
+            .collect();
+        if !lines.is_empty() {
+            parts.push(lines.join("\n"));
+        }
+    }
+    parts.join("\n\n")
+}
+
+pub type Runs = Rc<RefCell<Vec<(Key, TextLayout)>>>;
+
+pub struct Paint<'a> {
+    pub theme: &'a Theme,
+    pub range: Option<(Spot, Spot)>,
+    pub runs: &'a Runs,
+    pub links: &'a HashMap<String, Target>,
+    pub session: WeakEntity<Session>,
+}
+
+pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyElement {
+    let theme = paint.theme;
+    let (shown, spans) = if markdown { marks(text) } else { (text.to_string(), Vec::new()) };
+    let selected = key.and_then(|key| selected(paint.range, key, shown.len()));
+    let links: Vec<(Range<usize>, Target)> = tokens(&shown)
+        .into_iter()
+        .filter_map(|(range, token)| paint.links.get(token).map(|target| (range, target.clone())))
+        .collect();
+    let mut points: Vec<usize> = vec![0, shown.len()];
+    points.extend(spans.iter().flat_map(|(range, _, _)| [range.start, range.end]));
+    points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
+    points.extend(links.iter().flat_map(|(range, _)| [range.start, range.end]));
+    points.sort();
+    points.dedup();
+    let within = |outer: &Range<usize>, inner: &Range<usize>| outer.start <= inner.start && inner.end <= outer.end;
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = points
+        .windows(2)
+        .filter_map(|pair| {
+            let range = pair[0]..pair[1];
+            let span = spans.iter().find(|(span, _, _)| within(span, &range));
+            let bold = span.is_some_and(|(_, bold, _)| *bold);
+            let code = span.is_some_and(|(_, _, code)| *code);
+            let link = links.iter().any(|(link, _)| within(link, &range));
+            let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
+            (bold || code || link || chosen).then(|| {
+                let style = HighlightStyle {
+                    font_weight: bold.then_some(FontWeight::BOLD),
+                    color: (code || link).then_some(theme.accent),
+                    background_color: chosen.then(|| theme.accent.opacity(0.3)),
+                    underline: link.then_some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.accent.opacity(0.6)),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                };
+                (range, style)
+            })
+        })
+        .collect();
+    let id = SharedString::from(format!("chat-run-{key:?}-{shown}"));
+    let styled = StyledText::new(shown).with_highlights(highlights);
+    if let Some(key) = key {
+        paint.runs.borrow_mut().push((key, styled.layout().clone()));
+    }
+    if links.is_empty() {
+        return styled.into_any_element();
+    }
+    let session = paint.session.clone();
+    let (ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
+    InteractiveText::new(id, styled)
+        .on_click(ranges, move |index, _, cx| match targets.get(index).cloned() {
+            Some(Target::Url(url)) => cx.open_url(&url),
+            Some(Target::File(path, line)) => {
+                let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
+            }
+            None => {}
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_selectable_lines() {
+        let message = Message::new(
+            Role::Assistant,
+            "# Title\n\nrun `cargo test`\n- **one**\n```\nfn a() {}\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nend",
+        );
+        let lines = shown(&message);
+        assert_eq!(
+            lines,
+            vec![
+                (0, "Title".to_string()),
+                (2, "run cargo test".to_string()),
+                (3, "one".to_string()),
+                (5, "fn a() {}".to_string()),
+                (10, "end".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_across_messages() {
+        let messages = vec![
+            Message::new(Role::User, "first line\nsecond"),
+            Message::new(Role::Assistant, "reply **here**\n\nmore text"),
+        ];
+        let from = Spot { message: 0, line: 1, offset: 3 };
+        let to = Spot { message: 1, line: 2, offset: 4 };
+        assert_eq!(copied(&messages, from, to), "ond\n\nreply here\nmore");
+    }
+
+    #[test]
+    fn finds_words() {
+        assert_eq!(word("say hello_there now", 6), (4, 15));
+        assert_eq!(word("héllo wörld", 10), (7, 13));
+        assert_eq!(word("a  b", 2), (2, 2));
+    }
+}
