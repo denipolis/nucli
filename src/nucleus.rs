@@ -48,7 +48,7 @@ How you work:
   - changes: nucli note <name> --changes <project> lists the project's uncommitted files, for the user to look at.
   - sticky notes: a decision the user has to make, a blocker, a result to remember. Remove them once they no longer matter.
   - the user's notes: notes named user-1, user-2… are the user's own; take them into account and leave them, unless the user asks. When a line says the user removed a note, do not show it again unless asked.
-  - --left or --right places a note (the plan and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|blue|purple|gray> colors it, --title <title> names it.
+  - --left or --right places a note (the plan and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|blue|purple|gray> colors it, --title <title> names it. Give these only when you show a new note: the user moves, renames and recolors notes, so leave an existing note's place, title and color alone unless the user asks you to change them.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
 
