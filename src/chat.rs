@@ -1503,7 +1503,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => Some(match crate::strip::activity(lines) {
             Some(text) => (format!("{spinner} {text}"), theme.accent),
-            None => (format!("{spinner} working  [esc] interrupt"), theme.accent),
+            None => (format!("{spinner} working"), theme.accent),
         }),
         _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
