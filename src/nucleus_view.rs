@@ -502,7 +502,10 @@ fn note_card(
                 store.remove_note(&workspace, &remove, cx);
             });
         })))
-        .on_click(cx.listener(move |view, _, _, cx| change_note(view, &fold, cx, |note| note.folded = !note.folded)));
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            change_note(view, &fold, cx, |note| note.folded = !note.folded)
+        }));
     let mut lines = Vec::new();
     if !note.folded {
         if let Some(session) = &session {
