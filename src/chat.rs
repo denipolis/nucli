@@ -1011,15 +1011,33 @@ fn thumbnail(width: u32, height: u32) -> (f32, f32) {
     ((width as f32 * scale).round(), (height as f32 * scale).round())
 }
 
-fn diff_lines<'a>(lines: impl Iterator<Item = &'a String>, theme: &crate::theme::Theme) -> Vec<gpui::Div> {
+fn diff_lines(lines: &[String], path: &str, look: &Look) -> Vec<gpui::Div> {
+    let theme = look.theme;
+    let code: Vec<String> = lines.iter().map(|line| line.get(1..).unwrap_or_default().replace('\t', "    ")).collect();
+    let rows: Vec<&str> = code.iter().map(String::as_str).collect();
+    let syntax = std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(|extension| crate::chat_text::code_tokens(extension, &rows, &look.paint));
     lines
-        .map(|line| {
-            let color = match line.chars().next() {
-                Some('+') => theme.green,
-                Some('-') => theme.red,
-                _ => theme.muted,
+        .iter()
+        .zip(&rows)
+        .enumerate()
+        .map(|(row, (line, text))| {
+            let (marker, color, tint) = match line.chars().next() {
+                Some('+') => ("+", theme.green, Some(theme.green.opacity(0.12))),
+                Some('-') => ("-", theme.red, Some(theme.red.opacity(0.12))),
+                _ => (" ", theme.muted, None),
             };
-            div().whitespace_nowrap().truncate().text_color(color).child(line.replace('\t', "    "))
+            let line = div().px(px(6.0)).whitespace_nowrap().truncate().when_some(tint, |this, tint| this.bg(tint));
+            match syntax.as_ref().and_then(|syntax| syntax.get(row)) {
+                Some(tokens) => line
+                    .flex()
+                    .text_color(theme.text)
+                    .child(div().flex_none().text_color(color).child(marker))
+                    .child(crate::chat_text::colored(text, None, false, tokens, &look.paint)),
+                None => line.text_color(color).child(format!("{marker}{text}")),
+            }
         })
         .collect()
 }
@@ -1145,11 +1163,12 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
             .id(SharedString::from(format!("chat-diff-{index}")))
             .ml(px(20.0))
             .mt(px(2.0))
-            .px(px(6.0))
             .bg(theme.surface)
             .when(open, |this| this.max_h(px(360.0)).overflow_y_scroll())
-            .children(diff_lines(call.diff.iter().take(shown), theme))
-            .when(hidden > 0, |this| this.child(div().text_color(theme.faint).child(format!("… {hidden} more lines"))))
+            .children(diff_lines(&call.diff[..shown.min(call.diff.len())], &call.detail, look))
+            .when(hidden > 0, |this| {
+                this.child(div().px(px(6.0)).text_color(theme.faint).child(format!("… {hidden} more lines")))
+            })
     });
     let panes = open.then(|| {
         div()
