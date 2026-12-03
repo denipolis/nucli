@@ -479,6 +479,36 @@ pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
     view.files.open.get(&key(&project.path, file)).cloned()
 }
 
+pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(editor) = active_editor(view, cx).filter(|_| view.file_shown(cx)) else { return };
+    let reference = {
+        let editor = editor.read(cx);
+        match editor.selection() {
+            Some((start, end)) => {
+                let last = if end.col == 0 && end.row > start.row { end.row } else { end.row + 1 };
+                if last == start.row + 1 {
+                    format!("{}:{last}", editor.path)
+                } else {
+                    format!("{}:{}-{last}", editor.path, start.row + 1)
+                }
+            }
+            None => editor.path.clone(),
+        }
+    };
+    let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else { return };
+    let store = view.store(cx);
+    let target = project
+        .active_tab
+        .iter()
+        .chain(&project.tabs)
+        .filter_map(|id| store.session(id).cloned())
+        .find(|session| session.read(cx).chat.capable);
+    let Some(session) = target else { return };
+    let id = session.read(cx).id.clone();
+    view.select(Some(Selected::Tab(id)), window, cx);
+    session.update(cx, |session, cx| session.mention(&reference, window, cx));
+}
+
 pub fn focus_active(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some((path, file)) = view
         .state(cx)

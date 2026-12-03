@@ -18,6 +18,7 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-shift-j` |
 | Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-alt-shift-j` |
 | Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-shift-e` |
+| File view: add the file or the selected lines to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-shift-l` |
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |

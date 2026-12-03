@@ -192,6 +192,20 @@ impl Session {
         cx.notify();
     }
 
+    pub fn mention(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat.capable {
+            return;
+        }
+        self.chat.shown = true;
+        let composer = self.composer(cx);
+        composer.update(cx, |composer, cx| {
+            let gap = !composer.text.is_empty() && !composer.text.ends_with([' ', '\n']);
+            composer.insert(&format!("{}{text} ", if gap { " " } else { "" }), cx);
+        });
+        self.focus_view(window, cx);
+        cx.notify();
+    }
+
     pub fn composing(&self) -> bool {
         self.chat.shown && !self.chat.asking
     }
