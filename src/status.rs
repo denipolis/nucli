@@ -173,21 +173,30 @@ impl Store {
 
     pub fn refresh_diffstats(&mut self, projects: Vec<PathBuf>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let stats: Vec<(PathBuf, Option<crate::git::DiffStat>)> = cx
+            type Found = (PathBuf, Option<crate::git::DiffStat>, Option<std::collections::HashSet<PathBuf>>);
+            let stats: Vec<Found> = cx
                 .background_executor()
                 .spawn(async move {
                     projects
                         .into_iter()
                         .map(|path| {
                             let stat = crate::git::diff_stat(&path);
-                            (path, stat)
+                            let paths = stat.and_then(|_| crate::git::changed_paths(&path));
+                            (path, stat, paths)
                         })
                         .collect()
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 let mut changed = false;
-                for (path, stat) in stats {
+                for (path, stat, paths) in stats {
+                    if store.changed.get(&path) != paths.as_ref() {
+                        match paths {
+                            Some(paths) => store.changed.insert(path.clone(), paths),
+                            None => store.changed.remove(&path),
+                        };
+                        changed = true;
+                    }
                     let previous = store.diffstats.get(&path).copied();
                     match stat {
                         Some(stat) if previous != Some(stat) => {

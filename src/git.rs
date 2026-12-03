@@ -221,6 +221,22 @@ pub fn status(dir: &Path) -> Option<Status> {
     Some(Status { branch: branch(dir), changes: changes_list, files, added, removed })
 }
 
+pub fn changed_paths(dir: &Path) -> Option<std::collections::HashSet<std::path::PathBuf>> {
+    let top = std::path::PathBuf::from(run(dir, &["rev-parse", "--show-toplevel"])?.trim());
+    let output = run(dir, &["status", "--porcelain", "-z", "--untracked-files=all"])?;
+    let mut paths = std::collections::HashSet::new();
+    let mut entries = nul_split(&output).into_iter();
+    while let Some(entry) = entries.next() {
+        if let Some(path) = entry.get(3..) {
+            paths.insert(top.join(path));
+        }
+        if entry.get(..2).is_some_and(|code| code.contains(['R', 'C'])) {
+            entries.next();
+        }
+    }
+    Some(paths)
+}
+
 pub fn diff_stat(dir: &Path) -> Option<DiffStat> {
     is_repo(dir).then(|| totals(dir, base(dir), &untracked(dir)))
 }
@@ -764,6 +780,8 @@ mod tests {
         );
         assert_eq!((status.branch.as_str(), status.files, status.added, status.removed), ("main", 2, 5, 1));
         assert_eq!(diff_stat(&sub), Some(DiffStat { files: 2, added: 5, removed: 1 }));
+        let top = std::path::PathBuf::from(run(&sub, &["rev-parse", "--show-toplevel"]).unwrap().trim());
+        assert_eq!(changed_paths(&sub), Some([top.join("sub/a.txt"), top.join("sub/[n].txt")].into_iter().collect()));
         assert_eq!(
             file_diff(&sub, "a.txt", None).unwrap(),
             vec![

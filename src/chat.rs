@@ -1391,7 +1391,11 @@ impl gpui::Render for DiffPreview {
 }
 
 fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
-    let files = edited(&session.chat.messages);
+    let changed = crate::store::store(cx).read(cx).changed.get(&session.project);
+    let files: Edits = edited(&session.chat.messages)
+        .into_iter()
+        .filter(|(file, _, _)| changed.is_none_or(|changed| changed.contains(&session.project.join(file))))
+        .collect();
     if files.is_empty() {
         return None;
     }
