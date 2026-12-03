@@ -21,7 +21,7 @@ pub struct Chat {
     pub capable: bool,
     pub shown: bool,
     pub length: Option<u64>,
-    pub messages: Vec<Message>,
+    pub messages: std::rc::Rc<Vec<Message>>,
     pub outgoing: Vec<(String, u64)>,
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
@@ -109,14 +109,14 @@ impl Chat {
         let users: Vec<&str> =
             messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
         self.outgoing.retain(|(text, _)| !users.iter().any(|user| user.ends_with(text.trim())));
-        if self.messages != messages || before != self.outgoing.len() {
+        if *self.messages != messages || before != self.outgoing.len() {
             let first = self
                 .messages
                 .iter()
                 .zip(&messages)
                 .position(|(old, new)| old != new)
                 .unwrap_or(self.messages.len().min(messages.len()));
-            self.messages = messages;
+            self.messages = std::rc::Rc::new(messages);
             let rows = rows(&self.messages);
             if self.list.as_ref().is_some_and(behind) {
                 self.unseen += rows.len().saturating_sub(self.rows.len());
