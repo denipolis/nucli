@@ -478,8 +478,6 @@ impl Render for WorkspaceView {
                     cx.notify();
                 }
             }))
-            .on_mouse_move(cx.listener(crate::resize::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| crate::resize::mouse_up(view, cx)))
             .on_modifiers_changed(cx.listener(crate::switcher::modifiers_changed))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
@@ -494,7 +492,8 @@ impl Render for WorkspaceView {
                 }
             }))
             .child(crate::titlebar::render(self, window, cx))
-            .child(body);
+            .child(body)
+            .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, crate::nucleus::shown(self, cx), cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {
             root = root.children(resize_edges());

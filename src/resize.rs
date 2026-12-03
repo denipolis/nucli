@@ -46,7 +46,28 @@ pub fn start(
         let start = start_sizes(view, drag, cx);
         view.resizing = Some(Resizing { drag, origin: event.position, start });
         cx.stop_propagation();
+        cx.notify();
     }
+}
+
+pub fn capture(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let across = match view.resizing.as_ref()?.drag {
+        Drag::Terminal => false,
+        Drag::Stack(dock, _) => dock.side(),
+        Drag::Panels(dock, _, _) => !dock.side(),
+    };
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .cursor(if across { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
+            .on_mouse_move(cx.listener(mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| mouse_up(view, cx)))
+            .into_any_element(),
+    )
 }
 
 pub fn handle_horizontal(drag: Drag, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -81,6 +102,7 @@ pub fn mouse_move(
     let Some(resizing) = &view.resizing else { return };
     if event.pressed_button != Some(MouseButton::Left) {
         view.resizing = None;
+        cx.notify();
         return;
     }
     let (drag, start) = (resizing.drag, resizing.start);
@@ -130,5 +152,6 @@ pub fn mouse_move(
 pub fn mouse_up(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     if view.resizing.take().is_some() {
         store::store(cx).update(cx, |store, cx| store.changed(cx));
+        cx.notify();
     }
 }
