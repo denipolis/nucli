@@ -152,7 +152,10 @@ struct Log {
     time: Option<std::time::SystemTime>,
     calls: HashMap<String, usize>,
     questions: std::collections::HashSet<String>,
+    pictures: std::collections::VecDeque<usize>,
 }
+
+const TOOL_PICTURES: usize = 20;
 
 fn questions(input: &Value) -> String {
     input["questions"]
@@ -252,6 +255,19 @@ impl Log {
         let call = self.messages[index].call.as_mut()?;
         call.count += 1;
         Some(call)
+    }
+
+    fn picture(&mut self, index: usize, pictures: Vec<Picture>) {
+        let Some(message) = self.messages.get_mut(index) else { return };
+        message.images.extend(pictures);
+        if self.pictures.back() != Some(&index) {
+            self.pictures.push_back(index);
+        }
+        while self.pictures.len() > TOOL_PICTURES {
+            if let Some(old) = self.pictures.pop_front().and_then(|old| self.messages.get_mut(old)) {
+                old.images.clear();
+            }
+        }
     }
 
     fn result(&mut self, id: &str, text: String, output: &str, failed: bool) -> Option<&mut Call> {
@@ -364,6 +380,7 @@ fn claude_result(name: &str, block: &Value, result: &Value) -> String {
     };
     match name {
         _ if block["is_error"] == true => summary(&text_of(&block["content"])),
+        "Read" if result["type"] == "image" => "Read image".to_string(),
         "Read" => match result["file"]["numLines"].as_u64() {
             Some(lines) => format!("Read {}", plural(lines as usize, "line")),
             None => "Read".to_string(),
@@ -435,6 +452,18 @@ fn claude(json: &Value, log: &mut Log) {
                         let result = &json["toolUseResult"];
                         let text = claude_result(&name, block, result);
                         let output = text_of(&block["content"]);
+                        let pictures: Vec<Picture> = block["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| part["type"] == "image")
+                            .filter_map(|part| image(&part["source"]))
+                            .collect();
+                        if !pictures.is_empty()
+                            && let Some(&index) = log.calls.get(id)
+                        {
+                            log.picture(index, pictures);
+                        }
                         if let Some(call) = log.result(id, text, &output, block["is_error"] == true) {
                             let hunks = result["structuredPatch"].as_array().into_iter().flatten();
                             call.patch(
@@ -677,6 +706,19 @@ mod tests {
         assert_eq!(messages[0].images[0].image.format, gpui::ImageFormat::Png);
         assert_eq!((messages[0].images[0].width, messages[0].images[0].height), (1, 1));
         assert_eq!((messages[1].text.as_str(), messages[1].images.len()), ("", 2));
+        let mut reads = Vec::new();
+        for at in 0..=TOOL_PICTURES {
+            reads.push(format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"r{at}","name":"Read","input":{{"file_path":"/p/{at}.png"}}}}]}}}}"#
+            ));
+            reads.push(format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"r{at}","content":[{block}]}}]}},"toolUseResult":{{"type":"image"}}}}"#
+            ));
+        }
+        let messages = parse(Format::Claude, reads.iter().map(String::as_str));
+        assert_eq!(messages[1].call.as_ref().and_then(|call| call.result.as_deref()), Some("Read image"));
+        assert_eq!(messages.iter().map(|message| message.images.len()).collect::<Vec<_>>()[..2], [0, 1]);
+        assert_eq!(messages.iter().map(|message| message.images.len()).sum::<usize>(), TOOL_PICTURES);
     }
 
     #[test]
