@@ -180,7 +180,7 @@ pub fn activity(lines: &[String]) -> Option<String> {
         .iter()
         .rev()
         .map(|line| line.trim())
-        .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '❯', '>', '›']))
+        .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '⏸', '❯', '>', '›']))
         .find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt"))?;
     let text = line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim();
     let text = ["esc to interrupt · ", " · esc to interrupt", " • esc to interrupt", "esc to interrupt"]
@@ -359,6 +359,10 @@ mod tests {
         );
         let lines = screen(&text, 20);
         assert_eq!(activity(&lines).as_deref(), Some("Pondering… (12s · ↓ 300 tokens)"));
+        let text = format!(
+            "❯ slow two\n· Transfiguring…\n  ⎿  Tip: Send a message mid-task to steer Claude\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏸ manual mode on · esc to interrupt\n"
+        );
+        assert_eq!(activity(&screen(&text, 20)).as_deref(), Some("Transfiguring…"));
         assert_eq!(label(" ❯ ✔ Auto (match terminal)"), "✔ Auto (match terminal)");
         assert_eq!(label("   2. No"), "2. No");
     }
