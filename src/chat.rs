@@ -1374,7 +1374,11 @@ impl gpui::Render for DiffPreview {
                     .border_color(theme.border)
                     .child(div().min_w_0().truncate().text_color(theme.muted).child(self.title.clone()))
                     .child(div().flex_1())
-                    .child(div().flex_none().text_color(theme.faint).child("[click] open")),
+                    .child(div().flex_none().text_color(theme.faint).child(if cfg!(target_os = "macos") {
+                        "[⌘ click] open"
+                    } else {
+                        "[ctrl click] open"
+                    })),
             )
             .child(
                 div()
@@ -1462,8 +1466,11 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                     .child(div().min_w_0().truncate().child(shown))
                     .children(counts(added, removed, theme))
                     .hoverable_tooltip(move |_, cx| cx.new(|_| preview.clone()).into())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                    .tooltip_show_delay(std::time::Duration::ZERO)
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        if event.modifiers().secondary(cx) {
+                            cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                        }
                     }))
             }),
         )
