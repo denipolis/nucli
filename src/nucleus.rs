@@ -4,7 +4,7 @@ use gpui::{App, AppContext, Context, Window};
 
 use crate::agents::{self, AgentProfile};
 use crate::palette::{self, Palette};
-use crate::persist::{NucleusFile, SavedTab};
+use crate::persist::{Note, NucleusFile, SavedTab};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Store, Workspace};
 use crate::window::WorkspaceView;
@@ -18,12 +18,12 @@ pub struct Nucleus {
     pub saved: Option<SavedTab>,
     pub watching: Option<String>,
     pub starting: bool,
-    pub notes: Option<(std::time::SystemTime, String)>,
+    pub notes: Vec<Note>,
 }
 
 impl Nucleus {
     pub fn from_file(file: NucleusFile) -> Nucleus {
-        Nucleus { shown: file.shown, profile: file.profile, saved: file.tab, ..Default::default() }
+        Nucleus { shown: file.shown, profile: file.profile, saved: file.tab, notes: file.notes, ..Default::default() }
     }
 
     pub fn shown_tab(&self) -> Option<&String> {
@@ -41,7 +41,12 @@ How you work:
 - On [nucli] ... waiting: nucli screen <tab>. Answer with nucli keys only when the choice is safe and inside the task; otherwise ask the user.
 - When work is ready for the user, ask for a review: nucli review -p <project> \"<what changed and why, in two lines>\" [file...]. The user sees the changed files in Nucli and approves (the files get staged) or declines with a reason; the answer arrives as a [nucli] line. On decline, send the reason to the agent. Do not commit unless the user asks.
 - Close agents whose work is done and reported with nucli close <tab>.
-- Keep NOTES.md in your folder current: the user's goal in one line, then one line per task as `- [ ] <task> · <project> · <tab id>`, checked with `- [x]` once done and reviewed, and a few words on what blocks it if anything does. Nucli shows this file to the user as the plan, so keep it short and true. Read it when a conversation starts, so a fresh conversation picks up where the last one stopped.
+- Show the user what matters as notes beside the chat; the chat itself stays short. `nucli note <name> [text]` creates or updates a note (`-` reads the text from stdin, for several lines), `nucli note rm <name>` removes it, `nucli notes` prints them all: read them when a conversation starts, so a fresh conversation picks up where the last one stopped. Notes take Markdown, with `- [ ]` and `- [x]` checklists.
+  - plan: keep a note named plan: the user's goal in one line, then one line per task as `- [ ] <task> · <project>`, checked once done and reviewed, with a few words on what blocks it if anything does. Keep it short and true.
+  - tasks: `nucli new` adds a note for the new agent, named by its tab id, that shows its live status to the user. Put the task in a line with nucli note <tab> \"<task>\". It goes away when the tab closes.
+  - changes: nucli note <name> --changes <project> lists the project's uncommitted files, for the user to look at.
+  - sticky notes: a decision the user has to make, a blocker, a result to remember. Remove them once they no longer matter.
+  - --left or --right places a note (the plan and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|blue|purple|gray> colors it, --title <title> names it.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
 
@@ -152,43 +157,25 @@ impl Store {
         }
     }
 
-    pub fn refresh_notes(&mut self, cx: &mut Context<Self>) {
-        let known: Vec<(String, Option<std::time::SystemTime>)> = self
-            .workspaces
-            .iter()
-            .filter(|workspace| workspace.nucleus.tab.is_some())
-            .map(|workspace| (workspace.id.clone(), workspace.nucleus.notes.as_ref().map(|(time, _)| *time)))
-            .collect();
-        if known.is_empty() {
-            return;
+    pub fn set_note(&mut self, workspace: &str, note: Note, cx: &mut Context<Self>) {
+        if let Some(path) = &note.changes {
+            self.refresh_diffstats(vec![path.clone()], cx);
         }
-        cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move {
-                    known
-                        .into_iter()
-                        .filter_map(|(id, stamp)| {
-                            let path = folder(&id).join("NOTES.md");
-                            let time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
-                            (Some(time) != stamp).then(|| Some((id, time, std::fs::read_to_string(path).ok()?)))?
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            if read.is_empty() {
-                return;
-            }
-            let _ = this.update(cx, |store, cx| {
-                for (id, time, text) in read {
-                    if let Some(target) = store.workspace_mut(&id) {
-                        target.nucleus.notes = Some((time, text));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let Some(target) = self.workspace_mut(workspace) else { return };
+        match target.nucleus.notes.iter_mut().find(|known| known.name == note.name) {
+            Some(known) => *known = note,
+            None => target.nucleus.notes.push(note),
+        }
+        self.changed(cx);
+    }
+
+    pub fn remove_note(&mut self, workspace: &str, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.workspace_mut(workspace) else { return false };
+        let before = target.nucleus.notes.len();
+        target.nucleus.notes.retain(|note| note.name != name);
+        let removed = target.nucleus.notes.len() != before;
+        self.changed(cx);
+        removed
     }
 
     pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
@@ -414,17 +401,19 @@ mod tests {
             shown: true,
             profile: Some("claude".into()),
             tab: Some(SavedTab { id: "t".into(), ..Default::default() }),
+            notes: vec![Note { name: "plan".into(), text: "- [ ] a".into(), ..Default::default() }],
         };
         let back: NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(back, file);
         assert_eq!(serde_json::to_string(&NucleusFile::default()).unwrap(), "{}");
         let mut nucleus = Nucleus::from_file(back);
         assert!(nucleus.shown && nucleus.tab.is_none() && nucleus.saved.is_some());
+        assert_eq!(nucleus.notes[0].side, crate::persist::Side::Right);
         nucleus.tab = Some("n".into());
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("n"));
         nucleus.watching = Some("a".into());
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
         let text = brief(&Workspace::new("Work"));
-        assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("NOTES.md"));
+        assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
     }
 }

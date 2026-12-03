@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile};
 use crate::messages::{self, Message, Role};
+use crate::persist::{Note, Side};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
@@ -132,6 +133,8 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "close" => done(close(caller, &args, cx)),
         "review" => done(review(caller, &args, cx)),
         "open" => done(open(caller, &args, cx)),
+        "note" => done(note(caller, &args, cx)),
+        "notes" => done(notes(caller, cx)),
         _ => done(Err(format!("Unknown command \"{command}\". Run `nucli help`."))),
     }
 }
@@ -165,6 +168,11 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli review [-p <project>] <note> [file...]
                                           ask the user to review uncommitted changes (all, or these files)
   nucli open <folder>                     add a folder to the workspace as a project (the Nucleus only)
+  nucli note <name> [--title <title>] [--tab <tab>] [--changes <project>] [--left|--right]
+             [--color <color>] [text]     show a note to the user beside the Nucleus chat, or update it
+                                          (- reads the text from stdin; the Nucleus only)
+  nucli note rm <name>                    remove a note
+  nucli notes                             the notes, with their text
 
 Statuses: working, waiting (asks for permission or input), idle, done (finished and not seen yet), exited.
 ";
@@ -524,6 +532,10 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, St
     if let Some(session) = store.read(cx).session(&id).cloned() {
         session.update(cx, |session, _| session.supervised = supervised);
     }
+    if supervised {
+        let note = Note { name: short(&id).to_string(), tab: Some(id.clone()), ..Default::default() };
+        store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
+    }
     let place = store
         .read(cx)
         .workspace(&workspace)
@@ -531,7 +543,8 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, St
         .filter(|project| !project.is_scratch())
         .map(|project| format!(" in {}", project.display_name()))
         .unwrap_or_default();
-    Ok(format!("Started {} ({}){place}.", short(&id), profile.name))
+    let note = if supervised { format!(", with the task note {}", short(&id)) } else { String::new() };
+    Ok(format!("Started {} ({}){place}{note}.", short(&id), profile.name))
 }
 
 fn close(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
@@ -566,6 +579,93 @@ fn open(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         return Err(format!("{name} is a project of the workspace {other}, out of reach from here."));
     }
     Ok(format!("{name} is a project now: use -p {name}."))
+}
+
+fn note_workspace(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
+    if caller.is_some_and(|caller| !is_nucleus(Some(caller), cx)) {
+        return Err("Only the Nucleus keeps notes.".into());
+    }
+    target_project(caller, None, cx).map(|(workspace, _)| workspace)
+}
+
+fn color_named(name: &str) -> Result<crate::theme::ItemColor, String> {
+    crate::theme::ItemColor::ALL.into_iter().find(|color| color.title().eq_ignore_ascii_case(name)).ok_or_else(|| {
+        let names: Vec<String> =
+            crate::theme::ItemColor::ALL.iter().map(|color| color.title().to_lowercase()).collect();
+        format!("No color \"{name}\". These exist: {}.", names.join(", "))
+    })
+}
+
+fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+    let workspace = note_workspace(caller, cx)?;
+    let store = store::store(cx);
+    if let [command, name] = args
+        && command == "rm"
+    {
+        return match store.update(cx, |store, cx| store.remove_note(&workspace, name, cx)) {
+            true => Ok(format!("Removed the note {name}.")),
+            false => Err(format!("No note {name}. Run `nucli notes`.")),
+        };
+    }
+    let mut rest = args.iter();
+    let name = rest.next().filter(|name| !name.starts_with("--")).ok_or("Name the note: nucli note <name> [text].")?;
+    let known = store
+        .read(cx)
+        .workspace(&workspace)
+        .and_then(|state| state.nucleus.notes.iter().find(|note| &note.name == name).cloned());
+    let fresh = known.is_none();
+    let mut note = known.unwrap_or_else(|| Note { name: name.clone(), ..Default::default() });
+    let mut side = None;
+    let mut words = Vec::new();
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value."));
+        match arg.as_str() {
+            "--title" => note.title = value()?,
+            "--tab" => note.tab = Some(find(caller, Some(&value()?), cx)?.read(cx).id.clone()),
+            "--changes" => note.changes = Some(target_project(caller, Some(&value()?), cx)?.1),
+            "--color" => note.color = Some(color_named(&value()?)?),
+            "--left" => side = Some(Side::Left),
+            "--right" => side = Some(Side::Right),
+            _ => words.push(arg.clone()),
+        }
+    }
+    if !words.is_empty() {
+        note.text = words.join(" ").trim_end().to_string();
+    }
+    note.side = side.unwrap_or(match fresh {
+        true if note.tab.is_none() && note.changes.is_none() => Side::Left,
+        true => Side::Right,
+        false => note.side,
+    });
+    store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
+    Ok(format!("{} the note {name}.", if fresh { "Showed" } else { "Updated" }))
+}
+
+fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
+    let workspace = note_workspace(caller, cx)?;
+    let store = store::store(cx).read(cx);
+    let Some(state) = store.workspace(&workspace) else { return Err("No workspace.".into()) };
+    let lines: Vec<String> = state
+        .nucleus
+        .notes
+        .iter()
+        .map(|note| {
+            let mut head = vec![note.name.clone()];
+            head.extend(Some(note.title.clone()).filter(|title| !title.is_empty()));
+            if let Some(tab) = &note.tab {
+                let status = store.session(tab).map(|session| status(session.read(cx))).unwrap_or("closed");
+                head.push(format!("tab {} {status}", short(tab)));
+            }
+            if let Some(path) = &note.changes {
+                let name = state.project(path).map(|project| project.display_name()).unwrap_or_default();
+                head.push(format!("changes of {name}"));
+            }
+            head.push(if note.side == Side::Left { "left" } else { "right" }.into());
+            let body: String = note.text.lines().map(|line| format!("\n  {line}").trim_end().to_string()).collect();
+            format!("{}{body}", head.join(" · "))
+        })
+        .collect();
+    Ok(if lines.is_empty() { "No notes.".into() } else { lines.join("\n") })
 }
 
 fn review(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {

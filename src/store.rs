@@ -892,6 +892,7 @@ impl Store {
         if target.nucleus.watching.as_deref() == Some(id) {
             target.nucleus.watching = None;
         }
+        target.nucleus.notes.retain(|note| note.tab.as_deref() != Some(id));
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {
             target.selected = Some(match next {
@@ -986,6 +987,7 @@ impl Store {
                             Some(session) => restore.then(|| session.read(cx).saved_tab()),
                             None => workspace.nucleus.saved.clone(),
                         },
+                        notes: workspace.nucleus.notes.clone(),
                     },
                 })
                 .collect(),

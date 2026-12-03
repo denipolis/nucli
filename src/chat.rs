@@ -899,7 +899,7 @@ impl Session {
     }
 }
 
-fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
+pub fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     let (text, spans) = marks(line);
     StyledText::new(text).with_highlights(spans.into_iter().map(|(range, inline)| {
         let style = HighlightStyle {

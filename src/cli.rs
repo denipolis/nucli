@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use crate::control::{Reply, Request};
 
-const COMMANDS: [&str; 12] =
-    ["help", "tabs", "projects", "agents", "new", "read", "screen", "send", "keys", "close", "review", "open"];
+const COMMANDS: [&str; 14] = [
+    "help", "tabs", "projects", "agents", "new", "read", "screen", "send", "keys", "close", "review", "open", "note",
+    "notes",
+];
 
 pub fn arguments() -> Option<Vec<String>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

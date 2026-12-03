@@ -1,18 +1,15 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::commands::*;
-use crate::session::{Activity, Kind, Session};
+use crate::persist::{Note, Side};
+use crate::session::{Activity, Session};
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus, ui};
-
-fn board_width(window: &Window) -> gpui::Pixels {
-    (window.viewport_size().width * 0.3).clamp(px(260.0), px(400.0))
-}
 
 pub struct Diff {
     pub project: std::path::PathBuf,
@@ -146,31 +143,6 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
     Some(div().size_full().flex().flex_col().child(header).child(body).into_any_element())
 }
 
-pub struct Agent {
-    pub session: Entity<Session>,
-    pub project: String,
-    pub path: std::path::PathBuf,
-}
-
-pub fn agents(state: &Workspace, cx: &App) -> Vec<Agent> {
-    let store = crate::store::store(cx).read(cx);
-    state
-        .projects
-        .iter()
-        .chain(std::iter::once(&state.scratch))
-        .flat_map(|project| {
-            project.tabs.iter().filter_map(|id| store.session(id)).filter_map(move |session| {
-                let data = session.read(cx);
-                (data.kind == Kind::Agent || data.running_agent.is_some()).then(|| Agent {
-                    session: session.clone(),
-                    project: if project.is_scratch() { String::new() } else { project.display_name() },
-                    path: project.path.clone(),
-                })
-            })
-        })
-        .collect()
-}
-
 fn status_text(session: &Session) -> String {
     let notice = session.notice.as_ref().filter(|_| session.attention);
     match (session.exit, session.activity, notice) {
@@ -228,204 +200,327 @@ pub fn nucleus_glyph(view: &WorkspaceView, cx: &App) -> Option<(SharedString, Hs
     crate::sidebar::status_glyph(session, &theme, tick)
 }
 
-fn plan(state: &Workspace, theme: &crate::theme::Theme) -> Vec<AnyElement> {
-    let Some((_, text)) = &state.nucleus.notes else { return Vec::new() };
+fn notes_width(window: &Window) -> gpui::Pixels {
+    (window.viewport_size().width * 0.24).clamp(px(260.0), px(360.0))
+}
+
+pub fn frame(id: impl Into<SharedString>, tint: Hsla, selected: bool, theme: &crate::theme::Theme) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .group(id)
+        .flex_none()
+        .flex()
+        .flex_col()
+        .bg(theme.surface)
+        .border_1()
+        .border_color(if selected { theme.accent } else { tint.opacity(0.45) })
+}
+
+pub fn title_bar(
+    glyph: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    tint: Hsla,
+    selected: bool,
+    theme: &crate::theme::Theme,
+) -> Div {
+    let text = if selected { theme.on_accent } else { theme.text };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .py(px(2.0))
+        .bg(if selected { theme.accent } else { tint.opacity(0.14) })
+        .child(div().flex_none().text_color(if selected { text } else { tint }).child(glyph.into()))
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(text).child(title.into()))
+}
+
+pub fn hover_action(
+    id: impl Into<SharedString>,
+    group: impl Into<SharedString>,
+    label: &'static str,
+    tip: &'static str,
+    theme: &crate::theme::Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .invisible()
+        .group_hover(group.into(), |style| style.visible())
+        .text_color(theme.faint)
+        .hover(|style| style.text_color(theme.accent))
+        .tooltip(ui::tooltip(tip))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(label)
+}
+
+fn text_lines(text: &str, theme: &crate::theme::Theme) -> Vec<AnyElement> {
+    use crate::chat_text::Block;
+    let mut code = false;
     text.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .take(40)
-        .map(|line| {
-            let trimmed = line.trim_start();
-            let (glyph, rest, color, done) =
-                if let Some(rest) = trimmed.strip_prefix("- [x] ").or(trimmed.strip_prefix("- [X] ")) {
-                    (icons::CHECK, rest, theme.green, true)
-                } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-                    ("○", rest, theme.muted, false)
-                } else if let Some(rest) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
-                    ("·", rest, theme.faint, false)
-                } else {
-                    ("", trimmed.trim_start_matches('#').trim(), theme.text, false)
-                };
-            let heading = glyph.is_empty();
-            div()
-                .flex()
-                .gap(px(6.0))
-                .px(px(12.0))
-                .when(!heading, |this| this.pl(px(20.0)))
-                .when(!glyph.is_empty(), |this| {
-                    this.child(div().flex_none().w(px(14.0)).text_color(color).child(glyph))
-                })
-                .child(
+        .filter_map(|line| {
+            if line.trim_start().starts_with("```") {
+                code = !code;
+                return None;
+            }
+            if code {
+                return Some(div().text_color(theme.muted).child(line.to_string()).into_any_element());
+            }
+            if line.trim().is_empty() {
+                return Some(div().h(px(6.0)).into_any_element());
+            }
+            let row = match crate::chat_text::block(line) {
+                Block::Heading(heading) => {
+                    div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, theme))
+                }
+                Block::Item(depth, marker, item) => {
+                    let done = marker == "✓";
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(heading, |this| this.font_weight(FontWeight::BOLD))
-                        .text_color(if done {
-                            theme.faint
-                        } else if heading {
-                            theme.text
-                        } else {
-                            theme.muted
-                        })
-                        .child(rest.to_string()),
-                )
-                .into_any_element()
+                        .flex()
+                        .gap(px(6.0))
+                        .pl(px(depth as f32 * 8.0))
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(10.0))
+                                .text_color(match marker {
+                                    "✓" => theme.green,
+                                    "○" => theme.muted,
+                                    _ => theme.faint,
+                                })
+                                .child(marker.to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(done, |this| this.text_color(theme.faint))
+                                .child(crate::chat::inline(item, theme)),
+                        )
+                }
+                Block::Quote(quote) => div()
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(theme.accent.opacity(0.5))
+                    .text_color(theme.muted)
+                    .child(crate::chat::inline(quote, theme)),
+                Block::Rule => div().py(px(4.0)).child(div().h(px(1.0)).bg(theme.border)),
+                Block::Text(text) => div().child(crate::chat::inline(text, theme)),
+            };
+            Some(row.into_any_element())
         })
         .collect()
 }
 
-fn label(text: &str, theme: &crate::theme::Theme) -> gpui::Div {
-    div().px(px(12.0)).pt(px(12.0)).pb(px(4.0)).text_color(theme.faint).child(text.to_string())
+fn progress(text: &str) -> (usize, usize) {
+    text.lines().fold((0, 0), |(done, total), line| match crate::chat_text::block(line) {
+        crate::chat_text::Block::Item(_, "✓", _) => (done + 1, total + 1),
+        crate::chat_text::Block::Item(_, "○", _) => (done, total + 1),
+        _ => (done, total),
+    })
 }
 
-fn nucleus_row(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = ui::theme(cx);
-    let selected = state.nucleus.watching.is_none() && view.diff.is_none();
-    let session = nucleus::session(view, cx);
-    let (text, muted) = if selected { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
-    let detail = match &session {
-        Some(session) => {
-            let data = session.read(cx);
-            format!("{} · {}", data.profile.clone().unwrap_or_default(), status_text(data))
-        }
-        None if state.nucleus.starting => "starting…".into(),
-        None => "not running".into(),
+fn change_note(view: &mut WorkspaceView, name: &str, cx: &mut Context<WorkspaceView>, change: impl FnOnce(&mut Note)) {
+    let workspace = view.workspace.clone();
+    let Some(mut note) =
+        view.state(cx).and_then(|state| state.nucleus.notes.iter().find(|note| note.name == name).cloned())
+    else {
+        return;
     };
+    change(&mut note);
+    crate::store::store(cx).update(cx, |store, cx| store.set_note(&workspace, note, cx));
+}
+
+fn task_lines(view: &WorkspaceView, session: &Entity<Session>, number: Option<usize>, cx: &App) -> Vec<AnyElement> {
+    let theme = ui::theme(cx);
     let tick = view.store(cx).tick_fast;
-    let status = session.as_ref().and_then(|session| crate::sidebar::status_glyph(session.read(cx), &theme, tick));
-    div()
-        .id("nucleus-row")
+    let data = session.read(cx);
+    let (status, color) = glyph(data, &theme, tick);
+    let project = view
+        .state(cx)
+        .and_then(|state| state.project_of(&data.id))
+        .filter(|project| !project.is_scratch())
+        .map(|project| project.display_name());
+    let waiting = data.activity == Activity::Waiting && data.exit.is_none();
+    let line = div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .mx(px(8.0))
-        .mt(px(8.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
-        .when(selected, |this| this.bg(theme.accent))
-        .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
-        .child(
-            div().flex_none().text_color(if selected { theme.on_accent } else { theme.accent }).child(icons::NUCLEUS),
-        )
+        .gap(px(6.0))
+        .child(div().flex_none().w(px(12.0)).text_color(color).child(status))
         .child(
             div()
-                .flex()
-                .flex_col()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::BOLD).text_color(text).child("nucleus"))
-                .child(div().truncate().text_color(muted).child(detail)),
+                .truncate()
+                .text_color(if waiting { theme.orange } else { theme.muted })
+                .child(short_status(data)),
         )
-        .children(session.as_ref().and_then(|session| context(session.read(cx), &theme)).map(|(text, color)| {
-            div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(text)
-        }))
-        .children(status.map(|(glyph, color)| {
-            div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(glyph)
-        }))
-        .on_click(cx.listener(|view, _, window, cx| nucleus::watch(view, None, window, cx)))
-        .into_any_element()
+        .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
+        .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)))
+        .children(number.map(|number| {
+            let key = if cfg!(target_os = "macos") { "⌘" } else { "^" };
+            div().flex_none().text_color(theme.faint).child(format!("{key}{number}"))
+        }));
+    let latest = latest(data).map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
+    std::iter::once(line.into_any_element()).chain(latest).collect()
 }
 
-fn agent_row(
+fn change_lines(view: &WorkspaceView, path: &std::path::Path, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    let theme = ui::theme(cx);
+    let store = view.store(cx);
+    let mut files: Vec<String> = store
+        .changed
+        .get(path)
+        .into_iter()
+        .flatten()
+        .map(|file| file.strip_prefix(path).unwrap_or(file).to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let stat = store.diffstats.get(path).copied();
+    if files.is_empty() {
+        return vec![div().text_color(theme.faint).child("no uncommitted changes").into_any_element()];
+    }
+    let total = div()
+        .flex()
+        .gap(px(6.0))
+        .text_color(theme.faint)
+        .child(format!("{} files", files.len()))
+        .children(stat.map(|stat| div().text_color(theme.green).child(format!("+{}", stat.added))))
+        .children(stat.map(|stat| div().text_color(theme.red).child(format!("-{}", stat.removed))));
+    let rows = files.into_iter().enumerate().map(|(index, file)| {
+        let open = view.diff.as_ref().is_some_and(|diff| diff.project == path && diff.file == file);
+        let (glyph, color) = icons::file(&file);
+        let project = path.to_path_buf();
+        div()
+            .id(SharedString::from(format!("note-change-{}-{index}", path.display())))
+            .flex()
+            .gap(px(6.0))
+            .when(open, |this| this.bg(theme.selection))
+            .hover(|style| style.bg(theme.hover))
+            .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+            .child(div().flex_1().min_w_0().truncate().child(file.clone()))
+            .on_click(cx.listener(move |view, _, _, cx| open_diff(view, project.clone(), file.clone(), cx)))
+            .into_any_element()
+    });
+    vec![
+        total.into_any_element(),
+        div()
+            .id(SharedString::from(format!("note-changes-{}", path.display())))
+            .flex()
+            .flex_col()
+            .max_h(px(200.0))
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element(),
+    ]
+}
+
+fn note_card(
     view: &WorkspaceView,
-    index: usize,
-    agent: &Agent,
-    watching: bool,
+    state: &Workspace,
+    note: &Note,
+    number: Option<usize>,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
-    let tick = view.store(cx).tick_fast;
-    let data = agent.session.read(cx);
-    let (status, color) = glyph(data, &theme, tick);
-    let (kind, kind_color) = crate::sidebar::tab_glyph(data);
-    let kind_color = kind_color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
-    let (text, muted) = if watching { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
-    let id = data.id.clone();
-    let open = data.id.clone();
-    let (stop, close) = (data.id.clone(), data.id.clone());
-    let working = data.activity == Activity::Working;
-    let group = SharedString::from(format!("nucleus-agent-group-{id}"));
-    let used = context(data, &theme);
-    let action = |name: &'static str, label: &'static str| {
-        div()
-            .id(SharedString::from(format!("{name}-{}", data.id)))
-            .flex_none()
-            .invisible()
-            .group_hover(group.clone(), |style| style.visible())
-            .text_color(if watching { text } else { theme.faint })
-            .hover(|style| style.text_color(theme.accent))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(label)
+    let session = note.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
+    let watched = note.tab.is_some() && state.nucleus.watching == note.tab && view.diff.is_none();
+    let (glyph, default_tint, title): (SharedString, Hsla, String) = match (&session, &note.changes) {
+        (Some(session), _) => {
+            let data = session.read(cx);
+            let (kind, color) = crate::sidebar::tab_glyph(data);
+            (kind.into(), color.map(|color| color.color(theme.dark)).unwrap_or(theme.blue), data.display_title())
+        }
+        (None, _) if note.tab.is_some() => (icons::AGENT.into(), theme.faint, "closed tab".into()),
+        (None, Some(path)) => (
+            icons::CHANGES.into(),
+            theme.cyan,
+            format!("changes · {}", state.project(path).map(|project| project.display_name()).unwrap_or_default()),
+        ),
+        (None, None) if note.name == "plan" => (icons::PLAN.into(), theme.accent, "plan".into()),
+        (None, None) => (icons::NOTE.into(), theme.yellow, note.name.clone()),
     };
-    div()
-        .id(SharedString::from(format!("nucleus-agent-{id}")))
-        .group(group.clone())
-        .flex()
-        .flex_col()
-        .px(px(12.0))
-        .py(px(3.0))
-        .when(watching, |this| this.bg(theme.accent))
-        .when(!watching, |this| this.hover(|style| style.bg(theme.hover)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(div().flex_none().w(px(14.0)).text_color(if watching { text } else { color }).child(status))
-                .child(div().flex_none().text_color(if watching { text } else { kind_color }).child(kind))
-                .child(div().flex_1().min_w_0().truncate().text_color(text).child(data.display_title()))
-                .when(working, |this| {
-                    this.child(action("nucleus-stop", "[esc]").on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(session) = view.store(cx).session(&stop).cloned() {
-                            session.update(cx, |session, _| session.terminal.write(b"\x1b"));
-                        }
-                    })))
-                })
-                .child(action("nucleus-close", "[×]").on_click(
-                    cx.listener(move |view, _, window, cx| crate::actions::close_tab(view, &close, window, cx)),
-                ))
-                .children(used.map(|(text, color)| {
-                    div().flex_none().text_color(if watching { theme.on_accent } else { color }).child(text)
-                }))
-                .when(data.supervised, |this| this.child(div().flex_none().text_color(muted).child(icons::NUCLEUS)))
-                .when(index < 9, |this| {
-                    this.child(div().flex_none().text_color(if watching { text } else { theme.faint }).child(format!(
-                        "{}{}",
-                        if cfg!(target_os = "macos") { "⌘" } else { "^" },
-                        index + 1
-                    )))
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(6.0))
-                .pl(px(20.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(if data.activity == Activity::Waiting && !watching { theme.orange } else { muted })
-                        .child(short_status(data)),
-                )
-                .children(latest(data).map(|line| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if watching { text } else { theme.faint })
-                        .child(line)
-                })),
-        )
-        .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-            if event.click_count() == 2 {
-                open_in_normal(view, &open, window, cx);
+    let tint = note.color.map(|color| color.color(theme.dark)).unwrap_or(default_tint);
+    let title = if note.title.is_empty() { title } else { note.title.clone() };
+    let id = SharedString::from(format!("note-{}", note.name));
+    let name = note.name.clone();
+    let action = |suffix: &str, label: &'static str, tip: &'static str| {
+        hover_action(format!("note-{suffix}-{name}"), id.clone(), label, tip, &theme)
+    };
+    let working = session.as_ref().is_some_and(|session| session.read(cx).activity == Activity::Working);
+    let (done, total) = progress(&note.text);
+    let stop = session.clone();
+    let (fold, side, remove) = (name.clone(), name.clone(), name.clone());
+    let bar = title_bar(glyph, title, tint, watched, &theme)
+        .id(SharedString::from(format!("note-bar-{name}")))
+        .when(total > 0, |this| {
+            let color = if watched {
+                theme.on_accent
+            } else if done == total {
+                theme.green
             } else {
-                nucleus::watch(view, Some(id.clone()), window, cx);
-            }
-        }))
+                theme.faint
+            };
+            this.child(div().flex_none().text_color(color).child(format!("{done}/{total}")))
+        })
+        .when(working, |this| {
+            this.child(action("stop", "[esc]", "Interrupt the agent").on_click(move |_, _, cx| {
+                if let Some(session) = &stop {
+                    session.update(cx, |session, _| session.terminal.write(b"\x1b"));
+                }
+            }))
+        })
+        .child(action("side", if note.side == Side::Left { "[›]" } else { "[‹]" }, "Move to the other side").on_click(
+            cx.listener(move |view, _, _, cx| {
+                change_note(view, &side, cx, |note| {
+                    note.side = if note.side == Side::Left { Side::Right } else { Side::Left }
+                })
+            }),
+        ))
+        .child(action("remove", "[×]", "Remove the note").on_click(cx.listener(move |view, _, _, cx| {
+            let workspace = view.workspace.clone();
+            crate::store::store(cx).update(cx, |store, cx| {
+                store.remove_note(&workspace, &remove, cx);
+            });
+        })))
+        .on_click(cx.listener(move |view, _, _, cx| change_note(view, &fold, cx, |note| note.folded = !note.folded)));
+    let mut lines = Vec::new();
+    if !note.folded {
+        if let Some(session) = &session {
+            lines.extend(task_lines(view, session, number, cx));
+        }
+        if let Some(path) = &note.changes {
+            lines.extend(change_lines(view, path, cx));
+        }
+        lines.extend(text_lines(&note.text, &theme));
+    }
+    let tab = note.tab.clone().filter(|_| session.is_some());
+    frame(id.clone(), tint, watched, &theme)
+        .child(bar)
+        .when(!lines.is_empty(), |this| {
+            this.child(div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(4.0)).children(lines))
+        })
+        .when_some(tab, |this, tab| {
+            this.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    open_in_normal(view, &tab, window, cx);
+                } else {
+                    nucleus::watch(view, Some(tab.clone()), window, cx);
+                }
+            }))
+        })
         .into_any_element()
+}
+
+fn tasks(state: &Workspace, cx: &App) -> Vec<String> {
+    let store = crate::store::store(cx).read(cx);
+    [Side::Left, Side::Right]
+        .into_iter()
+        .flat_map(|side| state.nucleus.notes.iter().filter(move |note| note.side == side))
+        .filter_map(|note| note.tab.clone())
+        .filter(|tab| store.session(tab).is_some())
+        .collect()
 }
 
 fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -433,92 +528,42 @@ fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &
     view.select_tab(id, window, cx);
 }
 
-fn board(view: &WorkspaceView, state: &Workspace, width: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = ui::theme(cx);
-    let agents = agents(state, cx);
-    let diffstats = view.store(cx).diffstats.clone();
-    let count = |activity: Activity| agents.iter().filter(|agent| agent.session.read(cx).activity == activity).count();
-    let (working, waiting) = (count(Activity::Working), count(Activity::Waiting));
-    let summary = [(working, "working"), (waiting, "waiting")]
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, text)| format!("{count} {text}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let mut last: Option<std::path::PathBuf> = None;
-    for (index, agent) in agents.iter().enumerate() {
-        if last.as_ref() != Some(&agent.path) {
-            last = Some(agent.path.clone());
-            let stat = diffstats.get(&agent.path).copied().filter(|stat| stat.added + stat.removed > 0);
-            let tint = state
-                .project(&agent.path)
-                .and_then(|project| project.color)
-                .map(|color| color.color(theme.dark))
-                .unwrap_or(theme.accent);
-            let name = if agent.project.is_empty() { "no project".to_string() } else { agent.project.clone() };
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(12.0))
-                    .pt(px(8.0))
-                    .child(div().flex_none().text_color(tint).child(icons::FOLDER))
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(name))
-                    .children(stat.map(|stat| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(4.0))
-                            .child(div().text_color(theme.green).child(format!("+{}", stat.added)))
-                            .child(div().text_color(theme.red).child(format!("-{}", stat.removed)))
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let watching = state.nucleus.watching.as_ref() == Some(&agent.session.read(cx).id);
-        rows.push(agent_row(view, index, agent, watching, cx));
+fn gutter(id: &'static str, width: gpui::Pixels, cards: Vec<AnyElement>) -> Option<AnyElement> {
+    (!cards.is_empty()).then(|| {
+        div()
+            .id(id)
+            .flex_none()
+            .w(width)
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .overflow_y_scroll()
+            .children(cards)
+            .into_any_element()
+    })
+}
+
+fn notes(
+    view: &WorkspaceView,
+    state: &Workspace,
+    window: &Window,
+    cx: &mut Context<WorkspaceView>,
+) -> (Option<AnyElement>, Option<AnyElement>) {
+    let width = notes_width(window);
+    let numbers = tasks(state, cx);
+    let viewport = window.viewport_size().width;
+    let has = |side: Side| state.nucleus.notes.iter().any(|note| note.side == side);
+    let merged = has(Side::Left) && has(Side::Right) && viewport - width * 2.0 < px(560.0);
+    let mut left = Vec::new();
+    let mut right = crate::review::cards(view, cx);
+    for note in &state.nucleus.notes {
+        let number = note.tab.as_ref().and_then(|tab| numbers.iter().position(|item| item == tab)).map(|at| at + 1);
+        let card = note_card(view, state, note, number.filter(|number| *number <= 9), cx);
+        if note.side == Side::Left && !merged { left.push(card) } else { right.push(card) }
     }
-    if agents.is_empty() {
-        rows.push(
-            div()
-                .px(px(12.0))
-                .py(px(4.0))
-                .text_color(theme.faint)
-                .child("no agents yet. Ask the nucleus to start one.")
-                .into_any_element(),
-        );
-    }
-    let reviews = crate::review::cards(view, cx);
-    let plan = plan(state, &theme);
-    let nucleus = nucleus_row(view, state, cx);
-    div()
-        .id("nucleus-board")
-        .flex_none()
-        .w(width)
-        .h_full()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .bg(theme.surface)
-        .border_l_1()
-        .border_color(theme.border)
-        .child(nucleus)
-        .when(!plan.is_empty(), |this| this.child(label("plan", &theme)).children(plan))
-        .when(!reviews.is_empty(), |this| {
-            this.child(label(&format!("reviews · {}", reviews.len()), &theme)).children(reviews)
-        })
-        .child(
-            label("agents", &theme)
-                .flex()
-                .gap(px(8.0))
-                .child(div().flex_1())
-                .when(!summary.is_empty(), |this| this.child(div().text_color(theme.muted).child(summary))),
-        )
-        .children(rows)
-        .child(div().h(px(12.0)))
-        .into_any_element()
+    (gutter("nucleus-notes-left", width, left), gutter("nucleus-notes-right", width, right))
 }
 
 fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -658,15 +703,16 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
         (None, Some(session)) => div().size_full().child(session).into_any_element(),
         (None, None) => welcome(view, &state, cx),
     };
-    let board = board(view, &state, board_width(window), cx);
+    let (left, right) = notes(view, &state, window, cx);
     div()
         .flex()
         .flex_1()
         .min_h_0()
         .w_full()
         .bg(theme.background)
+        .children(left)
         .child(div().flex_1().min_w_0().h_full().child(main))
-        .child(board)
+        .children(right)
         .into_any_element()
 }
 
@@ -703,7 +749,7 @@ fn pick(
     cx: &mut Context<WorkspaceView>,
 ) {
     let Some(state) = view.state(cx).cloned() else { return };
-    let ids: Vec<String> = agents(&state, cx).iter().map(|agent| agent.session.read(cx).id.clone()).collect();
+    let ids = tasks(&state, cx);
     let target = match number {
         Some(number) => ids.get(number - 1).cloned(),
         None => {
@@ -780,4 +826,13 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
     let root = leave::<NewTerminal>(root, cx);
     let root = leave::<TabSwitcher>(root, cx);
     leave::<TabSwitcherBack>(root, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_the_checklist() {
+        assert_eq!(super::progress("# goal\n- [x] a\n  - [ ] b\n- c\n- [X] d"), (2, 3));
+        assert_eq!(super::progress("plain"), (0, 0));
+    }
 }

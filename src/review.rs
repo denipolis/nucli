@@ -8,8 +8,8 @@ use gpui::{
 
 use crate::git::Change;
 use crate::store::{self, Store};
-use crate::ui;
 use crate::window::WorkspaceView;
+use crate::{icons, ui};
 
 pub struct Review {
     pub id: u64,
@@ -179,59 +179,69 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                 })
                 .unwrap_or_default();
             let project_name = state.project(&review.project).map(|project| project.display_name()).unwrap_or_default();
-            div()
-                .flex()
-                .flex_col()
-                .mx(px(8.0))
-                .mb(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .border_1()
-                .border_color(theme.orange)
-                .bg(theme.background)
+            let frame = SharedString::from(format!("review-{id}"));
+            crate::nucleus_view::frame(frame, theme.orange, false, &theme)
+                .child(crate::nucleus_view::title_bar(
+                    icons::REVIEW,
+                    format!("review · {project_name}{from}"),
+                    theme.orange,
+                    false,
+                    &theme,
+                ))
                 .child(
                     div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(div().px(px(4.0)).bg(theme.orange).text_color(theme.on_accent).child("review"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.faint)
-                                .child(format!("{project_name}{from}")),
-                        ),
-                )
-                .child(div().py(px(2.0)).child(review.note.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            button(SharedString::from(format!("review-{id}-changes")), "[changes]", theme.muted, cx)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    crate::actions::show_project(view, &project, window, cx);
-                                    window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
-                                })),
-                        )
-                        .child(
-                            button(SharedString::from(format!("review-{id}-approve")), "[approve]", theme.green, cx)
-                                .on_click(cx.listener(move |_, _, _, cx| approve(id, cx))),
-                        )
-                        .child(
-                            button(SharedString::from(format!("review-{id}-decline")), "[decline]", theme.red, cx)
-                                .on_click(cx.listener(move |view, _, window, cx| decline(view, id, window, cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("review-{id}-files")))
                         .flex()
                         .flex_col()
-                        .max_h(px(160.0))
-                        .overflow_y_scroll()
-                        .children(files),
+                        .gap(px(2.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .child(review.note.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    button(
+                                        SharedString::from(format!("review-{id}-changes")),
+                                        "[changes]",
+                                        theme.muted,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            crate::actions::show_project(view, &project, window, cx);
+                                            window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        SharedString::from(format!("review-{id}-approve")),
+                                        "[approve]",
+                                        theme.green,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| approve(id, cx))),
+                                )
+                                .child(
+                                    button(
+                                        SharedString::from(format!("review-{id}-decline")),
+                                        "[decline]",
+                                        theme.red,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(move |view, _, window, cx| decline(view, id, window, cx))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("review-{id}-files")))
+                                .flex()
+                                .flex_col()
+                                .max_h(px(200.0))
+                                .overflow_y_scroll()
+                                .children(files),
+                        ),
                 )
                 .into_any_element()
         })

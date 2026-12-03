@@ -77,7 +77,7 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 
 While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab`, `previous_tab` and `select_tab_1` … `select_tab_9` act on the panel's shells instead of the tabs.
 
-In Nucleus mode `select_tab_1` … `select_tab_9`, `next_tab` and `previous_tab` walk the agents on the board, and `close` goes back to the Nucleus chat.
+In Nucleus mode `select_tab_1` … `select_tab_9`, `next_tab` and `previous_tab` walk the task notes, and `close` goes back to the Nucleus chat.
 
 Terminal keys on macOS (fixed): `cmd-left` / `cmd-right` line start / end, `cmd-backspace` delete to line start, `alt-left` / `alt-right` word back / forward, `alt-backspace` delete word back, `alt` + key sends Meta (`ESC` prefix).
 
