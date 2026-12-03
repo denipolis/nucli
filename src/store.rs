@@ -798,6 +798,15 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::Watch(tab) => {
+                let found = self.sessions.keys().filter(|id| id.starts_with(tab.as_str())).cloned().collect::<Vec<_>>();
+                if let (Some(window), [found]) = (self.window_of(&id), found.as_slice()) {
+                    let found = found.clone();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, window, cx| crate::nucleus::reveal(view, &found, window, cx));
+                    });
+                }
+            }
             SessionEvent::Menu(position, target) => {
                 if let Some(window) = self.window_of(&id) {
                     let (position, target) = (*position, target.clone());

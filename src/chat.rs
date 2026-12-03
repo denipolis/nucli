@@ -1577,14 +1577,23 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             .child(div().flex_none().child(message.text.trim_matches(['[', ']']).to_string()))
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
             .into_any_element(),
-        Role::User if message.text.starts_with("[nucli]") => row
-            .pt(px(10.0))
-            .justify_center()
-            .gap(px(6.0))
-            .text_color(theme.faint)
-            .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
-            .child(div().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
-            .into_any_element(),
+        Role::User if message.text.starts_with("[nucli]") => {
+            let tab = message.text.strip_prefix("[nucli] tab ").and_then(|rest| rest.split_whitespace().next());
+            let session = look.paint.session.clone();
+            row.id(SharedString::from(format!("chat-note-{index}")))
+                .pt(px(10.0))
+                .justify_center()
+                .gap(px(6.0))
+                .text_color(theme.faint)
+                .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
+                .child(div().min_w_0().child(message.text.trim_start_matches("[nucli]").trim().to_string()))
+                .when_some(tab.map(str::to_string), |this, tab| {
+                    this.cursor_pointer().hover(|style| style.text_color(theme.text)).on_click(move |_, _, cx| {
+                        let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::Watch(tab.clone())));
+                    })
+                })
+                .into_any_element()
+        }
         Role::User => {
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
             let total = message.text.lines().count();
