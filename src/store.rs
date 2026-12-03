@@ -1097,6 +1097,7 @@ impl Store {
                 target.selected = None;
             }
             target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(|tab| valid.contains(tab)));
+            target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(|tab| valid.contains(tab)));
         }
         self.restore_nucleus(workspace, cx);
         cx.notify();

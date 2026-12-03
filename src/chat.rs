@@ -2514,6 +2514,18 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .tooltip(ui::tooltip("Context used by the Nucleus")),
             )
         })
+        .when(nucleus, |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-note-{id}")))
+                    .flex_none()
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .child("[+ note]")
+                    .tooltip(ui::tooltip("Pin a note of your own beside the chat; the Nucleus sees it"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::NewNucleusNote), cx)),
+            )
+        })
         .when_some(session.profile.clone().filter(|_| nucleus), |this, profile| {
             this.child(
                 div()

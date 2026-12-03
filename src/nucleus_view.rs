@@ -499,7 +499,9 @@ fn note_card(
         .child(action("remove", "[×]", "Remove the note").on_click(cx.listener(move |view, _, _, cx| {
             let workspace = view.workspace.clone();
             crate::store::store(cx).update(cx, |store, cx| {
-                store.remove_note(&workspace, &remove, cx);
+                if store.remove_note(&workspace, &remove, cx) {
+                    store.tell_nucleus(&workspace, format!("[nucli] the user removed the note {remove}."), cx);
+                }
             });
         })))
         .on_click(cx.listener(move |view, _, _, cx| {

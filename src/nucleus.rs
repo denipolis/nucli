@@ -46,6 +46,7 @@ How you work:
   - tasks: `nucli new` adds a note for the new agent, named by its tab id, that shows its live status to the user. Put the task in a line with nucli note <tab> \"<task>\". It goes away when the tab closes.
   - changes: nucli note <name> --changes <project> lists the project's uncommitted files, for the user to look at.
   - sticky notes: a decision the user has to make, a blocker, a result to remember. Remove them once they no longer matter.
+  - the user's notes: notes named user-1, user-2… are the user's own; take them into account and leave them, unless the user asks. When a line says the user removed a note, do not show it again unless asked.
   - --left or --right places a note (the plan and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|blue|purple|gray> colors it, --title <title> names it.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
@@ -187,6 +188,13 @@ impl Store {
         let removed = target.nucleus.notes.len() != before;
         self.changed(cx);
         removed
+    }
+
+    pub fn tell_nucleus(&mut self, workspace: &str, line: String, cx: &mut Context<Self>) {
+        let nucleus = self.workspace(workspace).and_then(|target| target.nucleus.tab.as_ref());
+        if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
+            nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        }
     }
 
     pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
@@ -364,6 +372,29 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         palette
     });
     view.show_palette(palette, window, cx);
+}
+
+pub fn new_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+        return;
+    }
+    crate::actions::prompt(view, "note (the nucleus sees it)", "", window, cx, |text, view, window, cx| {
+        if text.is_empty() {
+            return;
+        }
+        let workspace = view.workspace.clone();
+        let Some(state) = view.state(cx) else { return };
+        let name = (1..)
+            .map(|number| format!("user-{number}"))
+            .find(|name| state.nucleus.notes.iter().all(|note| &note.name != name))
+            .unwrap_or_default();
+        let note = Note { name: name.clone(), title: "your note".into(), text: text.clone(), ..Default::default() };
+        store::store(cx).update(cx, |store, cx| {
+            store.set_note(&workspace, Note { side: Side::Left, ..note }, cx);
+            store.tell_nucleus(&workspace, format!("[nucli] the user added the note {name}: {text}"), cx);
+        });
+        set_shown(view, true, window, cx);
+    });
 }
 
 pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {

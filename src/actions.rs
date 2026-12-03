@@ -1435,6 +1435,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         )
         .on_action(cx.listener(|view, _: &ChooseNucleusAgent, window, cx| crate::nucleus::choose(view, window, cx)))
         .on_action(cx.listener(|view, _: &AskNucleus, window, cx| crate::nucleus::ask(view, window, cx)))
+        .on_action(cx.listener(|view, _: &NewNucleusNote, window, cx| crate::nucleus::new_note(view, window, cx)))
 }
 
 fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {

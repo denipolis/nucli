@@ -23,6 +23,7 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
+| Nucleus: pin a note of your own | `new_nucleus_note` | | |
 | Open project | `open_project` | `cmd-o` | `ctrl-shift-o` |
 | Quick open a file | `quick_open` | `cmd-p` | `ctrl-shift-p` |
 | Command palette | `command_palette` | `cmd-shift-p` | `ctrl-alt-shift-p` |
