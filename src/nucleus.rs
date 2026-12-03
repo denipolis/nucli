@@ -4,7 +4,7 @@ use gpui::{App, AppContext, Context, Window};
 
 use crate::agents::{self, AgentProfile};
 use crate::palette::{self, Palette};
-use crate::persist::{Note, NucleusFile, SavedTab};
+use crate::persist::{Note, NucleusFile, SavedTab, Side};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Store, Workspace};
 use crate::window::WorkspaceView;
@@ -166,6 +166,17 @@ impl Store {
             Some(known) => *known = note,
             None => target.nucleus.notes.push(note),
         }
+        self.changed(cx);
+    }
+
+    pub fn move_note(&mut self, workspace: &str, name: &str, before: Option<&str>, side: Side, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace_mut(workspace) else { return };
+        let notes = &mut target.nucleus.notes;
+        let Some(from) = notes.iter().position(|note| note.name == name) else { return };
+        let mut note = notes.remove(from);
+        note.side = side;
+        let at = before.and_then(|before| notes.iter().position(|note| note.name == before)).unwrap_or(notes.len());
+        notes.insert(at, note);
         self.changed(cx);
     }
 

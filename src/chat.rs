@@ -1969,7 +1969,7 @@ fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement
         .child(div().text_size(px(40.0)).line_height(px(48.0)).text_color(theme.accent).child(icons::NUCLEUS))
         .child(div().font_weight(FontWeight::BOLD).child("tell the nucleus what to get done"))
         .child(line("it splits the work into tasks, starts an agent for each one in the right project,"))
-        .child(line("follows them, checks their results and brings you the changes to review."))
+        .child(line("and pins the plan, each task and the changes to review beside this chat as notes."))
         .child(div().pt(px(10.0)).flex().gap(px(16.0)).text_color(theme.faint).children(
             hints.into_iter().map(|(key, text)| {
                 div().flex().gap(px(6.0)).child(div().text_color(theme.accent).child(key)).child(text)

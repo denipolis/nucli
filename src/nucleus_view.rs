@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::commands::*;
@@ -313,6 +313,14 @@ fn text_lines(text: &str, theme: &crate::theme::Theme) -> Vec<AnyElement> {
         .collect()
 }
 
+#[derive(Clone)]
+pub struct DraggedNote(pub String);
+
+fn move_note(view: &WorkspaceView, name: &str, before: Option<String>, side: Side, cx: &mut App) {
+    let workspace = view.workspace.clone();
+    crate::store::store(cx).update(cx, |store, cx| store.move_note(&workspace, name, before.as_deref(), side, cx));
+}
+
 fn progress(text: &str) -> (usize, usize) {
     text.lines().fold((0, 0), |(done, total), line| match crate::chat_text::block(line) {
         crate::chat_text::Block::Item(_, "✓", _) => (done + 1, total + 1),
@@ -441,7 +449,15 @@ fn note_card(
         (None, None) if note.name == "plan" => (icons::PLAN.into(), theme.accent, "plan".into()),
         (None, None) => (icons::NOTE.into(), theme.yellow, note.name.clone()),
     };
-    let tint = note.color.map(|color| color.color(theme.dark)).unwrap_or(default_tint);
+    let waiting = session.as_ref().is_some_and(|session| {
+        let data = session.read(cx);
+        data.activity == Activity::Waiting && data.exit.is_none()
+    });
+    let tint = match note.color {
+        _ if waiting => theme.orange,
+        Some(color) => color.color(theme.dark),
+        None => default_tint,
+    };
     let title = if note.title.is_empty() { title } else { note.title.clone() };
     let id = SharedString::from(format!("note-{}", note.name));
     let name = note.name.clone();
@@ -452,8 +468,10 @@ fn note_card(
     let (done, total) = progress(&note.text);
     let stop = session.clone();
     let (fold, side, remove) = (name.clone(), name.clone(), name.clone());
+    let preview = format!("{glyph} {title}");
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
+        .on_drag(DraggedNote(name.clone()), move |_, _, _, cx| cx.new(|_| crate::sidebar::DragPreview(preview.clone())))
         .when(total > 0, |this| {
             let color = if watched {
                 theme.on_accent
@@ -496,7 +514,14 @@ fn note_card(
         lines.extend(text_lines(&note.text, &theme));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
+    let (target, side, accent) = (note.name.clone(), note.side, theme.accent);
     frame(id.clone(), tint, watched, &theme)
+        .drag_over::<DraggedNote>(move |style, _, _, _| style.border_t_2().border_color(accent))
+        .on_drop(cx.listener(move |view, drag: &DraggedNote, _, cx| {
+            if drag.0 != target {
+                move_note(view, &drag.0, Some(target.clone()), side, cx);
+            }
+        }))
         .child(bar)
         .when(!lines.is_empty(), |this| {
             this.child(div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(4.0)).children(lines))
@@ -528,8 +553,16 @@ fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &
     view.select_tab(id, window, cx);
 }
 
-fn gutter(id: &'static str, width: gpui::Pixels, cards: Vec<AnyElement>) -> Option<AnyElement> {
-    (!cards.is_empty()).then(|| {
+fn gutter(
+    id: &'static str,
+    side: Side,
+    width: gpui::Pixels,
+    cards: Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<AnyElement> {
+    let dragging = cx.has_active_drag();
+    (!cards.is_empty() || dragging).then(|| {
+        let theme = ui::theme(cx);
         div()
             .id(id)
             .flex_none()
@@ -540,7 +573,26 @@ fn gutter(id: &'static str, width: gpui::Pixels, cards: Vec<AnyElement>) -> Opti
             .gap(px(8.0))
             .p(px(8.0))
             .overflow_y_scroll()
+            .drag_over::<DraggedNote>({
+                let hover = theme.hover;
+                move |style, _, _, _| style.bg(hover)
+            })
+            .on_drop(cx.listener(move |view, drag: &DraggedNote, _, cx| move_note(view, &drag.0, None, side, cx)))
             .children(cards)
+            .when(dragging, |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(48.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.faint)
+                        .child("drop a note here"),
+                )
+            })
             .into_any_element()
     })
 }
@@ -563,7 +615,10 @@ fn notes(
         let card = note_card(view, state, note, number.filter(|number| *number <= 9), cx);
         if note.side == Side::Left && !merged { left.push(card) } else { right.push(card) }
     }
-    (gutter("nucleus-notes-left", width, left), gutter("nucleus-notes-right", width, right))
+    (
+        gutter("nucleus-notes-left", Side::Left, width, left, cx),
+        gutter("nucleus-notes-right", Side::Right, width, right, cx),
+    )
 }
 
 fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
