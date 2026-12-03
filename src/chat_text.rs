@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, FontWeight, HighlightStyle, InteractiveText, IntoElement, Pixels, Point, SharedString, StyledText,
-    TextLayout, UnderlineStyle, WeakEntity, px,
+    AnyElement, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, Pixels, Point, SharedString,
+    StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
 };
 
 use crate::highlight::Token;
@@ -99,6 +99,9 @@ impl Selection {
     }
 
     pub fn release(&mut self, position: Point<Pixels>) {
+        if self.dragging {
+            self.drag(position);
+        }
         self.dragging = false;
         self.menu = self.ordered().map(|_| position);
     }
@@ -443,22 +446,27 @@ pub fn colored(
         .collect();
     let id = SharedString::from(format!("chat-run-{key:?}-{shown}"));
     let styled = StyledText::new(shown).with_highlights(highlights);
-    if let Some(key) = key {
-        paint.runs.borrow_mut().push((key, styled.layout().clone()));
-    }
-    if links.is_empty() {
-        return styled.into_any_element();
-    }
-    let session = paint.session.clone();
-    let (ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
-    InteractiveText::new(id, styled)
-        .on_click(ranges, move |index, _, cx| match targets.get(index).cloned() {
-            Some(Target::Url(url)) => cx.open_url(&url),
-            Some(Target::File(path, line)) => {
-                let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
-            }
-            None => {}
-        })
+    let layout = styled.layout().clone();
+    let element = if links.is_empty() {
+        styled.into_any_element()
+    } else {
+        let session = paint.session.clone();
+        let (ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
+        InteractiveText::new(id, styled)
+            .on_click(ranges, move |index, _, cx| match targets.get(index).cloned() {
+                Some(Target::Url(url)) => cx.open_url(&url),
+                Some(Target::File(path, line)) => {
+                    let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
+                }
+                None => {}
+            })
+            .into_any_element()
+    };
+    let Some(key) = key else { return element };
+    let runs = paint.runs.clone();
+    div()
+        .child(element)
+        .on_children_prepainted(move |_, _, _| runs.borrow_mut().push((key, layout.clone())))
         .into_any_element()
 }
 
