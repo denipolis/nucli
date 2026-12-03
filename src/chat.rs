@@ -1897,7 +1897,19 @@ fn attachment(
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
-        .child(div().flex_none().text_color(color.map_or(theme.muted, |color| color.color(theme.dark))).child(glyph))
+        .map(|this| {
+            if crate::editor::is_image(path) {
+                this.pl_0()
+                    .child(img(path.to_path_buf()).flex_none().w(px(48.0)).h(px(36.0)).object_fit(ObjectFit::Cover))
+            } else {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(color.map_or(theme.muted, |color| color.color(theme.dark)))
+                        .child(glyph),
+                )
+            }
+        })
         .child(div().min_w_0().truncate().child(name))
         .child(
             div()
