@@ -2,8 +2,8 @@ use alacritty_terminal::term::TermMode;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, list, px, relative,
+    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img, list, px, relative,
 };
 
 use std::collections::HashSet;
@@ -364,6 +364,25 @@ impl Session {
         if let (Some(row), Some(list)) = (row, &self.chat.list) {
             list.scroll_to_reveal_item(row);
         }
+    }
+
+    fn open_image(&mut self, image: std::sync::Arc<gpui::Image>, cx: &mut Context<Self>) {
+        let path =
+            crate::paths::cache_dir().join("chat-images").join(format!("{}.{}", image.id, image.format.extension()));
+        cx.spawn(async move |session, cx| {
+            let target = path.clone();
+            let written = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::create_dir_all(target.parent()?).ok()?;
+                    std::fs::write(&target, &image.bytes).ok()
+                })
+                .await;
+            if written.is_some() {
+                let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::OpenPath(path, None)));
+            }
+        })
+        .detach();
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -806,6 +825,8 @@ fn title(call: &Call, look: &Look) -> gpui::Div {
 
 const DIFF_SHOWN: usize = 12;
 const FOLD_LINES: usize = 14;
+const IMAGE_WIDTH: f32 = 240.0;
+const IMAGE_HEIGHT: f32 = 160.0;
 const FOLD_SHOWN: usize = 8;
 
 fn diff_lines<'a>(lines: impl Iterator<Item = &'a String>, theme: &crate::theme::Theme) -> Vec<gpui::Div> {
@@ -1222,6 +1243,31 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                         });
                     })
             });
+            let images = (!message.images.is_empty()).then(|| {
+                div().flex().flex_wrap().justify_end().gap(px(6.0)).pb(px(4.0)).children(
+                    message.images.iter().enumerate().map(|(at, image)| {
+                        let (session, image) = (look.paint.session.clone(), image.clone());
+                        div()
+                            .id(SharedString::from(format!("chat-image-{index}-{at}")))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .cursor_pointer()
+                            .hover(|style| style.border_color(theme.accent))
+                            .child(
+                                img(image.clone())
+                                    .w(px(IMAGE_WIDTH))
+                                    .h(px(IMAGE_HEIGHT))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .tooltip(ui::tooltip("Open the image"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                let _ = session.update(cx, |session, cx| session.open_image(image.clone(), cx));
+                            })
+                    }),
+                )
+            });
             row.pt(px(12.0))
                 .justify_end()
                 .gap(px(6.0))
@@ -1239,6 +1285,7 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                         .bg(theme.selection)
                         .cursor(gpui::CursorStyle::IBeam)
                         .when(pending, |this| this.opacity(0.6))
+                        .children(images)
                         .children(lines)
                         .children(fold),
                 )

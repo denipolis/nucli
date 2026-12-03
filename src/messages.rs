@@ -81,11 +81,12 @@ pub struct Message {
     pub call: Option<Call>,
     pub at: Option<std::time::SystemTime>,
     pub took: Option<u64>,
+    pub images: Vec<std::sync::Arc<gpui::Image>>,
 }
 
 impl Message {
     pub fn new(role: Role, text: impl Into<String>) -> Self {
-        Message { role, text: text.into(), call: None, at: None, took: None }
+        Message { role, text: text.into(), call: None, at: None, took: None, images: Vec::new() }
     }
 }
 
@@ -323,6 +324,13 @@ fn claude_result(name: &str, block: &Value, result: &Value) -> String {
     }
 }
 
+fn image(source: &Value) -> Option<Arc<gpui::Image>> {
+    use base64::Engine;
+    let format = gpui::ImageFormat::from_mime_type(source["media_type"].as_str()?)?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(source["data"].as_str()?).ok()?;
+    Some(Arc::new(gpui::Image::from_bytes(format, bytes)))
+}
+
 fn claude(json: &Value, log: &mut Log) {
     if json["isSidechain"] == true || json["isMeta"] == true || json["isCompactSummary"] == true {
         return;
@@ -346,9 +354,11 @@ fn claude(json: &Value, log: &mut Log) {
         }
         Some("user") => {
             let mut texts = Vec::new();
+            let mut images = Vec::new();
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("text") => texts.extend(block["text"].as_str()),
+                    Some("image") => images.extend(image(&block["source"])),
                     Some("tool_result") => {
                         let id = block["tool_use_id"].as_str().unwrap_or_default();
                         let name = log
@@ -383,7 +393,16 @@ fn claude(json: &Value, log: &mut Log) {
                     _ => {}
                 }
             }
+            let count = log.messages.len();
             log.say(Role::User, &texts.join("\n"));
+            if !images.is_empty() {
+                if log.messages.len() == count {
+                    log.messages.push(Message { at: log.time, ..Message::new(Role::User, "") });
+                }
+                if let Some(last) = log.messages.last_mut() {
+                    last.images = images;
+                }
+            }
         }
         Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
         Some("assistant") => {
@@ -534,6 +553,25 @@ mod tests {
 
     fn roles(messages: &[Message]) -> Vec<(Role, &str)> {
         messages.iter().map(|message| (message.role, message.text.as_str())).collect()
+    }
+
+    #[test]
+    fn keeps_pasted_images() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let block =
+            format!(r#"{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{png}"}}}}"#);
+        let lines = [
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"[Image #1] look"}},{block}]}}}}"#
+            ),
+            format!(r#"{{"type":"user","message":{{"role":"user","content":[{block},{block}]}}}}"#),
+        ];
+        let messages = parse(Format::Claude, lines.iter().map(String::as_str));
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "[Image #1] look");
+        assert_eq!(messages[0].images.len(), 1);
+        assert_eq!(messages[0].images[0].format, gpui::ImageFormat::Png);
+        assert_eq!((messages[1].text.as_str(), messages[1].images.len()), ("", 2));
     }
 
     #[test]
