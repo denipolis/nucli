@@ -173,7 +173,11 @@ pub fn activity(lines: &[String]) -> Option<String> {
         .map(|line| line.trim())
         .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '❯', '>', '›']))
         .find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt"))?;
-    Some(line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim().to_string())
+    let text = line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim();
+    let text = ["esc to interrupt · ", " · esc to interrupt", " • esc to interrupt", "esc to interrupt"]
+        .iter()
+        .fold(text.to_string(), |text, hint| text.replace(hint, ""));
+    Some(text.replace("()", "").trim().to_string())
 }
 
 pub fn mode(lines: &[String]) -> Option<String> {
@@ -317,7 +321,14 @@ mod tests {
         let text =
             format!("⏺ Reading files\n\n✻ Cogitating… (5s · esc to interrupt)\n\n{RULE_LINE}\n> \n{RULE_LINE}\n");
         let lines = screen(&text, 20);
-        assert_eq!(activity(&lines).as_deref(), Some("Cogitating… (5s · esc to interrupt)"));
+        assert_eq!(activity(&lines).as_deref(), Some("Cogitating… (5s)"));
+        for (line, shown) in [
+            ("✻ Building… (esc to interrupt)", "Building…"),
+            ("• Working (12s • esc to interrupt)", "Working (12s)"),
+            ("✻ Thinking… (esc to interrupt · ctrl+t to show todos)", "Thinking… (ctrl+t to show todos)"),
+        ] {
+            assert_eq!(activity(&screen(&format!("{line}\n"), 4)).as_deref(), Some(shown));
+        }
         let text = format!(
             "● Calling chrome 3 times…\n\n✶ Pondering… (12s · ↓ 300 tokens)\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n"
         );
