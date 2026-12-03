@@ -378,10 +378,7 @@ fn seen(view: &WorkspaceView, cx: &mut App) {
     let shown = view.state(cx).filter(|state| state.nucleus.shown).and_then(|state| state.nucleus.shown_tab().cloned());
     let Some(session) = shown.and_then(|id| view.store(cx).session(&id).cloned()) else { return };
     if session.read(cx).attention {
-        session.update(cx, |session, cx| {
-            session.attention = false;
-            cx.notify();
-        });
+        session.update(cx, |session, cx| session.mark_seen(cx));
         store::store(cx).update(cx, |store, cx| store.update_badge(cx));
     }
 }

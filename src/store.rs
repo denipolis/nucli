@@ -810,12 +810,7 @@ impl Store {
         if let Some(Selected::Tab(id)) = &selected
             && let Some(session) = self.sessions.get(id)
         {
-            session.update(cx, |session, cx| {
-                if session.attention {
-                    session.attention = false;
-                    cx.notify();
-                }
-            });
+            session.update(cx, |session, cx| session.mark_seen(cx));
         }
         let Some(target) = self.workspace_mut(workspace) else { return };
         target.touch_mru();

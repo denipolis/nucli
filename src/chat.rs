@@ -33,6 +33,7 @@ pub struct Chat {
     scanned: usize,
     unseen: usize,
     stepped: Option<usize>,
+    drawn: Option<gpui::ListOffset>,
     hooked: bool,
     files_open: bool,
     pub completion: Option<crate::chat_complete::Completion>,
@@ -139,7 +140,14 @@ fn to_latest(list: &ListState) {
 }
 
 fn behind(list: &ListState) -> bool {
-    list.is_scrolled_to_end().map_or(list.logical_scroll_top().item_ix < list.item_count(), |end| !end)
+    if let Some(end) = list.is_scrolled_to_end() {
+        return !end;
+    }
+    let count = list.item_count();
+    if list.logical_scroll_top().item_ix >= count {
+        return false;
+    }
+    list.bounds_for_item(count - 1).is_none_or(|bounds| bounds.bottom() > list.viewport_bounds().bottom() + px(2.0))
 }
 
 fn marker(text: &str) -> bool {
@@ -236,6 +244,18 @@ impl Chat {
 }
 
 impl Session {
+    pub fn mark_seen(&mut self, cx: &mut Context<Self>) {
+        if !self.attention {
+            return;
+        }
+        self.attention = false;
+        if let (Some(list), Some(row)) = (&self.chat.list, self.chat.prompt_rows().last().copied()) {
+            list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.0) });
+            self.chat.stepped = Some(row);
+        }
+        cx.notify();
+    }
+
     pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.chat.capable {
             return;
@@ -1974,6 +1994,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 cx.notify();
             });
         });
+    }
+    let top = list_state.logical_scroll_top();
+    if session.chat.drawn != Some(top) {
+        session.chat.drawn = Some(top);
+        window.request_animation_frame();
     }
     let behind = behind(&list_state);
     if !behind {
