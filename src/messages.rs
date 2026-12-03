@@ -410,6 +410,12 @@ fn claude(json: &Value, log: &mut Log) {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
                     Some("tool_use") if block["name"] == "ToolSearch" => {}
+                    Some("tool_use") if block["name"] == "ExitPlanMode" && block["input"]["plan"].is_string() => {
+                        log.say(
+                            Role::Assistant,
+                            &format!("**Plan**\n\n{}", block["input"]["plan"].as_str().unwrap_or_default()),
+                        );
+                    }
                     Some("tool_use") => {
                         log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), &block["input"]);
                     }
@@ -429,6 +435,26 @@ fn codex(json: &Value, log: &mut Log) {
     match (payload["type"].as_str(), payload["role"].as_str()) {
         (Some("message"), Some("user")) => log.say(Role::User, &text_of(&payload["content"])),
         (Some("message"), Some("assistant")) => log.say(Role::Assistant, &text_of(&payload["content"])),
+        (Some("function_call"), _) if payload["name"] == "update_plan" => {
+            let arguments: Value =
+                payload["arguments"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+            let steps: Vec<String> = arguments["plan"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|step| {
+                    let mark = match step["status"].as_str() {
+                        Some("completed") => "✓",
+                        Some("in_progress") => "▸",
+                        _ => "○",
+                    };
+                    format!("{mark} {}", step["step"].as_str().unwrap_or_default())
+                })
+                .collect();
+            if !steps.is_empty() {
+                log.say(Role::Assistant, &format!("**Plan**\n\n{}", steps.join("\n")));
+            }
+        }
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
             let name = payload["name"].as_str().unwrap_or("tool");
@@ -657,6 +683,24 @@ mod tests {
         std::fs::write(&path, format!("{}\n", user("again"))).unwrap();
         assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "again")]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shows_plans_as_messages() {
+        let claude = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":"ExitPlanMode","input":{"plan":"1. Read\n2. Fix"}}]}}"#,
+        ];
+        assert_eq!(
+            roles(&parse(Format::Claude, claude.into_iter())),
+            vec![(Role::Assistant, "**Plan**\n\n1. Read\n2. Fix")]
+        );
+        let codex = [
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"c","arguments":"{\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"},{\"step\":\"Fix\",\"status\":\"in_progress\"},{\"step\":\"Test\",\"status\":\"pending\"}]}"}}"#,
+        ];
+        assert_eq!(
+            roles(&parse(Format::Codex, codex.into_iter())),
+            vec![(Role::Assistant, "**Plan**\n\n✓ Read\n▸ Fix\n○ Test")]
+        );
     }
 
     #[test]
