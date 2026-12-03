@@ -328,10 +328,13 @@ fn note_at(view: &WorkspaceView, drag: &DraggedNote, mouse: gpui::Point<gpui::Pi
 
 fn place_note(view: &mut WorkspaceView, drag: &DraggedNote, window: &Window, cx: &mut App) {
     view.moving_note = None;
+    let area = view.pane_bounds.borrow().get(NOTES_AREA).map(|area| area.size.width).unwrap_or_default();
     let at = note_at(view, drag, window.mouse_position());
-    let position = [f32::from(at.x).max(0.0), f32::from(at.y).max(0.0)];
+    let side = if at.x + notes_width(window) / 2.0 > area / 2.0 { Side::Right } else { Side::Left };
+    let x = if side == Side::Right { area - at.x } else { at.x };
+    let position = [f32::from(x).max(0.0), f32::from(at.y).max(0.0)];
     let workspace = view.workspace.clone();
-    crate::store::store(cx).update(cx, |store, cx| store.place_note(&workspace, &drag.name, position, cx));
+    crate::store::store(cx).update(cx, |store, cx| store.place_note(&workspace, &drag.name, position, side, cx));
 }
 
 fn remove_note(view: &WorkspaceView, name: &str, cx: &mut App) {
@@ -664,8 +667,10 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
     let area = view.pane_bounds.borrow().get(NOTES_AREA).map_or(viewport, |bounds| bounds.size);
     let moving = view.moving_note.clone();
     let position = |note: &Note| match &moving {
-        Some((name, at)) if *name == note.name => Some([f32::from(at.x), f32::from(at.y)]),
-        _ => note.position,
+        Some((name, at)) if *name == note.name => Some(*at),
+        _ => note
+            .position
+            .map(|[x, y]| gpui::point(if note.side == Side::Right { area.width - px(x) } else { px(x) }, px(y))),
     };
     let has = |side: Side| state.nucleus.notes.iter().any(|note| note.side == side && position(note).is_none());
     let merged = has(Side::Left) && has(Side::Right) && viewport.width - width * 2.0 < px(560.0);
@@ -676,9 +681,9 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
         let number = note.tab.as_ref().and_then(|tab| numbers.iter().position(|item| item == tab)).map(|at| at + 1);
         let card = note_card(view, state, note, number.filter(|number| *number <= 9), cx);
         match position(note) {
-            Some([x, y]) => {
-                let x = px(x).min(area.width - width).max(px(0.0));
-                let y = px(y).min(area.height - px(40.0)).max(px(0.0));
+            Some(at) => {
+                let x = at.x.min(area.width - width).max(px(0.0));
+                let y = at.y.min(area.height - px(40.0)).max(px(0.0));
                 placed.push(
                     div()
                         .id(SharedString::from(format!("note-placed-{}", note.name)))
@@ -847,6 +852,9 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
     let Notes { left, right, placed } = notes(view, &state, window, cx);
     let bounds = view.pane_bounds.clone();
     let overlay = view.diff.is_none();
+    let width = notes_width(window);
+    let roomy = window.viewport_size().width - width * 2.0 >= px(560.0);
+    let pad = if overlay && roomy && (left.is_some() || right.is_some()) { width } else { px(0.0) };
     let float = |gutter: Option<AnyElement>, left: bool| {
         gutter.map(|gutter| match overlay {
             true => div()
@@ -883,7 +891,7 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
             cx.notify();
         }))
         .children(before)
-        .child(div().flex_1().min_w_0().h_full().child(main))
+        .child(div().flex_1().min_w_0().h_full().px(pad).child(main))
         .children(right)
         .children(after)
         .children(placed)

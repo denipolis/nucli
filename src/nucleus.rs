@@ -171,12 +171,13 @@ impl Store {
         self.changed(cx);
     }
 
-    pub fn place_note(&mut self, workspace: &str, name: &str, position: [f32; 2], cx: &mut Context<Self>) {
+    pub fn place_note(&mut self, workspace: &str, name: &str, position: [f32; 2], side: Side, cx: &mut Context<Self>) {
         let Some(target) = self.workspace_mut(workspace) else { return };
         let notes = &mut target.nucleus.notes;
         let Some(from) = notes.iter().position(|note| note.name == name) else { return };
         let mut note = notes.remove(from);
         note.position = Some(position);
+        note.side = side;
         notes.push(note);
         self.changed(cx);
     }
