@@ -31,6 +31,8 @@ pub struct Chat {
     links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
     checked: HashSet<String>,
     scanned: usize,
+    unseen: usize,
+    hooked: bool,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     opened: HashSet<usize>,
@@ -72,6 +74,15 @@ fn rows(messages: &[Message]) -> Vec<Row> {
     rows
 }
 
+fn behind(list: &ListState) -> bool {
+    let count = list.item_count();
+    let viewport = list.viewport_bounds();
+    if count == 0 || viewport.size.height <= px(0.0) {
+        return false;
+    }
+    list.bounds_for_item(count - 1).is_none_or(|bounds| bounds.bottom() > viewport.bottom() + px(2.0))
+}
+
 impl Chat {
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
@@ -88,6 +99,9 @@ impl Chat {
                 .unwrap_or(self.messages.len().min(messages.len()));
             self.messages = messages;
             let rows = rows(&self.messages);
+            if self.list.as_ref().is_some_and(behind) {
+                self.unseen += rows.len().saturating_sub(self.rows.len());
+            }
             let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
             let changed = self
                 .rows
@@ -1290,6 +1304,19 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         window.defer(cx, move |window, cx| window.focus(&target, cx));
     }
     let list_state = session.chat.list.clone().expect("list state");
+    if !session.chat.hooked {
+        session.chat.hooked = true;
+        let weak = cx.entity().downgrade();
+        list_state.set_scroll_handler(move |_, _, cx| {
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
+    }
+    let behind = behind(&list_state);
+    if !behind {
+        session.chat.unseen = 0;
+    }
+    let unseen = session.chat.unseen;
+    let jump = list_state.clone();
     let messages = session.chat.messages.clone();
     let outgoing = session.chat.outgoing.clone();
     let item_theme = theme.clone();
@@ -1337,7 +1364,37 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let body = if fresh {
         empty(session, &theme, cx)
     } else {
-        div().flex_1().min_h_0().flex().flex_col().pb(px(8.0)).child(items).into_any_element()
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .pb(px(8.0))
+            .child(items)
+            .when(behind, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("chat-latest-{}", session.id)))
+                        .absolute()
+                        .bottom(px(12.0))
+                        .right(px(14.0))
+                        .px(px(8.0))
+                        .border_1()
+                        .border_color(if unseen > 0 { theme.accent } else { theme.border })
+                        .bg(theme.elevated)
+                        .text_color(if unseen > 0 { theme.accent } else { theme.muted })
+                        .hover(|style| style.bg(theme.hover))
+                        .child(if unseen > 0 { format!("↓ {unseen} new") } else { "↓ latest".to_string() })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |session, _, _, cx| {
+                            jump.scroll_to_end();
+                            session.chat.unseen = 0;
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
     };
     let nucleus = session.nucleus;
     let bar = div()
