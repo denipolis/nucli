@@ -187,12 +187,22 @@ pub fn marks(line: &str) -> (String, Vec<(Range<usize>, bool, bool)>) {
 pub enum Block<'a> {
     Heading(&'a str),
     Item(usize, &'a str),
+    Quote(&'a str),
     Text(&'a str),
+}
+
+pub fn quoted(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    trimmed.strip_prefix("> ").or_else(|| (trimmed == ">").then_some(""))
 }
 
 pub fn block(line: &str) -> Block<'_> {
     let trimmed = line.trim_start();
-    if let Some(heading) = trimmed.strip_prefix("### ").or(trimmed.strip_prefix("## ")).or(trimmed.strip_prefix("# ")) {
+    if let Some(quote) = quoted(line) {
+        Block::Quote(quote)
+    } else if let Some(heading) =
+        trimmed.strip_prefix("### ").or(trimmed.strip_prefix("## ")).or(trimmed.strip_prefix("# "))
+    {
         Block::Heading(heading)
     } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
         Block::Item(line.len() - trimmed.len(), item)
@@ -207,7 +217,7 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 
 pub fn shown(message: &Message) -> Vec<(usize, String)> {
     if message.role == Role::User {
-        return message.text.lines().map(String::from).enumerate().collect();
+        return message.text.lines().map(|line| quoted(line).unwrap_or(line).to_string()).enumerate().collect();
     }
     let lines: Vec<&str> = message.text.lines().collect();
     let mut out = Vec::new();
@@ -235,7 +245,7 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
             continue;
         }
         let body = match block(line) {
-            Block::Heading(text) | Block::Item(_, text) | Block::Text(text) => text,
+            Block::Heading(text) | Block::Item(_, text) | Block::Quote(text) | Block::Text(text) => text,
         };
         out.push((index, marks(body).0));
     }
@@ -379,6 +389,18 @@ mod tests {
                 (10, "end".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn strips_quote_marks() {
+        let user = Message::new(Role::User, "> quoted line\n>\nmy answer");
+        assert_eq!(
+            shown(&user),
+            vec![(0, "quoted line".to_string()), (1, String::new()), (2, "my answer".to_string())]
+        );
+        let agent = Message::new(Role::Assistant, "> **note**\ntext");
+        assert_eq!(shown(&agent), vec![(0, "note".to_string()), (1, "text".to_string())]);
+        assert_eq!(quoted("a > b"), None);
     }
 
     #[test]

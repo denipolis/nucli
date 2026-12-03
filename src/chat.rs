@@ -847,11 +847,22 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                     .pl(px(depth as f32 * 4.0))
                     .child(div().flex_none().w(px(16.0)).text_color(theme.faint).child("•"))
                     .child(div().flex_1().min_w_0().child(run(item, key, true, paint))),
+                crate::chat_text::Block::Quote(text) => quote_line(run(text, key, true, paint), theme),
                 crate::chat_text::Block::Text(text) => div().child(run(text, key, true, paint)),
             }
         });
     }
     column
+}
+
+fn quote_line(content: AnyElement, theme: &crate::theme::Theme) -> gpui::Div {
+    div()
+        .min_h(px(4.0))
+        .border_l_2()
+        .border_color(theme.accent.opacity(0.5))
+        .pl(px(8.0))
+        .text_color(theme.muted)
+        .child(content)
 }
 
 struct Look<'a> {
@@ -1311,7 +1322,10 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             let lines =
                 message.text.lines().take(if folded { FOLD_SHOWN } else { total }).enumerate().map(|(line, text)| {
                     let key = (!pending).then_some((index, line));
-                    div().min_h(px(4.0)).child(run(text, key, false, &look.paint))
+                    match crate::chat_text::quoted(text) {
+                        Some(quote) => quote_line(run(quote, key, false, &look.paint), theme),
+                        None => div().min_h(px(4.0)).child(run(text, key, false, &look.paint)),
+                    }
                 });
             let fold = (total > FOLD_LINES && !pending).then(|| {
                 let session = look.paint.session.clone();
