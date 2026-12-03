@@ -1987,6 +1987,7 @@ fn question(
     lines: &[String],
     top: usize,
     last: usize,
+    columns: usize,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
@@ -2013,11 +2014,30 @@ fn question(
         .border_1()
         .border_color(theme.orange)
         .bg(theme.surface);
+    let prose = |(row, text): (usize, String)| {
+        let color = match diff_sign(&text) {
+            Some('+') => theme.green,
+            Some('-') => theme.red,
+            _ if row > first => theme.muted,
+            _ => theme.text,
+        };
+        div().pl(px(if row > first { 12.0 } else { 0.0 })).text_color(color).child(text)
+    };
+    let wrapped = |row: usize| {
+        let previous = lines[row - 1].trim_end().chars().count();
+        let word = lines[row].split_whitespace().next().map_or(0, |word| word.chars().count());
+        previous + 1 + word > columns.saturating_sub(4)
+    };
+    let mut paragraph: Option<(usize, String)> = None;
     let mut gap = true;
     for row in top..=last {
         let line = &lines[row];
         if crate::strip::is_rule(line) || (row > end && footer(line)) {
+            card = card.children(paragraph.take().map(prose));
             continue;
+        }
+        if line.trim().is_empty() || rows.contains(&row) {
+            card = card.children(paragraph.take().map(prose));
         }
         if line.trim().is_empty() {
             if !gap {
@@ -2047,14 +2067,19 @@ fn question(
             continue;
         }
         let text: String = line.trim_end().chars().skip(indent).collect();
-        let color = match diff_sign(&text) {
-            Some('+') => theme.green,
-            Some('-') => theme.red,
-            _ if row > first => theme.muted,
-            _ => theme.text,
-        };
-        card = card.child(div().pl(px(if row > first { 12.0 } else { 0.0 })).text_color(color).child(text));
+        let joins = paragraph.is_some() && diff_sign(&text).is_none() && wrapped(row);
+        match paragraph.as_mut().filter(|(start, open)| joins && *start < row && diff_sign(open).is_none()) {
+            Some((_, open)) => {
+                open.push(' ');
+                open.push_str(text.trim_start());
+            }
+            None => {
+                card = card.children(paragraph.take().map(prose));
+                paragraph = Some((row, text));
+            }
+        }
     }
+    card = card.children(paragraph.take().map(prose));
     let hint = if options.is_some() {
         "[↑ ↓] move  [enter] choose  [esc] cancel  or click an option"
     } else {
@@ -2553,7 +2578,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let input = match asked {
-        Some((top, last)) => question(&lines, top, last, &theme, cx),
+        Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
     };
     let column = div()
