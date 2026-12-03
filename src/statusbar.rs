@@ -283,6 +283,7 @@ fn row(theme: &Theme, cx: &Context<WorkspaceView>) -> Div {
     div()
         .flex()
         .flex_none()
+        .flex_wrap()
         .items_center()
         .gap(px(4.0))
         .pl(px(10.0))
@@ -398,6 +399,7 @@ fn session_chips(
             clickable(chip("status-folder", icons::FOLDER, theme), Chip::Folder, theme, cx)
                 .flex_shrink(1.)
                 .min_w_0()
+                .max_w(px(320.0))
                 .child(div().min_w_0().truncate().child(paths::display(&folder)))
                 .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                     let reveal = reveal.clone();
@@ -752,6 +754,7 @@ fn fill(row: Div, chips: Vec<AnyElement>, chat: bool) -> Div {
     row.justify_center().child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_center()
             .gap(px(4.0))
