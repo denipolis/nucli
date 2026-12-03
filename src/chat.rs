@@ -1049,6 +1049,11 @@ fn subagent_step(call: &Call, look: &Look) -> Option<String> {
     Some(subagent.latest.as_deref()?.replace(&look.project, ""))
 }
 
+fn running_for(at: Option<std::time::SystemTime>, theme: &crate::theme::Theme) -> Option<gpui::Div> {
+    let seconds = at?.elapsed().ok()?.as_secs();
+    (seconds >= 3).then(|| div().flex_none().text_color(theme.faint).child(nucli_core::chips::duration(seconds)))
+}
+
 fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<gpui::Div> {
     (added + removed > 0).then(|| {
         div()
@@ -1236,6 +1241,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         .child(div().flex_none().text_color(color).child(bullet))
         .child(line.min_w_0().truncate())
         .children(counts(call.added, call.removed, theme))
+        .children(running.then(|| running_for(message.at, theme)).flatten())
         .when(more, |this| {
             this.child(div().flex_none().text_color(theme.faint).child(if open {
                 icons::CHEVRON_DOWN
@@ -1472,6 +1478,11 @@ fn tools(
     };
     let added = calls.iter().map(|call| call.added).sum();
     let removed = calls.iter().map(|call| call.removed).sum();
+    let started = messages
+        .iter()
+        .rev()
+        .find(|message| message.call.as_ref().is_some_and(|call| call.done < call.count))
+        .and_then(|message| message.at);
     let header = div()
         .id(SharedString::from(format!("chat-tools-{start}")))
         .flex()
@@ -1482,6 +1493,7 @@ fn tools(
         .max_w_full()
         .child(line.min_w_0().truncate())
         .children(counts(added, removed, theme))
+        .children(live.then(|| running_for(started, theme)).flatten())
         .child(div().flex_none().text_color(theme.muted).child(if open {
             icons::CHEVRON_DOWN
         } else {
