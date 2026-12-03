@@ -1860,14 +1860,6 @@ fn composer_box(
         .border_color(theme.border)
         .bg(theme.surface)
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
-        .on_drop(cx.listener(|session, paths: &gpui::ExternalPaths, _, cx| session.attach(paths.paths().to_vec(), cx)))
-        .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
-            session.attach(vec![drag.path.clone()], cx)
-        }))
-        .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
-            let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-            session.attach(vec![path], cx)
-        }))
         .when_some(session.chat.reply.clone(), |this, reply| {
             let first = reply.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().to_string();
             let more = reply.lines().count().saturating_sub(1);
@@ -2254,6 +2246,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .child(bar)
         .children(edits)
         .child(input);
+    let tint = theme.hover;
     div()
         .id(SharedString::from(format!("chat-{id}")))
         .relative()
@@ -2265,6 +2258,21 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             div()
                 .id(SharedString::from(format!("chat-history-{id}")))
                 .occlude()
+                .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(tint))
+                .drag_over::<crate::file_ops::DraggedPath>(move |style, _, _, _| style.bg(tint))
+                .drag_over::<crate::file_view::DraggedFile>(move |style, _, _, _| style.bg(tint))
+                .on_drop(
+                    cx.listener(|session, paths: &gpui::ExternalPaths, _, cx| {
+                        session.attach(paths.paths().to_vec(), cx)
+                    }),
+                )
+                .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
+                    session.attach(vec![drag.path.clone()], cx)
+                }))
+                .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
+                    let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
+                    session.attach(vec![path], cx)
+                }))
                 .absolute()
                 .top_0()
                 .left_0()
