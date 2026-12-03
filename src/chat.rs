@@ -523,14 +523,13 @@ fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, theme: &crat
 fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
     let theme = paint.theme;
     let mut column = div().flex().flex_col();
-    let mut fenced = false;
     let lines: Vec<&str> = text.lines().collect();
     let mut at = 0;
     while at < lines.len() {
         let line = lines[at];
         at += 1;
         let key = Some((index, at - 1));
-        if !fenced
+        if line.trim_start().starts_with('|')
             && line.trim_start().starts_with('|')
             && let Some(aligns) = lines.get(at).and_then(|next| alignments(next))
         {
@@ -543,14 +542,42 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
             column = column.child(table(&rows, &aligns, format!("chat-table-{index}-{at}"), theme));
             continue;
         }
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
+        if let Some(language) = line.trim_start().strip_prefix("```") {
+            let start = at;
+            while lines.get(at).is_some_and(|line| !line.trim_start().starts_with("```")) {
+                at += 1;
+            }
+            let code: String = lines[start..at].join("\n");
+            let body =
+                (start..at).map(|row| div().min_h(px(4.0)).child(run(lines[row], Some((index, row)), false, paint)));
             column = column.child(
-                div().px(px(8.0)).bg(theme.background).text_color(theme.muted).child(run(line, key, false, paint)),
+                div()
+                    .my(px(4.0))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .px(px(8.0))
+                            .text_color(theme.faint)
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(if language.trim().is_empty() { "code" } else { language.trim() }.to_string())
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("chat-code-{index}-{start}")))
+                                    .hover(|style| style.text_color(theme.accent))
+                                    .child("[copy]")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()))
+                                    }),
+                            ),
+                    )
+                    .child(div().px(px(8.0)).py(px(2.0)).text_color(theme.muted).children(body)),
             );
+            at += 1;
             continue;
         }
         column = column.child(if line.trim().is_empty() {
