@@ -1941,17 +1941,17 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
     }
 }
 
+fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
+    let executable = session.profile.as_ref().and_then(|name| {
+        crate::settings::get(cx).agents.iter().find(|agent| &agent.name == name).map(|agent| agent.executable.clone())
+    });
+    icons::agent(&crate::agents::command_name(&executable.unwrap_or_default()))
+}
+
 fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement {
     let column = div().flex().flex_col().items_center().gap(px(4.0)).pb(px(24.0));
     if !session.nucleus {
-        let executable = session.profile.as_ref().and_then(|name| {
-            crate::settings::get(cx)
-                .agents
-                .iter()
-                .find(|agent| &agent.name == name)
-                .map(|agent| agent.executable.clone())
-        });
-        let (glyph, color) = icons::agent(&crate::agents::command_name(&executable.unwrap_or_default()));
+        let (glyph, color) = profile_glyph(session, cx);
         return column
             .child(div().text_size(px(32.0)).line_height(px(40.0)).text_color(color.color(theme.dark)).child(glyph))
             .child(div().font_weight(FontWeight::BOLD).child(session.display_title()))
@@ -2195,6 +2195,22 @@ fn composer_box(
     let attachments: Vec<AnyElement> =
         session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
     let working = session.activity == Activity::Working;
+    let agent = session.profile.clone().filter(|_| session.nucleus).map(|profile| {
+        let (glyph, color) = profile_glyph(session, cx);
+        (glyph, color.color(theme.dark), profile)
+    });
+    let context = crate::nucleus_view::context(session, theme).filter(|_| session.nucleus);
+    let (hover, accent) = (theme.hover, theme.accent);
+    let chip = |name: &str, color: gpui::Hsla| {
+        div()
+            .id(SharedString::from(format!("chat-{name}-{id}")))
+            .flex_none()
+            .flex()
+            .gap(px(6.0))
+            .px(px(6.0))
+            .text_color(color)
+            .hover(move |style| style.bg(hover).text_color(accent))
+    };
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
         || session.chat.reply.is_some();
@@ -2284,7 +2300,37 @@ fn composer_box(
                         .tooltip(ui::tooltip("Next permission mode (shift+tab in the terminal)"))
                         .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b[Z")))
                 }))
+                .when_some(agent, |this, (glyph, color, profile)| {
+                    this.child(
+                        chip("agent", theme.muted)
+                            .child(div().text_color(color).child(glyph))
+                            .child(profile)
+                            .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
+                            }),
+                    )
+                })
                 .child(div().flex_1())
+                .when_some(context, |this, (text, color)| this.child(div().flex_none().text_color(color).child(text)))
+                .when(session.nucleus, |this| {
+                    this.child(
+                        chip("note", theme.faint)
+                            .child(icons::NOTE)
+                            .child("note")
+                            .tooltip(ui::tooltip("Pin a note of your own; the Nucleus sees it"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::commands::NewNucleusNote), cx)
+                            }),
+                    )
+                    .child(
+                        chip("terminal", theme.faint)
+                            .child(icons::TERMINAL)
+                            .child("terminal")
+                            .tooltip(ui::tooltip("Show the Nucleus terminal"))
+                            .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
+                    )
+                })
                 .when(working, |this| {
                     this.child(
                         div()
@@ -2523,54 +2569,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .hover(|style| style.bg(theme.hover))
                     .child("[restart]")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
-            )
-        })
-        .child(div().flex_1())
-        .when_some(crate::nucleus_view::context(session, &theme).filter(|_| nucleus), |this, (text, color)| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("chat-context-{id}")))
-                    .flex_none()
-                    .text_color(color)
-                    .child(text)
-                    .tooltip(ui::tooltip("Context used by the Nucleus")),
-            )
-        })
-        .when(nucleus, |this| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("chat-note-{id}")))
-                    .flex_none()
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.accent))
-                    .child("[+ note]")
-                    .tooltip(ui::tooltip("Pin a note of your own beside the chat; the Nucleus sees it"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::NewNucleusNote), cx)),
-            )
-        })
-        .when_some(session.profile.clone().filter(|_| nucleus), |this, profile| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("chat-agent-{id}")))
-                    .flex_none()
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.accent))
-                    .child(format!("[{profile}]"))
-                    .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
-                    }),
-            )
-        })
-        .when(nucleus, |this| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("chat-terminal-{id}")))
-                    .flex_none()
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.accent))
-                    .child("[terminal]")
-                    .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
             )
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
