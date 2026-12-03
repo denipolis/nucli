@@ -925,15 +925,14 @@ fn composer_box(
         .when(!attachments.is_empty(), |this| {
             this.child(div().flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
         })
-        .child(div().px(px(10.0)).pt(px(8.0)).pb(px(4.0)).child(composer))
+        .child(div().px(px(12.0)).pt(px(10.0)).pb(px(12.0)).child(composer))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .pl(px(4.0))
-                .pr(px(4.0))
-                .pb(px(4.0))
+                .px(px(10.0))
+                .pb(px(10.0))
                 .text_color(theme.faint)
                 .child(
                     div()
