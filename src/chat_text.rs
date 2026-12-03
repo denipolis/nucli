@@ -141,11 +141,43 @@ enum Mark {
 }
 
 pub fn marks(line: &str) -> (String, Vec<(Range<usize>, bool, bool)>) {
+    let (text, spans, _) = marked(line);
+    (text, spans)
+}
+
+fn link(rest: &str) -> Option<(&str, &str, usize)> {
+    let close = rest.find("](")?;
+    let label = &rest[1..close];
+    let tail = &rest[close + 2..];
+    let end = tail.find(')')?;
+    let url = &tail[..end];
+    let fine = !label.is_empty()
+        && !label.contains(['[', ']'])
+        && url.starts_with("http")
+        && !url.contains(char::is_whitespace);
+    fine.then_some((label, url, close + 2 + end + 1))
+}
+
+type Links = Vec<(Range<usize>, String)>;
+type Spans = Vec<(Range<usize>, bool, bool)>;
+
+pub fn marked(line: &str) -> (String, Spans, Links) {
     let mut text = String::new();
     let mut spans = Vec::new();
+    let mut links = Vec::new();
     let (mut bold, mut code): (Option<usize>, Option<usize>) = (None, None);
     let mut index = 0;
     while let Some(rest) = line.get(index..).filter(|rest| !rest.is_empty()) {
+        if code.is_none()
+            && rest.starts_with('[')
+            && let Some((label, url, length)) = link(rest)
+        {
+            let start = text.len();
+            text.push_str(label);
+            links.push((start..text.len(), url.to_string()));
+            index += length;
+            continue;
+        }
         if code.is_none() && rest.starts_with("**") {
             match bold.take() {
                 Some(start) => spans.push((start..text.len(), Mark::Bold)),
@@ -181,7 +213,7 @@ pub fn marks(line: &str) -> (String, Vec<(Range<usize>, bool, bool)>) {
             (bold || code).then_some((range, bold, code))
         })
         .collect();
-    (text, flat)
+    (text, flat, links)
 }
 
 pub enum Block<'a> {
@@ -293,11 +325,15 @@ pub fn hits(text: &str, query: &str) -> Vec<usize> {
 
 pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyElement {
     let theme = paint.theme;
-    let (shown, spans) = if markdown { marks(text) } else { (text.to_string(), Vec::new()) };
+    let (shown, spans, named) = if markdown { marked(text) } else { (text.to_string(), Vec::new(), Vec::new()) };
     let selected = key.and_then(|key| selected(paint.range, key, shown.len()));
+    let overlaps =
+        |range: &Range<usize>| named.iter().any(|(name, _)| range.start < name.end && name.start < range.end);
     let links: Vec<(Range<usize>, Target)> = tokens(&shown)
         .into_iter()
+        .filter(|(range, _)| !overlaps(range))
         .filter_map(|(range, token)| paint.links.get(token).map(|target| (range, target.clone())))
+        .chain(named.iter().map(|(range, url)| (range.clone(), Target::Url(url.clone()))))
         .collect();
     let mut points: Vec<usize> = vec![0, shown.len()];
     points.extend(spans.iter().flat_map(|(range, _, _)| [range.start, range.end]));
@@ -389,6 +425,15 @@ mod tests {
                 (10, "end".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn reads_markdown_links() {
+        let (text, spans, links) = marked("see **[the docs](https://x.dev/a)** and [b](not a url) [c](https://y.io)");
+        assert_eq!(text, "see the docs and [b](not a url) c");
+        assert_eq!(spans, vec![(4..12, true, false)]);
+        assert_eq!(links, vec![(4..12, "https://x.dev/a".to_string()), (32..33, "https://y.io".to_string())]);
+        assert_eq!(marked("`[a](https://x)`").2, Vec::new());
     }
 
     #[test]
