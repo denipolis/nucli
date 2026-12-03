@@ -1055,7 +1055,9 @@ impl Store {
                         continue;
                     };
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
-                    spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd)
+                    let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
+                    spec.prompt = tab.task.clone().filter(|_| tab.supervised && !resume);
+                    spec
                 }
                 _ => {
                     let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
