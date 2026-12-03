@@ -844,10 +844,11 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 crate::chat_text::Block::Heading(heading) => {
                     div().pt(px(4.0)).font_weight(FontWeight::BOLD).child(run(heading, key, true, paint))
                 }
-                crate::chat_text::Block::Item(depth, item) => div()
+                crate::chat_text::Block::Item(depth, marker, item) => div()
                     .flex()
+                    .gap(px(6.0))
                     .pl(px(depth as f32 * 4.0))
-                    .child(div().flex_none().w(px(16.0)).text_color(theme.faint).child("•"))
+                    .child(div().flex_none().min_w(px(10.0)).text_color(theme.faint).child(marker.to_string()))
                     .child(div().flex_1().min_w_0().child(run(item, key, true, paint))),
                 crate::chat_text::Block::Quote(text) => quote_line(run(text, key, true, paint), theme),
                 crate::chat_text::Block::Text(text) => div().child(run(text, key, true, paint)),

@@ -218,7 +218,7 @@ pub fn marked(line: &str) -> (String, Spans, Links) {
 
 pub enum Block<'a> {
     Heading(&'a str),
-    Item(usize, &'a str),
+    Item(usize, &'a str, &'a str),
     Quote(&'a str),
     Text(&'a str),
 }
@@ -237,7 +237,11 @@ pub fn block(line: &str) -> Block<'_> {
     {
         Block::Heading(heading)
     } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")) {
-        Block::Item(line.len() - trimmed.len(), item)
+        Block::Item(line.len() - trimmed.len(), "•", item)
+    } else if let Some((number, item)) = trimmed.split_once(". ").filter(|(number, _)| {
+        !number.is_empty() && number.len() <= 3 && number.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        Block::Item(line.len() - trimmed.len(), &trimmed[..number.len() + 1], item)
     } else {
         Block::Text(line)
     }
@@ -277,7 +281,7 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
             continue;
         }
         let body = match block(line) {
-            Block::Heading(text) | Block::Item(_, text) | Block::Quote(text) | Block::Text(text) => text,
+            Block::Heading(text) | Block::Item(_, _, text) | Block::Quote(text) | Block::Text(text) => text,
         };
         out.push((index, marks(body).0));
     }
@@ -425,6 +429,14 @@ mod tests {
                 (10, "end".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn reads_list_items() {
+        assert!(matches!(block("  - one"), Block::Item(2, "•", "one")));
+        assert!(matches!(block("12. twelve"), Block::Item(0, "12.", "twelve")));
+        assert!(matches!(block("3.5 is a number"), Block::Text(_)));
+        assert!(matches!(block("2026. A year"), Block::Text(_)));
     }
 
     #[test]
