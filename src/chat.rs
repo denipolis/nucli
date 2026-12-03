@@ -551,6 +551,7 @@ impl Session {
             self.chat.dismissed = None;
         }
         let Some((start, file, query)) = found.filter(|(start, ..)| self.chat.dismissed != Some(*start)) else {
+            self.chat.files = None;
             if self.chat.completion.is_some() {
                 self.set_completion(None, cx);
             }
@@ -595,6 +596,7 @@ impl Session {
         cx.spawn(async move |session, cx| {
             let files = cx.background_executor().spawn(async move { crate::palettes::list_files(&root) }).await;
             let _ = session.update(cx, |session, cx| {
+                session.chat.loading_files = false;
                 session.chat.files = Some(std::rc::Rc::new(files));
                 session.complete(cx);
             });
