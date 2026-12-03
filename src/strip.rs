@@ -182,9 +182,13 @@ pub fn activity(lines: &[String]) -> Option<String> {
 
 pub fn mode(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
-    let line = lines[last.saturating_sub(15)..=last].iter().rev().find(|line| line.contains("(shift+tab to cycle)"))?;
-    let name = line[..line.find(" on (shift+tab")?].trim_start_matches(|character: char| !character.is_alphanumeric());
-    Some(name.trim().to_string()).filter(|name| !name.is_empty())
+    lines[last.saturating_sub(15)..=last].iter().rev().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(['⏵', '⏸'])?.trim_start_matches(['⏵', '⏸']);
+        let (name, _) = rest.split_once(" on (shift+tab to cycle)")?;
+        let name = name.trim();
+        let words = !name.is_empty() && name.chars().all(|character| character.is_alphabetic() || character == ' ');
+        words.then(|| name.to_string())
+    })
 }
 
 pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application: bool) -> Option<Vec<u8>> {
@@ -223,6 +227,8 @@ mod tests {
         );
         assert_eq!(mode(&lines("  ⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan mode"));
         assert_eq!(mode(&lines("  ? for shortcuts")), None);
+        assert_eq!(mode(&lines(r#"222 +    let tall = lines("  ⏸ plan mode on (shift+tab to cycle)");"#)), None);
+        assert_eq!(mode(&lines("  ⏵⏵ x = 1 on (shift+tab to cycle)")), None);
         let mut tall = lines("  ⏸ plan mode on (shift+tab to cycle)");
         tall.extend(std::iter::repeat_n(String::new(), 30));
         assert_eq!(mode(&tall).as_deref(), Some("plan mode"));
