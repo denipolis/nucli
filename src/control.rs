@@ -170,7 +170,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli open <folder>                     add a folder to the workspace as a project (the Nucleus only)
   nucli note <name> [--title <title>] [--tab <tab>] [--changes <project>] [--left|--right]
              [--color <color>] [text]     show a note to the user beside the Nucleus chat, or update it
-                                          (- reads the text from stdin; the Nucleus only)
+                                          (\\n starts a new line, - reads the text from stdin;
+                                          the Nucleus only)
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text
 
@@ -596,6 +597,10 @@ fn color_named(name: &str) -> Result<crate::theme::ItemColor, String> {
     })
 }
 
+fn note_text(words: &[String]) -> String {
+    words.join(" ").replace("\\n", "\n").trim_end().to_string()
+}
+
 fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
     let workspace = note_workspace(caller, cx)?;
     let store = store::store(cx);
@@ -630,7 +635,7 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         }
     }
     if !words.is_empty() {
-        note.text = words.join(" ").trim_end().to_string();
+        note.text = note_text(&words);
     }
     note.side = side.unwrap_or(match fresh {
         true if note.tab.is_none() && note.changes.is_none() => Side::Left,
@@ -710,6 +715,7 @@ mod tests {
             "  $ Bash ls\n[assistant]\nok"
         );
         assert_eq!(clip("abcdef", 3), "abc… (3 more characters)");
+        assert_eq!(note_text(&["- [ ] a\\n- [x]".into(), "b ".into()]), "- [ ] a\n- [x] b");
     }
 
     #[test]
