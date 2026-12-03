@@ -420,6 +420,9 @@ impl Session {
     }
 
     pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.chat.mirror.take().is_some() {
+            self.terminal.write(&[5, 21]);
+        }
         let bytes = crate::terminal::keys::paste(text, self.terminal.mode());
         self.terminal.write(&bytes);
         cx.spawn(async move |this, cx| {

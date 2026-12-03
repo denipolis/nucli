@@ -53,6 +53,8 @@ pub struct Chat {
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
+    pub mirror: Option<String>,
+    menu: Option<(String, Vec<crate::chat_complete::Item>)>,
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     opened: HashSet<usize>,
@@ -673,7 +675,7 @@ impl Session {
         }
         let lines = self.terminal.screen_lines();
         let peek = self.chat.peek;
-        if crate::strip::input_box(&lines) {
+        if crate::strip::input_rows(&lines).is_some() {
             if peek == Peek::Off {
                 return;
             }
@@ -713,6 +715,7 @@ impl Session {
             self.chat.dismissed = None;
         }
         let Some((start, file, query)) = found.filter(|(start, ..)| self.chat.dismissed != Some(*start)) else {
+            self.mirror_query(None);
             self.chat.files = None;
             if self.chat.completion.is_some() {
                 self.set_completion(None, cx);
@@ -733,7 +736,12 @@ impl Session {
                 .iter()
                 .flat_map(|info| info.skills.iter().map(|entry| (entry.name.clone(), entry.description.clone())))
                 .collect();
-            crate::chat_complete::commands(&query, self.agent_kind(), &skills)
+            let typed = self.agent_kind() == "claude"
+                && self.is_running()
+                && crate::strip::input_rows(&self.terminal.screen_lines()).is_some();
+            self.mirror_query(typed.then(|| query.clone()));
+            let shown = self.chat.menu.as_ref().filter(|(known, _)| *known == query).map(|(_, items)| items.clone());
+            crate::chat_complete::commands(&query, self.agent_kind(), &skills, shown.unwrap_or_default())
         };
         let selected = match &self.chat.completion {
             Some(previous) if previous.start == start => previous.selected.min(items.len().saturating_sub(1)),
@@ -747,6 +755,18 @@ impl Session {
             selected,
         });
         self.set_completion(completion, cx);
+    }
+
+    fn mirror_query(&mut self, query: Option<String>) {
+        if self.chat.mirror == query {
+            return;
+        }
+        let mut bytes = vec![5, 21];
+        if let Some(query) = &query {
+            bytes.extend(format!("/{query}").bytes());
+        }
+        self.terminal.write(&bytes);
+        self.chat.mirror = query;
     }
 
     fn load_files(&mut self, cx: &mut Context<Self>) {
@@ -2275,6 +2295,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     }
     let composer = session.composer(cx);
     let lines = session.terminal.screen_lines();
+    if let Some(query) = session.chat.mirror.clone() {
+        let items = crate::chat_complete::menu(&lines, &query);
+        let known = session.chat.menu.as_ref().is_some_and(|(seen, shown)| *seen == query && *shown == items);
+        if !items.is_empty() && !known {
+            session.chat.menu = Some((query, items));
+            session.complete(cx);
+        }
+    }
     match crate::strip::mode(&lines) {
         Some(mode) => session.chat.mode = Some(mode),
         None if lines.iter().any(|line| line.contains("? for shortcuts")) => session.chat.mode = None,

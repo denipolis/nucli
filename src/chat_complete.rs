@@ -15,30 +15,7 @@ pub struct Completion {
 
 const SHOWN: usize = 8;
 
-const CLAUDE: &[(&str, &str)] = &[
-    ("add-dir", "add a working folder"),
-    ("agents", "manage subagents"),
-    ("clear", "start a new conversation"),
-    ("compact", "summarize the conversation to free context"),
-    ("config", "open the settings"),
-    ("context", "show what fills the context"),
-    ("cost", "show the session's cost"),
-    ("doctor", "check the installation"),
-    ("export", "export the conversation"),
-    ("help", "list the commands"),
-    ("hooks", "manage hooks"),
-    ("init", "write a CLAUDE.md for this project"),
-    ("mcp", "manage MCP servers"),
-    ("memory", "edit the memory files"),
-    ("model", "choose the model"),
-    ("permissions", "manage tool permissions"),
-    ("resume", "resume a conversation"),
-    ("review", "review a pull request"),
-    ("rewind", "go back to an earlier point"),
-    ("status", "show the version, model and account"),
-    ("usage", "show the plan's usage limits"),
-    ("exit", "quit"),
-];
+static LEARNED: std::sync::Mutex<Vec<Item>> = std::sync::Mutex::new(Vec::new());
 
 const CODEX: &[(&str, &str)] = &[
     ("model", "choose the model and reasoning"),
@@ -96,18 +73,57 @@ pub fn files(query: &str, files: &[String]) -> Vec<Item> {
     ranked(query, files.iter().map(|file| Item { text: file.clone(), detail: String::new() }), true)
 }
 
-pub fn commands(query: &str, agent: &str, skills: &[(String, String)]) -> Vec<Item> {
+pub fn commands(query: &str, agent: &str, skills: &[(String, String)], shown: Vec<Item>) -> Vec<Item> {
     let builtin = match agent {
-        "claude" => CLAUDE,
         "codex" => CODEX,
         "gemini" => GEMINI,
         _ => &[],
     };
-    let all = skills
+    let learned =
+        if agent == "claude" { LEARNED.lock().map(|learned| learned.clone()).unwrap_or_default() } else { Vec::new() };
+    let others = skills
         .iter()
         .map(|(name, detail)| Item { text: name.clone(), detail: detail.clone() })
+        .chain(learned)
         .chain(builtin.iter().map(|(name, detail)| Item { text: name.to_string(), detail: detail.to_string() }));
-    ranked(query, all, false)
+    let mut items = shown;
+    for item in ranked(query, others, false) {
+        if items.len() < SHOWN && !items.iter().any(|known| known.text == item.text) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+pub fn menu(lines: &[String], query: &str) -> Vec<Item> {
+    let Some((top, bottom)) = crate::strip::input_rows(lines) else { return Vec::new() };
+    let typed = lines[top + 1].trim_start().trim_start_matches(['>', '❯', '›']).trim();
+    if typed != format!("/{query}") {
+        return Vec::new();
+    }
+    let above = (0..top).rev().take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(top);
+    let below = (bottom + 1..lines.len()).take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(bottom);
+    let mut items = parse(&lines[above..top]);
+    items.extend(parse(&lines[bottom + 1..=below]));
+    if let Ok(mut learned) = LEARNED.lock() {
+        learned.retain(|known| !items.iter().any(|item| item.text == known.text));
+        learned.extend(items.iter().cloned());
+    }
+    items
+}
+
+fn parse(lines: &[String]) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for line in lines {
+        let text = line.trim_start().trim_start_matches(['>', '❯', '›']).trim();
+        let command = text.strip_prefix('/').map(|rest| rest.split_once(char::is_whitespace).unwrap_or((rest, "")));
+        if let Some((name, detail)) = command.filter(|(name, _)| !name.is_empty() && !name.contains('/')) {
+            items.push(Item { text: name.to_string(), detail: detail.trim().to_string() });
+        } else if let Some(item) = items.last_mut() {
+            item.detail = format!("{} {text}", item.detail).trim().to_string();
+        }
+    }
+    items
 }
 
 #[cfg(test)]
@@ -130,9 +146,29 @@ mod tests {
         assert_eq!(files("chat", &list)[0].text, "src/chat.rs");
         assert_eq!(files("", &list).len(), 3);
         let skills = vec![("deploy".to_string(), "ship it".to_string())];
-        let found = commands("comp", "claude", &skills);
-        assert_eq!(found[0].text, "compact");
-        assert_eq!(commands("dep", "claude", &skills)[0].text, "deploy");
-        assert!(commands("x", "unknown", &[]).is_empty());
+        let shown = vec![Item { text: "compact".into(), detail: "free context".into() }];
+        assert_eq!(commands("comp", "claude", &skills, shown)[0].text, "compact");
+        assert_eq!(commands("dep", "claude", &skills, Vec::new())[0].text, "deploy");
+        assert_eq!(commands("diff", "codex", &[], Vec::new())[0].text, "diff");
+        assert!(commands("x", "unknown", &[], Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn reads_the_agents_own_command_menu() {
+        let rule = "─".repeat(40);
+        let screen = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        let above = screen(&format!(
+            "earlier output\n\n ❯ /advisor          Let Claude consult a stronger model\n   /deep-research    [dynamic workflow] Deep research harness, fan-out\n                     searches and a cited report.\n{rule}\n❯ /adv\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        ));
+        let items = menu(&above, "adv");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0], Item { text: "advisor".into(), detail: "Let Claude consult a stronger model".into() });
+        assert_eq!(items[1].detail, "[dynamic workflow] Deep research harness, fan-out searches and a cited report.");
+        assert!(menu(&above, "advi").is_empty());
+        let below =
+            screen(&format!("{rule}\n> /mo\n{rule}\n  /model    Set the AI model\n  /mobile   Show a QR code\n"));
+        let items = menu(&below, "mo");
+        assert_eq!(items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["model", "mobile"]);
+        assert_eq!(commands("mob", "claude", &[], Vec::new())[0].text, "mobile");
     }
 }
