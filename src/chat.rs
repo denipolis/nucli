@@ -1029,14 +1029,14 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         .child(div().flex_none().text_color(color).child(bullet))
         .child(line.min_w_0().truncate())
         .children(counts(call.added, call.removed, theme))
-        .children(open_file)
         .when(more, |this| {
             this.child(div().flex_none().text_color(theme.faint).child(if open {
                 icons::CHEVRON_DOWN
             } else {
                 icons::CHEVRON_RIGHT
             }))
-        });
+        })
+        .children(open_file);
     let result = call.result.clone().filter(|_| call.count == 1 && !open).map(|result| {
         div()
             .flex()
