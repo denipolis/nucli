@@ -212,7 +212,7 @@ impl Session {
         if !self.chat.capable {
             return;
         }
-        self.chat.shown = true;
+        self.show_chat(window, cx);
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
             let gap = !composer.text.is_empty() && !composer.text.ends_with([' ', '\n']);
@@ -220,6 +220,12 @@ impl Session {
         });
         self.focus_view(window, cx);
         cx.notify();
+    }
+
+    fn show_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat.shown {
+            self.toggle_chat(window, cx);
+        }
     }
 
     pub fn composing(&self) -> bool {
@@ -443,7 +449,7 @@ impl Session {
 
     pub fn quote_in_chat(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.capable {
-            self.chat.shown = true;
+            self.show_chat(window, cx);
             self.quote(text, window, cx);
         }
     }
