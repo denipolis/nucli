@@ -269,6 +269,16 @@ pub struct Paint<'a> {
     pub runs: &'a Runs,
     pub links: &'a HashMap<String, Target>,
     pub session: WeakEntity<Session>,
+    pub query: &'a str,
+    pub current: Option<Spot>,
+}
+
+pub fn hits(text: &str, query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let (text, query) = (text.to_ascii_lowercase(), query.to_ascii_lowercase());
+    text.match_indices(&query).map(|(at, _)| at).collect()
 }
 
 pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyElement {
@@ -283,6 +293,14 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
     points.extend(spans.iter().flat_map(|(range, _, _)| [range.start, range.end]));
     points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
     points.extend(links.iter().flat_map(|(range, _)| [range.start, range.end]));
+    let found: Vec<Range<usize>> = match key {
+        Some(_) => hits(&shown, paint.query).into_iter().map(|at| at..at + paint.query.len()).collect(),
+        None => Vec::new(),
+    };
+    let now = key.and_then(|(message, line)| {
+        paint.current.filter(|spot| (spot.message, spot.line) == (message, line)).map(|spot| spot.offset)
+    });
+    points.extend(found.iter().flat_map(|range| [range.start, range.end]));
     points.sort();
     points.dedup();
     let within = |outer: &Range<usize>, inner: &Range<usize>| outer.start <= inner.start && inner.end <= outer.end;
@@ -295,11 +313,19 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
             let code = span.is_some_and(|(_, _, code)| *code);
             let link = links.iter().any(|(link, _)| within(link, &range));
             let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
-            (bold || code || link || chosen).then(|| {
+            let hit = found.iter().find(|found| within(found, &range));
+            let current = hit.is_some_and(|hit| Some(hit.start) == now);
+            (bold || code || link || chosen || hit.is_some()).then(|| {
                 let style = HighlightStyle {
                     font_weight: bold.then_some(FontWeight::BOLD),
                     color: (code || link).then_some(theme.accent),
-                    background_color: chosen.then(|| theme.accent.opacity(0.3)),
+                    background_color: if chosen {
+                        Some(theme.accent.opacity(0.3))
+                    } else if current {
+                        Some(theme.yellow.opacity(0.7))
+                    } else {
+                        hit.map(|_| theme.yellow.opacity(0.3))
+                    },
                     underline: link.then_some(UnderlineStyle {
                         thickness: px(1.0),
                         color: Some(theme.accent.opacity(0.6)),
@@ -353,6 +379,13 @@ mod tests {
                 (10, "end".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn finds_hits_ignoring_case() {
+        assert_eq!(hits("Foo bar foo", "foo"), vec![0, 8]);
+        assert_eq!(hits("Foo", ""), Vec::<usize>::new());
+        assert_eq!(hits("aaa", "aa"), vec![0]);
     }
 
     #[test]

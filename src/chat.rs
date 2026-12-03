@@ -35,6 +35,7 @@ pub struct Chat {
     hooked: bool,
     files_open: bool,
     pub completion: Option<crate::chat_complete::Completion>,
+    pub found: Vec<crate::chat_text::Spot>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
@@ -324,7 +325,48 @@ impl Session {
         cx.notify();
     }
 
-    fn selected_text(&self) -> Option<String> {
+    pub fn search_chat(&mut self, jump: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.view.find.as_mut() else { return };
+        let query = find.input.read(cx).text.clone();
+        let chat = &mut self.chat;
+        chat.found = chat
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Message(index) => Some(*index),
+                Row::Tools(..) => None,
+            })
+            .flat_map(|message| {
+                let lines = crate::chat_text::shown(&chat.messages[message]);
+                let query = query.as_str();
+                lines.into_iter().flat_map(move |(line, text)| {
+                    crate::chat_text::hits(&text, query).into_iter().map(move |offset| crate::chat_text::Spot {
+                        message,
+                        line,
+                        offset,
+                    })
+                })
+            })
+            .take(crate::terminal::find::MAX_MATCHES)
+            .collect();
+        if jump || find.current >= chat.found.len() {
+            find.current = chat.found.len().saturating_sub(1);
+        }
+        if jump {
+            self.reveal_chat_match();
+        }
+        cx.notify();
+    }
+
+    pub fn reveal_chat_match(&mut self) {
+        let Some(spot) = self.view.find.as_ref().and_then(|find| self.chat.found.get(find.current)) else { return };
+        let row = self.chat.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == spot.message));
+        if let (Some(row), Some(list)) = (row, &self.chat.list) {
+            list.scroll_to_reveal_item(row);
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
         let (from, to) = self.chat.selection.ordered()?;
         Some(crate::chat_text::copied(&self.chat.messages, from, to)).filter(|text| !text.is_empty())
     }
@@ -1666,6 +1708,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let runs = session.chat.selection.runs.clone();
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
+    let (query, current) = match &session.view.find {
+        Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
+        None => (String::new(), None),
+    };
     let items = list(list_state, move |index, _, _| {
         let look = Look {
             theme: &item_theme,
@@ -1673,7 +1719,15 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             live,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
-            paint: Paint { theme: &item_theme, range, runs: &runs, links: &links, session: entity.clone() },
+            paint: Paint {
+                theme: &item_theme,
+                range,
+                runs: &runs,
+                links: &links,
+                session: entity.clone(),
+                query: &query,
+                current,
+            },
         };
         match rows.get(index) {
             Some(Row::Message(at)) => bubble(&messages[*at], *at, false, &look),
@@ -1834,6 +1888,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .child(column)
                 .children(selection_menu(session, &theme, cx)),
         )
+        .children(session.view.find.as_ref().map(|find| session.find_bar(find, cx)))
+        .on_action(cx.listener(|session, _: &crate::commands::Find, window, cx| session.open_find(window, cx)))
+        .on_action(cx.listener(|session, _: &crate::commands::FindNext, _, cx| session.find_step(1, cx)))
+        .on_action(cx.listener(|session, _: &crate::commands::FindPrevious, _, cx| session.find_step(-1, cx)))
         .into_any_element()
 }
 

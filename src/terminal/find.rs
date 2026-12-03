@@ -13,7 +13,7 @@ use crate::session::Session;
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
 
-const MAX_MATCHES: usize = 2000;
+pub const MAX_MATCHES: usize = 2000;
 
 pub struct Find {
     pub input: Entity<TextInput>,
@@ -39,7 +39,8 @@ impl Session {
             window.focus(&find.input.focus_handle(cx), cx);
             return;
         }
-        let selected = self.terminal.selection_text().filter(|text| !text.contains('\n'));
+        let selected = if self.chat.shown { self.selected_text() } else { self.terminal.selection_text() };
+        let selected = selected.filter(|text| !text.contains('\n'));
         let input = cx.new(|cx| {
             let mut input = TextInput::new("find", cx);
             if let Some(text) = &selected {
@@ -62,11 +63,15 @@ impl Session {
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view.find = None;
+        self.chat.found.clear();
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     pub fn run_search(&mut self, jump: bool, cx: &mut Context<Self>) {
+        if self.chat.shown {
+            return self.search_chat(jump, cx);
+        }
         let Some(find) = self.view.find.as_mut() else { return };
         let query = find.input.read(cx).text.clone();
         find.searched = Instant::now();
@@ -101,8 +106,8 @@ impl Session {
     }
 
     pub fn find_step(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let count = self.found_count() as i32;
         let Some(find) = self.view.find.as_mut() else { return };
-        let count = find.matches.len() as i32;
         if count == 0 {
             return;
         }
@@ -111,7 +116,18 @@ impl Session {
         cx.notify();
     }
 
+    fn found_count(&self) -> usize {
+        match &self.view.find {
+            Some(_) if self.chat.shown => self.chat.found.len(),
+            Some(find) => find.matches.len(),
+            None => 0,
+        }
+    }
+
     fn reveal_match(&mut self) {
+        if self.chat.shown {
+            return self.reveal_chat_match();
+        }
         let Some(find) = self.view.find.as_ref() else { return };
         if let Some((start, _)) = find.matches.get(find.current) {
             self.terminal.term.lock().scroll_to_point(*start);
@@ -120,15 +136,11 @@ impl Session {
 
     pub fn find_bar(&self, find: &Find, cx: &mut Context<Self>) -> AnyElement {
         let theme = ui::theme(cx);
-        let label = if find.matches.is_empty() {
+        let count = self.found_count();
+        let label = if count == 0 {
             "0/0".to_string()
         } else {
-            format!(
-                "{}/{}{}",
-                find.current + 1,
-                find.matches.len(),
-                if find.matches.len() == MAX_MATCHES { "+" } else { "" }
-            )
+            format!("{}/{}{}", find.current + 1, count, if count == MAX_MATCHES { "+" } else { "" })
         };
         let button = |id: &'static str, glyph: &'static str| {
             div().id(id).px(px(4.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
