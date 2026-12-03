@@ -36,6 +36,7 @@ pub struct Chat {
     drawn: Option<gpui::ListOffset>,
     hooked: bool,
     files_open: bool,
+    previewed: Option<String>,
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
     pub draft: String,
@@ -1111,14 +1112,14 @@ fn thumbnail(width: u32, height: u32) -> (f32, f32) {
     ((width as f32 * scale).round(), (height as f32 * scale).round())
 }
 
-fn diff_lines(lines: &[String], path: &str, look: &Look) -> Vec<gpui::Div> {
-    let theme = look.theme;
+fn diff_lines(lines: &[String], path: &str, paint: &crate::chat_text::Paint) -> Vec<gpui::Div> {
+    let theme = paint.theme;
     let code: Vec<String> = lines.iter().map(|line| line.get(1..).unwrap_or_default().replace('\t', "    ")).collect();
     let rows: Vec<&str> = code.iter().map(String::as_str).collect();
     let syntax = std::path::Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
-        .and_then(|extension| crate::chat_text::code_tokens(extension, &rows, &look.paint));
+        .and_then(|extension| crate::chat_text::code_tokens(extension, &rows, paint));
     lines
         .iter()
         .zip(&rows)
@@ -1135,7 +1136,7 @@ fn diff_lines(lines: &[String], path: &str, look: &Look) -> Vec<gpui::Div> {
                     .flex()
                     .text_color(theme.text)
                     .child(div().flex_none().text_color(color).child(marker))
-                    .child(crate::chat_text::colored(text, None, false, tokens, &look.paint)),
+                    .child(crate::chat_text::colored(text, None, false, tokens, paint)),
                 None => line.text_color(color).child(format!("{marker}{text}")),
             }
         })
@@ -1266,7 +1267,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
             .mt(px(2.0))
             .bg(theme.surface)
             .when(open, |this| this.max_h(px(360.0)).overflow_y_scroll())
-            .children(diff_lines(&call.diff[..shown.min(call.diff.len())], &call.detail, look))
+            .children(diff_lines(&call.diff[..shown.min(call.diff.len())], &call.detail, &look.paint))
             .when(hidden > 0, |this| {
                 this.child(div().px(px(6.0)).text_color(theme.faint).child(format!("… {hidden} more lines")))
             })
@@ -1323,6 +1324,18 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
         return None;
     }
     let open = session.chat.files_open;
+    let previewed = session.chat.previewed.clone();
+    let runs = crate::chat_text::Runs::default();
+    let paint = crate::chat_text::Paint {
+        theme,
+        range: None,
+        runs: &runs,
+        links: &session.chat.links,
+        session: cx.entity().downgrade(),
+        query: "",
+        current: None,
+        code: &session.chat.code,
+    };
     let (added, removed) = files.iter().fold((0, 0), |(a, r), (_, added, removed)| (a + added, r + removed));
     let project = format!("{}/", session.project.display());
     let id = session.id.clone();
@@ -1361,13 +1374,19 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             cx.notify();
         }));
     let rows = open.then(|| {
-        div().id(SharedString::from(format!("chat-edits-list-{id}"))).max_h(px(160.0)).overflow_y_scroll().children(
-            files.into_iter().enumerate().map(|(index, (file, added, removed))| {
+        div()
+            .id(SharedString::from(format!("chat-edits-list-{id}")))
+            .min_h_0()
+            .when(previewed.is_none(), |this| this.max_h(px(160.0)))
+            .overflow_y_scroll()
+            .children(files.into_iter().enumerate().map(|(index, (file, added, removed))| {
                 let path = PathBuf::from(&file);
                 let shown = file.strip_prefix(&project).unwrap_or(&file).to_string();
                 let (glyph, color) = icons::file(&shown);
-                div()
+                let expanded = previewed.as_deref() == Some(file.as_str());
+                let row = div()
                     .id(SharedString::from(format!("chat-edit-{id}-{index}")))
+                    .group("chat-edit-row")
                     .flex()
                     .gap(px(8.0))
                     .px(px(8.0))
@@ -1376,11 +1395,66 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                     .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
                     .child(div().min_w_0().truncate().child(shown))
                     .children(counts(added, removed, theme))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                    .child(div().flex_none().text_color(theme.faint).child(if expanded {
+                        icons::CHEVRON_DOWN
+                    } else {
+                        icons::CHEVRON_RIGHT
                     }))
-            }),
-        )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("chat-edit-open-{id}-{index}")))
+                            .flex_none()
+                            .text_color(theme.faint)
+                            .invisible()
+                            .group_hover("chat-edit-row", |style| style.visible())
+                            .hover(|style| style.text_color(theme.accent))
+                            .child("[open]")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                            })),
+                    )
+                    .on_click(cx.listener({
+                        let file = file.clone();
+                        move |session, _, _, cx| {
+                            session.chat.previewed =
+                                (session.chat.previewed.as_ref() != Some(&file)).then(|| file.clone());
+                            cx.notify();
+                        }
+                    }));
+                let diff: Vec<String> = if expanded {
+                    session
+                        .chat
+                        .messages
+                        .iter()
+                        .filter_map(|message| message.call.as_ref())
+                        .filter(|call| {
+                            call.detail == file && !call.failed && matches!(tally(call), Tally::Count("edited", _))
+                        })
+                        .map(|call| call.diff.clone())
+                        .filter(|diff| !diff.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(&" ⋯".to_string())
+                } else {
+                    Vec::new()
+                };
+                div().child(row).when(expanded, |this| {
+                    this.child(
+                        div()
+                            .ml(px(24.0))
+                            .mr(px(8.0))
+                            .mb(px(4.0))
+                            .border_l_1()
+                            .border_color(theme.border)
+                            .when(diff.is_empty(), |this| {
+                                this.child(div().px(px(6.0)).text_color(theme.faint).child("no diff recorded"))
+                            })
+                            .children(diff_lines(&diff, &file, &paint)),
+                    )
+                })
+            }))
     });
     Some(
         div()
@@ -1388,10 +1462,13 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             .mx(px(10.0))
             .mt(px(4.0))
             .mb(px(4.0))
+            .flex()
+            .flex_col()
+            .max_h(gpui::relative(0.4))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)
-            .child(header)
+            .child(header.flex_none())
             .children(rows)
             .into_any_element(),
     )
