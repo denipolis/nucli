@@ -613,10 +613,11 @@ impl Session {
             .flat_map(|message| {
                 let lines = crate::chat_text::shown(&chat.messages[message]);
                 let query = query.as_str();
-                lines.into_iter().flat_map(move |(line, text)| {
+                lines.into_iter().flat_map(move |((line, cell), text)| {
                     crate::chat_text::hits(&text, query).into_iter().map(move |offset| crate::chat_text::Spot {
                         message,
                         line,
+                        cell,
                         offset,
                     })
                 })
@@ -1050,7 +1051,7 @@ pub fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     }))
 }
 
-fn cells(line: &str) -> Vec<String> {
+pub fn cells(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let line = line.strip_suffix('|').unwrap_or(line);
@@ -1065,41 +1066,52 @@ pub fn alignments(line: &str) -> Option<Vec<(bool, bool)>> {
         .then(|| cells.iter().map(|cell| (cell.starts_with(':'), cell.ends_with(':'))).collect())
 }
 
-fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, paint: &Paint) -> AnyElement {
+const CELL_PADDING: f32 = 8.0;
+const CELL_WORD: usize = 8;
+
+fn table(rows: &[(usize, Vec<String>)], aligns: &[(bool, bool)], index: usize, paint: &Paint) -> AnyElement {
     let theme = paint.theme;
-    let columns = aligns.iter().enumerate().map(|(column, &(left, right))| {
-        let cells = rows.iter().enumerate().map(move |(row, cells)| {
-            let text = cells.get(column).filter(|text| !text.is_empty()).map_or(" ", String::as_str);
-            div()
-                .w_full()
-                .flex()
-                .px(px(8.0))
-                .whitespace_nowrap()
-                .when(right && left, |this| this.justify_center())
-                .when(right && !left, |this| this.justify_end())
-                .when(row == 0, |this| this.font_weight(FontWeight::BOLD).border_b_1().border_color(theme.border))
-                .child(run(text, None, true, paint))
-        });
+    let advance = paint.size * 0.6;
+    let shown: Vec<Vec<String>> =
+        rows.iter().map(|(_, cells)| cells.iter().map(|cell| marks(cell).0).collect()).collect();
+    let widest = |column: usize, measure: fn(&str) -> usize| {
+        shown.iter().filter_map(|cells| cells.get(column)).map(|text| measure(text)).max().unwrap_or(0).max(1)
+    };
+    let widths: Vec<(f32, f32)> = (0..aligns.len())
+        .map(|column| {
+            let natural = widest(column, |text| text.chars().count());
+            let word =
+                widest(column, |text| text.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0));
+            let pixels = |chars: usize| (chars + 1) as f32 * advance + CELL_PADDING * 2.0;
+            (pixels(natural), pixels(word.min(CELL_WORD).min(natural)))
+        })
+        .collect();
+    let body = rows.iter().enumerate().map(|(row, (line, cells))| {
         div()
-            .flex_none()
             .flex()
-            .flex_col()
-            .when(column > 0, |this| this.border_l_1().border_color(theme.border))
-            .children(cells)
+            .w_full()
+            .when(row == 0, |this| this.font_weight(FontWeight::BOLD))
+            .when(row > 0, |this| this.border_t_1().border_color(theme.border))
+            .children(widths.iter().zip(aligns).enumerate().map(|(column, (&(natural, least), &(left, right)))| {
+                let text = cells.get(column).filter(|text| !text.is_empty()).map_or(" ", String::as_str);
+                div()
+                    .flex_basis(px(natural))
+                    .flex_grow(0.0)
+                    .flex_shrink(1.0)
+                    .min_w(px(least))
+                    .px(px(CELL_PADDING))
+                    .flex()
+                    .when(column > 0, |this| this.border_l_1().border_color(theme.border))
+                    .when(left && right, |this| this.justify_center())
+                    .when(right && !left, |this| this.justify_end())
+                    .child(div().min_w_0().child(run(text, Some((index, *line, column)), true, paint)))
+            }))
     });
     div()
         .pt(px(2.0))
         .pb(px(2.0))
-        .child(
-            div()
-                .id(SharedString::from(id))
-                .flex()
-                .max_w_full()
-                .overflow_x_scroll()
-                .border_1()
-                .border_color(theme.border)
-                .children(columns),
-        )
+        .flex()
+        .child(div().flex().flex_col().min_w_0().max_w_full().border_1().border_color(theme.border).children(body))
         .into_any_element()
 }
 
@@ -1111,17 +1123,17 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
     while at < lines.len() {
         let line = lines[at];
         at += 1;
-        let key = Some((index, at - 1));
+        let key = Some((index, at - 1, 0));
         if line.trim_start().starts_with('|')
             && let Some(aligns) = lines.get(at).and_then(|next| alignments(next))
         {
-            let mut rows = vec![cells(line)];
+            let mut rows = vec![(at - 1, cells(line))];
             at += 1;
             while let Some(row) = lines.get(at).filter(|row| row.trim_start().starts_with('|')) {
-                rows.push(cells(row));
+                rows.push((at, cells(row)));
                 at += 1;
             }
-            column = column.child(table(&rows, &aligns, format!("chat-table-{index}-{at}"), paint));
+            column = column.child(table(&rows, &aligns, index, paint));
             continue;
         }
         if let Some(language) = line.trim_start().strip_prefix("```") {
@@ -1157,7 +1169,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 let tokens = syntax.as_ref().and_then(|syntax| syntax.get(row - start)).map_or(&[][..], Vec::as_slice);
                 div().min_h(px(4.0)).child(crate::chat_text::colored(
                     rows[row - start],
-                    Some((index, row)),
+                    Some((index, row, 0)),
                     false,
                     tokens,
                     paint,
@@ -1566,6 +1578,7 @@ impl gpui::Render for DiffPreview {
             runs: &runs,
             links: &self.links,
             tabs: &tabs,
+            size,
             session: self.session.clone(),
             query: "",
             current: None,
@@ -1659,6 +1672,7 @@ impl gpui::Render for ChatPreview {
                 runs: &runs,
                 links: &chat.links,
                 tabs: &tabs,
+                size,
                 session: entity.clone(),
                 query: "",
                 current: None,
@@ -2021,7 +2035,7 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
             let folded = total > FOLD_LINES && !look.opened.contains(&index);
             let lines =
                 message.text.lines().take(if folded { FOLD_SHOWN } else { total }).enumerate().map(|(line, text)| {
-                    let key = (!pending).then_some((index, line));
+                    let key = (!pending).then_some((index, line, 0));
                     match crate::chat_text::quoted(text) {
                         Some(quote) => quote_line(run(quote, key, false, &look.paint), theme),
                         None => div().min_h(px(4.0)).child(run(text, key, false, &look.paint)),
@@ -2689,6 +2703,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
     let tabs = std::rc::Rc::new(nucleus_tabs(session, cx));
+    let size = crate::settings::get(cx).ui_font_size();
     let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
@@ -2732,6 +2747,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 runs: &runs,
                 links: &links,
                 tabs: &tabs,
+                size,
                 session: entity.clone(),
                 query: &query,
                 current,

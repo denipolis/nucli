@@ -18,10 +18,12 @@ use crate::theme::Theme;
 pub struct Spot {
     pub message: usize,
     pub line: usize,
+    pub cell: usize,
     pub offset: usize,
 }
 
-type Key = (usize, usize);
+type Key = (usize, usize, usize);
+pub type Line = (usize, usize);
 
 #[derive(Default)]
 pub struct Selection {
@@ -43,18 +45,23 @@ impl Selection {
 
     fn spot_at(&self, position: Point<Pixels>, exact: bool) -> Option<Spot> {
         let runs = self.runs.borrow();
-        let distance = |layout: &TextLayout| {
-            let bounds = layout.bounds();
-            if position.y < bounds.top() {
-                bounds.top() - position.y
-            } else if position.y > bounds.bottom() {
-                position.y - bounds.bottom()
+        let gap = |at: Pixels, start: Pixels, end: Pixels| {
+            f32::from(if at < start {
+                start - at
+            } else if at > end {
+                at - end
             } else {
                 px(0.0)
-            }
+            })
         };
-        let (key, layout) =
-            runs.iter().min_by(|a, b| f32::from(distance(&a.1)).total_cmp(&f32::from(distance(&b.1))))?;
+        let distance = |layout: &TextLayout| {
+            let bounds = layout.bounds();
+            (gap(position.y, bounds.top(), bounds.bottom()), gap(position.x, bounds.left(), bounds.right()))
+        };
+        let (key, layout) = runs.iter().min_by(|a, b| {
+            let ((ay, ax), (by, bx)) = (distance(&a.1), distance(&b.1));
+            (ay + ax).total_cmp(&(by + bx)).then(ay.total_cmp(&by))
+        })?;
         let bounds = layout.bounds();
         if exact && !bounds.contains(&position) {
             return None;
@@ -69,7 +76,7 @@ impl Selection {
                 Ok(index) | Err(index) => index.min(layout.len()),
             }
         };
-        Some(Spot { message: key.0, line: key.1, offset })
+        Some(Spot { message: key.0, line: key.1, cell: key.2, offset })
     }
 
     fn text_of(&self, key: Key) -> Option<String> {
@@ -82,7 +89,7 @@ impl Selection {
             self.range = None;
             return;
         };
-        let text = self.text_of((spot.message, spot.line)).unwrap_or_default();
+        let text = self.text_of((spot.message, spot.line, spot.cell)).unwrap_or_default();
         let (start, end) = match clicks {
             2 => word(&text, spot.offset),
             3.. => (0, text.len()),
@@ -115,11 +122,14 @@ impl Selection {
 
 fn selected(range: Option<(Spot, Spot)>, key: Key, len: usize) -> Option<Range<usize>> {
     let (from, to) = range?;
-    if key < (from.message, from.line) || key > (to.message, to.line) {
+    let (from, to, key) =
+        ((from.message, from.line, from.cell, from.offset), (to.message, to.line, to.cell, to.offset), key);
+    let (first, last) = ((from.0, from.1, from.2), (to.0, to.1, to.2));
+    if key < first || key > last {
         return None;
     }
-    let start = if key == (from.message, from.line) { from.offset } else { 0 };
-    let end = if key == (to.message, to.line) { to.offset } else { len };
+    let start = if key == first { from.3 } else { 0 };
+    let end = if key == last { to.3 } else { len };
     (start < end).then_some(start.min(len)..end.min(len))
 }
 
@@ -331,9 +341,14 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
     line.trim_start().starts_with('|') && next.is_some_and(|next| crate::chat::alignments(next).is_some())
 }
 
-pub fn shown(message: &Message) -> Vec<(usize, String)> {
+pub fn shown(message: &Message) -> Vec<(Line, String)> {
     if message.role == Role::User {
-        return message.text.lines().map(|line| quoted(line).unwrap_or(line).to_string()).enumerate().collect();
+        return message
+            .text
+            .lines()
+            .enumerate()
+            .map(|(at, line)| ((at, 0), quoted(line).unwrap_or(line).to_string()))
+            .collect();
     }
     let lines: Vec<&str> = message.text.lines().collect();
     let mut out = Vec::new();
@@ -342,9 +357,20 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
     while at < lines.len() {
         let (index, line) = (at, lines[at]);
         at += 1;
-        if fenced.is_none() && table_start(line, lines.get(at)) {
+        if fenced.is_none()
+            && table_start(line, lines.get(at))
+            && let Some(aligns) = lines.get(at).and_then(|next| crate::chat::alignments(next))
+        {
+            let row = |out: &mut Vec<(Line, String)>, index: usize, line: &str| {
+                let cells = crate::chat::cells(line);
+                out.extend(
+                    (0..aligns.len()).map(|cell| ((index, cell), marks(cells.get(cell).map_or("", String::as_str)).0)),
+                );
+            };
+            row(&mut out, index, line);
             at += 1;
-            while lines.get(at).is_some_and(|row| row.trim_start().starts_with('|')) {
+            while let Some(next) = lines.get(at).filter(|row| row.trim_start().starts_with('|')) {
+                row(&mut out, at, next);
                 at += 1;
             }
             continue;
@@ -357,7 +383,7 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
             continue;
         }
         if let Some(indent) = fenced {
-            out.push((index, dedent(line, indent).to_string()));
+            out.push(((index, 0), dedent(line, indent).to_string()));
             continue;
         }
         if line.trim().is_empty() {
@@ -367,25 +393,34 @@ pub fn shown(message: &Message) -> Vec<(usize, String)> {
             Block::Heading(text) | Block::Item(_, _, text) | Block::Quote(text) | Block::Text(text) => text,
             Block::Rule => continue,
         };
-        out.push((index, marks(body).0));
+        out.push(((index, 0), marks(body).0));
     }
     out
 }
 
 pub fn copied(messages: &[Message], from: Spot, to: Spot) -> String {
+    let (first, last) = ((from.message, from.line, from.cell), (to.message, to.line, to.cell));
     let mut parts: Vec<String> = Vec::new();
     for (index, message) in messages.iter().enumerate().take(to.message + 1).skip(from.message) {
-        let lines: Vec<String> = shown(message)
-            .into_iter()
-            .filter(|(line, _)| (index, *line) >= (from.message, from.line) && (index, *line) <= (to.message, to.line))
-            .map(|(line, text)| {
-                let start = if (index, line) == (from.message, from.line) { from.offset.min(text.len()) } else { 0 };
-                let end = if (index, line) == (to.message, to.line) { to.offset.min(text.len()) } else { text.len() };
-                text.get(start..end.max(start)).unwrap_or_default().to_string()
-            })
-            .collect();
+        let mut lines: Vec<(usize, String)> = Vec::new();
+        for ((line, cell), text) in shown(message) {
+            let key = (index, line, cell);
+            if key < first || key > last {
+                continue;
+            }
+            let start = if key == first { from.offset.min(text.len()) } else { 0 };
+            let end = if key == last { to.offset.min(text.len()) } else { text.len() };
+            let text = text.get(start..end.max(start)).unwrap_or_default();
+            match lines.last_mut() {
+                Some((previous, joined)) if *previous == line => {
+                    joined.push_str(" | ");
+                    joined.push_str(text);
+                }
+                _ => lines.push((line, text.to_string())),
+            }
+        }
         if !lines.is_empty() {
-            parts.push(lines.join("\n"));
+            parts.push(lines.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n"));
         }
     }
     parts.join("\n\n")
@@ -400,6 +435,7 @@ pub struct Paint<'a> {
     pub runs: &'a Runs,
     pub links: &'a HashMap<String, Target>,
     pub tabs: &'a Tabs,
+    pub size: f32,
     pub session: WeakEntity<Session>,
     pub query: &'a str,
     pub current: Option<Spot>,
@@ -486,8 +522,8 @@ pub fn colored(
         Some(_) => hits(&shown, paint.query).into_iter().map(|at| at..at + paint.query.len()).collect(),
         None => Vec::new(),
     };
-    let now = key.and_then(|(message, line)| {
-        paint.current.filter(|spot| (spot.message, spot.line) == (message, line)).map(|spot| spot.offset)
+    let now = key.and_then(|key| {
+        paint.current.filter(|spot| (spot.message, spot.line, spot.cell) == key).map(|spot| spot.offset)
     });
     points.extend(found.iter().flat_map(|range| [range.start, range.end]));
     points.extend(syntax.iter().flat_map(|(range, _)| [range.start, range.end]).filter(|point| *point <= shown.len()));
@@ -604,11 +640,15 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                (0, "Title".to_string()),
-                (2, "run cargo test".to_string()),
-                (3, "one".to_string()),
-                (5, "fn a() {}".to_string()),
-                (10, "end".to_string())
+                ((0, 0), "Title".to_string()),
+                ((2, 0), "run cargo test".to_string()),
+                ((3, 0), "one".to_string()),
+                ((5, 0), "fn a() {}".to_string()),
+                ((7, 0), "a".to_string()),
+                ((7, 1), "b".to_string()),
+                ((9, 0), "1".to_string()),
+                ((9, 1), "2".to_string()),
+                ((10, 0), "end".to_string())
             ]
         );
     }
@@ -650,10 +690,10 @@ mod tests {
         let user = Message::new(Role::User, "> quoted line\n>\nmy answer");
         assert_eq!(
             shown(&user),
-            vec![(0, "quoted line".to_string()), (1, String::new()), (2, "my answer".to_string())]
+            vec![((0, 0), "quoted line".to_string()), ((1, 0), String::new()), ((2, 0), "my answer".to_string())]
         );
         let agent = Message::new(Role::Assistant, "> **note**\ntext");
-        assert_eq!(shown(&agent), vec![(0, "note".to_string()), (1, "text".to_string())]);
+        assert_eq!(shown(&agent), vec![((0, 0), "note".to_string()), ((1, 0), "text".to_string())]);
         assert_eq!(quoted("a > b"), None);
     }
 
@@ -670,9 +710,14 @@ mod tests {
             Message::new(Role::User, "first line\nsecond"),
             Message::new(Role::Assistant, "reply **here**\n\nmore text"),
         ];
-        let from = Spot { message: 0, line: 1, offset: 3 };
-        let to = Spot { message: 1, line: 2, offset: 4 };
+        let from = Spot { message: 0, line: 1, offset: 3, ..Spot::default() };
+        let to = Spot { message: 1, line: 2, offset: 4, ..Spot::default() };
         assert_eq!(copied(&messages, from, to), "ond\n\nreply here\nmore");
+        let table =
+            vec![Message::new(Role::Assistant, "| Tool | Who |\n|---|:---:|\n| `edit` | **the** agent |\n| x |")];
+        let from = Spot { line: 0, cell: 1, ..Spot::default() };
+        let to = Spot { line: 3, cell: 1, offset: 0, ..Spot::default() };
+        assert_eq!(copied(&table, from, to), "Who\nedit | the agent\nx | ");
     }
 
     #[test]
