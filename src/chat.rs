@@ -24,13 +24,74 @@ enum Peek {
     Declined,
 }
 
+#[derive(Clone)]
+pub struct Sent {
+    pub text: String,
+    pub at: u64,
+    pub images: Vec<PathBuf>,
+    pictures: Vec<crate::messages::Picture>,
+}
+
+impl Sent {
+    fn typed(&self) -> String {
+        let images = self.images.iter().map(|path| shell_word(path)).collect::<Vec<_>>().join(" ");
+        [self.text.as_str(), images.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn taken_by(&self, message: &Message) -> bool {
+        let after = message.at.is_none_or(|at| {
+            at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
+        });
+        let mut text = untag(&message.text);
+        for path in &self.images {
+            text = text.replace(&shell_word(path), " ");
+        }
+        let (theirs, mine) = (words(&text), words(&self.text));
+        match mine.is_empty() {
+            true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
+            false => after && theirs.ends_with(&mine),
+        }
+    }
+}
+
+fn shell_word(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().into_owned();
+    if path.contains(char::is_whitespace) { crate::agents::quote(&path) } else { path }
+}
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn untag(text: &str) -> String {
+    let mut rest = text;
+    let mut out = String::new();
+    while let Some(start) = rest.find("[Image #") {
+        let tail = &rest[start + 8..];
+        let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        out.push_str(&rest[..start]);
+        if digits > 0 && tail[digits..].starts_with(']') {
+            out.push(' ');
+            rest = &tail[digits + 1..];
+        } else {
+            out.push_str("[Image #");
+            rest = tail;
+        }
+    }
+    out + rest
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub capable: bool,
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: std::rc::Rc<Vec<Message>>,
-    pub outgoing: Vec<(String, u64)>,
+    pub outgoing: Vec<Sent>,
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
@@ -146,8 +207,8 @@ fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
     cx.notify();
 }
 
-fn clear_input(texts: &[String]) -> Vec<u8> {
-    let lines: usize = texts.iter().map(|text| text.lines().count() + 1).sum();
+fn clear_input(sent: &[Sent]) -> Vec<u8> {
+    let lines: usize = sent.iter().map(|sent| sent.typed().lines().count() + 1).sum();
     std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
 }
 
@@ -222,9 +283,8 @@ impl Chat {
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
         let before = self.outgoing.len();
-        let users: Vec<&str> =
-            messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
-        self.outgoing.retain(|(text, _)| !users.iter().any(|user| user.ends_with(text.trim())));
+        let users: Vec<&Message> = messages.iter().filter(|message| message.role == Role::User).collect();
+        self.outgoing.retain(|sent| !users.iter().any(|user| sent.taken_by(user)));
         if *self.messages != messages || before != self.outgoing.len() {
             let first = self
                 .messages
@@ -434,20 +494,16 @@ impl Session {
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
         let text = composer.read(cx).text.trim().to_string();
-        let paths: Vec<String> = self
-            .chat
-            .attachments
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .map(|path| if path.contains(char::is_whitespace) { crate::agents::quote(&path) } else { path })
-            .collect();
+        let (images, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            self.chat.attachments.iter().cloned().partition(|path| crate::editor::is_image(path));
+        let paths: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
         let quote = self
             .chat
             .reply
             .as_ref()
             .map(|reply| reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n");
         let text = match (text.is_empty(), paths.is_empty()) {
-            (true, true) if quote.is_none() => return,
+            (true, true) if quote.is_none() && images.is_empty() => return,
             (_, true) => text,
             (true, false) => paths.join(" "),
             (false, false) => format!("{text}\n\n{}", paths.join(" ")),
@@ -462,10 +518,12 @@ impl Session {
         self.chat.unsent = false;
         self.chat.attachments.clear();
         composer.update(cx, |composer, cx| composer.clear(cx));
+        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new() };
         if self.is_running() {
-            self.say(&text, cx);
+            self.send(sent, cx);
             return;
         }
+        let text = sent.typed();
         let store = crate::store::store(cx);
         let Some(workspace) = store.read(cx).workspace_of(&self.id).map(|workspace| workspace.id.clone()) else {
             return;
@@ -479,13 +537,12 @@ impl Session {
         if self.activity != Activity::Idle || self.chat.asking || quiet < 2000 || !self.is_running() {
             return;
         }
-        let stuck = |(text, at): &(String, u64)| now.saturating_sub(*at) >= 4000 && !text.starts_with(['/', '!']);
+        let stuck = |sent: &Sent| now.saturating_sub(sent.at) >= 4000 && !sent.text.starts_with(['/', '!']);
         if !self.chat.outgoing.iter().any(stuck) {
             return;
         }
         let (unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
         self.chat.outgoing = kept;
-        let unsent: Vec<String> = unsent.into_iter().map(|(text, _)| text).collect();
         self.terminal.write(&clear_input(&unsent));
         self.chat.unsent = true;
         self.take_back(unsent, cx);
@@ -511,7 +568,7 @@ impl Session {
             self.terminal.write(&[5, 21]);
         }
         self.terminal.write(key);
-        let queued: Vec<String> = self.chat.outgoing.drain(..).map(|(text, _)| text).collect();
+        let queued: Vec<Sent> = std::mem::take(&mut self.chat.outgoing);
         let clear = clear_input(&queued);
         cx.spawn(async move |session, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
@@ -522,11 +579,17 @@ impl Session {
         self.take_back(queued, cx);
     }
 
-    fn take_back(&mut self, texts: Vec<String>, cx: &mut Context<Self>) {
+    fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
+        for path in sent.iter().flat_map(|sent| &sent.images) {
+            if !self.chat.attachments.contains(path) {
+                self.chat.attachments.push(path.clone());
+            }
+        }
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
             let draft = composer.text.trim().to_string();
-            let text = texts.into_iter().chain((!draft.is_empty()).then_some(draft));
+            let texts = sent.into_iter().map(|sent| sent.text).filter(|text| !text.is_empty());
+            let text = texts.chain((!draft.is_empty()).then_some(draft));
             let text = text.collect::<Vec<_>>().join("\n\n");
             composer.clear(cx);
             composer.insert(&text, cx);
@@ -712,7 +775,7 @@ impl Session {
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = crate::terminal::now_ms();
         let slash =
-            self.chat.outgoing.iter().any(|(text, at)| text.starts_with('/') && now.saturating_sub(*at) < 10000);
+            self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
         let waiting = self.activity == Activity::Waiting;
         let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting));
         if !watch || !self.is_running() || self.agent_kind() != "claude" {
@@ -725,7 +788,7 @@ impl Session {
                 return;
             }
             self.chat.peek = Peek::Off;
-            self.chat.outgoing.retain(|(text, _)| !text.starts_with('/'));
+            self.chat.outgoing.retain(|sent| !sent.text.starts_with('/'));
             let count = self.chat.rows.len() + self.chat.outgoing.len();
             self.chat.relist(count);
             if peek == Peek::Declined {
@@ -843,8 +906,32 @@ impl Session {
     }
 
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.type_message(text, cx);
-        self.chat.outgoing.push((text.to_string(), crate::terminal::now_ms()));
+        let sent =
+            Sent { text: text.to_string(), at: crate::terminal::now_ms(), images: Vec::new(), pictures: Vec::new() };
+        self.send(sent, cx);
+    }
+
+    fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
+        self.type_message(&sent.typed(), cx);
+        if !sent.images.is_empty() {
+            let (at, paths) = (sent.at, sent.images.clone());
+            cx.spawn(async move |session, cx| {
+                let pictures = cx
+                    .background_executor()
+                    .spawn(async move { paths.iter().filter_map(|path| crate::messages::picture_file(path)).collect() })
+                    .await;
+                let _ = session.update(cx, |session, cx| {
+                    if let Some(sent) = session.chat.outgoing.iter_mut().find(|sent| sent.at == at) {
+                        sent.pictures = pictures;
+                        let count = session.chat.rows.len() + session.chat.outgoing.len();
+                        session.chat.relist(session.chat.rows.len().min(count));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.chat.outgoing.push(sent);
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
         if let Some(list) = &self.chat.list {
@@ -861,7 +948,7 @@ impl Session {
             .iter()
             .filter(|message| message.role == Role::User && !marker(&message.text))
             .map(|message| message.text.clone())
-            .chain(self.chat.outgoing.iter().map(|(text, _)| text.clone()))
+            .chain(self.chat.outgoing.iter().map(|sent| sent.text.clone()))
             .collect();
         let Some(composer) = self.chat.composer.clone() else { return };
         if sent.is_empty() {
@@ -2657,7 +2744,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 tools(&messages[*start..*end], *start, index, expanded.contains(start), &look, entity.clone())
             }
             None => match outgoing.get(index - rows.len()) {
-                Some((text, _)) => bubble(&Message::new(Role::User, text.clone()), index, true, &look),
+                Some(sent) => bubble(
+                    &Message { images: sent.pictures.clone(), ..Message::new(Role::User, sent.text.clone()) },
+                    index,
+                    true,
+                    &look,
+                ),
                 None => div().into_any_element(),
             },
         }
@@ -2881,6 +2973,27 @@ const FRESH_COLUMN: f32 = 720.0;
 mod tests {
     use super::*;
     use crate::chat_text::Inline;
+
+    #[test]
+    fn matches_sent_messages_with_their_images() {
+        let image = PathBuf::from("/tmp/nucli-paste/a/image.png");
+        let sent = |text: &str| Sent {
+            text: text.to_string(),
+            at: crate::terminal::now_ms(),
+            images: vec![image.clone()],
+            pictures: Vec::new(),
+        };
+        let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
+        assert_eq!(sent("look").typed(), "look\n\n/tmp/nucli-paste/a/image.png");
+        assert!(sent("look").taken_by(&now("look\n\n[Image #3]")));
+        assert!(sent("look  here").taken_by(&now("> quote\n\nlook\nhere [Image #1]")));
+        assert!(sent("look").taken_by(&now("look\n\n/tmp/nucli-paste/a/image.png")));
+        assert!(sent("").taken_by(&now("[Image #2]")));
+        assert!(!sent("").taken_by(&now("something else")));
+        let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "[Image #1]") };
+        assert!(!sent("").taken_by(&old));
+        assert_eq!(untag("a [Image #12] b [Image #x]"), "a   b [Image #x]");
+    }
 
     #[test]
     fn groups_tool_calls_and_sums_them_up() {

@@ -414,12 +414,22 @@ fn image(source: &Value) -> Option<Picture> {
     use base64::Engine;
     let format = gpui::ImageFormat::from_mime_type(source["media_type"].as_str()?)?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(source["data"].as_str()?).ok()?;
+    Some(picture(format, bytes))
+}
+
+pub fn picture_file(path: &Path) -> Option<Picture> {
+    let extension = path.extension()?.to_str()?.to_lowercase();
+    let format = gpui::ImageFormat::from_mime_type(&format!("image/{}", extension.replace("jpg", "jpeg")))?;
+    Some(picture(format, std::fs::read(path).ok()?))
+}
+
+fn picture(format: gpui::ImageFormat, bytes: Vec<u8>) -> Picture {
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()
         .and_then(|reader| reader.into_dimensions().ok())
         .unwrap_or((0, 0));
-    Some(Picture { image: Arc::new(gpui::Image::from_bytes(format, bytes)), width, height })
+    Picture { image: Arc::new(gpui::Image::from_bytes(format, bytes)), width, height }
 }
 
 fn claude(json: &Value, log: &mut Log) {
