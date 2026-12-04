@@ -1466,11 +1466,13 @@ impl gpui::Render for DiffPreview {
         let theme = ui::theme(cx);
         let size = crate::settings::get(cx).ui_font_size();
         let runs = crate::chat_text::Runs::default();
+        let tabs = crate::chat_text::Tabs::default();
         let paint = Paint {
             theme: &theme,
             range: None,
             runs: &runs,
             links: &self.links,
+            tabs: &tabs,
             session: self.session.clone(),
             query: "",
             current: None,
@@ -1513,6 +1515,116 @@ impl gpui::Render for DiffPreview {
                         this.child(div().px(px(6.0)).text_color(theme.faint).child("no diff recorded"))
                     })
                     .children(diff_lines(&self.lines, &self.path, &paint)),
+            )
+    }
+}
+
+fn nucleus_tabs(session: &Session, cx: &App) -> crate::chat_text::Tabs {
+    let store = crate::store::store(cx).read(cx);
+    let Some(workspace) = store.nucleus_of(&session.id).filter(|_| session.nucleus) else { return Default::default() };
+    workspace
+        .all_projects()
+        .flat_map(|project| &project.tabs)
+        .filter_map(|id| store.session(id).map(|tab| (crate::control::short(id).to_string(), tab.clone())))
+        .collect()
+}
+
+const PREVIEW_ROWS: usize = 12;
+
+struct ChatPreview {
+    session: Entity<Session>,
+}
+
+pub fn preview(tab: &Entity<Session>, cx: &mut App) -> gpui::AnyView {
+    let session = tab.clone();
+    cx.new(|_| ChatPreview { session }).into()
+}
+
+impl gpui::Render for ChatPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = ui::theme(cx);
+        let size = crate::settings::get(cx).ui_font_size();
+        let entity = self.session.downgrade();
+        let session = self.session.read(cx);
+        let chat = &session.chat;
+        let (glyph, color) = crate::sidebar::tab_glyph(session);
+        let runs = crate::chat_text::Runs::default();
+        let (opened, edits, tabs) = (HashSet::new(), std::collections::HashMap::new(), Default::default());
+        let look = Look {
+            theme: &theme,
+            project: format!("{}/", session.project.display()),
+            live: usize::MAX,
+            queue: false,
+            last: usize::MAX,
+            spinner: icons::SPINNER[0],
+            opened: &opened,
+            edits: &edits,
+            subagents: &[],
+            paint: Paint {
+                theme: &theme,
+                range: None,
+                runs: &runs,
+                links: &chat.links,
+                tabs: &tabs,
+                session: entity.clone(),
+                query: "",
+                current: None,
+                code: &chat.code,
+            },
+        };
+        let rows: Vec<AnyElement> = chat.rows[chat.rows.len().saturating_sub(PREVIEW_ROWS)..]
+            .iter()
+            .enumerate()
+            .map(|(at, row)| match *row {
+                Row::Message(index) => bubble(&chat.messages[index], index, false, &look),
+                Row::Tools(start, end) => tools(&chat.messages[start..end], start, at, false, &look, entity.clone()),
+            })
+            .collect();
+        div()
+            .occlude()
+            .font_family(crate::settings::FONT)
+            .text_size(px(size))
+            .line_height(px((size * 1.5).round()))
+            .w(px(560.0))
+            .flex()
+            .flex_col()
+            .bg(theme.elevated)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(color.map(|color| color.color(theme.dark)).unwrap_or(theme.blue))
+                            .child(glyph),
+                    )
+                    .child(div().min_w_0().truncate().child(session.display_title()))
+                    .child(div().flex_none().text_color(theme.muted).child(crate::control::status(session)))
+                    .child(div().flex_1())
+                    .child(div().flex_none().text_color(theme.faint).child(if cfg!(target_os = "macos") {
+                        "[⌘ click] open"
+                    } else {
+                        "[ctrl click] open"
+                    })),
+            )
+            .child(
+                div()
+                    .max_h(px(400.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .pb(px(8.0))
+                    .when(rows.is_empty(), |this| {
+                        this.child(div().px(px(6.0)).pt(px(8.0)).text_color(theme.faint).child("no messages yet"))
+                    })
+                    .children(rows),
             )
     }
 }
@@ -2486,6 +2598,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let runs = session.chat.selection.runs.clone();
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
+    let tabs = std::rc::Rc::new(nucleus_tabs(session, cx));
     let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
@@ -2528,6 +2641,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 range,
                 runs: &runs,
                 links: &links,
+                tabs: &tabs,
                 session: entity.clone(),
                 query: &query,
                 current,

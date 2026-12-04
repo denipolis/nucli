@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, Pixels, Point, SharedString,
-    StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
+    AnyElement, Entity, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, Pixels, Point,
+    SharedString, StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
 };
 
 use crate::highlight::Token;
@@ -392,12 +392,14 @@ pub fn copied(messages: &[Message], from: Spot, to: Spot) -> String {
 }
 
 pub type Runs = Rc<RefCell<Vec<(Key, TextLayout)>>>;
+pub type Tabs = HashMap<String, Entity<Session>>;
 
 pub struct Paint<'a> {
     pub theme: &'a Theme,
     pub range: Option<(Spot, Spot)>,
     pub runs: &'a Runs,
     pub links: &'a HashMap<String, Target>,
+    pub tabs: &'a Tabs,
     pub session: WeakEntity<Session>,
     pub query: &'a str,
     pub current: Option<Spot>,
@@ -470,10 +472,16 @@ pub fn colored(
         .filter_map(|(range, token)| paint.links.get(token).map(|target| (range, target.clone())))
         .chain(named.iter().map(|(range, url)| (range.clone(), Target::Url(url.clone()))))
         .collect();
+    let tabs: Vec<(Range<usize>, String, Entity<Session>)> = tokens(&shown)
+        .into_iter()
+        .filter(|(range, token)| !overlaps(range) && !paint.links.contains_key(*token))
+        .filter_map(|(range, token)| paint.tabs.get(token).map(|tab| (range, token.to_string(), tab.clone())))
+        .collect();
     let mut points: Vec<usize> = vec![0, shown.len()];
     points.extend(spans.iter().flat_map(|(range, _)| [range.start, range.end]));
     points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
     points.extend(links.iter().flat_map(|(range, _)| [range.start, range.end]));
+    points.extend(tabs.iter().flat_map(|(range, _, _)| [range.start, range.end]));
     let found: Vec<Range<usize>> = match key {
         Some(_) => hits(&shown, paint.query).into_iter().map(|at| at..at + paint.query.len()).collect(),
         None => Vec::new(),
@@ -493,7 +501,11 @@ pub fn colored(
             let inline =
                 spans.iter().find(|(span, _)| within(span, &range)).map(|(_, inline)| *inline).unwrap_or_default();
             let Inline { bold, code, italic, strike } = inline;
-            let link = links.iter().any(|(link, _)| within(link, &range));
+            let link = links
+                .iter()
+                .map(|(link, _)| link)
+                .chain(tabs.iter().map(|(tab, _, _)| tab))
+                .any(|link| within(link, &range));
             let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
             let hit = found.iter().find(|found| within(found, &range));
             let current = hit.is_some_and(|hit| Some(hit.start) == now);
@@ -530,20 +542,35 @@ pub fn colored(
     let id = SharedString::from(format!("chat-run-{key:?}-{shown}"));
     let styled = StyledText::new(shown).with_highlights(highlights);
     let layout = styled.layout().clone();
-    let element = if links.is_empty() {
+    let element = if links.is_empty() && tabs.is_empty() {
         styled.into_any_element()
     } else {
         let session = paint.session.clone();
-        let (ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
-        InteractiveText::new(id, styled)
-            .on_click(ranges, move |index, _, cx| match targets.get(index).cloned() {
+        let (mut ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
+        ranges.extend(tabs.iter().map(|(range, _, _)| range.clone()));
+        let ids: Vec<String> = tabs.iter().map(|(_, id, _)| id.clone()).collect();
+        let text = InteractiveText::new(id, styled).on_click(ranges, move |index, window, cx| {
+            match targets.get(index).cloned() {
                 Some(Target::Url(url)) => cx.open_url(&url),
                 Some(Target::File(path, line)) => {
                     let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
                 }
+                None if window.modifiers().secondary(cx) => {
+                    if let Some(tab) = ids.get(index - targets.len()).cloned() {
+                        let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::Watch(tab)));
+                    }
+                }
                 None => {}
+            }
+        });
+        if tabs.is_empty() {
+            text.into_any_element()
+        } else {
+            text.tooltip(move |at, _, cx| {
+                tabs.iter().find(|(range, _, _)| range.contains(&at)).map(|(_, _, tab)| crate::chat::preview(tab, cx))
             })
             .into_any_element()
+        }
     };
     let Some(key) = key else { return element };
     let runs = paint.runs.clone();
