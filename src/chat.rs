@@ -146,6 +146,11 @@ fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
     cx.notify();
 }
 
+fn clear_input(texts: &[String]) -> Vec<u8> {
+    let lines: usize = texts.iter().map(|text| text.lines().count() + 1).sum();
+    std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
+}
+
 fn to_latest(list: &ListState) {
     list.set_offset_from_scrollbar(gpui::point(px(0.0), px(-1.0e9)));
 }
@@ -474,18 +479,52 @@ impl Session {
         }
         let (unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
         self.chat.outgoing = kept;
-        let lines: usize = unsent.iter().map(|(text, _)| text.lines().count() + 1).sum();
-        let clear: Vec<u8> = std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect();
-        self.terminal.write(&clear);
+        let unsent: Vec<String> = unsent.into_iter().map(|(text, _)| text).collect();
+        self.terminal.write(&clear_input(&unsent));
+        self.chat.unsent = true;
+        self.take_back(unsent, cx);
+    }
+
+    fn dequeue_key(&self) -> Option<&'static [u8]> {
+        match self.agent_kind() {
+            "claude" if self.terminal.mode().contains(TermMode::APP_CURSOR) => Some(b"\x1bOA"),
+            "claude" => Some(b"\x1b[A"),
+            "pi" if cfg!(windows) => Some(b"\x1bq"),
+            "pi" => Some(b"\x1bp"),
+            _ => None,
+        }
+    }
+
+    fn queue_editable(&self) -> bool {
+        self.activity == Activity::Working && !self.chat.outgoing.is_empty() && self.dequeue_key().is_some()
+    }
+
+    fn edit_queued(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.dequeue_key().filter(|_| self.queue_editable()) else { return };
+        if self.chat.mirror.take().is_some() {
+            self.terminal.write(&[5, 21]);
+        }
+        self.terminal.write(key);
+        let queued: Vec<String> = self.chat.outgoing.drain(..).map(|(text, _)| text).collect();
+        let clear = clear_input(&queued);
+        cx.spawn(async move |session, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = session.update(cx, |session, _| session.terminal.write(&clear));
+        })
+        .detach();
+        self.chat.recall = None;
+        self.take_back(queued, cx);
+    }
+
+    fn take_back(&mut self, texts: Vec<String>, cx: &mut Context<Self>) {
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
             let draft = composer.text.trim().to_string();
-            let text = unsent.into_iter().map(|(text, _)| text).chain((!draft.is_empty()).then_some(draft));
+            let text = texts.into_iter().chain((!draft.is_empty()).then_some(draft));
             let text = text.collect::<Vec<_>>().join("\n\n");
             composer.clear(cx);
             composer.insert(&text, cx);
         });
-        self.chat.unsent = true;
         let count = self.chat.rows.len() + self.chat.outgoing.len();
         self.chat.relist(count);
         cx.notify();
@@ -889,6 +928,9 @@ impl Session {
                 session.chat.reply = None;
                 cx.notify();
             }
+            InputEvent::Up if composer.read(cx).text.trim().is_empty() && session.queue_editable() => {
+                session.edit_queued(cx)
+            }
             InputEvent::Up => session.recall(true, cx),
             InputEvent::Down => session.recall(false, cx),
             _ => {}
@@ -1102,6 +1144,7 @@ struct Look<'a> {
     theme: &'a crate::theme::Theme,
     project: String,
     live: usize,
+    queue: bool,
     last: usize,
     spinner: &'static str,
     opened: &'a HashSet<usize>,
@@ -1808,6 +1851,25 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                     let label = if look.live == usize::MAX { "sending…" } else { "queued" };
                     this.child(div().flex_none().text_color(theme.faint).child(label))
                 })
+                .when(pending && look.queue, |this| {
+                    let session = look.paint.session.clone();
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("chat-edit-queued-{index}")))
+                            .flex_none()
+                            .text_color(theme.faint)
+                            .hover(|style| style.text_color(theme.accent))
+                            .child("[edit]")
+                            .tooltip(ui::tooltip("Take the queued messages back into the input [up]"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                let _ = session.update(cx, |session, cx| {
+                                    session.edit_queued(cx);
+                                    session.focus_view(window, cx);
+                                });
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .max_w(relative(0.8))
@@ -2416,6 +2478,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         }
         _ => usize::MAX,
     };
+    let queue = session.queue_editable();
     let project = format!("{}/", session.project.display());
     let tick = crate::store::store(cx).read(cx).tick_fast;
     let range = session.chat.selection.ordered();
@@ -2453,6 +2516,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             theme: &item_theme,
             project: project.clone(),
             live,
+            queue,
             last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
