@@ -138,7 +138,8 @@ fn wanted(format: Format, line: &str) -> bool {
             (line.contains("\"type\":\"user\"")
                 || line.contains("\"type\":\"assistant\"")
                 || line.contains("\"subtype\":\"compact_boundary\"")
-                || line.contains("\"subtype\":\"turn_duration\""))
+                || line.contains("\"subtype\":\"turn_duration\"")
+                || line.contains("\"queued_command\""))
                 && !line.contains("\"type\":\"api-request")
         }
         Format::Codex => line.contains("\"response_item\""),
@@ -228,6 +229,20 @@ impl Log {
                 last.text.push_str(text);
             }
             _ => self.messages.push(Message { at: self.time, ..Message::new(role, text) }),
+        }
+    }
+
+    fn user(&mut self, text: &str, images: Vec<Picture>) {
+        let count = self.messages.len();
+        self.say(Role::User, text);
+        if images.is_empty() {
+            return;
+        }
+        if self.messages.len() == count {
+            self.messages.push(Message { at: self.time, ..Message::new(Role::User, "") });
+        }
+        if let Some(last) = self.messages.last_mut() {
+            last.images = images;
         }
     }
 
@@ -487,17 +502,16 @@ fn claude(json: &Value, log: &mut Log) {
                     _ => {}
                 }
             }
-            let count = log.messages.len();
             texts.extend(answered.iter().map(String::as_str));
-            log.say(Role::User, &texts.join("\n"));
-            if !images.is_empty() {
-                if log.messages.len() == count {
-                    log.messages.push(Message { at: log.time, ..Message::new(Role::User, "") });
-                }
-                if let Some(last) = log.messages.last_mut() {
-                    last.images = images;
-                }
-            }
+            log.user(&texts.join("\n"), images);
+        }
+        Some("attachment")
+            if json["attachment"]["type"] == "queued_command" && json["attachment"]["commandMode"] == "prompt" =>
+        {
+            let prompt = &json["attachment"]["prompt"];
+            let blocks = prompt.as_array().into_iter().flatten();
+            let images = blocks.filter(|block| block["type"] == "image").filter_map(|block| image(&block["source"]));
+            log.user(&text_of(prompt), images.collect());
         }
         Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
         Some("assistant") if json["isApiErrorMessage"] == true => {
@@ -755,6 +769,30 @@ mod tests {
                 (Role::Tool, "Bash cargo test"),
                 (Role::Assistant, "Fixed.\nAll green."),
                 (Role::User, "[context compacted automatically]")
+            ]
+        );
+    }
+
+    #[test]
+    fn shows_messages_queued_during_a_turn() {
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"look into it"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"also check the logs"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"ok"}]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"also check the logs","commandMode":"prompt"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>x</task-notification>","commandMode":"task-notification"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"[Image #2] and this"}],"commandMode":"prompt"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Checking."}]}}"#,
+        ];
+        assert_eq!(
+            roles(&parse(Format::Claude, lines.into_iter())),
+            vec![
+                (Role::User, "look into it"),
+                (Role::Tool, "Bash ls"),
+                (Role::User, "also check the logs"),
+                (Role::User, "[Image #2] and this"),
+                (Role::Assistant, "Checking.")
             ]
         );
     }
