@@ -972,7 +972,8 @@ pub fn alignments(line: &str) -> Option<Vec<(bool, bool)>> {
         .then(|| cells.iter().map(|cell| (cell.starts_with(':'), cell.ends_with(':'))).collect())
 }
 
-fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, theme: &crate::theme::Theme) -> AnyElement {
+fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, paint: &Paint) -> AnyElement {
+    let theme = paint.theme;
     let columns = aligns.iter().enumerate().map(|(column, &(left, right))| {
         let cells = rows.iter().enumerate().map(move |(row, cells)| {
             let text = cells.get(column).filter(|text| !text.is_empty()).map_or(" ", String::as_str);
@@ -984,7 +985,7 @@ fn table(rows: &[Vec<String>], aligns: &[(bool, bool)], id: String, theme: &crat
                 .when(right && left, |this| this.justify_center())
                 .when(right && !left, |this| this.justify_end())
                 .when(row == 0, |this| this.font_weight(FontWeight::BOLD).border_b_1().border_color(theme.border))
-                .child(inline(text, theme))
+                .child(run(text, None, true, paint))
         });
         div()
             .flex_none()
@@ -1027,7 +1028,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 rows.push(cells(row));
                 at += 1;
             }
-            column = column.child(table(&rows, &aligns, format!("chat-table-{index}-{at}"), theme));
+            column = column.child(table(&rows, &aligns, format!("chat-table-{index}-{at}"), paint));
             continue;
         }
         if let Some(language) = line.trim_start().strip_prefix("```") {
