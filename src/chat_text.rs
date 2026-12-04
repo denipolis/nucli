@@ -164,7 +164,7 @@ fn emphasis(line: &str, at: usize, marker: char) -> bool {
     line[at + 1..].char_indices().any(|(offset, character)| {
         let close = at + 1 + offset;
         let before = line[..close].chars().next_back();
-        let after = line[close + 1..].chars().next();
+        let after = line[close + character.len_utf8()..].chars().next();
         character == marker
             && offset > 0
             && before.is_some_and(|before| !before.is_whitespace() && before != marker)
@@ -180,8 +180,8 @@ pub fn marks(line: &str) -> (String, Spans) {
 
 fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let close = rest.find("](")?;
-    let label = &rest[1..close];
-    let tail = &rest[close + 2..];
+    let label = rest.get(1..close)?;
+    let tail = rest.get(close + 2..)?;
     let end = tail.find(')')?;
     let url = &tail[..end];
     let fine = !label.is_empty()
@@ -608,6 +608,14 @@ mod tests {
         assert_eq!(spans, vec![(4..12, Inline { bold: true, ..Inline::default() })]);
         assert_eq!(links, vec![(4..12, "https://x.dev/a".to_string()), (32..33, "https://y.io".to_string())]);
         assert_eq!(marked("`[a](https://x)`").2, Vec::new());
+    }
+
+    #[test]
+    fn reads_marks_around_multibyte_text() {
+        for line in ["*é", "_ж_", "[_é", "*привет* і _світ_", "[é](https://x) *ü*"] {
+            marked(line);
+        }
+        assert_eq!(marked("*привет*").0, "привет");
     }
 
     #[test]
