@@ -168,7 +168,13 @@ fn behind(list: &ListState) -> bool {
 
 type Edits = Vec<(String, usize, usize)>;
 
-fn turn_edits(messages: &[Message]) -> std::collections::HashMap<usize, Edits> {
+fn in_git(session: &Session, cx: &App) -> impl Fn(&str) -> bool + use<> {
+    let changed = crate::store::store(cx).read(cx).changed.get(&session.project).cloned();
+    let project = session.project.clone();
+    move |file| changed.as_ref().is_some_and(|changed| changed.contains(&project.join(file)))
+}
+
+fn turn_edits(messages: &[Message], keep: impl Fn(&str) -> bool) -> std::collections::HashMap<usize, Edits> {
     let starts =
         messages.iter().enumerate().filter(|(_, message)| message.role == Role::User && !marker(&message.text));
     let bounds: Vec<usize> =
@@ -178,7 +184,7 @@ fn turn_edits(messages: &[Message]) -> std::collections::HashMap<usize, Edits> {
         .filter_map(|pair| {
             let turn = &messages[pair[0]..pair[1]];
             let reply = turn.iter().rposition(|message| message.role == Role::Assistant)?;
-            let files = edited(turn);
+            let files: Edits = edited(turn).into_iter().filter(|(file, _, _)| keep(file)).collect();
             (!files.is_empty()).then_some((pair[0] + reply, files))
         })
         .collect()
@@ -1630,11 +1636,8 @@ impl gpui::Render for ChatPreview {
 }
 
 fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
-    let changed = crate::store::store(cx).read(cx).changed.get(&session.project);
-    let files: Edits = edited(&session.chat.messages)
-        .into_iter()
-        .filter(|(file, _, _)| changed.is_none_or(|changed| changed.contains(&session.project.join(file))))
-        .collect();
+    let keep = in_git(session, cx);
+    let files: Edits = edited(&session.chat.messages).into_iter().filter(|(file, _, _)| keep(file)).collect();
     if files.is_empty() {
         return None;
     }
@@ -2624,7 +2627,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .filter(|(row, _)| *row < top.item_ix);
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
-    let edits = turn_edits(&messages);
+    let edits = turn_edits(&messages, in_git(session, cx));
     let items = list(list_state, move |index, _, _| {
         let look = Look {
             theme: &item_theme,
@@ -2942,7 +2945,7 @@ mod tests {
             Message::new(Role::User, "explain"),
             Message::new(Role::Assistant, "it works"),
         ];
-        assert_eq!(turn_edits(&turns), [(5, vec![("/p/a.rs".to_string(), 3, 1)])].into_iter().collect());
+        assert_eq!(turn_edits(&turns, |_| true), [(5, vec![("/p/a.rs".to_string(), 3, 1)])].into_iter().collect());
     }
 
     #[test]
