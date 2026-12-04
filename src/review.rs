@@ -221,7 +221,14 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                         theme.green,
                                         cx,
                                     )
-                                    .on_click(cx.listener(move |_, _, _, cx| approve(id, cx))),
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            if view.diff.is_some() {
+                                                crate::nucleus::watch(view, None, window, cx);
+                                            }
+                                            approve(id, cx);
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
