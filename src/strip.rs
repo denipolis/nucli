@@ -17,9 +17,11 @@ const PROMPTS: [&str; 9] = [
 pub fn is_rule(line: &str) -> bool {
     let text = line.trim().trim_matches(CORNERS);
     let count = text.chars().count();
-    count >= 10
-        && text.chars().next().is_some_and(|first| RULE.contains(first))
-        && text.chars().filter(|character| RULE.contains(*character)).count() * 10 >= count * 8
+    let lead = text.chars().take_while(|character| RULE.contains(*character)).count();
+    lead >= 10
+        || (lead > 0
+            && count >= 10
+            && text.chars().filter(|character| RULE.contains(*character)).count() * 10 >= count * 8)
 }
 
 pub fn input_rows(lines: &[String]) -> Option<(usize, usize)> {
@@ -388,5 +390,15 @@ mod tests {
         assert!(is_rule("  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌"));
         assert!(!is_rule("--- a/file.rs"));
         assert!(!is_rule("│ > hello │"));
+        assert!(is_rule("────────────────────── Auto-pick canned responses ─"));
+    }
+
+    #[test]
+    fn keeps_an_input_box_titled_with_the_session_name() {
+        let text = "⏺ Done.\n\n❯ /rename Auto-pick canned responses\n  ⎿  Session renamed to: Auto-pick canned responses\n\n──────────────────────── Auto-pick canned responses ─\n❯ \n────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents\n";
+        let lines = screen(text, 30);
+        assert_eq!(input_rows(&lines), Some((5, 7)));
+        let (top, last) = strip(&lines, Some(6)).unwrap();
+        assert!(!dialog(&lines, top, last));
     }
 }
