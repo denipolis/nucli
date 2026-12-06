@@ -10,6 +10,19 @@ pub const KEY_UP: &str = "\u{f005d}";
 pub const KEY_UP_DOWN: &str = "\u{f0e79}";
 pub const KEY_CMD: &str = "\u{f0633}";
 pub const CLICK: &str = "\u{f0cfd}";
+pub const COPY: &str = "\u{ebcc}";
+pub const RUN: &str = "\u{eb2c}";
+pub const OPEN: &str = "\u{ea94}";
+pub const EDIT: &str = "\u{ea73}";
+pub const REPLY: &str = "\u{ea7d}";
+pub const RESTART: &str = "\u{ead2}";
+pub const CONTINUE: &str = "\u{eacf}";
+pub const TABS: &str = "\u{f04e9}";
+pub const ARROW_RIGHT: &str = "\u{ea9c}";
+pub const TRASH: &str = "\u{ea81}";
+pub const QR_SCAN: &str = "\u{f0433}";
+pub const CONNECT: &str = "\u{f0318}";
+pub const DISCONNECT: &str = "\u{f0319}";
 pub const PASTE: &str = "\u{f0192}";
 pub const SEND: &str = "\u{f048a}";
 pub const REPLACE: &str = "\u{eb3d}";
@@ -78,6 +91,10 @@ pub const CLEAR_ALL: &str = "\u{eabf}";
 pub const ELLIPSIS: &str = "\u{ea7c}";
 pub const COFFEE: &str = "\u{f0176}";
 pub const COFFEE_OUTLINE: &str = "\u{f06ca}";
+
+pub fn checkbox(on: bool) -> &'static str {
+    if on { "\u{f046}" } else { "\u{f096}" }
+}
 
 pub fn secondary_click() -> String {
     if cfg!(target_os = "macos") { format!("{KEY_CMD}{CLICK}") } else { format!("ctrl {CLICK}") }

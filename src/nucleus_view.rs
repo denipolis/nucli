@@ -132,7 +132,7 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                 .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
-                .child("[open in tabs]")
+                .child(format!("{} open in tabs", icons::TABS))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.diff = None;
                     if known {
@@ -624,7 +624,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             }))
         })
         .child(
-            action("remove", "[×]", "Remove the note")
+            action("remove", icons::CLOSE, "Remove the note")
                 .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
         )
         .on_click(cx.listener(move |view, _, _, cx| {
@@ -804,7 +804,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
                 .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
-                .child("[open in tabs]")
+                .child(format!("{} open in tabs", icons::TABS))
                 .on_click(cx.listener(move |view, _, window, cx| open_in_normal(view, &id, window, cx))),
         )
         .into_any_element()
@@ -853,7 +853,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                 Some(name) => div()
                     .flex()
                     .gap(px(12.0))
-                    .child(button("nucleus-start", format!("[start with {name}]")).on_click(cx.listener(
+                    .child(button("nucleus-start", format!("{} start with {name}", icons::RUN)).on_click(cx.listener(
                         |view, _, window, cx| {
                             let id = view.workspace.clone();
                             crate::store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, true, None, cx));
@@ -865,11 +865,11 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                             .id("nucleus-choose")
                             .text_color(theme.faint)
                             .hover(|style| style.text_color(theme.accent))
-                            .child("[another agent]")
+                            .child(format!("{} another agent", icons::AGENT))
                             .on_click(cx.listener(|view, _, window, cx| nucleus::choose(view, window, cx))),
                     )
                     .into_any_element(),
-                None => button("nucleus-choose", "[choose the agent that runs it]".into())
+                None => button("nucleus-choose", format!("{} choose the agent that runs it", icons::AGENT))
                     .on_click(cx.listener(|view, _, window, cx| nucleus::choose(view, window, cx)))
                     .into_any_element(),
             }

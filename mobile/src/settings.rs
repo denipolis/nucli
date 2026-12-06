@@ -109,12 +109,12 @@ impl Home {
                     .min_h(px(ui::ROW))
                     .child(div().flex_1().text_color(theme.muted).child("font size"))
                     .child(
-                        ui::button("smaller", "[-]", theme)
+                        ui::button("smaller", icons::REMOVE, theme)
                             .on_click(cx.listener(move |_, _, _, cx| prefs::update(cx, |prefs| prefs.font_size = smaller))),
                     )
                     .child(div().w(px(32.0)).flex().justify_center().child(format!("{size}")))
                     .child(
-                        ui::button("bigger", "[+]", theme)
+                        ui::button("bigger", icons::ADD, theme)
                             .on_click(cx.listener(move |_, _, _, cx| prefs::update(cx, |prefs| prefs.font_size = bigger))),
                     ),
             )

@@ -422,7 +422,7 @@ pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &
                 let (target, workspace) = (path.clone(), name.clone());
                 let folder = trimmed.rsplit(slash).next().unwrap_or(&trimmed).to_string();
                 items.push(
-                    palette::Item::new(format!("[add {folder}]"), move |view, _, cx| {
+                    palette::Item::new(format!("add {folder}"), move |view, _, cx| {
                         let workspace_id = view.workspace.clone();
                         let request = Request::AddProject { path: target.clone(), workspace: Some(workspace.clone()) };
                         send(workspace_id, key, request, cx);

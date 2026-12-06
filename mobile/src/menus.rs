@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use gpui::Context;
+use nucli_core::icons;
 use nucli_core::session::Kind;
 use nucli_core::uplink::protocol::{
     Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteTab, Request, Reset, Response, TabAction,
@@ -34,8 +35,8 @@ pub fn full(project: &str, path: &str) -> String {
     if path.is_empty() { project.to_string() } else { format!("{project}/{path}") }
 }
 
-fn notifications(muted: bool) -> &'static str {
-    if muted { "[ ] notifications" } else { "[x] notifications" }
+fn notifications(muted: bool) -> String {
+    format!("{} notifications", icons::checkbox(!muted))
 }
 
 fn short(hash: &str) -> String {

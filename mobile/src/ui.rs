@@ -280,7 +280,7 @@ pub fn hint(text: impl Into<SharedString>, theme: &Theme) -> Div {
 }
 
 pub fn choice(on: bool, theme: &Theme) -> Div {
-    div().flex_none().text_color(if on { theme.accent } else { theme.faint }).child(if on { "[x]" } else { "[ ]" })
+    div().flex_none().text_color(if on { theme.accent } else { theme.faint }).child(icons::checkbox(on))
 }
 
 pub fn tabs<const N: usize>(

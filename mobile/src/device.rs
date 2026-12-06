@@ -84,7 +84,7 @@ impl Home {
                     .px(px(16.0))
                     .pb(px(24.0))
                     .when(online, |this| {
-                        this.child(ui::secondary("disconnect", "[disconnect]", theme).on_click(cx.listener(
+                        this.child(ui::secondary("disconnect", format!("{} disconnect", icons::DISCONNECT), theme).on_click(cx.listener(
                             move |home, _, _, cx| home.link.update(cx, |link, cx| link.disconnect(&key, cx)),
                         )))
                     })
@@ -99,7 +99,7 @@ impl Home {
                             .border_color(theme.red)
                             .text_color(if forgetting { theme.background } else { theme.red })
                             .when(forgetting, |this| this.bg(theme.red))
-                            .child(if forgetting { "[tap again to forget]" } else { "[forget]" })
+                            .child(format!("{} {}", icons::TRASH, if forgetting { "tap again to forget" } else { "forget" }))
                             .on_click(cx.listener(move |home, _, window, cx| {
                                 if home.forgetting == Some(key) {
                                     home.link.update(cx, |link, cx| link.forget(&key, cx));

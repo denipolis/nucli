@@ -384,11 +384,7 @@ fn this_computer(
                 .flex()
                 .gap(px(8.0))
                 .hover(|style| style.bg(theme.hover))
-                .child(div().text_color(if on { theme.accent } else { theme.muted }).child(if on {
-                    "[x]"
-                } else {
-                    "[ ]"
-                }))
+                .child(div().text_color(if on { theme.accent } else { theme.muted }).child(icons::checkbox(on)))
                 .child(
                     div()
                         .text_color(if on { theme.text } else { theme.faint })

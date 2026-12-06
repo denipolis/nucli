@@ -47,7 +47,7 @@ impl Home {
                 }
             };
             status = status.child(waiting).child(
-                ui::secondary("pair-cancel", "[cancel]", theme)
+                ui::secondary("pair-cancel", format!("{} cancel", icons::CLOSE), theme)
                     .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.cancel(cx)))),
             );
         } else if let Some(note) = link.note.clone() {
@@ -103,7 +103,12 @@ impl Home {
                             this.child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(address))
                         }),
                 )
-                .child(div().text_size(px(ui::SMALL)).text_color(theme.accent).child("[connect]"))
+                .child(
+                    div()
+                        .text_size(px(ui::SMALL))
+                        .text_color(theme.accent)
+                        .child(format!("{} connect", icons::CONNECT)),
+                )
                 .on_click(cx.listener(move |home, _, window, cx| {
                     window.blur(cx);
                     home.link.update(cx, |link, cx| link.connect(key, cx));
@@ -143,25 +148,27 @@ impl Home {
                             .child("On the computer choose connect device in Nucli's Uplink sidebar or settings."),
                     )
                     .child(
-                        ui::primary("scan", "[scan qr code]", theme)
+                        ui::primary("scan", format!("{} scan qr code", icons::QR_SCAN), theme)
                             .on_click(cx.listener(|home, _, _, cx| home.scan(cx))),
                     )
-                    .child(ui::secondary("paste", "[paste pairing link]", theme).on_click(cx.listener(
-                        |home, _, _, cx| {
+                    .child(ui::secondary("paste", format!("{} paste pairing link", icons::PASTE), theme).on_click(
+                        cx.listener(|home, _, _, cx| {
                             let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
                             home.pair_with_link(&text, cx);
-                        },
-                    )))
+                        }),
+                    ))
                     .when_some(self.scanning.clone(), |this, error| {
                         this.child(div().text_size(px(ui::SMALL)).text_color(theme.red).child(error))
                     }),
             )
             .child(ui::section("not listed", theme))
             .child(div().flex().flex_col().gap(px(10.0)).px(px(16.0)).child(self.address.clone()).child(
-                ui::secondary("connect", "[connect]", theme).on_click(cx.listener(|home, _, window, cx| {
-                    window.blur(cx);
-                    home.connect_address(cx);
-                })),
+                ui::secondary("connect", format!("{} connect", icons::CONNECT), theme).on_click(cx.listener(
+                    |home, _, window, cx| {
+                        window.blur(cx);
+                        home.connect_address(cx);
+                    },
+                )),
             ))
             .when(!joining, |this| this.child(self.status(theme, cx)));
         div()

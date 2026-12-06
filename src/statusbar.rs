@@ -261,7 +261,7 @@ pub fn chip_menu(chip: Option<Chip>, cx: &App) -> Vec<menu::Item> {
             group = chip.group();
             items.push(menu::Item::Header(group.into()));
         }
-        let mark = if chip.shown(cx) { "[x]" } else { "[ ]" };
+        let mark = icons::checkbox(chip.shown(cx));
         items.push(menu::action(format!("{mark} {}", chip.title()), move |_, window, cx| chip.toggle(window, cx)));
     }
     items.push(menu::Item::Separator);

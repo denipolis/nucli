@@ -766,8 +766,8 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
     items
 }
 
-pub fn share_label(on: bool) -> &'static str {
-    if on { "[x] Share over Uplink" } else { "[ ] Share over Uplink" }
+pub fn share_label(on: bool) -> String {
+    format!("{} Share over Uplink", icons::checkbox(on))
 }
 
 pub fn set_workspace_shared(id: &str, on: bool, cx: &mut App) {
@@ -779,8 +779,8 @@ pub fn set_workspace_shared(id: &str, on: bool, cx: &mut App) {
     });
 }
 
-pub fn notifications_label(on: bool) -> &'static str {
-    if on { "[x] Notifications" } else { "[ ] Notifications" }
+pub fn notifications_label(on: bool) -> String {
+    format!("{} Notifications", icons::checkbox(on))
 }
 
 pub fn set_workspace_notifications(id: &str, on: bool, cx: &mut App) {

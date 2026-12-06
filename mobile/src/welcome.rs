@@ -1,4 +1,5 @@
 use gpui::{AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use nucli_core::icons;
 use nucli_core::logo;
 use nucli_core::theme::Theme;
 
@@ -40,7 +41,7 @@ impl Home {
             .child(
                 div().opacity(fade).flex().flex_col().child(steps).child(
                     div().px(px(16.0)).pb(px(16.0)).child(
-                        ui::primary("start", "[get started]", theme)
+                        ui::primary("start", format!("{} get started", icons::ARROW_RIGHT), theme)
                             .on_click(cx.listener(|home, _, window, cx| home.start(window, cx))),
                     ),
                 ),

@@ -409,7 +409,7 @@ pub fn status_chips(view: &mut WorkspaceView, selected: usize, window: &mut Wind
                 }
             })
             .subtitle(chip.hint())
-            .detail(if chip.shown(cx) { "[x]" } else { "[ ]" })
+            .detail(icons::checkbox(chip.shown(cx)))
             .section(chip.group())
         })
         .collect();

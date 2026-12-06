@@ -309,7 +309,7 @@ pub fn checkbox(id: &'static str, on: bool, set: fn(&mut Settings, bool), theme:
         .id(id)
         .text_color(if on { theme.accent } else { theme.muted })
         .hover(|style| style.text_color(theme.text))
-        .child(if on { "[x]" } else { "[ ]" })
+        .child(icons::checkbox(on))
         .on_click(move |_, _, cx| settings::update(cx, |settings| set(settings, !on)))
 }
 
@@ -413,7 +413,7 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
             ))
             .child(row(
                 "Agents as chat",
-                "Show agent tabs as a chat with an input box, [terminal] shows the whole terminal",
+                "Show agent tabs as a chat with an input box, Chat or Terminal shows the whole terminal",
                 checkbox("agent-chat", current.agent_chat, |settings, on| settings.agent_chat = on, theme),
                 theme,
             ))
@@ -794,7 +794,7 @@ fn chips_page(current: &Settings, theme: &Theme, cx: &App) -> Vec<AnyElement> {
                     .id(SharedString::from(format!("chip-{}", chip.id())))
                     .text_color(if on { theme.accent } else { theme.muted })
                     .hover(|style| style.text_color(theme.text))
-                    .child(if on { "[x]" } else { "[ ]" })
+                    .child(icons::checkbox(on))
                     .on_click(move |_, window, cx| chip.toggle(window, cx)),
                 theme,
             ));

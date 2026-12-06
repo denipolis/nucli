@@ -653,7 +653,7 @@ impl Render for Session {
                         .bg(theme.background)
                         .text_color(theme.faint)
                         .hover(|style| style.text_color(theme.accent))
-                        .child("[chat]")
+                        .child(format!("{} chat", crate::icons::CHAT))
                         .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
                 )
             })

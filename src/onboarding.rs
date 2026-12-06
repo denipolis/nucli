@@ -778,11 +778,7 @@ fn choice(id: (&'static str, usize), on: bool, theme: &Theme) -> Stateful<Div> {
         .border_color(theme.border)
         .when(!on, |this| this.text_color(theme.faint))
         .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(if on { theme.accent } else { theme.muted }).child(if on {
-            "[x]"
-        } else {
-            "[ ]"
-        }))
+        .child(div().flex_none().text_color(if on { theme.accent } else { theme.muted }).child(icons::checkbox(on)))
 }
 
 fn list(

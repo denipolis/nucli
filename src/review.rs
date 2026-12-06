@@ -120,7 +120,7 @@ fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Cont
 
 fn button(
     id: SharedString,
-    label: &'static str,
+    label: String,
     color: gpui::Hsla,
     cx: &Context<WorkspaceView>,
 ) -> gpui::Stateful<gpui::Div> {
@@ -203,7 +203,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-changes")),
-                                        "[changes]",
+                                        format!("{} changes", icons::CHANGES),
                                         theme.muted,
                                         cx,
                                     )
@@ -217,7 +217,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-approve")),
-                                        "[approve]",
+                                        format!("{} approve", icons::CHECK),
                                         theme.green,
                                         cx,
                                     )
@@ -233,7 +233,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-decline")),
-                                        "[decline]",
+                                        format!("{} decline", icons::CROSS),
                                         theme.red,
                                         cx,
                                     )

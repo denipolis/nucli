@@ -551,11 +551,7 @@ fn choice(id: &'static str, label: &'static str, hint: &'static str, on: bool, t
         .border_b_1()
         .border_color(theme.border)
         .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(if on { theme.accent } else { theme.muted }).child(if on {
-            "[x]"
-        } else {
-            "[ ]"
-        }))
+        .child(div().flex_none().text_color(if on { theme.accent } else { theme.muted }).child(icons::checkbox(on)))
         .child(div().flex_none().w(px(72.0)).when(!on, |this| this.text_color(theme.muted)).child(label))
         .child(div().flex_1().min_w_0().text_color(theme.faint).child(hint))
 }

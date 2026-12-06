@@ -1183,7 +1183,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 div()
                     .id(SharedString::from(format!("chat-code-run-{index}-{start}")))
                     .hover(|style| style.text_color(theme.accent))
-                    .child("[run]")
+                    .child(format!("{} run", icons::RUN))
                     .tooltip(ui::tooltip(if command.contains('\n') {
                         "Paste into the project's terminal"
                     } else {
@@ -1227,7 +1227,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                                 div()
                                     .id(SharedString::from(format!("chat-code-{index}-{start}")))
                                     .hover(|style| style.text_color(theme.accent))
-                                    .child("[copy]")
+                                    .child(format!("{} copy", icons::COPY))
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()))
                                     }),
@@ -1418,7 +1418,7 @@ fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::T
                     div()
                         .id(SharedString::from(format!("{id}-copy")))
                         .hover(|style| style.text_color(theme.accent))
-                        .child("[copy]")
+                        .child(format!("{} copy", icons::COPY))
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))),
                 ),
         )
@@ -1474,7 +1474,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
             .group_hover(group.clone(), |style| style.visible())
             .text_color(theme.faint)
             .hover(|style| style.text_color(theme.accent))
-            .child("[open]")
+            .child(format!("{} open", icons::OPEN))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -1798,7 +1798,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                 .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
-                .child("[changes]")
+                .child(format!("{} changes", icons::CHANGES))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::ShowChanges), cx)),
         )
@@ -1891,7 +1891,7 @@ fn tasks_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                 .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
-                .child("[manage]")
+                .child(format!("{} manage", icons::SETTINGS))
                 .tooltip(ui::tooltip("Open the agent's task manager in the terminal"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|session, _, window, cx| {
@@ -2151,7 +2151,7 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                             .flex_none()
                             .text_color(theme.faint)
                             .hover(|style| style.text_color(theme.accent))
-                            .child("[continue]")
+                            .child(format!("{} continue", icons::CONTINUE))
                             .tooltip(ui::tooltip("Send \"continue\" to pick the work up again"))
                             .on_click(move |_, _, cx| {
                                 let _ = session.update(cx, |session, cx| session.say("continue", cx));
@@ -2209,7 +2209,11 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                     .text_color(theme.faint)
                     .hover(|style| style.text_color(theme.accent))
                     .cursor_pointer()
-                    .child(if folded { format!("[+{} lines]", total - FOLD_SHOWN) } else { "[show less]".to_string() })
+                    .child(if folded {
+                        format!("{} {} more lines", icons::CHEVRON_DOWN, total - FOLD_SHOWN)
+                    } else {
+                        format!("{} show less", icons::CHEVRON_UP)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = session.update(cx, |session, cx| {
@@ -2236,7 +2240,7 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                             .flex_none()
                             .text_color(theme.faint)
                             .hover(|style| style.text_color(theme.accent))
-                            .child("[edit]")
+                            .child(format!("{} edit", icons::EDIT))
                             .tooltip(ui::tooltip(format!(
                                 "Take the queued messages back into the input {}",
                                 icons::KEY_UP
@@ -2336,18 +2340,21 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
     let theme = look.theme;
     let text = message.text.clone();
     let session = look.paint.session.clone();
-    let button = |name: &str| {
+    let button = |glyph: &str, name: &str| {
         div()
             .id(SharedString::from(format!("chat-{name}-{index}")))
             .flex_none()
             .text_color(theme.faint)
             .hover(|style| style.text_color(theme.accent))
-            .child(format!("[{name}]"))
+            .child(format!("{glyph} {name}"))
     };
     let copy = div()
         .flex()
         .gap(px(6.0))
-        .child(button("copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))))
+        .child(
+            button(icons::COPY, "copy")
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
+        )
         .children(
             message.at.map(|at| div().flex_none().text_color(theme.faint).child(crate::history::relative_age(at))),
         );
@@ -2359,7 +2366,7 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
         .group_hover(group, |style| style.visible())
         .child(copy)
         .when(reply, |this| {
-            this.child(div().flex().child(button("reply").on_click(move |_, window, cx| {
+            this.child(div().flex().child(button(icons::REPLY, "reply").on_click(move |_, window, cx| {
                 let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
             })))
         })
@@ -3143,7 +3150,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .id(SharedString::from(format!("chat-restart-{id}")))
                     .text_color(theme.accent)
                     .hover(|style| style.bg(theme.hover))
-                    .child("[restart]")
+                    .child(format!("{} restart", icons::RESTART))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
             )
         });
@@ -3252,14 +3259,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
 
 fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
     let position = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some())?;
-    let button = |name: &'static str| {
+    let button = |glyph: &str, name: &'static str| {
         div()
             .id(name)
             .px(px(6.0))
             .text_color(theme.text)
             .hover(|style| style.bg(theme.hover).text_color(theme.accent))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(format!("[{name}]"))
+            .child(format!("{glyph} {name}"))
     };
     let menu = div()
         .occlude()
@@ -3269,8 +3276,11 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
-        .child(button("reply").on_click(cx.listener(|session, _, window, cx| session.reply_selection(window, cx))))
-        .child(button("copy").on_click(cx.listener(|session, _, _, cx| session.copy_selection(cx))));
+        .child(
+            button(icons::REPLY, "reply")
+                .on_click(cx.listener(|session, _, window, cx| session.reply_selection(window, cx))),
+        )
+        .child(button(icons::COPY, "copy").on_click(cx.listener(|session, _, _, cx| session.copy_selection(cx))));
     let anchored = gpui::anchored()
         .position(position + gpui::point(px(0.0), px(14.0)))
         .snap_to_window_with_margin(px(8.0))
