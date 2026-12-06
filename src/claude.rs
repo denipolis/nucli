@@ -37,7 +37,7 @@ pub fn subagents_dir(dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
     history::claude_project_dir(dir, cwd).join(session_id).join("subagents")
 }
 
-pub fn running_subagents(folder: &Path) -> Vec<Subagent> {
+pub fn running_subagents(folder: &Path, since: Option<SystemTime>) -> Vec<Subagent> {
     let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
     let now = SystemTime::now();
     let mut running: Vec<(SystemTime, Subagent)> = entries
@@ -47,11 +47,10 @@ pub fn running_subagents(folder: &Path) -> Vec<Subagent> {
             let base = name.strip_suffix(".jsonl")?;
             let id = base.strip_prefix("agent-")?;
             let modified = entry.metadata().ok()?.modified().ok()?;
-            if now.duration_since(modified).unwrap_or_default() >= Duration::from_secs(600) {
-                return None;
-            }
             let tail = tail(&entry.path())?;
-            if finished(&tail) {
+            let waiting = finished(&tail) && waiting(&tail) && since.is_some_and(|since| modified >= since);
+            let busy = !finished(&tail) && now.duration_since(modified).unwrap_or_default() < Duration::from_secs(600);
+            if !busy && !waiting {
                 return None;
             }
             let meta = read_json(&folder.join(format!("{base}.meta.json"))).unwrap_or_default();
@@ -99,6 +98,13 @@ fn latest(text: &str) -> Option<String> {
         let name = block["name"].as_str().unwrap_or_default();
         Some(format!("{}({})", name.rsplit("__").next().unwrap_or(name), crate::messages::detail(&block["input"])))
     })
+}
+
+fn waiting(text: &str) -> bool {
+    text.split("\"backgroundTaskId\":\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"'))
+        .any(|(id, _)| !text.contains(&format!("<task-id>{id}</task-id>")))
 }
 
 fn finished(text: &str) -> bool {
@@ -156,9 +162,17 @@ mod tests {
         write(&folder.join("agent-tool.jsonl"), r#"{"type":"user","toolEndsTurn":true}"#, 1);
         write(&folder.join("agent-stale.jsonl"), busy, 601);
         write(&folder.join("notes.jsonl"), busy, 1);
+        let shell = r#"{"type":"user","toolUseResult":{"backgroundTaskId":"b1"}}"#;
+        let done = r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#;
+        let told = r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>b1</task-id>"}}"#;
+        write(&folder.join("agent-wait.jsonl"), &format!("{shell}\n{done}\n"), 900);
+        write(&folder.join("agent-told.jsonl"), &format!("{shell}\n{told}\n{done}\n"), 30);
+        write(&folder.join("agent-gone.jsonl"), &format!("{shell}\n{done}\n"), 4000);
+        let since = Some(SystemTime::now() - Duration::from_secs(3600));
         assert_eq!(
-            running_subagents(&folder),
+            running_subagents(&folder, since),
             [
+                Subagent { id: "wait".into(), description: "wait".into(), kind: String::new(), latest: None },
                 Subagent { id: "old".into(), description: "old".into(), kind: String::new(), latest: None },
                 Subagent {
                     id: "new".into(),
@@ -168,7 +182,7 @@ mod tests {
                 },
             ]
         );
-        assert!(running_subagents(&folder.join("missing")).is_empty());
+        assert!(running_subagents(&folder.join("missing"), since).is_empty());
         fs::remove_dir_all(folder).unwrap();
     }
 }

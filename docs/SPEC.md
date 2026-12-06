@@ -130,7 +130,7 @@ An agent profile is `{name, executable, arguments, config_dir, env, theme}` in `
 
 ### Subagents
 
-Running Claude Code subagents of a tab are listed under it in the Projects view (description and type), read from `<config>/projects/<cwd>/<session>/subagents/agent-*.jsonl`. A subagent counts as running until its transcript ends its turn or was not written for 10 minutes. Clicking one selects its tab.
+Running Claude Code subagents of a tab are listed under it in the Projects view (description and type), read from `<config>/projects/<cwd>/<session>/subagents/agent-*.jsonl`. A subagent counts as running until its transcript ends its turn or was not written for 10 minutes. One that ended its turn while a background shell it started has no `<task-notification>` yet still counts, as long as its transcript was written after the Claude Code process started. Clicking one selects its tab.
 
 ### Chat view
 

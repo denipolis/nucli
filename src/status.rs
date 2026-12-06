@@ -63,7 +63,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
             let cwd = status.cwd.clone()?;
             dirs.iter().map(|dir| claude::subagents_dir(dir, &cwd, &status.session_id)).find(|folder| folder.is_dir())
         })
-        .map(|folder| claude::running_subagents(&folder))
+        .map(|folder| claude::running_subagents(&folder, process.as_ref().and_then(|info| info.started)))
         .unwrap_or_default();
     let branch = process.as_ref().and_then(|info| info.cwd.as_deref()).and_then(crate::git::current_branch);
     let info = process.as_ref().filter(|_| agents.contains(&name)).map(|info| {
