@@ -2471,6 +2471,58 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
     )
 }
 
+pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity<Session>) -> Vec<crate::menu::Item> {
+    let mut items: Vec<crate::menu::Item> = info
+        .models
+        .iter()
+        .map(|model| {
+            let current = info.model.as_deref() == Some(model.name.as_str());
+            let (session, command) = (session.clone(), format!("/model {}", model.name));
+            let (name, used) = (model.detail.clone(), info.tokens.filter(|used| *used > 0 && !current));
+            crate::menu::Item::Action {
+                label: format!("{} {}", if current { "✓" } else { " " }, model.detail).into(),
+                key: model.name.clone(),
+                run: std::rc::Rc::new(move |_, window, cx| {
+                    let (session, command) = (session.clone(), command.clone());
+                    let Some(used) = used else {
+                        let _ = session.update(cx, |session, cx| session.say(&command, cx));
+                        return;
+                    };
+                    let detail = format!(
+                        "This conversation holds {} tokens of context. Its cache belongs to the current model, so the next message sends all of it to {name} again at the full price.",
+                        nucli_core::chips::tokens(used)
+                    );
+                    let answer = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        &format!("Switch to {name}?"),
+                        Some(&detail),
+                        &["Switch", "Cancel"],
+                        cx,
+                    );
+                    cx.spawn_in(window, async move |_, cx| {
+                        if let Ok(0) = answer.await {
+                            let _ = session.update(cx, |session, cx| session.say(&command, cx));
+                        }
+                    })
+                    .detach();
+                }),
+            }
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(crate::menu::Item::Separator);
+    }
+    items.push(crate::menu::action("Choose in the Terminal", move |_, window, cx| {
+        let _ = session.update(cx, |session, cx| {
+            session.say("/model", cx);
+            if session.agent_kind() != "claude" {
+                session.toggle_chat(window, cx);
+            }
+        });
+    }));
+    items
+}
+
 fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Vec<AnyElement> {
     use nucli_core::chips::{level, tokens};
     let Some(info) = session.agent_info.as_ref() else { return Vec::new() };
@@ -2494,7 +2546,7 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
     use crate::statusbar::Chip;
     if let Some(model) = info.model.clone().filter(|_| Chip::Model.shown(cx)) {
         chips.push(
-            chip("model", icons::MODEL, "Agent details", SessionEvent::AgentMenu)
+            chip("model", icons::MODEL, "Switch the model", SessionEvent::ModelMenu)
                 .child(div().text_color(theme.muted).child(model))
                 .into_any_element(),
         );

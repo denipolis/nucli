@@ -176,6 +176,7 @@ struct Found {
     skills: Vec<Entry>,
     servers: Vec<(String, PathBuf)>,
     windows: HashMap<String, u64>,
+    models: Vec<Entry>,
     long_context: bool,
 }
 
@@ -213,6 +214,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.memory = if parsed.memory.is_empty() { found.memory.clone() } else { parsed.memory.clone() };
     info.skills = skills(&parsed, &found);
     info.mcp = servers(&parsed, &found);
+    info.models = found.models.clone();
     if request.usage {
         info.limits = crate::usage::limits(layout.agent, &config, &parsed);
     }
@@ -557,6 +559,17 @@ fn claude_windows(config: &Path, found: &mut Found) {
             if let (Some(id), Some(window)) = (model["id"].as_str(), model["runtime"]["max_input_tokens"].as_u64()) {
                 found.windows.insert(id.to_string(), window);
             }
+            if let (Some(id), Some(name), "main") =
+                (model["id"].as_str(), model["name"].as_str(), model["section"].as_str().unwrap_or_default())
+                && !found.models.iter().any(|known| known.name == id)
+            {
+                found.models.push(Entry {
+                    name: id.to_string(),
+                    detail: name.to_string(),
+                    description: model["description"].as_str().unwrap_or_default().to_string(),
+                    ..Default::default()
+                });
+            }
         }
     }
 }
@@ -763,7 +776,10 @@ mod tests {
         write(&cwd.join(".mcp.json"), r#"{"mcpServers":{"redis":{}}}"#);
         write(
             &config.join("cache/model-catalog/x.json"),
-            r#"{"catalog":{"config":{"models":[{"id":"claude-next","runtime":{"max_input_tokens":1000000}}]}}}"#,
+            concat!(
+                r#"{"catalog":{"config":{"models":[{"id":"claude-next","name":"Next","section":"main","#,
+                r#""runtime":{"max_input_tokens":1000000}},{"id":"claude-old","name":"Old","section":"overflow"}]}}}"#,
+            ),
         );
         let transcript = history::claude_project_dir(&config, &cwd).join("s-1.jsonl");
         write(
@@ -787,6 +803,8 @@ mod tests {
         let info = probe(&request);
         assert_eq!(info.window, Some(1000000));
         assert_eq!(info.tokens, Some(300000));
+        let models: Vec<_> = info.models.iter().map(|model| (model.name.as_str(), model.detail.as_str())).collect();
+        assert_eq!(models, [("claude-next", "Next")]);
         let skills: Vec<_> = info.skills.iter().map(|skill| (skill.name.as_str(), skill.detail.as_str())).collect();
         assert_eq!(skills, [("summary", "user"), ("update-config", "built-in")]);
         assert_eq!(info.mcp.len(), 1);

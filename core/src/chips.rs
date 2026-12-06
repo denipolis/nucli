@@ -23,6 +23,7 @@ pub struct AgentInfo {
     pub compactions: usize,
     pub compacting: bool,
     pub limits: Vec<Limit>,
+    pub models: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

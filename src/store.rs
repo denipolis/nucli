@@ -825,6 +825,16 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::ModelMenu(position) => {
+                if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
+                    let (position, session) = (*position, entity.downgrade());
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, _, cx| {
+                            view.open_menu(position, crate::chat::model_menu(&info, session), cx)
+                        });
+                    });
+                }
+            }
             SessionEvent::Menu(position, target) => {
                 if let Some(window) = self.window_of(&id) {
                     let (position, target) = (*position, target.clone());
