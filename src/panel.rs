@@ -249,21 +249,6 @@ pub fn cycle_focused(
     true
 }
 
-pub fn select_focused_number(
-    view: &mut WorkspaceView,
-    number: usize,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) -> bool {
-    if focused_terminal(view, window, cx).is_none() {
-        return false;
-    }
-    if let Some(id) = panel_terminals(view, cx).get(number - 1) {
-        select_terminal(view, &panel_target(view, cx), id, window, cx);
-    }
-    true
-}
-
 pub fn run(view: &mut WorkspaceView, command: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let path = panel_target(view, cx);
     if panel_terminals(view, cx).is_empty() {

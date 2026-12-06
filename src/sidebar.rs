@@ -48,7 +48,6 @@ pub struct TabInfo {
     pub status: Option<(SharedString, Hsla)>,
     pub terminal: bool,
     pub gutter: f32,
-    pub numbered: bool,
     pub watched: bool,
     pub supervised: bool,
     pub subagents: Vec<crate::claude::Subagent>,
@@ -78,7 +77,6 @@ impl TabInfo {
             status: status_glyph(session, theme, tick),
             terminal: session.kind == Kind::Terminal,
             gutter: 12.0,
-            numbered: true,
             watched: false,
             supervised: session.supervised,
             subagents: session.subagents.clone(),
@@ -310,12 +308,10 @@ pub fn stripe(color: Hsla) -> gpui::Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(color)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tab_row(
     view: &WorkspaceView,
     project: &Project,
     info: TabInfo,
-    number: usize,
     selected: bool,
     link: Option<Link>,
     cx: &mut Context<WorkspaceView>,
@@ -359,14 +355,6 @@ fn tab_row(
                 .group_hover(group.clone(), |style| style.bg(theme.hover))
         })
         .when_some(tint, |this, tint| this.child(stripe(tint)))
-        .when(info.numbered, |this| {
-            this.child(
-                div()
-                    .w(px(14.0))
-                    .text_color(if selected { theme.on_accent } else { theme.faint })
-                    .child(if (1..=9).contains(&number) { number.to_string() } else { String::new() }),
-            )
-        })
         .child(
             div()
                 .text_color(if selected { theme.on_accent } else { glyph_color.unwrap_or(theme.muted) })
@@ -480,7 +468,6 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
         .collect();
     let settings = view.settings.is_some();
     let mut rows = Vec::new();
-    let order = state.ordered_tabs();
     for project in state.all_projects() {
         let project_hit = matches(query, &[&project.display_name(), &project.path.to_string_lossy()]);
         let tabs: Vec<&String> = project
@@ -509,16 +496,13 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
         }
         let selected_group = state.selected_tab().and_then(|selected| crate::splits::group(&state.layouts, selected));
         let group_of = |id: Option<&&String>| id.and_then(|id| crate::splits::group(&state.layouts, id));
-        let number_of = |id: &String| order.iter().position(|tab| tab == id).map(|index| index + 1).unwrap_or(0);
         let width = match loose {
             false => 12.0,
             true if tabs.iter().any(|id| group_of(Some(id)).is_some()) => 10.0,
             true => 0.0,
         };
-        let numbered = !loose || tabs.iter().any(|id| (1..=9).contains(&number_of(id)));
         for (index, id) in tabs.iter().enumerate() {
             let Some((_, session)) = sessions.iter().find(|(tab, _)| tab == *id) else { continue };
-            let number = number_of(id);
             let group = group_of(Some(id));
             let link = group.map(|group| Link {
                 first: group_of(index.checked_sub(1).and_then(|index| tabs.get(index))) != Some(group),
@@ -529,10 +513,9 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             let theme = ui::theme(cx);
             let mut info = TabInfo::new(session.read(cx), &theme, tick);
             info.gutter = width;
-            info.numbered = numbered;
             info.watched = crate::uplink::sidebar::watched(id, cx);
             let subagents = info.subagents.clone();
-            rows.push(tab_row(view, project, info, number, selected, link, cx));
+            rows.push(tab_row(view, project, info, selected, link, cx));
             let through = link.filter(|link| !link.last);
             for subagent in subagents {
                 let parent = (*id).clone();
@@ -547,7 +530,7 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .pl(px(if numbered { 34.0 } else { 14.0 }))
+                                .pl(px(14.0))
                                 .pr(px(8.0))
                                 .text_color(theme.muted)
                                 .hover(|style| style.bg(theme.hover))
@@ -639,7 +622,7 @@ fn board(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> 
             let project = state.project(&path).cloned().unwrap_or_default();
             let selected = state.selected_tab() == Some(id.as_str());
             let info = TabInfo::new(session.read(cx), &theme, tick);
-            rows.push(tab_row(view, &project, info, 0, selected, None, cx));
+            rows.push(tab_row(view, &project, info, selected, None, cx));
         }
         for (_, key, tab) in others {
             let id = crate::uplink::mirror_id(key, &tab.id);

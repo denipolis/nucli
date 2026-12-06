@@ -486,7 +486,7 @@ fn change_note(view: &mut WorkspaceView, name: &str, cx: &mut Context<WorkspaceV
     crate::store::store(cx).update(cx, |store, cx| store.set_note(&workspace, note, cx));
 }
 
-fn task_lines(view: &WorkspaceView, session: &Entity<Session>, number: Option<usize>, cx: &App) -> Vec<AnyElement> {
+fn task_lines(view: &WorkspaceView, session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let tick = view.store(cx).tick_fast;
     let data = session.read(cx);
@@ -511,11 +511,7 @@ fn task_lines(view: &WorkspaceView, session: &Entity<Session>, number: Option<us
                 .child(short_status(data)),
         )
         .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
-        .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)))
-        .children(number.map(|number| {
-            let key = if cfg!(target_os = "macos") { "⌘" } else { "^" };
-            div().flex_none().text_color(theme.faint).child(format!("{key}{number}"))
-        }));
+        .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)));
     let latest = latest(data).map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
     std::iter::once(line.into_any_element()).chain(latest).collect()
 }
@@ -570,13 +566,7 @@ fn change_lines(view: &WorkspaceView, path: &std::path::Path, cx: &mut Context<W
     ]
 }
 
-fn note_card(
-    view: &WorkspaceView,
-    state: &Workspace,
-    note: &Note,
-    number: Option<usize>,
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
+fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let session = note.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     let watched = note.tab.is_some() && state.nucleus.watching == note.tab && view.diff.is_none();
@@ -644,7 +634,7 @@ fn note_card(
     let mut lines = Vec::new();
     if !note.folded {
         if let Some(session) = &session {
-            lines.extend(task_lines(view, session, number, cx));
+            lines.extend(task_lines(view, session, cx));
         }
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, cx));
@@ -721,7 +711,6 @@ struct Notes {
 
 fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Context<WorkspaceView>) -> Notes {
     let width = notes_width(window);
-    let numbers = tasks(state, cx);
     let viewport = window.viewport_size();
     let area = view.pane_bounds.borrow().get(NOTES_AREA).map_or(viewport, |bounds| bounds.size);
     let moving = view.moving_note.clone();
@@ -737,8 +726,7 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
     let mut right = crate::review::cards(view, cx);
     let mut placed = Vec::new();
     for note in &state.nucleus.notes {
-        let number = note.tab.as_ref().and_then(|tab| numbers.iter().position(|item| item == tab)).map(|at| at + 1);
-        let card = note_card(view, state, note, number.filter(|number| *number <= 9), cx);
+        let card = note_card(view, state, note, cx);
         match position(note) {
             Some(at) => {
                 let x = at.x.min(area.width - width).max(px(0.0));
@@ -993,28 +981,14 @@ pub fn copy_chat(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
 }
 
-fn pick(
-    view: &mut WorkspaceView,
-    offset: isize,
-    number: Option<usize>,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) {
+fn pick(view: &mut WorkspaceView, offset: isize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).cloned() else { return };
     let ids = tasks(&state, cx);
-    let target = match number {
-        Some(number) => ids.get(number - 1).cloned(),
-        None => {
-            let current = state.nucleus.watching.as_ref().and_then(|id| ids.iter().position(|item| item == id));
-            let slots = ids.len() as isize + 1;
-            let now = current.map_or(0, |index| index as isize + 1);
-            let next = (now + offset).rem_euclid(slots);
-            if next == 0 { None } else { ids.get(next as usize - 1).cloned() }
-        }
-    };
-    if number.is_some() && target.is_none() {
-        return;
-    }
+    let current = state.nucleus.watching.as_ref().and_then(|id| ids.iter().position(|item| item == id));
+    let slots = ids.len() as isize + 1;
+    let now = current.map_or(0, |index| index as isize + 1);
+    let next = (now + offset).rem_euclid(slots);
+    let target = if next == 0 { None } else { ids.get(next as usize - 1).cloned() };
     nucleus::watch(view, target, window, cx);
 }
 
@@ -1037,17 +1011,8 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
                 nucleus::watch(view, None, window, cx);
             }
         }))
-        .on_action(cx.listener(|view, _: &NextTab, window, cx| pick(view, 1, None, window, cx)))
-        .on_action(cx.listener(|view, _: &PreviousTab, window, cx| pick(view, -1, None, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab1, window, cx| pick(view, 0, Some(1), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab2, window, cx| pick(view, 0, Some(2), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab3, window, cx| pick(view, 0, Some(3), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab4, window, cx| pick(view, 0, Some(4), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab5, window, cx| pick(view, 0, Some(5), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab6, window, cx| pick(view, 0, Some(6), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab7, window, cx| pick(view, 0, Some(7), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab8, window, cx| pick(view, 0, Some(8), window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab9, window, cx| pick(view, 0, Some(9), window, cx)));
+        .on_action(cx.listener(|view, _: &NextTab, window, cx| pick(view, 1, window, cx)))
+        .on_action(cx.listener(|view, _: &PreviousTab, window, cx| pick(view, -1, window, cx)));
     let root = leave::<NewShell>(root, cx);
     let root = leave::<NewAgent>(root, cx);
     let root = leave::<NewShellPicker>(root, cx);

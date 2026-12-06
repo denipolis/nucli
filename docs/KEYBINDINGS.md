@@ -37,7 +37,6 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | New terminal in the panel | `new_terminal` | ``ctrl-shift-` `` | ``ctrl-shift-` `` |
 | Tab switcher (hold the modifier, release to switch) | `tab_switcher` / `tab_switcher_back` | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
 | Next / previous tab | `next_tab` / `previous_tab` | `cmd-shift-]` / `cmd-shift-[` | `ctrl-alt-shift-]` / `ctrl-alt-shift-[` |
-| Tab 1 … 9 | `select_tab_1` … | `cmd-1` … `cmd-9` | `ctrl-shift-1` … `ctrl-shift-9` |
 | Collapse or expand a dock | `toggle_left_dock` / `toggle_right_dock` / `toggle_top_dock` / `toggle_bottom_dock` | | |
 | Reset the panel layout | `reset_layout` | | |
 | Filter the shown list | `filter_list` | `cmd-alt-f` | `ctrl-alt-f` |
@@ -76,9 +75,9 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Turn keep awake on or off | `toggle_keep_awake` | | |
 | Quit | `quit` | `cmd-q` | `ctrl-shift-q` |
 
-While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab`, `previous_tab` and `select_tab_1` … `select_tab_9` act on the panel's shells instead of the tabs.
+While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab` and `previous_tab` act on the panel's shells instead of the tabs.
 
-In Nucleus mode `select_tab_1` … `select_tab_9`, `next_tab` and `previous_tab` walk the task notes, and `close` goes back to the Nucleus chat.
+In Nucleus mode `next_tab` and `previous_tab` walk the task notes, and `close` goes back to the Nucleus chat.
 
 Terminal keys on macOS (fixed): `cmd-left` / `cmd-right` line start / end, `cmd-backspace` delete to line start, `alt-left` / `alt-right` word back / forward, `alt-backspace` delete word back, `alt` + key sends Meta (`ESC` prefix).
 

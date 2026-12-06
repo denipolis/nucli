@@ -2413,7 +2413,7 @@ fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement
             .into_any_element();
     }
     let hints: Vec<(String, &str)> =
-        [("toggle_nucleus", "tabs"), ("ask_nucleus", "ask from anywhere"), ("select_tab_1", "watch an agent")]
+        [("toggle_nucleus", "tabs"), ("ask_nucleus", "ask from anywhere"), ("next_tab", "watch an agent")]
             .into_iter()
             .map(|(name, text)| (crate::commands::key_for(name, cx), text))
             .filter(|(key, _)| !key.is_empty())

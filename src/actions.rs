@@ -1329,15 +1329,6 @@ fn cycle(view: &mut WorkspaceView, delta: i32, window: &mut Window, cx: &mut Con
     view.select_tab(&id, window, cx);
 }
 
-fn select_number(view: &mut WorkspaceView, number: usize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if crate::panel::select_focused_number(view, number, window, cx) {
-        return;
-    }
-    if let Some(id) = view.state(cx).and_then(|state| state.ordered_tabs().get(number - 1).cloned()) {
-        view.select_tab(&id, window, cx);
-    }
-}
-
 fn change_font(delta: f32, cx: &mut App) {
     settings::update(cx, |settings| {
         settings.font_size = if delta == 0.0 { 13.0 } else { (settings.font_size + delta).clamp(6.0, 48.0) };
@@ -1512,15 +1503,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         }))
         .on_action(cx.listener(|view, _: &NextTab, window, cx| cycle(view, 1, window, cx)))
         .on_action(cx.listener(|view, _: &PreviousTab, window, cx| cycle(view, -1, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab1, window, cx| select_number(view, 1, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab2, window, cx| select_number(view, 2, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab3, window, cx| select_number(view, 3, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab4, window, cx| select_number(view, 4, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab5, window, cx| select_number(view, 5, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab6, window, cx| select_number(view, 6, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab7, window, cx| select_number(view, 7, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab8, window, cx| select_number(view, 8, window, cx)))
-        .on_action(cx.listener(|view, _: &SelectTab9, window, cx| select_number(view, 9, window, cx)))
         .on_action(
             cx.listener(|_, _: &ToggleLeftDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Left))),
         )

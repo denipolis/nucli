@@ -50,15 +50,6 @@ actions!(
         TabSwitcherBack,
         NextTab,
         PreviousTab,
-        SelectTab1,
-        SelectTab2,
-        SelectTab3,
-        SelectTab4,
-        SelectTab5,
-        SelectTab6,
-        SelectTab7,
-        SelectTab8,
-        SelectTab9,
         ToggleLeftDock,
         ToggleRightDock,
         ToggleTopDock,
@@ -205,15 +196,6 @@ pub const COMMANDS: &[Command] = &[
     command!("tab_switcher_back", "Tab Switcher Back", TabSwitcherBack, "ctrl-shift-tab", "ctrl-shift-tab"),
     command!("next_tab", "Next Tab", NextTab, "cmd-shift-]", "ctrl-alt-shift-]"),
     command!("previous_tab", "Previous Tab", PreviousTab, "cmd-shift-[", "ctrl-alt-shift-["),
-    command!("select_tab_1", "Tab 1", SelectTab1, "cmd-1", "ctrl-shift-1"),
-    command!("select_tab_2", "Tab 2", SelectTab2, "cmd-2", "ctrl-shift-2"),
-    command!("select_tab_3", "Tab 3", SelectTab3, "cmd-3", "ctrl-shift-3"),
-    command!("select_tab_4", "Tab 4", SelectTab4, "cmd-4", "ctrl-shift-4"),
-    command!("select_tab_5", "Tab 5", SelectTab5, "cmd-5", "ctrl-shift-5"),
-    command!("select_tab_6", "Tab 6", SelectTab6, "cmd-6", "ctrl-shift-6"),
-    command!("select_tab_7", "Tab 7", SelectTab7, "cmd-7", "ctrl-shift-7"),
-    command!("select_tab_8", "Tab 8", SelectTab8, "cmd-8", "ctrl-shift-8"),
-    command!("select_tab_9", "Tab 9", SelectTab9, "cmd-9", "ctrl-shift-9"),
     command!("toggle_left_dock", "Collapse or Expand Left Dock", ToggleLeftDock, "", ""),
     command!("toggle_right_dock", "Collapse or Expand Right Dock", ToggleRightDock, "", ""),
     command!("toggle_top_dock", "Collapse or Expand Top Dock", ToggleTopDock, "", ""),
@@ -596,23 +578,7 @@ const GO_MENU: &[&str] = &[
     "previous_change",
 ];
 
-const WINDOW_MENU: &[&str] = &[
-    "minimize",
-    "zoom",
-    "-",
-    "next_tab",
-    "previous_tab",
-    "-",
-    "select_tab_1",
-    "select_tab_2",
-    "select_tab_3",
-    "select_tab_4",
-    "select_tab_5",
-    "select_tab_6",
-    "select_tab_7",
-    "select_tab_8",
-    "select_tab_9",
-];
+const WINDOW_MENU: &[&str] = &["minimize", "zoom", "-", "next_tab", "previous_tab"];
 
 pub const WINDOW_MENUS: [&str; 5] = ["File", "Edit", "View", "Go", "Window"];
 
