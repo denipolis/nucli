@@ -101,6 +101,7 @@ pub struct Chat {
     links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
     checked: HashSet<String>,
     scanned: usize,
+    pub roots: Vec<PathBuf>,
     unseen: usize,
     stepped: Option<usize>,
     drawn: Option<gpui::ListOffset>,
@@ -725,7 +726,7 @@ impl Session {
         if wanted.is_empty() {
             return;
         }
-        let (cwd, root) = (self.working_dir().to_path_buf(), self.project.clone());
+        let (cwd, root, roots) = (self.working_dir().to_path_buf(), self.project.clone(), self.chat.roots.clone());
         cx.spawn(async move |session, cx| {
             let found: Vec<(String, crate::terminal::links::Target)> = cx
                 .background_executor()
@@ -733,7 +734,11 @@ impl Session {
                     wanted
                         .into_iter()
                         .filter_map(|token| {
-                            crate::terminal::links::classify(&token, &cwd, &root).map(|target| (token, target))
+                            crate::terminal::links::classify(&token, &cwd, &root)
+                                .or_else(|| {
+                                    roots.iter().find_map(|root| crate::terminal::links::classify(&token, root, root))
+                                })
+                                .map(|target| (token, target))
                         })
                         .collect()
                 })
@@ -1313,7 +1318,7 @@ fn pictures(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
     let theme = look.theme;
     (!message.images.is_empty()).then(|| {
         div().flex().flex_wrap().gap(px(6.0)).children(message.images.iter().enumerate().map(|(at, picture)| {
-            let (session, image) = (look.paint.session.clone(), picture.image.clone());
+            let (session, image, preview) = (look.paint.session.clone(), picture.image.clone(), picture.clone());
             let (width, height) = thumbnail(picture.width, picture.height);
             div()
                 .id(SharedString::from(format!("chat-image-{index}-{at}")))
@@ -1322,7 +1327,7 @@ fn pictures(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme.accent))
                 .child(img(image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))
-                .tooltip(ui::tooltip("Open the image"))
+                .tooltip(move |_, cx| crate::chat_preview::picture(preview.clone(), cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     let _ = session.update(cx, |session, cx| session.open_image(image.clone(), cx));
@@ -2375,12 +2380,15 @@ fn attachment(
     let (glyph, color) =
         if path.is_dir() { (icons::FOLDER, None) } else { (icons::file(&name).0, Some(icons::file(&name).1)) };
     let target = path.to_path_buf();
+    let preview = path.to_path_buf();
     div()
+        .id(SharedString::from(format!("chat-attachment-{index}")))
         .flex()
         .items_center()
         .gap(px(6.0))
         .px(px(6.0))
         .max_w(px(260.0))
+        .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, cx))
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)

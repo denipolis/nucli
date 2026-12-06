@@ -163,7 +163,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
                             .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                crate::nucleus_view::open_diff(view, project.clone(), file.clone(), cx)
+                                crate::nucleus_view::open_diff(view, project.clone(), file.clone(), None, cx)
                             }))
                             .into_any_element()
                     })

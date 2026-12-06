@@ -289,6 +289,10 @@ fn parse_diff(diff: &str) -> Option<Vec<DiffLine>> {
     Some(lines)
 }
 
+pub fn plain_lines(path: &Path) -> Option<Vec<DiffLine>> {
+    read_text(path).map(|text| text_lines(&text))
+}
+
 fn text_lines(text: &str) -> Vec<DiffLine> {
     text.lines()
         .enumerate()

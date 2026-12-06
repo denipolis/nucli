@@ -585,6 +585,14 @@ pub fn colored(
         let (mut ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
         ranges.extend(tabs.iter().map(|(range, _, _)| range.clone()));
         let ids: Vec<String> = tabs.iter().map(|(_, id, _)| id.clone()).collect();
+        let files: Vec<(Range<usize>, std::path::PathBuf, Option<usize>)> = ranges
+            .iter()
+            .zip(&targets)
+            .filter_map(|(range, target)| match target {
+                Target::File(path, line) => Some((range.clone(), path.clone(), *line)),
+                Target::Url(_) => None,
+            })
+            .collect();
         let text = InteractiveText::new(id, styled).on_click(ranges, move |index, window, cx| {
             match targets.get(index).cloned() {
                 Some(Target::Url(url)) => cx.open_url(&url),
@@ -599,10 +607,13 @@ pub fn colored(
                 None => {}
             }
         });
-        if tabs.is_empty() {
+        if tabs.is_empty() && files.is_empty() {
             text.into_any_element()
         } else {
             text.tooltip(move |at, _, cx| {
+                if let Some((_, path, line)) = files.iter().find(|(range, _, _)| range.contains(&at)) {
+                    return Some(crate::chat_preview::file(path.clone(), *line, cx));
+                }
                 tabs.iter().find(|(range, _, _)| range.contains(&at)).map(|(_, _, tab)| crate::chat::preview(tab, cx))
             })
             .into_any_element()

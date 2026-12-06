@@ -278,7 +278,12 @@ impl Store {
                 let mut events = Vec::new();
                 for (id, probe) in results {
                     let Some(entity) = store.sessions.get(&id).cloned() else { continue };
+                    let roots: Vec<std::path::PathBuf> = store
+                        .nucleus_of(&id)
+                        .map(|workspace| workspace.projects.iter().map(|project| project.path.clone()).collect())
+                        .unwrap_or_default();
                     let event = entity.update(cx, |session, cx| {
+                        session.chat.roots = roots;
                         let event = session.apply(probe, &commands, cx);
                         session.flush_pending(cx);
                         session.return_unsent(cx);

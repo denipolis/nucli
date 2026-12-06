@@ -6,6 +6,7 @@ mod backend;
 mod changes;
 mod chat;
 mod chat_complete;
+mod chat_preview;
 mod chat_text;
 mod claude;
 mod cli;

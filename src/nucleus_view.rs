@@ -15,22 +15,64 @@ pub struct Diff {
     pub project: std::path::PathBuf,
     pub file: String,
     pub lines: Option<Vec<crate::git::DiffLine>>,
+    line: Option<usize>,
+    scroll: gpui::UniformListScrollHandle,
 }
 
-pub fn open_diff(view: &mut WorkspaceView, project: std::path::PathBuf, file: String, cx: &mut Context<WorkspaceView>) {
-    view.diff = Some(Diff { project: project.clone(), file: file.clone(), lines: None });
+pub fn open_diff(
+    view: &mut WorkspaceView,
+    project: std::path::PathBuf,
+    file: String,
+    line: Option<usize>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let scroll = gpui::UniformListScrollHandle::new();
+    view.diff = Some(Diff { project: project.clone(), file: file.clone(), lines: None, line, scroll });
     cx.notify();
     cx.spawn(async move |view, cx| {
         let (dir, path) = (project.clone(), file.clone());
-        let lines = cx.background_executor().spawn(async move { crate::git::file_diff(&dir, &path, None) }).await;
+        let lines = cx
+            .background_executor()
+            .spawn(async move {
+                crate::git::file_diff(&dir, &path, None).or_else(|| crate::git::plain_lines(&dir.join(&path)))
+            })
+            .await;
         let _ = view.update(cx, |view, cx| {
             if let Some(diff) = view.diff.as_mut().filter(|diff| diff.project == project && diff.file == file) {
-                diff.lines = Some(lines.unwrap_or_default());
+                let lines = lines.unwrap_or_default();
+                let target = line.and_then(|line| lines.iter().position(|row| row.new == Some(line)));
+                if let Some(index) = target {
+                    diff.scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
+                }
+                diff.lines = Some(lines);
                 cx.notify();
             }
         });
     })
     .detach();
+}
+
+pub fn open_file(
+    view: &mut WorkspaceView,
+    path: std::path::PathBuf,
+    line: Option<usize>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let project = view
+        .state(cx)
+        .and_then(|state| {
+            state
+                .projects
+                .iter()
+                .map(|project| &project.path)
+                .filter(|root| path.starts_with(root))
+                .max_by_key(|root| root.as_os_str().len())
+                .cloned()
+        })
+        .or_else(|| path.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_default();
+    let file = path.strip_prefix(&project).unwrap_or(&path).to_string_lossy().into_owned();
+    open_diff(view, project, file, line, cx);
 }
 
 fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
@@ -44,12 +86,14 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .map(|project| project.display_name())
         .unwrap_or_default();
     let lines = diff.lines.clone();
+    let (target, scroll) = (diff.line, diff.scroll.clone());
     let (added, removed) = lines.iter().flatten().fold((0, 0), |(added, removed), line| match line.kind {
         LineKind::Added => (added + 1, removed),
         LineKind::Removed => (added, removed + 1),
         LineKind::Context => (added, removed),
     });
-    let (path, file) = (diff.project.clone(), diff.project.join(&diff.file));
+    let (path, file, line) = (diff.project.clone(), diff.project.join(&diff.file), diff.line);
+    let known = view.state(cx).is_some_and(|state| state.project(&path).is_some());
     let header = div()
         .flex_none()
         .flex()
@@ -77,8 +121,10 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
         .child(div().flex_none().max_w(px(420.0)).truncate().child(diff.file.clone()))
         .child(div().flex_none().text_color(theme.faint).child(project))
-        .child(div().flex_none().text_color(theme.green).child(format!("+{added}")))
-        .child(div().flex_none().text_color(theme.red).child(format!("-{removed}")))
+        .when(added + removed > 0, |this| {
+            this.child(div().flex_none().text_color(theme.green).child(format!("+{added}")))
+                .child(div().flex_none().text_color(theme.red).child(format!("-{removed}")))
+        })
         .child(div().flex_1())
         .child(
             div()
@@ -89,8 +135,10 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                 .child("[open in tabs]")
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.diff = None;
-                    crate::actions::show_project(view, &path, window, cx);
-                    view.open_path(&file, None, window, cx);
+                    if known {
+                        crate::actions::show_project(view, &path, window, cx);
+                    }
+                    view.open_path(&file, line, window, cx);
                 })),
         );
     let body = match lines {
@@ -118,6 +166,8 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                             let number = |value: Option<usize>| {
                                 format!("{:>digits$}", value.map(|value| value.to_string()).unwrap_or_default())
                             };
+                            let background =
+                                if target.is_some() && line.new == target { Some(theme.selection) } else { background };
                             div()
                                 .h(height)
                                 .w_full()
@@ -134,6 +184,7 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                         .collect()
                 }),
             )
+            .track_scroll(&scroll)
             .flex_1()
             .font_family(crate::settings::get(cx).font.clone())
             .text_size(px(crate::settings::get(cx).font_size()))
@@ -503,7 +554,7 @@ fn change_lines(view: &WorkspaceView, path: &std::path::Path, cx: &mut Context<W
             .hover(|style| style.bg(theme.hover))
             .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
             .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-            .on_click(cx.listener(move |view, _, _, cx| open_diff(view, project.clone(), file.clone(), cx)))
+            .on_click(cx.listener(move |view, _, _, cx| open_diff(view, project.clone(), file.clone(), None, cx)))
             .into_any_element()
     });
     vec![
