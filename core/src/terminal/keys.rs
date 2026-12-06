@@ -153,12 +153,10 @@ fn control_byte(key: char) -> Option<u8> {
 }
 
 pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let clean = normalized.replace('\x1b', "");
-        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
+        format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
     } else {
-        normalized.into_bytes()
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
     }
 }
 
@@ -190,6 +188,7 @@ mod tests {
     fn pastes() {
         assert_eq!(paste("a\nb", TermMode::default()), b"a\rb".to_vec());
         assert_eq!(paste("x\x1b", TermMode::BRACKETED_PASTE), b"\x1b[200~x\x1b[201~".to_vec());
+        assert_eq!(paste("a\n\n/b.png", TermMode::BRACKETED_PASTE), b"\x1b[200~a\n\n/b.png\x1b[201~".to_vec());
     }
 
     #[test]
