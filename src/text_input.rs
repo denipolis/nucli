@@ -33,33 +33,54 @@ actions!(
         Up,
         Down,
         DeleteWord,
+        DeleteWordForward,
+        DeleteToStart,
+        DeleteToEnd,
         WordLeft,
         WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectHome,
+        SelectEnd,
+        SelectUp,
+        SelectDown,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         NextField,
         Newline
     ]
 );
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use crate::commands::{self, primary, word};
     let context = Some("TextInput");
-    vec![
+    let mut keys = vec![
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("left", Left, context),
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new(crate::commands::primary!("a"), SelectAll, context),
-        KeyBinding::new(crate::commands::primary!("v"), Paste, context),
-        KeyBinding::new(crate::commands::primary!("c"), Copy, context),
-        KeyBinding::new(crate::commands::primary!("x"), Cut, context),
-        KeyBinding::new(crate::commands::word!("backspace"), DeleteWord, context),
-        KeyBinding::new(crate::commands::word!("left"), WordLeft, context),
-        KeyBinding::new(crate::commands::word!("right"), WordRight, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new(primary!("a"), SelectAll, context),
+        KeyBinding::new(primary!("v"), Paste, context),
+        KeyBinding::new(primary!("c"), Copy, context),
+        KeyBinding::new(primary!("x"), Cut, context),
+        KeyBinding::new(primary!("z"), commands::Undo, context),
+        KeyBinding::new(primary!("shift-z"), commands::Redo, context),
+        KeyBinding::new(word!("backspace"), DeleteWord, context),
+        KeyBinding::new(word!("delete"), DeleteWordForward, context),
+        KeyBinding::new(word!("left"), WordLeft, context),
+        KeyBinding::new(word!("right"), WordRight, context),
+        KeyBinding::new(word!("shift-left"), SelectWordLeft, context),
+        KeyBinding::new(word!("shift-right"), SelectWordRight, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
-        KeyBinding::new(crate::commands::primary!("left"), Home, context),
-        KeyBinding::new(crate::commands::primary!("right"), End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("shift-enter", Up, context),
@@ -71,7 +92,37 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-n", Down, context),
         KeyBinding::new("shift-enter", Newline, Some("TextInput && multiline")),
         KeyBinding::new("alt-enter", Newline, Some("TextInput && multiline")),
-    ]
+    ];
+    if cfg!(target_os = "macos") {
+        keys.extend([
+            KeyBinding::new("cmd-left", Home, context),
+            KeyBinding::new("cmd-right", End, context),
+            KeyBinding::new("cmd-shift-left", SelectHome, context),
+            KeyBinding::new("cmd-shift-right", SelectEnd, context),
+            KeyBinding::new("cmd-up", DocumentStart, context),
+            KeyBinding::new("cmd-down", DocumentEnd, context),
+            KeyBinding::new("cmd-shift-up", SelectDocumentStart, context),
+            KeyBinding::new("cmd-shift-down", SelectDocumentEnd, context),
+            KeyBinding::new("cmd-backspace", DeleteToStart, context),
+            KeyBinding::new("cmd-delete", DeleteToEnd, context),
+            KeyBinding::new("ctrl-a", Home, context),
+            KeyBinding::new("ctrl-e", End, context),
+            KeyBinding::new("ctrl-b", Left, context),
+            KeyBinding::new("ctrl-f", Right, context),
+            KeyBinding::new("ctrl-h", Backspace, context),
+            KeyBinding::new("ctrl-d", Delete, context),
+            KeyBinding::new("ctrl-k", DeleteToEnd, context),
+        ]);
+    } else {
+        keys.extend([
+            KeyBinding::new("ctrl-home", DocumentStart, context),
+            KeyBinding::new("ctrl-end", DocumentEnd, context),
+            KeyBinding::new("ctrl-shift-home", SelectDocumentStart, context),
+            KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, context),
+            KeyBinding::new("ctrl-y", commands::Redo, context),
+        ]);
+    }
+    keys
 }
 
 pub enum InputEvent {
@@ -94,6 +145,9 @@ pub struct TextInput {
     pub menu: bool,
     layout: Option<Layout>,
     bounds: Option<Bounds<Pixels>>,
+    undo: Vec<(String, Range<usize>)>,
+    redo: Vec<(String, Range<usize>)>,
+    typing: bool,
 }
 
 const MAX_LINES: f32 = 10.0;
@@ -177,6 +231,9 @@ impl TextInput {
             menu: false,
             layout: None,
             bounds: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
         }
     }
 
@@ -197,19 +254,52 @@ impl TextInput {
         if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.replace(['\n', '\r'], " ") }
     }
 
-    fn vertical(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+    fn vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) -> bool {
         let Some(layout) = self.layout.as_ref().filter(|_| self.multiline) else { return false };
-        let at = self.layout.as_ref().map(|layout| layout.position(self.cursor())).unwrap_or_default();
+        let at = layout.position(self.cursor());
         let y = if down { at.y + layout.line_height } else { at.y - layout.line_height };
         if y < px(0.0) || y >= layout.height() {
             return false;
         }
         let index = layout.index_at(point(at.x, y + layout.line_height / 2.0));
-        self.move_to(index, cx);
+        self.go(index, select, cx);
         true
     }
 
+    fn go(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        if select { self.select_to(offset, cx) } else { self.move_to(offset, cx) }
+    }
+
+    fn line_start(&self, offset: usize) -> usize {
+        self.text[..offset].rfind('\n').map_or(0, |index| index + 1)
+    }
+
+    fn line_end(&self, offset: usize) -> usize {
+        self.text[offset..].find('\n').map_or(self.text.len(), |index| offset + index)
+    }
+
+    fn remember(&mut self, typing: bool) {
+        if !(typing && self.typing) {
+            self.undo.push((self.text.clone(), self.selected.clone()));
+        }
+        self.redo.clear();
+        self.typing = typing;
+    }
+
+    fn history(&mut self, undo: bool, cx: &mut Context<Self>) {
+        let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let Some((text, selected)) = from.pop() else { return cx.propagate() };
+        to.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+        self.selected = selected;
+        self.reversed = false;
+        self.marked = None;
+        self.typing = false;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.remember(false);
         self.text = self.clean(text);
         self.selected = 0..self.text.len();
         self.reversed = false;
@@ -219,6 +309,9 @@ impl TextInput {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.text.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
         self.selected = 0..0;
         self.marked = None;
         cx.emit(InputEvent::Changed);
@@ -245,11 +338,13 @@ impl TextInput {
         let offset = self.boundary(offset);
         self.selected = offset..offset;
         self.reversed = false;
+        self.typing = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = self.boundary(offset);
+        self.typing = false;
         if self.reversed {
             self.selected.start = offset
         } else {
@@ -282,6 +377,14 @@ impl TextInput {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        self.remember(false);
+        self.apply(range, text, cx);
+    }
+
+    fn apply(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let text = &self.clean(text);
         self.text.replace_range(range.clone(), text);
         let end = range.start + text.len();
@@ -308,9 +411,32 @@ impl TextInput {
         self.replace(self.selected.clone(), "", cx);
     }
 
+    fn erase(&mut self, target: usize, cx: &mut Context<Self>) {
+        let range = match self.selected.is_empty() {
+            true => target.min(self.cursor())..target.max(self.cursor()),
+            false => self.selected.clone(),
+        };
+        self.replace(range, "", cx);
+    }
+
     fn delete_word(&mut self, _: &DeleteWord, _: &mut Window, cx: &mut Context<Self>) {
-        let start = self.word_start(self.cursor());
-        self.replace(start..self.cursor(), "", cx);
+        self.erase(self.word_start(self.cursor()), cx);
+    }
+
+    fn delete_word_forward(&mut self, _: &DeleteWordForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.erase(self.word_end(self.cursor()), cx);
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, _: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let start = self.line_start(cursor);
+        self.erase(if start == cursor { self.previous(cursor) } else { start }, cx);
+    }
+
+    fn delete_to_end(&mut self, _: &DeleteToEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let end = self.line_end(cursor);
+        self.erase(if end == cursor { self.next(cursor) } else { end }, cx);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -331,6 +457,49 @@ impl TextInput {
         self.move_to(self.word_end(self.cursor()), cx);
     }
 
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_start(self.cursor()), cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_end(self.cursor()), cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.line_start(self.cursor()), cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.line_end(self.cursor()), cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.vertical(false, true, cx) {
+            self.select_to(0, cx);
+        }
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.vertical(true, true, cx) {
+            self.select_to(self.text.len(), cx);
+        }
+    }
+
+    fn document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selected == (0..0) {
+            return cx.propagate();
+        }
+        self.move_to(0, cx);
+    }
+
+    fn document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let end = self.text.len();
+        if self.selected == (end..end) {
+            return cx.propagate();
+        }
+        self.move_to(end, cx);
+    }
+
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.previous(self.cursor()), cx);
     }
@@ -346,11 +515,11 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.move_to(self.line_start(self.cursor()), cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.text.len(), cx);
+        self.move_to(self.line_end(self.cursor()), cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -444,7 +613,8 @@ impl EntityInputHandler for TextInput {
     ) {
         let range =
             range.map(|range| self.range_from_utf16(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
-        self.replace(range, text, cx);
+        self.remember(true);
+        self.apply(range, text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -457,6 +627,7 @@ impl EntityInputHandler for TextInput {
     ) {
         let range =
             range.map(|range| self.range_from_utf16(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
+        self.remember(true);
         self.text.replace_range(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
         self.selected = selected
@@ -711,6 +882,21 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word))
+            .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::delete_to_start))
+            .on_action(cx.listener(Self::delete_to_end))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::document_start))
+            .on_action(cx.listener(Self::document_end))
+            .on_action(cx.listener(|input, _: &SelectDocumentStart, _, cx| input.select_to(0, cx)))
+            .on_action(cx.listener(|input, _: &SelectDocumentEnd, _, cx| input.select_to(input.text.len(), cx)))
+            .on_action(cx.listener(|input, _: &crate::commands::Undo, _, cx| input.history(true, cx)))
+            .on_action(cx.listener(|input, _: &crate::commands::Redo, _, cx| input.history(false, cx)))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::word_left))
@@ -734,12 +920,12 @@ impl Render for TextInput {
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(InputEvent::Submit)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(InputEvent::Cancel)))
             .on_action(cx.listener(|input, _: &Up, _, cx| {
-                if input.menu || !input.vertical(false, cx) {
+                if input.menu || !input.vertical(false, false, cx) {
                     cx.emit(InputEvent::Up)
                 }
             }))
             .on_action(cx.listener(|input, _: &Down, _, cx| {
-                if input.menu || !input.vertical(true, cx) {
+                if input.menu || !input.vertical(true, false, cx) {
                     cx.emit(InputEvent::Down)
                 }
             }))
