@@ -9,6 +9,7 @@ use gpui::{
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::chat_text::{Paint, Selection, marks, run};
 use crate::messages::{Call, Message, Role};
@@ -95,6 +96,7 @@ pub struct Chat {
     pub asking: bool,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
+    cache_warned: bool,
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
@@ -512,6 +514,15 @@ impl Session {
         if !(self.is_running() || self.nucleus && self.exit.is_some()) {
             return;
         }
+        let stale = self.activity != Activity::Working
+            && !text.starts_with(['/', '!'])
+            && self.agent_info.as_ref().and_then(|info| crate::cache::expired(info, SystemTime::now())).is_some();
+        if stale && !self.chat.cache_warned {
+            self.chat.cache_warned = true;
+            cx.notify();
+            return;
+        }
+        self.chat.cache_warned = false;
         let text = quote.unwrap_or_default() + &text;
         let text = text.trim_end().to_string();
         self.chat.reply = None;
@@ -2211,7 +2222,13 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
 fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: &App) -> Option<(String, gpui::Hsla)> {
     let tick = crate::store::store(cx).read(cx).tick_fast;
     let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
+    let stale = session
+        .agent_info
+        .as_ref()
+        .filter(|_| session.chat.cache_warned)
+        .and_then(|info| crate::cache::expired(info, SystemTime::now()));
     match (session.exit, session.activity) {
+        _ if stale.is_some() => stale.map(|expired| (crate::cache::warning(&expired), theme.orange)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
@@ -2737,7 +2754,11 @@ fn composer_box(
                         .px(px(6.0))
                         .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                         .when(!ready, |this| this.text_color(theme.faint))
-                        .child(if working { "[enter] queue" } else { "[enter] send" })
+                        .child(match (working, session.chat.cache_warned) {
+                            (true, _) => "[enter] queue",
+                            (false, true) => "[enter] send anyway",
+                            (false, false) => "[enter] send",
+                        })
                         .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
                 ),
         )

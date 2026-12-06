@@ -24,6 +24,8 @@ pub struct AgentInfo {
     pub compacting: bool,
     pub limits: Vec<Limit>,
     pub models: Vec<Entry>,
+    pub replied: Option<SystemTime>,
+    pub cache_ttl: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

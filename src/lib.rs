@@ -3,6 +3,7 @@ mod agent_info;
 mod agents;
 mod awake;
 mod backend;
+mod cache;
 mod changes;
 mod chat;
 mod chat_complete;

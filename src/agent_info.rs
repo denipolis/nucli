@@ -215,6 +215,8 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.skills = skills(&parsed, &found);
     info.mcp = servers(&parsed, &found);
     info.models = found.models.clone();
+    info.replied = parsed.replied;
+    info.cache_ttl = parsed.cache_ttl;
     if request.usage {
         info.limits = crate::usage::limits(layout.agent, &config, &parsed);
     }

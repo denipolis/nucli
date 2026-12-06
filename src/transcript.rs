@@ -31,6 +31,8 @@ pub struct Parsed {
     pub calls: BTreeMap<String, usize>,
     pub compactions: usize,
     pub limits: Vec<crate::usage::Limit>,
+    pub replied: Option<std::time::SystemTime>,
+    pub cache_ttl: Option<u64>,
 }
 
 #[derive(Default)]
@@ -209,6 +211,13 @@ fn claude(json: &Value, parsed: &mut Parsed) {
                 .sum();
             if tokens > 0 {
                 parsed.set_tokens(tokens);
+                parsed.replied = json["timestamp"].as_str().and_then(crate::usage::parse_time).or(parsed.replied);
+            }
+            let created = |key: &str| usage["cache_creation"][key].as_u64().unwrap_or_default() > 0;
+            if created("ephemeral_1h_input_tokens") {
+                parsed.cache_ttl = Some(3600);
+            } else if created("ephemeral_5m_input_tokens") {
+                parsed.cache_ttl = Some(300);
             }
             for block in message["content"].as_array().into_iter().flatten() {
                 if block["type"] == "tool_use"
@@ -484,7 +493,7 @@ mod tests {
                 r#"{"type":"attachment","attachment":{"type":"mcp_instructions_delta","addedNames":["claude.ai Docs","codegraph"]}}"#,
                 r#"{"type":"attachment","attachment":{"type":"deferred_tools_delta","addedNames":["WebFetch","mcp__claude_ai_Docs__read","mcp__redis__get"]}}"#,
                 r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"Base directory for this skill: /home/u/.claude/plugins/cache/caveman/caveman/2.7.0/skills/caveman\n\n# Caveman"}]}}"#,
-                r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":900,"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__redis__get"},{"type":"tool_use","name":"Bash"}]}}"#,
+                r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":900,"cache_creation":{"ephemeral_1h_input_tokens":100},"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__redis__get"},{"type":"tool_use","name":"Bash"}]}}"#,
                 r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku","usage":{"input_tokens":5000}}}"#,
                 r#"{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}"#,
                 r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":250000}}"#,
@@ -493,6 +502,8 @@ mod tests {
         );
         assert_eq!(parsed.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(parsed.tokens, Some(1002));
+        assert_eq!(parsed.cache_ttl, Some(3600));
+        assert_eq!(parsed.replied, crate::usage::parse_time("2026-01-02T03:04:05.000Z"));
         assert_eq!(parsed.peak, 250000);
         assert_eq!(parsed.compactions, 1);
         let memory: Vec<_> = parsed.memory.iter().map(|entry| (entry.name.as_str(), entry.detail.as_str())).collect();
