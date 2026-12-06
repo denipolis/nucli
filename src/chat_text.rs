@@ -196,9 +196,16 @@ fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let url = &tail[..end];
     let fine = !label.is_empty()
         && !label.contains(['[', ']'])
-        && url.starts_with("http")
+        && (url.starts_with("http") || url.starts_with("file://"))
         && !url.contains(char::is_whitespace);
+    let label = label.strip_prefix('`').and_then(|inner| inner.strip_suffix('`')).unwrap_or(label);
     fine.then_some((label, url, close + 2 + end + 1))
+}
+
+fn target(url: &str) -> Target {
+    let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let line = fragment.strip_prefix('L').and_then(|lines| lines.split('-').next()?.parse().ok());
+    crate::folder_from_url(path).map_or_else(|| Target::Url(url.to_string()), |path| Target::File(path, line))
 }
 
 type Links = Vec<(Range<usize>, String)>;
@@ -506,7 +513,7 @@ pub fn colored(
         .into_iter()
         .filter(|(range, _)| !overlaps(range))
         .filter_map(|(range, token)| paint.links.get(token).map(|target| (range, target.clone())))
-        .chain(named.iter().map(|(range, url)| (range.clone(), Target::Url(url.clone()))))
+        .chain(named.iter().map(|(range, url)| (range.clone(), target(url))))
         .collect();
     let tabs: Vec<(Range<usize>, String, Entity<Session>)> = tokens(&shown)
         .into_iter()
@@ -686,6 +693,10 @@ mod tests {
         assert_eq!(spans, vec![(4..12, Inline { bold: true, ..Inline::default() })]);
         assert_eq!(links, vec![(4..12, "https://x.dev/a".to_string()), (32..33, "https://y.io".to_string())]);
         assert_eq!(marked("`[a](https://x)`").2, Vec::new());
+        assert_eq!(marked("[a.rs](file:///x/a.rs#L5-L9)").0, "a.rs");
+        assert_eq!(marked("[`12c06cc`](https://x)").0, "12c06cc");
+        assert_eq!(target("file:///x/a%20b.rs#L5-L9"), Target::File("/x/a b.rs".into(), Some(5)));
+        assert_eq!(target("https://y.io"), Target::Url("https://y.io".into()));
     }
 
     #[test]
