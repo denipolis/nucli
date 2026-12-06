@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::chat_text::{Paint, Selection, marks, run};
 use crate::messages::{Call, Message, Role};
-use crate::session::{Activity, Session};
+use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
@@ -2471,6 +2471,63 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
     )
 }
 
+fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Vec<AnyElement> {
+    use nucli_core::chips::{level, tokens};
+    let Some(info) = session.agent_info.as_ref() else { return Vec::new() };
+    let id = session.id.clone();
+    let hover = theme.hover;
+    let chip =
+        |name: &str, glyph: &'static str, tip: &'static str, event: fn(gpui::Point<gpui::Pixels>) -> SessionEvent| {
+            div()
+                .id(SharedString::from(format!("chat-{name}-{id}")))
+                .flex_none()
+                .flex()
+                .gap(px(6.0))
+                .px(px(6.0))
+                .text_color(theme.faint)
+                .hover(move |style| style.bg(hover))
+                .child(glyph)
+                .tooltip(ui::tooltip(tip))
+                .on_click(cx.listener(move |_, click: &gpui::ClickEvent, _, cx| cx.emit(event(click.position()))))
+        };
+    let mut chips = Vec::new();
+    use crate::statusbar::Chip;
+    if let Some(model) = info.model.clone().filter(|_| Chip::Model.shown(cx)) {
+        chips.push(
+            chip("model", icons::MODEL, "Agent details", SessionEvent::AgentMenu)
+                .child(div().text_color(theme.muted).child(model))
+                .into_any_element(),
+        );
+    }
+    if (info.tokens.is_some() || info.compacting) && Chip::Context.shown(cx) {
+        let mut element = chip("context", icons::GAUGE, "Context details", SessionEvent::AgentMenu);
+        if info.compacting {
+            let spinner = icons::SPINNER[crate::store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
+            element = element.child(div().text_color(theme.accent).child(format!("{spinner} compacting")));
+        }
+        match (info.tokens, info.window.filter(|window| *window > 0)) {
+            (Some(used), Some(window)) => {
+                let percent = used * 100 / window;
+                element = element.child(div().text_color(level(percent, theme)).child(format!("{percent}%")));
+            }
+            (Some(used), None) => element = element.child(div().text_color(theme.muted).child(tokens(used))),
+            (None, _) => {}
+        }
+        chips.push(element.into_any_element());
+    }
+    if !info.limits.is_empty() && Chip::Usage.shown(cx) {
+        let mut element = chip("limits", icons::LIMITS, "Usage limits", SessionEvent::AgentMenu);
+        for limit in &info.limits {
+            let percent = limit.current();
+            element = element
+                .child(div().text_color(theme.muted).child(limit.label()))
+                .child(div().text_color(level(percent, theme)).child(format!("{percent}%")));
+        }
+        chips.push(element.into_any_element());
+    }
+    chips
+}
+
 fn composer_box(
     session: &Session,
     composer: Entity<TextInput>,
@@ -2487,7 +2544,7 @@ fn composer_box(
         let (glyph, color) = profile_glyph(session, cx);
         (glyph, color.color(theme.dark), profile)
     });
-    let context = crate::nucleus_view::context(session, theme).filter(|_| session.nucleus);
+    let info = agent_bar(session, theme, cx);
     let (hover, accent) = (theme.hover, theme.accent);
     let chip = |name: &str, color: gpui::Hsla| {
         div()
@@ -2600,7 +2657,7 @@ fn composer_box(
                     )
                 })
                 .child(div().flex_1())
-                .when_some(context, |this, (text, color)| this.child(div().flex_none().text_color(color).child(text)))
+                .children(info)
                 .when(session.nucleus, |this| {
                     this.child(
                         chip("terminal", theme.faint)

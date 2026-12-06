@@ -228,7 +228,7 @@ fn short_status(session: &Session) -> String {
     }
 }
 
-pub fn context(session: &Session, theme: &crate::theme::Theme) -> Option<(String, Hsla)> {
+fn context(session: &Session, theme: &crate::theme::Theme) -> Option<(String, Hsla)> {
     let info = session.agent_info.as_ref()?;
     let percent = info.tokens? * 100 / info.window.filter(|window| *window > 0)?;
     let color = match percent {

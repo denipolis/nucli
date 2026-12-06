@@ -409,7 +409,12 @@ fn session_chips(
     chips.extend(watched_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
         let root = project.unwrap_or_else(|| folder.clone());
-        chips.extend(agent_chips(Rc::new(info), Some(root), theme, cx));
+        let chat = session.chat.shown && session.chat.capable;
+        chips.extend(
+            agent_chips(Rc::new(info), Some(root), theme, cx)
+                .into_iter()
+                .filter(|(chip, _)| !chat || !matches!(chip, Chip::Model | Chip::Context | Chip::Usage)),
+        );
     }
     chips
 }
@@ -614,7 +619,7 @@ fn agent_chips(info: Rc<AgentInfo>, root: Option<PathBuf>, theme: &Theme, cx: &C
     chips
 }
 
-fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
+pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
     let name = crate::agents::AgentKind::from_executable(&info.agent)
         .map(|kind| kind.display_name().to_string())
         .unwrap_or_else(|| info.agent.clone());
