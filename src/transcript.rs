@@ -12,6 +12,7 @@ pub enum Format {
     Codex,
     Pi,
     Gemini,
+    Antigravity,
 }
 
 pub use nucli_core::chips::Entry;
@@ -80,6 +81,7 @@ pub fn parse_line(format: Format, line: &str, parsed: &mut Parsed) {
         Format::Codex => !line.contains("\"function_call_output\"") && !line.contains("\"reasoning\""),
         Format::Pi => !line.contains("\"role\":\"toolResult\""),
         Format::Gemini => !line.starts_with("{\"$"),
+        Format::Antigravity => line.contains("\"PLANNER_RESPONSE\""),
     };
     if !wanted {
         return;
@@ -90,6 +92,7 @@ pub fn parse_line(format: Format, line: &str, parsed: &mut Parsed) {
         Format::Codex => codex(&json, parsed),
         Format::Pi => pi(&json, parsed),
         Format::Gemini => gemini(&json, parsed),
+        Format::Antigravity => antigravity(&json, parsed),
     }
 }
 
@@ -470,6 +473,24 @@ fn gemini(json: &Value, parsed: &mut Parsed) {
     }
 }
 
+fn antigravity(json: &Value, parsed: &mut Parsed) {
+    if json["type"] != "PLANNER_RESPONSE" {
+        return;
+    }
+    if let Some(model) = json["model"].as_str() {
+        parsed.model = Some(model.to_string());
+    }
+    let tokens = json["input_tokens"].as_u64().unwrap_or(0) + json["cache_read_tokens"].as_u64().unwrap_or(0);
+    if tokens > 0 {
+        parsed.set_tokens(tokens);
+    }
+    for call in json["tool_calls"].as_array().into_iter().flatten() {
+        if let Some(server) = call["name"].as_str().and_then(mcp_server) {
+            parsed.call(server);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,6 +607,21 @@ mod tests {
         assert_eq!(parsed.conversation.as_deref(), Some("g-1"));
         assert_eq!(parsed.model.as_deref(), Some("gemini-3-pro"));
         assert_eq!(parsed.tokens, Some(4000));
+    }
+
+    #[test]
+    fn reads_antigravity_transcripts() {
+        let parsed = parse(
+            Format::Antigravity,
+            &[
+                r#"{"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>"}"#,
+                r#"{"step_index": 1, "type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-xhigh", "input_tokens": 2672, "cache_read_tokens": 10291, "output_tokens": 369, "tool_calls": [{"name": "mcp__github__issue", "args": {}}]}"#,
+                r#"{"step_index": 2, "type": "GENERIC", "content": "PLANNER_RESPONSE", "input_tokens": 5}"#,
+            ],
+        );
+        assert_eq!(parsed.model.as_deref(), Some("gemini-4-hydrogen-xhigh"));
+        assert_eq!(parsed.tokens, Some(12963));
+        assert_eq!(parsed.calls.get("github"), Some(&1));
     }
 
     #[test]

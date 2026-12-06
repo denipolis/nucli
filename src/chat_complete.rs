@@ -17,32 +17,6 @@ const SHOWN: usize = 8;
 
 static LEARNED: std::sync::Mutex<Vec<Item>> = std::sync::Mutex::new(Vec::new());
 
-const CODEX: &[(&str, &str)] = &[
-    ("model", "choose the model and reasoning"),
-    ("approvals", "choose what runs without asking"),
-    ("review", "review the current changes"),
-    ("new", "start a new conversation"),
-    ("init", "write an AGENTS.md for this project"),
-    ("compact", "summarize the conversation to free context"),
-    ("diff", "show the git diff"),
-    ("mention", "mention a file"),
-    ("status", "show the session's settings and usage"),
-    ("mcp", "list the MCP tools"),
-    ("quit", "quit"),
-];
-
-const GEMINI: &[(&str, &str)] = &[
-    ("help", "list the commands"),
-    ("clear", "clear the screen and the context"),
-    ("compress", "summarize the conversation to free context"),
-    ("chat", "save and resume conversations"),
-    ("memory", "manage the memory"),
-    ("stats", "show the session's usage"),
-    ("tools", "list the tools"),
-    ("mcp", "list the MCP servers"),
-    ("quit", "quit"),
-];
-
 pub fn token(text: &str, cursor: usize) -> Option<(usize, bool, &str)> {
     let before = text.get(..cursor)?;
     let start = before.rfind(char::is_whitespace).map_or(0, |index| index + 1);
@@ -73,14 +47,18 @@ pub fn files(query: &str, files: &[String]) -> Vec<Item> {
     ranked(query, files.iter().map(|file| Item { text: file.clone(), detail: String::new() }), true)
 }
 
-pub fn commands(query: &str, agent: &str, skills: &[(String, String)], shown: Vec<Item>) -> Vec<Item> {
-    let builtin = match agent {
-        "codex" => CODEX,
-        "gemini" => GEMINI,
-        _ => &[],
+pub fn commands(
+    query: &str,
+    agent: Option<&crate::agent_kind::Agent>,
+    skills: &[(String, String)],
+    shown: Vec<Item>,
+) -> Vec<Item> {
+    let builtin = agent.map_or(&[][..], |agent| agent.commands);
+    let learned = if agent.is_some_and(|agent| agent.screen_menu) {
+        LEARNED.lock().map(|learned| learned.clone()).unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let learned =
-        if agent == "claude" { LEARNED.lock().map(|learned| learned.clone()).unwrap_or_default() } else { Vec::new() };
     let others = skills
         .iter()
         .map(|(name, detail)| Item { text: name.clone(), detail: detail.clone() })
@@ -129,6 +107,7 @@ fn parse(lines: &[String]) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::AgentKind;
 
     #[test]
     fn finds_the_word_being_completed() {
@@ -147,10 +126,12 @@ mod tests {
         assert_eq!(files("", &list).len(), 3);
         let skills = vec![("deploy".to_string(), "ship it".to_string())];
         let shown = vec![Item { text: "compact".into(), detail: "free context".into() }];
-        assert_eq!(commands("comp", "claude", &skills, shown)[0].text, "compact");
-        assert_eq!(commands("dep", "claude", &skills, Vec::new())[0].text, "deploy");
-        assert_eq!(commands("diff", "codex", &[], Vec::new())[0].text, "diff");
-        assert!(commands("x", "unknown", &[], Vec::new()).is_empty());
+        let (claude, codex) = (Some(AgentKind::Claude.agent()), Some(AgentKind::Codex.agent()));
+        assert_eq!(commands("comp", claude, &skills, shown)[0].text, "compact");
+        assert_eq!(commands("dep", claude, &skills, Vec::new())[0].text, "deploy");
+        assert_eq!(commands("diff", codex, &[], Vec::new())[0].text, "diff");
+        assert_eq!(commands("rewi", Some(AgentKind::Agy.agent()), &[], Vec::new())[0].text, "rewind");
+        assert!(commands("x", None, &[], Vec::new()).is_empty());
     }
 
     #[test]
@@ -169,6 +150,6 @@ mod tests {
             screen(&format!("{rule}\n> /mo\n{rule}\n  /model    Set the AI model\n  /mobile   Show a QR code\n"));
         let items = menu(&below, "mo");
         assert_eq!(items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["model", "mobile"]);
-        assert_eq!(commands("mob", "claude", &[], Vec::new())[0].text, "mobile");
+        assert_eq!(commands("mob", Some(AgentKind::Claude.agent()), &[], Vec::new())[0].text, "mobile");
     }
 }

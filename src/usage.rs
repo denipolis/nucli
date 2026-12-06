@@ -16,9 +16,9 @@ const ANTHROPIC_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const CHATGPT_USAGE: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODE_ASSIST: &str = "https://cloudcode-pa.googleapis.com/v1internal";
 
-type Cache = HashMap<String, (Option<Instant>, Vec<Limit>)>;
+pub type Cache<T> = HashMap<String, (Option<Instant>, T)>;
 
-static ONLINE: Mutex<Option<Cache>> = Mutex::new(None);
+static ONLINE: Mutex<Option<Cache<Vec<Limit>>>> = Mutex::new(None);
 
 pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
     env.contains_key("ANTHROPIC_API_KEY")
@@ -26,39 +26,40 @@ pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
         || env.get("ANTHROPIC_BASE_URL").is_some_and(|url| !url.contains("anthropic.com"))
 }
 
-pub fn limits(agent: &str, config: &Path, parsed: &Parsed) -> Vec<Limit> {
-    match agent {
-        "claude" => claude(config),
-        "codex" if parsed.limits.is_empty() => codex(config),
-        "gemini" => gemini(config, parsed.model.clone()),
-        "pi" => pi(config, parsed.provider.clone()),
-        "opencode" => opencode(),
-        _ => parsed.limits.clone(),
-    }
+pub fn online(key: String, fetch: impl FnOnce() -> Option<Vec<Limit>> + Send + 'static) -> Vec<Limit> {
+    fetched(&ONLINE, key, INTERVAL, fetch)
 }
 
-fn online(key: String, fetch: impl FnOnce() -> Option<Vec<Limit>> + Send + 'static) -> Vec<Limit> {
-    let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+pub fn fetched<T: Clone + Default + Send + 'static>(
+    cache: &'static Mutex<Option<Cache<T>>>,
+    key: String,
+    interval: Duration,
+    fetch: impl FnOnce() -> Option<T> + Send + 'static,
+) -> T {
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = guard.get_or_insert_with(HashMap::new).entry(key.clone()).or_default();
-    if entry.0.is_none_or(|checked| checked.elapsed() >= INTERVAL) {
+    if entry.0.is_none_or(|checked| checked.elapsed() >= interval) {
         entry.0 = Some(Instant::now());
         std::thread::spawn(move || {
-            let Some(limits) = fetch() else { return };
-            let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(value) = fetch() else { return };
+            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(entry) = guard.get_or_insert_with(HashMap::new).get_mut(&key) {
-                entry.1 = limits;
+                entry.1 = value;
             }
         });
     }
     entry.1.clone()
 }
 
-fn claude(config: &Path) -> Vec<Limit> {
+pub fn claude(config: &Path, _: &Parsed) -> Vec<Limit> {
     let config = config.to_path_buf();
     online(format!("claude {}", config.display()), move || anthropic(&claude_token(&config)?))
 }
 
-fn codex(config: &Path) -> Vec<Limit> {
+pub fn codex(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+    if !parsed.limits.is_empty() {
+        return parsed.limits.clone();
+    }
     let path = config.join("auth.json");
     online(format!("codex {}", path.display()), move || {
         let json = read_json(&path)?;
@@ -67,7 +68,8 @@ fn codex(config: &Path) -> Vec<Limit> {
     })
 }
 
-fn gemini(config: &Path, model: Option<String>) -> Vec<Limit> {
+pub fn gemini(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+    let model = parsed.model.clone();
     let path = config.join("oauth_creds.json");
     online(format!("gemini {} {model:?}", path.display()), move || {
         let json = read_json(&path)?;
@@ -78,7 +80,8 @@ fn gemini(config: &Path, model: Option<String>) -> Vec<Limit> {
     })
 }
 
-fn pi(config: &Path, provider: Option<String>) -> Vec<Limit> {
+pub fn pi(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+    let provider = parsed.provider.clone();
     let known = ["anthropic", "openai-codex", "github-copilot"];
     let Some(provider) = provider.filter(|provider| known.contains(&provider.as_str())) else {
         return Vec::new();
@@ -100,7 +103,7 @@ fn pi(config: &Path, provider: Option<String>) -> Vec<Limit> {
     })
 }
 
-fn opencode() -> Vec<Limit> {
+pub fn opencode(_: &Path, _: &Parsed) -> Vec<Limit> {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let path = data.unwrap_or_else(|| crate::paths::home().join(".local/share")).join("opencode").join("auth.json");
     online(format!("opencode {}", path.display()), move || {

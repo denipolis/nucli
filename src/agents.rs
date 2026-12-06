@@ -6,102 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
-pub const KNOWN: [&str; 13] = [
-    "claude",
-    "codex",
-    "gemini",
-    "opencode",
-    "pi",
-    "amp",
-    "aider",
-    "cursor-agent",
-    "goose",
-    "crush",
-    "qwen",
-    "copilot",
-    "droid",
-];
+pub use crate::agent_kind::AgentKind;
 
 pub const KNOWN_SHELLS: [&str; 12] =
     ["zsh", "bash", "sh", "fish", "nu", "dash", "ksh", "tcsh", "csh", "pwsh", "powershell", "cmd"];
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AgentKind {
-    Claude,
-    Codex,
-    Pi,
-}
-
-impl AgentKind {
-    pub fn from_executable(executable: &str) -> Option<AgentKind> {
-        match command_name(executable).as_str() {
-            "claude" => Some(AgentKind::Claude),
-            "codex" => Some(AgentKind::Codex),
-            "pi" => Some(AgentKind::Pi),
-            _ => None,
-        }
-    }
-
-    pub fn command(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Pi => "pi",
-        }
-    }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::Pi => "pi",
-        }
-    }
-
-    pub fn config_variable(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "CLAUDE_CONFIG_DIR",
-            AgentKind::Codex => "CODEX_HOME",
-            AgentKind::Pi => "PI_CODING_AGENT_DIR",
-        }
-    }
-
-    pub fn default_config_dir(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "~/.claude",
-            AgentKind::Codex => "~/.codex",
-            AgentKind::Pi => "~/.pi/agent",
-        }
-    }
-
-    pub fn assigns_conversation_id(self) -> bool {
-        self != AgentKind::Codex
-    }
-
-    pub fn new_arguments(self, id: &str) -> Vec<String> {
-        if self.assigns_conversation_id() { vec!["--session-id".into(), id.into()] } else { Vec::new() }
-    }
-
-    pub fn nucleus_arguments(self, nucli: Option<&str>) -> Vec<String> {
-        match self {
-            AgentKind::Claude => ["--allowedTools".to_string(), "Bash(nucli:*)".to_string()]
-                .into_iter()
-                .chain(nucli.map(|path| format!("Bash({path}:*)")))
-                .collect(),
-            AgentKind::Codex => vec!["-c".into(), "sandbox_workspace_write.network_access=true".into()],
-            AgentKind::Pi => Vec::new(),
-        }
-    }
-
-    pub fn resume_arguments(self, id: &str) -> Vec<String> {
-        match self {
-            AgentKind::Claude => vec!["--resume".into(), id.into()],
-            AgentKind::Codex => vec!["resume".into(), id.into()],
-            AgentKind::Pi => vec!["--session-id".into(), id.into()],
-        }
-    }
-}
 
 pub fn command_name(executable: &str) -> String {
     let name = executable.rsplit(['/', '\\']).next().unwrap_or(executable).to_lowercase();
@@ -137,9 +45,12 @@ impl AgentProfile {
     }
 
     pub fn data_dir(&self) -> Option<PathBuf> {
-        let kind = self.kind()?;
+        let agent = self.kind()?.agent();
         let configured = if self.config_dir.is_empty() {
-            self.env.get(kind.config_variable()).cloned().unwrap_or_else(|| kind.default_config_dir().into())
+            agent
+                .config_variable
+                .and_then(|variable| self.env.get(variable).cloned())
+                .or(agent.config.map(String::from))?
         } else {
             self.config_dir.clone()
         };
@@ -159,11 +70,11 @@ impl AgentProfile {
     pub fn environment(&self) -> Vec<(String, String)> {
         let mut variables: Vec<(String, String)> =
             self.env.iter().filter(|(key, _)| !key.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
-        if let Some(kind) = self.kind()
+        if let Some(variable) = self.kind().and_then(|kind| kind.agent().config_variable)
             && !self.config_dir.is_empty()
         {
-            variables.retain(|(key, _)| key != kind.config_variable());
-            variables.push((kind.config_variable().into(), self.config_dir.clone()));
+            variables.retain(|(key, _)| key != variable);
+            variables.push((variable.into(), self.config_dir.clone()));
         }
         variables
     }
@@ -257,25 +168,25 @@ pub fn detect_agents() -> Vec<AgentProfile> {
     let path = login_path();
     let directories = search_directories(&path);
     let in_path: HashSet<&PathBuf> = path.iter().collect();
-    KNOWN
+    crate::agent_kind::AGENTS
         .iter()
-        .flat_map(|name| {
+        .flat_map(|agent| {
+            let name = agent.command;
             let Some((dir, file)) = directories.iter().find_map(|dir| executable_in(dir, name).map(|file| (dir, file)))
             else {
                 return Vec::new();
             };
             let executable = if in_path.contains(dir) { name.to_string() } else { file.to_string_lossy().into_owned() };
-            variants(name, &executable)
+            variants(name, &executable, agent.profile_markers)
         })
         .collect()
 }
 
-fn variants(name: &str, executable: &str) -> Vec<AgentProfile> {
-    let markers: &[&str] = match name {
-        "claude" => &["projects", "history.jsonl", "settings.json", ".credentials.json"],
-        "codex" => &["sessions", "config.toml", "auth.json"],
-        _ => &[],
-    };
+pub fn executable(name: &str) -> Option<PathBuf> {
+    search_directories(&login_path()).iter().find_map(|dir| executable_in(dir, name))
+}
+
+fn variants(name: &str, executable: &str, markers: &[&str]) -> Vec<AgentProfile> {
     let plain = AgentProfile { name: name.into(), executable: executable.into(), ..Default::default() };
     if markers.is_empty() {
         return vec![plain];

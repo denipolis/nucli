@@ -90,6 +90,7 @@ pub fn agent(command: &str) -> (&'static str, ItemColor) {
         "claude" => ("\u{f06c4}", ItemColor::Orange),
         "codex" => ("\u{f02d9}", ItemColor::Mint),
         "gemini" => ("\u{f0ae2}", ItemColor::Blue),
+        "agy" => ("\u{f14de}", ItemColor::Teal),
         "opencode" => ("\u{eac4}", ItemColor::Gray),
         "pi" => ("\u{f03ff}", ItemColor::Purple),
         "amp" => ("\u{f140b}", ItemColor::Yellow),

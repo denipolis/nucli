@@ -971,7 +971,9 @@ impl Store {
                     }
                     let mut tab = session.saved_tab();
                     if with_output
-                        && session.agent == Some(crate::agents::AgentKind::Codex)
+                        && session.agent.is_some_and(|kind| {
+                            kind.agent().conversation == crate::agent_kind::ConversationId::LookedUp
+                        })
                         && tab.conversation.is_none()
                     {
                         tab.conversation = codex_conversation(session, &taken, cx);

@@ -1,6 +1,8 @@
 mod actions;
 mod agent_info;
+mod agent_kind;
 mod agents;
+mod antigravity;
 mod awake;
 mod backend;
 mod cache;

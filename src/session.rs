@@ -105,7 +105,7 @@ fn agent_title(title: &str) -> &str {
 fn pick_title(title: Option<&str>, task: Option<&str>, profile: Option<&str>) -> Option<String> {
     let generic = |title: &str| {
         let title = title.to_lowercase();
-        ["claude code", "claude", "codex", "pi", "gemini", "opencode"].contains(&title.as_str())
+        crate::agent_kind::AGENTS.iter().any(|agent| agent.titles.contains(&title.as_str()))
             || profile.is_some_and(|profile| profile.to_lowercase() == title)
     };
     let task = task.and_then(|task| task.lines().map(str::trim).find(|line| !line.is_empty()));

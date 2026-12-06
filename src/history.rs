@@ -43,7 +43,9 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 pub fn sources(profiles: &[AgentProfile]) -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::new();
     for profile in profiles {
-        let (Some(kind), Some(dir)) = (profile.kind(), profile.data_dir()) else { continue };
+        let (Some(kind), Some(dir)) = (profile.kind().filter(|kind| kind.agent().history), profile.data_dir()) else {
+            continue;
+        };
         if !sources.iter().any(|source| source.dir == dir) {
             sources.push(Source { profile: profile.name.clone(), kind, dir });
         }
@@ -67,6 +69,10 @@ pub fn list(cwd: &Path, sources: &[Source], limit: usize) -> Vec<Conversation> {
                         .take(limit)
                         .collect::<Vec<_>>();
                 }
+                AgentKind::Agy => {
+                    return antigravity(source).into_iter().filter(|c| c.cwd == cwd).collect::<Vec<_>>();
+                }
+                _ => return Vec::new(),
             };
             newest(&folder, 0, limit.saturating_mul(2)).into_iter().filter_map(read).take(limit).collect()
         })
@@ -82,6 +88,8 @@ pub fn all(sources: &[Source], limit: usize) -> Vec<Conversation> {
                 AgentKind::Claude => newest(&source.dir.join("projects"), 1, limit),
                 AgentKind::Codex => codex_files(&source.dir).into_iter().take(limit).collect(),
                 AgentKind::Pi => newest(&source.dir.join("sessions"), 1, limit),
+                AgentKind::Agy => return antigravity(source),
+                _ => Vec::new(),
             };
             files.into_iter().filter_map(|(path, modified)| conversation(source, &path, modified)).collect::<Vec<_>>()
         })
@@ -134,17 +142,32 @@ pub fn relative_age(time: SystemTime) -> String {
     format!("{value}{unit}")
 }
 
+fn antigravity(source: &Source) -> Vec<Conversation> {
+    crate::antigravity::conversations(&source.dir)
+        .into_iter()
+        .map(|found| Conversation {
+            id: found.id,
+            title: found.title,
+            modified: found.modified,
+            kind: source.kind,
+            profile: source.profile.clone(),
+            cwd: found.cwd,
+        })
+        .collect()
+}
+
 fn conversation(source: &Source, path: &Path, modified: SystemTime) -> Option<Conversation> {
     let read: fn(&Path, SystemTime) -> Meta = match source.kind {
         AgentKind::Claude => claude_meta,
         AgentKind::Codex => codex_meta,
         AgentKind::Pi => pi_meta,
+        _ => return None,
     };
     let meta = cached(path, modified, read);
     let (id, title) = match source.kind {
         AgentKind::Claude => (path.file_stem()?.to_string_lossy().into_owned(), meta.title?),
         AgentKind::Codex => (meta.id?, meta.title.unwrap_or_else(|| "Codex session".into())),
-        AgentKind::Pi => (meta.id?, meta.title?),
+        _ => (meta.id?, meta.title?),
     };
     Some(Conversation { id, title, modified, kind: source.kind, profile: source.profile.clone(), cwd: meta.cwd? })
 }

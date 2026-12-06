@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use crate::agent_kind::{Agent, AgentKind};
 use crate::history;
 use crate::paths;
 use crate::transcript::{self, Entry, Format, Parsed};
@@ -22,153 +23,6 @@ pub struct Request {
     pub dirs: Vec<PathBuf>,
     pub usage: bool,
 }
-
-struct Layout {
-    agent: &'static str,
-    config: &'static str,
-    format: Option<Format>,
-    global_memory: &'static [&'static str],
-    memory: &'static [&'static str],
-    to_root: bool,
-    global_skills: &'static [&'static str],
-    skills: &'static [&'static str],
-    mcp: &'static [(&'static str, &'static str)],
-}
-
-const LAYOUTS: [Layout; 12] = [
-    Layout {
-        agent: "claude",
-        config: "~/.claude",
-        format: Some(Format::Claude),
-        global_memory: &["{config}/CLAUDE.md", "{config}/rules/"],
-        memory: &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules/"],
-        to_root: true,
-        global_skills: &["{config}/skills"],
-        skills: &[".claude/skills"],
-        mcp: &[("./.mcp.json", "mcpServers")],
-    },
-    Layout {
-        agent: "codex",
-        config: "~/.codex",
-        format: Some(Format::Codex),
-        global_memory: &["{config}/AGENTS.override.md|{config}/AGENTS.md"],
-        memory: &["AGENTS.override.md|AGENTS.md"],
-        to_root: false,
-        global_skills: &["~/.agents/skills", "{config}/skills", "/etc/codex/skills"],
-        skills: &[".agents/skills"],
-        mcp: &[("{config}/config.toml", "mcp_servers")],
-    },
-    Layout {
-        agent: "pi",
-        config: "~/.pi/agent",
-        format: Some(Format::Pi),
-        global_memory: &["{config}/AGENTS.md"],
-        memory: &["AGENTS.md|CLAUDE.md"],
-        to_root: true,
-        global_skills: &["{config}/skills", "~/.agents/skills"],
-        skills: &[".pi/skills", ".agents/skills"],
-        mcp: &[],
-    },
-    Layout {
-        agent: "gemini",
-        config: "~/.gemini",
-        format: Some(Format::Gemini),
-        global_memory: &["{config}/GEMINI.md"],
-        memory: &["GEMINI.md"],
-        to_root: false,
-        global_skills: &["{config}/skills", "~/.agents/skills"],
-        skills: &[".gemini/skills", ".agents/skills"],
-        mcp: &[("{config}/settings.json", "mcpServers"), ("./.gemini/settings.json", "mcpServers")],
-    },
-    Layout {
-        agent: "qwen",
-        config: "~/.qwen",
-        format: None,
-        global_memory: &["{config}/QWEN.md"],
-        memory: &["QWEN.md"],
-        to_root: false,
-        global_skills: &["{config}/skills"],
-        skills: &[".qwen/skills"],
-        mcp: &[("{config}/settings.json", "mcpServers"), ("./.qwen/settings.json", "mcpServers")],
-    },
-    Layout {
-        agent: "opencode",
-        config: "~/.config/opencode",
-        format: None,
-        global_memory: &["{config}/AGENTS.md|~/.claude/CLAUDE.md"],
-        memory: &["AGENTS.md|CLAUDE.md"],
-        to_root: false,
-        global_skills: &["{config}/skills", "~/.claude/skills", "~/.agents/skills"],
-        skills: &[".opencode/skills", ".claude/skills", ".agents/skills"],
-        mcp: &[("{config}/opencode.json", "mcp"), ("./opencode.json", "mcp")],
-    },
-    Layout {
-        agent: "copilot",
-        config: "~/.copilot",
-        format: None,
-        global_memory: &["{config}/copilot-instructions.md"],
-        memory: &["AGENTS.md", ".github/copilot-instructions.md", ".github/instructions/"],
-        to_root: false,
-        global_skills: &["{config}/skills"],
-        skills: &[".github/skills", ".claude/skills"],
-        mcp: &[("{config}/mcp-config.json", "mcpServers")],
-    },
-    Layout {
-        agent: "amp",
-        config: "~/.config/amp",
-        format: None,
-        global_memory: &["{config}/AGENTS.md"],
-        memory: &["AGENTS.md|AGENT.md|CLAUDE.md"],
-        to_root: false,
-        global_skills: &["~/.config/agents/skills"],
-        skills: &[".agents/skills"],
-        mcp: &[("{config}/settings.json", "amp.mcpServers")],
-    },
-    Layout {
-        agent: "droid",
-        config: "~/.factory",
-        format: None,
-        global_memory: &["{config}/AGENTS.md"],
-        memory: &["AGENTS.md"],
-        to_root: false,
-        global_skills: &["{config}/skills"],
-        skills: &[".factory/skills"],
-        mcp: &[("{config}/mcp.json", "mcpServers"), ("./.factory/mcp.json", "mcpServers")],
-    },
-    Layout {
-        agent: "cursor-agent",
-        config: "~/.cursor",
-        format: None,
-        global_memory: &[],
-        memory: &["AGENTS.md", "CLAUDE.md", ".cursor/rules/"],
-        to_root: false,
-        global_skills: &["{config}/skills"],
-        skills: &[".cursor/skills"],
-        mcp: &[("{config}/mcp.json", "mcpServers"), ("./.cursor/mcp.json", "mcpServers")],
-    },
-    Layout {
-        agent: "crush",
-        config: "~/.config/crush",
-        format: None,
-        global_memory: &[],
-        memory: &["CRUSH.md|crush.md", "AGENTS.md", "CLAUDE.md"],
-        to_root: false,
-        global_skills: &[],
-        skills: &[],
-        mcp: &[("{config}/crush.json", "mcp"), ("./crush.json", "mcp"), ("./.crush.json", "mcp")],
-    },
-    Layout {
-        agent: "goose",
-        config: "~/.config/goose",
-        format: None,
-        global_memory: &["{config}/.goosehints"],
-        memory: &[".goosehints", "AGENTS.md"],
-        to_root: false,
-        global_skills: &[],
-        skills: &[],
-        mcp: &[],
-    },
-];
 
 #[derive(Clone, Default)]
 struct Found {
@@ -190,27 +44,41 @@ static LOCATED: Mutex<Option<Located>> = Mutex::new(None);
 const ONE_MILLION: u64 = 1000000;
 
 pub fn format(agent: &str) -> Option<Format> {
-    LAYOUTS.iter().find(|layout| layout.agent == agent).and_then(|layout| layout.format)
+    AgentKind::from_executable(agent).and_then(|kind| kind.agent().format)
 }
 
 pub fn probe(request: &Request) -> AgentInfo {
     let mut info = AgentInfo { agent: request.agent.clone(), started: request.started, ..Default::default() };
-    let Some(layout) = LAYOUTS.iter().find(|layout| layout.agent == request.agent) else { return info };
-    let dirs = if request.dirs.is_empty() { vec![paths::expand(layout.config)] } else { request.dirs.clone() };
-    let transcript = layout.format.and_then(|format| locate(format, request, &dirs));
-    let config =
-        transcript.as_ref().and_then(|path| dirs.iter().find(|dir| path.starts_with(dir))).unwrap_or(&dirs[0]).clone();
+    let Some(agent) = AgentKind::from_executable(&request.agent).map(AgentKind::agent) else { return info };
+    let dirs = if request.dirs.is_empty() {
+        agent.config.map(paths::expand).into_iter().collect()
+    } else {
+        request.dirs.clone()
+    };
+    let transcript = agent.format.and_then(|format| locate(format, request, &dirs));
+    let config = transcript
+        .as_ref()
+        .and_then(|path| dirs.iter().find(|dir| path.starts_with(dir)))
+        .or(dirs.first())
+        .cloned()
+        .unwrap_or_default();
     let parsed = transcript
         .as_ref()
-        .zip(layout.format)
+        .zip(agent.format)
         .and_then(|(path, format)| transcript::read(path, format))
         .unwrap_or_default();
-    let found = discover(layout, &config, &request.cwd);
+    let found = discover(agent, &config, &request.cwd);
     info.window = window(&parsed, &found);
     info.model = parsed.model.clone();
     info.tokens = parsed.tokens;
     info.compactions = parsed.compactions;
-    info.conversation = parsed.conversation.clone().or_else(|| request.conversation.clone());
+    info.conversation = parsed
+        .conversation
+        .clone()
+        .or_else(|| {
+            transcript.as_deref().filter(|_| agent.kind == AgentKind::Agy).and_then(crate::antigravity::conversation)
+        })
+        .or_else(|| request.conversation.clone());
     info.memory = if parsed.memory.is_empty() { found.memory.clone() } else { parsed.memory.clone() };
     info.skills = skills(&parsed, &found);
     info.mcp = servers(&parsed, &found);
@@ -218,7 +86,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.replied = parsed.replied;
     info.cache_ttl = parsed.cache_ttl;
     if request.usage {
-        info.limits = crate::usage::limits(layout.agent, &config, &parsed);
+        info.limits = agent.limits.map_or_else(|| parsed.limits.clone(), |limits| limits(&config, &parsed));
     }
     info.transcript = transcript;
     info
@@ -363,8 +231,8 @@ fn files_matching(pattern: &str, base: impl Fn(&str) -> PathBuf) -> Vec<PathBuf>
     pattern.split('|').map(&base).find(|path| path.is_file()).into_iter().collect()
 }
 
-fn discover(layout: &Layout, config: &Path, cwd: &Path) -> Found {
-    let key = (layout.agent.to_string(), config.to_path_buf(), cwd.to_path_buf());
+fn discover(agent: &Agent, config: &Path, cwd: &Path) -> Found {
+    let key = (agent.command.to_string(), config.to_path_buf(), cwd.to_path_buf());
     let hit = DISCOVERED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -375,7 +243,7 @@ fn discover(layout: &Layout, config: &Path, cwd: &Path) -> Found {
     if let Some(found) = hit {
         return found;
     }
-    let found = scan(layout, config, cwd);
+    let found = scan(agent, config, cwd);
     let mut guard = DISCOVERED.lock().unwrap_or_else(PoisonError::into_inner);
     let cache = guard.get_or_insert_with(HashMap::new);
     if cache.len() >= 64 {
@@ -385,17 +253,17 @@ fn discover(layout: &Layout, config: &Path, cwd: &Path) -> Found {
     found
 }
 
-fn scan(layout: &Layout, config: &Path, cwd: &Path) -> Found {
+fn scan(agent: &Agent, config: &Path, cwd: &Path) -> Found {
     let root = project_root(cwd);
     let mut found = Found::default();
-    for pattern in layout.global_memory {
+    for pattern in agent.global_memory {
         for path in files_matching(pattern, |part| resolve(part, config, &root)) {
             found.memory.push(transcript::memory_entry(&path, "user"));
         }
     }
-    let dirs = walked(cwd, layout.to_root);
+    let dirs = walked(cwd, agent.to_root);
     for dir in &dirs {
-        for pattern in layout.memory {
+        for pattern in agent.memory {
             for path in files_matching(pattern, |part| dir.join(part)) {
                 if !found.memory.iter().any(|entry| entry.path.as_ref() == Some(&path)) {
                     let detail = if pattern.contains("local") { "local" } else { "project" };
@@ -404,27 +272,29 @@ fn scan(layout: &Layout, config: &Path, cwd: &Path) -> Found {
             }
         }
     }
-    for folder in layout.skills.iter().rev() {
+    for folder in agent.skills.iter().rev() {
         for dir in dirs.iter().rev() {
             skills_in(&dir.join(folder), "project", "", &mut found.skills, 1);
         }
     }
-    for folder in layout.global_skills {
+    for folder in agent.global_skills {
         skills_in(&resolve(folder, config, &root), "user", "", &mut found.skills, 1);
     }
-    if layout.agent == "claude" {
-        for dir in dirs.iter().rev() {
-            commands_in(&dir.join(".claude/commands"), "project", "", &mut found.skills);
+    match agent.kind {
+        AgentKind::Claude => {
+            for dir in dirs.iter().rev() {
+                commands_in(&dir.join(".claude/commands"), "project", "", &mut found.skills);
+            }
+            commands_in(&config.join("commands"), "user", "", &mut found.skills);
+            claude_plugins(config, &mut found.skills);
+            claude_servers(config, cwd, &root, &mut found.servers);
+            claude_windows(config, &mut found);
         }
-        commands_in(&config.join("commands"), "user", "", &mut found.skills);
-        claude_plugins(config, &mut found.skills);
-        claude_servers(config, cwd, &root, &mut found.servers);
-        claude_windows(config, &mut found);
+        AgentKind::Pi => pi_windows(config, &mut found),
+        AgentKind::Agy => found.models = crate::antigravity::models(),
+        _ => {}
     }
-    if layout.agent == "pi" {
-        pi_windows(config, &mut found);
-    }
-    for (template, key) in layout.mcp {
+    for (template, key) in agent.mcp {
         let file = resolve(template, config, &root);
         let names = if file.extension().is_some_and(|extension| extension == "toml") {
             toml_tables(&fs::read_to_string(&file).unwrap_or_default(), key)
@@ -597,6 +467,9 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf
             None => folders.iter().find_map(|folder| newest_since(folder, since, |_| true)),
         };
     }
+    if format == Format::Antigravity {
+        return dirs.iter().find_map(|dir| crate::antigravity::transcript(dir, request.pid, since));
+    }
     let key = (request.pid, request.conversation.clone());
     let cached = LOCATED
         .lock()
@@ -623,7 +496,7 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf
                 .map(String::from)?;
             newest_since(&dir.join("tmp").join(slug).join("chats"), since, |name| name.starts_with("session-"))
         }
-        Format::Claude => None,
+        Format::Claude | Format::Antigravity => None,
     })?;
     let mut guard = LOCATED.lock().unwrap_or_else(PoisonError::into_inner);
     let located = guard.get_or_insert_with(HashMap::new);
@@ -813,6 +686,40 @@ mod tests {
         assert_eq!(info.mcp[0].path.as_deref(), Some(cwd.join(".mcp.json").as_path()));
         assert!(info.mcp[0].used);
         assert_eq!(info.memory, Vec::new());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn follows_antigravity_conversations() {
+        let root = temp_dir("antigravity");
+        let (home, cwd) = (root.join("agy"), root.join("work"));
+        let log = home.join("log/cli-1.log");
+        let turn =
+            |model: &str| format!("{{\"type\": \"PLANNER_RESPONSE\", \"model\": \"{model}\", \"input_tokens\": 7}}\n");
+        let transcript = |id: &str| home.join(format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"));
+        write(&home.join("log/cli-0.log"), "I1 server.go] Starting language server process with pid 1\n");
+        write(
+            &log,
+            "I1 server.go] Starting language server process with pid 4242\nI2 x.go] Streaming conversation a-1\n",
+        );
+        write(&transcript("a-1"), &turn("gemini-a"));
+        write(&transcript("b-2"), &turn("gemini-b"));
+        let request = Request {
+            agent: "agy".into(),
+            pid: 4242,
+            cwd,
+            started: Some(SystemTime::now() - Duration::from_secs(60)),
+            conversation: None,
+            dirs: vec![home.clone()],
+            usage: false,
+        };
+        let info = probe(&request);
+        assert_eq!(info.transcript.as_deref(), Some(transcript("a-1").as_path()));
+        assert_eq!((info.model.as_deref(), info.tokens, info.window), (Some("gemini-a"), Some(7), Some(1048576)));
+        let mut text = fs::read_to_string(&log).unwrap();
+        text.push_str("I3 server.go] Sending user message to conversation b-2 (items=1)\n");
+        fs::write(&log, text).unwrap();
+        assert_eq!(probe(&request).model.as_deref(), Some("gemini-b"));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -143,7 +143,7 @@ fn wanted(format: Format, line: &str) -> bool {
                 && !line.contains("\"type\":\"api-request")
         }
         Format::Codex => line.contains("\"response_item\""),
-        Format::Pi | Format::Gemini => true,
+        Format::Pi | Format::Gemini | Format::Antigravity => true,
     }
 }
 
@@ -209,12 +209,13 @@ impl Log {
             return;
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
-        self.time = json["timestamp"].as_str().and_then(crate::usage::parse_time);
+        self.time = json["timestamp"].as_str().or(json["created_at"].as_str()).and_then(crate::usage::parse_time);
         match format {
             Format::Claude => claude(&json, self),
             Format::Codex => codex(&json, self),
             Format::Pi => pi(&json, self),
             Format::Gemini => gemini(&json, self),
+            Format::Antigravity => antigravity(&json, self),
         }
     }
 
@@ -316,7 +317,22 @@ pub(crate) fn detail(input: &Value) -> String {
         Value::String(text) => serde_json::from_str(text).unwrap_or(Value::String(text.clone())),
         other => other.clone(),
     };
-    let detail = ["command", "cmd", "skill", "description", "file_path", "path", "pattern", "prompt", "query", "url"]
+    let keys = [
+        "command",
+        "cmd",
+        "CommandLine",
+        "skill",
+        "description",
+        "file_path",
+        "TargetFile",
+        "path",
+        "Path",
+        "pattern",
+        "prompt",
+        "query",
+        "url",
+    ];
+    let detail = keys
         .iter()
         .find_map(|key| match &input[*key] {
             Value::String(text) => Some(text.clone()),
@@ -683,6 +699,51 @@ fn gemini(json: &Value, log: &mut Log) {
     }
 }
 
+fn antigravity(json: &Value, log: &mut Log) {
+    let step = json["step_index"].as_u64().unwrap_or_default();
+    let content = json["content"].as_str().unwrap_or_default();
+    match json["type"].as_str() {
+        Some("USER_INPUT") => log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default()),
+        Some("PLANNER_RESPONSE") => {
+            log.say(Role::Assistant, content);
+            for (offset, call) in json["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                let id = (step + 1 + offset as u64).to_string();
+                let arguments = &call["args"];
+                let Some(entry) = log.call(Some(&id), call["name"].as_str().unwrap_or("tool"), arguments) else {
+                    continue;
+                };
+                let mut lines: Vec<String> = Vec::new();
+                for chunk in arguments["ReplacementChunks"].as_array().into_iter().flatten() {
+                    let side = |key: &str, sign: char| {
+                        chunk[key].as_str().unwrap_or_default().lines().map(move |line| format!("{sign}{line}"))
+                    };
+                    lines.extend(side("TargetContent", '-').chain(side("ReplacementContent", '+')));
+                }
+                lines.extend(
+                    arguments["CodeContent"].as_str().unwrap_or_default().lines().map(|line| format!("+{line}")),
+                );
+                entry.patch(lines.iter().map(String::as_str));
+            }
+        }
+        Some("GENERIC") => {
+            let exit = "Command exited with code ";
+            let failed = json["status"] == "ERROR"
+                || content.lines().any(|line| line.starts_with(exit) && line != "Command exited with code 0.");
+            let output: Vec<&str> = content
+                .lines()
+                .filter(|line| {
+                    !["Created At: ", "Completed At: ", exit, "Command output:"]
+                        .iter()
+                        .any(|start| line.starts_with(start))
+                })
+                .collect();
+            let output = output.join("\n");
+            log.result(&step.to_string(), summary(&output), output.trim(), failed);
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,5 +1000,34 @@ mod tests {
             roles(&parse(Format::Gemini, gemini.into_iter())),
             vec![(Role::User, "hi"), (Role::Assistant, "hello")]
         );
+        let antigravity = [
+            r#"{"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nlist files\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>"}"#,
+            r#"{"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls", "toolSummary": "List"}}, {"name": "read_file", "args": {"Path": "/a"}}]}"#,
+            r#"{"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Created At: 1\nCompleted At: 2\nCommand exited with code 0.\n\nCommand output:\na\nb"}"#,
+            r#"{"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\n\nCommand output:\nmissing"}"#,
+            r#"{"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Two files"}"#,
+            r#"{"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"TargetFile": "/a.rs", "ReplacementChunks": [{"TargetContent": "old", "ReplacementContent": "new\nmore"}]}}, {"name": "write_to_file", "args": {"TargetFile": "/b.rs", "CodeContent": "x"}}]}"#,
+        ];
+        let messages = parse(Format::Antigravity, antigravity.into_iter());
+        assert_eq!(
+            roles(&messages),
+            vec![
+                (Role::User, "list files"),
+                (Role::Tool, "run_command ls"),
+                (Role::Tool, "read_file /a"),
+                (Role::Assistant, "Two files"),
+                (Role::Tool, "edit_file /a.rs"),
+                (Role::Tool, "write_to_file /b.rs")
+            ]
+        );
+        let edit = messages[4].call.as_ref().unwrap();
+        assert_eq!(
+            (edit.added, edit.removed, edit.diff.clone()),
+            (2, 1, vec!["-old".into(), "+new".into(), "+more".into()])
+        );
+        assert_eq!(messages[5].call.as_ref().unwrap().added, 1);
+        let command = messages[1].call.as_ref().unwrap();
+        assert_eq!((&*command.output, command.failed), ("a\nb", false));
+        assert!(messages[2].call.as_ref().unwrap().failed);
     }
 }

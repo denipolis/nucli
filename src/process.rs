@@ -29,7 +29,8 @@ pub fn command_name(command: &[String], fallback: &str) -> String {
     if interpreted && let Some(script) = command.iter().skip(1).find(|argument| !argument.starts_with('-')) {
         return file_name(script);
     }
-    program.trim_start_matches('-').to_string()
+    let program = program.trim_start_matches('-');
+    crate::agents::AgentKind::from_executable(program).map_or(program, |kind| kind.command()).to_string()
 }
 
 pub fn inspect(pid: u32, root: Option<u32>) -> Option<ProcessInfo> {
@@ -84,5 +85,6 @@ mod tests {
         assert_eq!(command_name(&parts(&["-zsh"]), "zsh"), "zsh");
         assert_eq!(command_name(&parts(&["C:\\bin\\codex.exe"]), ""), "codex");
         assert_eq!(command_name(&[], "less"), "less");
+        assert_eq!(command_name(&parts(&["/opt/homebrew/Caskroom/antigravity-cli/1.5/antigravity"]), ""), "agy");
     }
 }

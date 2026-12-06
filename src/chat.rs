@@ -561,13 +561,7 @@ impl Session {
     }
 
     fn dequeue_key(&self) -> Option<&'static [u8]> {
-        match self.agent_kind() {
-            "claude" if self.terminal.mode().contains(TermMode::APP_CURSOR) => Some(b"\x1bOA"),
-            "claude" => Some(b"\x1b[A"),
-            "pi" if cfg!(windows) => Some(b"\x1bq"),
-            "pi" => Some(b"\x1bp"),
-            _ => None,
-        }
+        self.agent()?.queue_key.map(|key| key(self.terminal.mode().contains(TermMode::APP_CURSOR)))
     }
 
     fn queue_editable(&self) -> bool {
@@ -795,7 +789,7 @@ impl Session {
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
         let waiting = self.activity == Activity::Waiting;
         let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting));
-        if !watch || !self.is_running() || self.agent_kind() != "claude" {
+        if !watch || !self.is_running() || !self.agent().is_some_and(|agent| agent.screen_menu) {
             return;
         }
         let lines = self.terminal.screen_lines();
@@ -823,9 +817,9 @@ impl Session {
         cx.notify();
     }
 
-    fn agent_kind(&self) -> &'static str {
-        let name = self.running_agent.clone().or_else(|| self.profile.clone()).unwrap_or_default().to_lowercase();
-        ["claude", "codex", "gemini", "pi"].into_iter().find(|kind| name.contains(kind)).unwrap_or("")
+    fn agent(&self) -> Option<&'static crate::agent_kind::Agent> {
+        let running = self.running_agent.as_deref().and_then(crate::agents::AgentKind::from_executable);
+        running.or(self.agent).map(crate::agents::AgentKind::agent)
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
@@ -861,12 +855,12 @@ impl Session {
                 .iter()
                 .flat_map(|info| info.skills.iter().map(|entry| (entry.name.clone(), entry.description.clone())))
                 .collect();
-            let typed = self.agent_kind() == "claude"
+            let typed = self.agent().is_some_and(|agent| agent.screen_menu)
                 && self.is_running()
                 && crate::strip::input_rows(&self.terminal.screen_lines()).is_some();
             self.mirror_query(typed.then(|| query.clone()));
             let shown = self.chat.menu.as_ref().filter(|(known, _)| *known == query).map(|(_, items)| items.clone());
-            crate::chat_complete::commands(&query, self.agent_kind(), &skills, shown.unwrap_or_default())
+            crate::chat_complete::commands(&query, self.agent(), &skills, shown.unwrap_or_default())
         };
         let selected = match &self.chat.completion {
             Some(previous) if previous.start == start => previous.selected.min(items.len().saturating_sub(1)),
@@ -2532,7 +2526,7 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
     items.push(crate::menu::action("Choose in the Terminal", move |_, window, cx| {
         let _ = session.update(cx, |session, cx| {
             session.say("/model", cx);
-            if session.agent_kind() != "claude" {
+            if !session.agent().is_some_and(|agent| agent.screen_menu) {
                 session.toggle_chat(window, cx);
             }
         });
@@ -2605,7 +2599,8 @@ fn composer_box(
     cx: &mut Context<Session>,
 ) -> AnyElement {
     let id = session.id.clone();
-    let mode = mode.or_else(|| (session.agent_kind() == "claude").then(|| "default mode".to_string()));
+    let claude = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Claude);
+    let mode = mode.or_else(|| claude.then(|| "default mode".to_string()));
     let attachments: Vec<AnyElement> =
         session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
     let working = session.activity == Activity::Working;

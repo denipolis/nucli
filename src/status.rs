@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui::{App, Context};
 
 use crate::agent_info::{self, AgentInfo};
+use crate::agent_kind::ConversationId;
 use crate::agents::{self, AgentKind, AgentProfile};
 use crate::claude::{self, ClaudeProcess, Subagent};
 use crate::process::{self, ProcessInfo};
@@ -39,7 +40,7 @@ fn config_dirs(agent: &str, own: Option<&AgentProfile>, profiles: &[AgentProfile
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
     let known = profiles.iter().filter(|profile| profile.kind() == Some(kind)).filter_map(AgentProfile::data_dir);
-    for dir in known.chain(std::iter::once(crate::paths::expand(kind.default_config_dir()))) {
+    for dir in known.chain(kind.agent().config.map(crate::paths::expand)) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -51,7 +52,9 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     let process = process::inspect(job.pid, job.root);
     let name = process.as_ref().map(|info| info.name.clone()).unwrap_or_default();
     let dirs = config_dirs(&name, job.own.as_ref(), profiles);
-    let claude = process.as_ref().filter(|_| name == "claude").and_then(|info| claude::process(info.pid, &dirs));
+    let kind = AgentKind::from_executable(&name);
+    let claude =
+        process.as_ref().filter(|_| kind == Some(AgentKind::Claude)).and_then(|info| claude::process(info.pid, &dirs));
     let subagents = claude
         .as_ref()
         .and_then(|status| {
@@ -65,9 +68,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         let own_kind = job.own.as_ref().and_then(AgentProfile::kind);
         let conversation = match &claude {
             Some(status) => Some(status.session_id.clone()),
-            None => {
-                job.conversation.clone().filter(|_| own_kind.is_some() && own_kind == AgentKind::from_executable(&name))
-            }
+            None => job.conversation.clone().filter(|_| own_kind.is_some() && own_kind == kind),
         };
         let cwd =
             claude.as_ref().and_then(|status| status.cwd.clone()).or_else(|| info.cwd.clone()).unwrap_or_default();
@@ -79,7 +80,8 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
             conversation,
             dirs: dirs.clone(),
             usage: usage
-                && !(name == "claude" && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
+                && !(kind == Some(AgentKind::Claude)
+                    && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
         })
     });
     let messages = job.chat.and_then(|known| {
@@ -261,9 +263,9 @@ impl Store {
         if jobs.is_empty() {
             return;
         }
-        let commands: HashSet<String> = agents::KNOWN
+        let commands: HashSet<String> = crate::agent_kind::AGENTS
             .iter()
-            .map(|name| name.to_string())
+            .map(|agent| agent.command.to_string())
             .chain(profiles.iter().map(|profile| agents::command_name(&profile.executable)))
             .collect();
         let known = commands.clone();
@@ -428,6 +430,14 @@ impl Session {
             self.chat.update(length, messages);
             self.scan_links(cx);
             cx.notify();
+        }
+        let reported = self.agent.filter(|kind| kind.agent().conversation == ConversationId::Reported);
+        if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
+            && reported.is_some()
+            && AgentKind::from_executable(&info.agent) == reported
+            && let Some(id) = info.conversation.clone()
+        {
+            self.conversation = Some(id);
         }
         let previous = self.activity;
         let now = now_ms();
