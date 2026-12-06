@@ -27,7 +27,7 @@ The full behavior is specified in `docs/SPEC.md`. Keep it in sync with the code.
 - One monospace font for the whole UI: the bundled Maple Mono NF. Terminals and the file view default to it; the user can pick any installed font for them. Icons are Maple Mono NF's Nerd Font glyphs, never images.
 - Flat panes separated by 1px rules. Dense rows on a character grid.
 - Tabs are a glyph and a name (Files, Changes, History); the active tab, the selected row and mode labels are inverted blocks.
-- All colors come from the active theme. Retro, terminal-native feel: block cursor, character spinners, bracketed key hints like `[enter]`.
+- All colors come from the active theme. Retro, terminal-native feel: block cursor, character spinners, key hints drawn as Nerd Font key glyphs.
 
 ## Tech
 

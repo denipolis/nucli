@@ -51,7 +51,7 @@ impl ChangesPanel {
             }
         })
         .detach();
-        let message = cx.new(|cx| TextInput::new("message ([enter] to commit)", cx));
+        let message = cx.new(|cx| TextInput::new(&format!("message ({} to commit)", icons::KEY_ENTER), cx));
         cx.subscribe(&message, |panel, _, event, cx| {
             if matches!(event, InputEvent::Submit) {
                 panel.commit(cx);

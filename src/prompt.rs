@@ -5,6 +5,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::icons;
 use crate::settings;
 use crate::ui;
 
@@ -99,12 +100,12 @@ impl Render for Prompt {
                                     .map(|detail| div().mt(px(6.0)).text_color(theme.muted).child(detail)),
                             )
                             .child(buttons)
-                            .child(
-                                div()
-                                    .mt(px(8.0))
-                                    .text_color(theme.faint)
-                                    .child("[↑↓] move  [enter] choose  [esc] cancel"),
-                            ),
+                            .child(div().mt(px(8.0)).text_color(theme.faint).child(format!(
+                                "{} move  {} choose  {} cancel",
+                                icons::KEY_UP_DOWN,
+                                icons::KEY_ENTER,
+                                icons::KEY_ESC
+                            ))),
                     ),
             )
     }

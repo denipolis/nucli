@@ -348,7 +348,7 @@ impl Uplink {
     }
 }
 
-fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
+fn primary(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -358,7 +358,7 @@ fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div
         .border_1()
         .border_color(theme.accent)
         .hover(|style| style.bg(theme.text).border_color(theme.text).text_color(theme.background))
-        .child(label)
+        .child(label.into())
 }
 
 fn spinner(id: &'static str, theme: &Theme) -> AnyElement {
@@ -615,16 +615,16 @@ fn chips(current: usize, theme: &Theme) -> Div {
 }
 
 fn actions(step: &Step, theme: &Theme) -> Div {
-    let close = |label: &'static str| {
+    let close = |label: String| {
         button("pairing-close", label, theme).on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.close_dialog(cx)))
     };
     let row = div().flex().flex_none().items_center().gap(px(8.0));
     match step {
-        Step::Connect => row.child(close("[esc] close")),
-        Step::Waiting { .. } => row.child(close("[esc] cancel")),
+        Step::Connect => row.child(close(format!("{} close", icons::KEY_ESC))),
+        Step::Waiting { .. } => row.child(close(format!("{} cancel", icons::KEY_ESC))),
         Step::Asked { .. } => row
             .child(
-                button("pairing-deny", "[esc] deny", theme)
+                button("pairing-deny", format!("{} deny", icons::KEY_ESC), theme)
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.deny(cx))),
             )
             .child(
@@ -632,7 +632,7 @@ fn actions(step: &Step, theme: &Theme) -> Div {
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, _| uplink.allow())),
             ),
         Step::Permissions { .. } => row.child(
-            primary("pairing-done", "[enter] done", theme)
+            primary("pairing-done", format!("{} done", icons::KEY_ENTER), theme)
                 .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.close_dialog(cx))),
         ),
     }

@@ -3,6 +3,13 @@ use crate::theme::ItemColor;
 pub const PLAY: &str = "\u{f04b}";
 pub const SETTINGS: &str = "\u{eb51}";
 pub const KEYBOARD: &str = "\u{eae4}";
+pub const KEY_ENTER: &str = "\u{f0311}";
+pub const KEY_ESC: &str = "\u{f12b7}";
+pub const KEY_TAB: &str = "\u{f0312}";
+pub const KEY_UP: &str = "\u{f005d}";
+pub const KEY_UP_DOWN: &str = "\u{f0e79}";
+pub const KEY_CMD: &str = "\u{f0633}";
+pub const CLICK: &str = "\u{f0cfd}";
 pub const PASTE: &str = "\u{f0192}";
 pub const SEND: &str = "\u{f048a}";
 pub const REPLACE: &str = "\u{eb3d}";
@@ -71,6 +78,10 @@ pub const CLEAR_ALL: &str = "\u{eabf}";
 pub const ELLIPSIS: &str = "\u{ea7c}";
 pub const COFFEE: &str = "\u{f0176}";
 pub const COFFEE_OUTLINE: &str = "\u{f06ca}";
+
+pub fn secondary_click() -> String {
+    if cfg!(target_os = "macos") { format!("{KEY_CMD}{CLICK}") } else { format!("ctrl {CLICK}") }
+}
 
 pub fn os(name: &str) -> &'static str {
     match name {

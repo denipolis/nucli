@@ -21,7 +21,7 @@ Every panel can be collapsed; the viewport cannot. With every panel collapsed th
 - The bundled Maple Mono NF for the whole interface at `ui_font_size`. Terminals and the file view use `font` (Maple Mono NF by default, or any installed font, with Maple Mono NF as the fallback for missing glyphs) at `font_size`.
 - Icons are Nerd Font glyphs, colored by the theme. File types and known agents get their own glyph and color.
 - View tabs in panels are a glyph and a name. The active tab, the selected row, focused list items and mode labels are inverted: accent background, background-colored text.
-- Key hints in brackets: `[enter] open  [esc] close`.
+- Key hints show each key as its Nerd Font glyph before the action: enter, esc, tab, the arrows, `⌘` and a mouse click (`ctrl` and the click glyph on Linux and Windows); the switcher reads `release to open`. This spec writes the keys in brackets: `[enter] open  [esc] close`.
 - Spinners are character animations (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`).
 - If the graphics system cannot start or no window can be opened, for example without a working driver, Nucli reports why (a message box on Windows, stderr elsewhere) and quits instead of running invisibly.
 - Confirmations are Nucli's own square dialogs on every platform: arrows or `tab` move, `enter` chooses, `esc` cancels. File and folder choosers stay native.

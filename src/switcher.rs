@@ -83,8 +83,13 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
     let store = view.store(cx);
     let state = view.state(cx);
     let mut list = div().occlude().w(px(520.0)).bg(theme.elevated).border_1().border_color(theme.accent).py(px(4.0));
-    list = list
-        .child(div().px(px(10.0)).pb(px(4.0)).text_color(theme.faint).child("SWITCH  [release] open  [esc] cancel"));
+    list = list.child(
+        div()
+            .px(px(10.0))
+            .pb(px(4.0))
+            .text_color(theme.faint)
+            .child(format!("SWITCH  release to open  {} cancel", icons::KEY_ESC)),
+    );
     for (index, entry) in switcher.entries.iter().enumerate() {
         let active = index == switcher.highlighted;
         let (glyph, color, title, subtitle, attention) = match entry {

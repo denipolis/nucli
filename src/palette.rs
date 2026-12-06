@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::fuzzy;
+use crate::icons;
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -402,7 +403,12 @@ impl Render for Palette {
         if count > 0 {
             body = body.child(list);
         }
-        let hints = if self.prompt { "[enter] ok  [esc] cancel" } else { "[↑↓] move  [enter] open  [esc] close" };
+        let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
+        let hints = if self.prompt {
+            format!("{enter} ok  {esc} cancel")
+        } else {
+            format!("{} move  {enter} open  {esc} close", icons::KEY_UP_DOWN)
+        };
         body.child(
             div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.faint).child(hints),
         )

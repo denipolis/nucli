@@ -1635,11 +1635,9 @@ impl gpui::Render for DiffPreview {
                     .border_color(theme.border)
                     .child(div().min_w_0().truncate().text_color(theme.muted).child(self.title.clone()))
                     .child(div().flex_1())
-                    .child(div().flex_none().text_color(theme.faint).child(if cfg!(target_os = "macos") {
-                        "[⌘ click] open"
-                    } else {
-                        "[ctrl click] open"
-                    })),
+                    .child(
+                        div().flex_none().text_color(theme.faint).child(format!("{} open", icons::secondary_click())),
+                    ),
             )
             .child(
                 div()
@@ -1744,11 +1742,9 @@ impl gpui::Render for ChatPreview {
                     .child(div().min_w_0().truncate().child(session.display_title()))
                     .child(div().flex_none().text_color(theme.muted).child(crate::control::status(session)))
                     .child(div().flex_1())
-                    .child(div().flex_none().text_color(theme.faint).child(if cfg!(target_os = "macos") {
-                        "[⌘ click] open"
-                    } else {
-                        "[ctrl click] open"
-                    })),
+                    .child(
+                        div().flex_none().text_color(theme.faint).child(format!("{} open", icons::secondary_click())),
+                    ),
             )
             .child(
                 div()
@@ -1942,11 +1938,7 @@ fn tasks_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             } else {
                 icons::CHEVRON_RIGHT
             }))
-            .tooltip(ui::tooltip(if cfg!(target_os = "macos") {
-                "Show the output, [⌘ click] open the whole file"
-            } else {
-                "Show the output, [ctrl click] open the whole file"
-            }))
+            .tooltip(ui::tooltip(format!("Show the output, {} open the whole file", icons::secondary_click())))
             .on_click(cx.listener(move |session, event: &gpui::ClickEvent, _, cx| {
                 if event.modifiers().secondary(cx) {
                     cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None));
@@ -2245,7 +2237,10 @@ fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyEle
                             .text_color(theme.faint)
                             .hover(|style| style.text_color(theme.accent))
                             .child("[edit]")
-                            .tooltip(ui::tooltip("Take the queued messages back into the input [up]"))
+                            .tooltip(ui::tooltip(format!(
+                                "Take the queued messages back into the input {}",
+                                icons::KEY_UP
+                            )))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 let _ = session.update(cx, |session, cx| {
@@ -2531,10 +2526,11 @@ fn question(
         }
     }
     card = card.children(paragraph.take().map(prose));
+    let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
     let hint = if options.is_some() {
-        "[↑ ↓] move  [enter] choose  [esc] cancel  or click an option"
+        format!("{} move  {enter} choose  {esc} cancel  or click an option", icons::KEY_UP_DOWN)
     } else {
-        "keys go to the agent  [enter] confirm  [esc] cancel"
+        format!("keys go to the agent  {enter} confirm  {esc} cancel")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
 }
@@ -2629,13 +2625,13 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
             .border_color(theme.border)
             .py(px(4.0))
             .children(rows)
-            .child(
-                div()
-                    .px(px(8.0))
-                    .pt(px(2.0))
-                    .text_color(theme.faint)
-                    .child(format!("{hint}  [↑ ↓] move  [tab] or [enter] insert  [esc] close")),
-            )
+            .child(div().px(px(8.0)).pt(px(2.0)).text_color(theme.faint).child(format!(
+                "{hint}  {} move  {} or {} insert  {} close",
+                icons::KEY_UP_DOWN,
+                icons::KEY_TAB,
+                icons::KEY_ENTER,
+                icons::KEY_ESC
+            )))
             .into_any_element(),
     )
 }
@@ -2817,7 +2813,7 @@ fn composer_box(
                             .text_color(theme.faint)
                             .hover(|style| style.text_color(theme.red))
                             .child(icons::CROSS)
-                            .tooltip(ui::tooltip("Drop the quote [esc]"))
+                            .tooltip(ui::tooltip(format!("Drop the quote {}", icons::KEY_ESC)))
                             .on_click(cx.listener(|session, _, _, cx| {
                                 session.chat.reply = None;
                                 cx.notify();
@@ -2896,7 +2892,7 @@ fn composer_box(
                             .px(px(6.0))
                             .text_color(theme.red)
                             .hover(|style| style.bg(theme.hover))
-                            .child("[esc] stop")
+                            .child(format!("{} stop", icons::KEY_ESC))
                             .tooltip(ui::tooltip("Interrupt the agent"))
                             .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b"))),
                     )
@@ -2907,11 +2903,15 @@ fn composer_box(
                         .px(px(6.0))
                         .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                         .when(!ready, |this| this.text_color(theme.faint))
-                        .child(match (working, session.chat.cache_warned) {
-                            (true, _) => "[enter] queue",
-                            (false, true) => "[enter] send anyway",
-                            (false, false) => "[enter] send",
-                        })
+                        .child(format!(
+                            "{} {}",
+                            icons::KEY_ENTER,
+                            match (working, session.chat.cache_warned) {
+                                (true, _) => "queue",
+                                (false, true) => "send anyway",
+                                (false, false) => "send",
+                            }
+                        ))
                         .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
                 ),
         )

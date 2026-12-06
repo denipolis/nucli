@@ -272,14 +272,6 @@ enum SplitAction {
     Leave,
 }
 
-const JOIN_TIP: &str = if cfg!(target_os = "macos") {
-    "Split with the shown tab [⌘-click]"
-} else {
-    "Split with the shown tab [ctrl-click]"
-};
-const LEAVE_TIP: &str =
-    if cfg!(target_os = "macos") { "Remove from split [⌘-click]" } else { "Remove from split [ctrl-click]" };
-
 fn gutter(link: Option<Link>, tick: bool, width: f32, theme: &crate::theme::Theme) -> gpui::Div {
     let x = px(width - 8.0);
     let gutter = div().relative().flex_none().w(px(width));
@@ -403,8 +395,8 @@ fn tab_row(
         )
         .children(action.map(|action| {
             let (glyph, tip) = match action {
-                SplitAction::Join => (icons::SPLIT, JOIN_TIP),
-                SplitAction::Leave => (icons::UNSPLIT, LEAVE_TIP),
+                SplitAction::Join => (icons::SPLIT, "Split with the shown tab"),
+                SplitAction::Leave => (icons::UNSPLIT, "Remove from split"),
             };
             div()
                 .id(SharedString::from(format!("tab-split-{id}")))
@@ -414,7 +406,7 @@ fn tab_row(
                 .group_hover(group.clone(), |style| style.visible())
                 .hover(|style| style.text_color(if selected { theme.on_accent } else { theme.accent }))
                 .child(glyph)
-                .tooltip(ui::tooltip(tip))
+                .tooltip(ui::tooltip(format!("{tip} {}", icons::secondary_click())))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |view, _, window, cx| {
                     match action {
