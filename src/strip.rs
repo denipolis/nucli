@@ -2,6 +2,7 @@ const RULE: &str = "─━═╌╍┄┅┈┉-";
 const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤'];
 const MARKERS: &[char] = &['❯', '›', '▶', '→'];
 const MENU_MARKERS: &[char] = &['❯', '▶'];
+const ARROWS: &[char] = &['←', '→', '↑', '↓'];
 const PROMPTS: [&str; 9] = [
     "enter to confirm",
     "esc to cancel",
@@ -203,11 +204,37 @@ pub fn mode(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
     lines[last.saturating_sub(15)..=last].iter().rev().find_map(|line| {
         let rest = line.trim_start().strip_prefix(['⏵', '⏸'])?.trim_start_matches(['⏵', '⏸']);
-        let (name, _) = rest.split_once(" on (shift+tab to cycle)")?;
+        let name = match [" on (", " on ·"].iter().find_map(|end| rest.split_once(end)) {
+            Some((name, _)) => name,
+            None => rest.trim_end().strip_suffix(" on")?,
+        };
         let name = name.trim();
         let words = !name.is_empty() && name.chars().all(|character| character.is_alphabetic() || character == ' ');
         words.then(|| name.to_string())
     })
+}
+
+pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
+    let (_, bottom) = input_rows(lines)?;
+    let task = |part: &str| {
+        let text = part.trim();
+        let key = text.chars().next().filter(|key| ARROWS.contains(key));
+        let text = text.trim_start_matches(ARROWS).trim_start();
+        let (count, noun) = text.split_once(' ')?;
+        let words = noun.chars().all(|character| character.is_alphabetic() || character == ' ');
+        (count.parse::<usize>().is_ok() && words).then(|| (key.unwrap_or('↓'), text.to_string()))
+    };
+    Some(lines[bottom + 1..].iter().take(3).flat_map(|line| line.split(" · ")).filter_map(task).collect())
+}
+
+pub fn arrow(key: char, application: bool) -> Vec<u8> {
+    let code = match key {
+        '↑' => 'A',
+        '→' => 'C',
+        '←' => 'D',
+        _ => 'B',
+    };
+    format!("\x1b{}{code}", if application { 'O' } else { '[' }).into_bytes()
 }
 
 pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application: bool) -> Option<Vec<u8>> {
@@ -258,6 +285,8 @@ mod tests {
         assert_eq!(mode(&lines("  ? for shortcuts")), None);
         assert_eq!(mode(&lines(r#"222 +    let tall = lines("  ⏸ plan mode on (shift+tab to cycle)");"#)), None);
         assert_eq!(mode(&lines("  ⏵⏵ x = 1 on (shift+tab to cycle)")), None);
+        assert_eq!(mode(&lines("  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage")).as_deref(), Some("auto mode"));
+        assert_eq!(mode(&lines("  ⏵⏵ accept edits on")).as_deref(), Some("accept edits"));
         let mut tall = lines("  ⏸ plan mode on (shift+tab to cycle)");
         tall.extend(std::iter::repeat_n(String::new(), 30));
         assert_eq!(mode(&tall).as_deref(), Some("plan mode"));
@@ -400,5 +429,18 @@ mod tests {
         assert_eq!(input_rows(&lines), Some((5, 7)));
         let (top, last) = strip(&lines, Some(6)).unwrap();
         assert!(!dialog(&lines, top, last));
+    }
+
+    #[test]
+    fn reads_background_tasks_under_the_input_box() {
+        let text = format!(
+            "⏺ 2 shells started\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage\n"
+        );
+        assert_eq!(tasks(&screen(&text, 20)), Some(vec![('↓', "1 shell".to_string()), ('←', "1 agent".to_string())]));
+        let idle = format!("{RULE_LINE}\n❯ \n{RULE_LINE}\n  ? for shortcuts\n");
+        assert_eq!(tasks(&screen(&idle, 20)), Some(Vec::new()));
+        assert_eq!(tasks(&screen("Do you want to proceed?\n❯ 1. Yes\n  2. No\n", 20)), None);
+        assert_eq!(arrow('←', false), b"\x1b[D".to_vec());
+        assert_eq!(arrow('↓', true), b"\x1bOB".to_vec());
     }
 }

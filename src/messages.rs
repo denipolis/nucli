@@ -28,6 +28,14 @@ pub struct Call {
     pub diff: Vec<String>,
     pub input: Arc<str>,
     pub output: Arc<str>,
+    pub task: Option<Task>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Task {
+    pub id: String,
+    pub output: PathBuf,
+    pub status: Option<String>,
 }
 
 const DIFF_LINES: usize = 400;
@@ -378,6 +386,23 @@ fn plain(text: &str) -> String {
     out
 }
 
+fn notified(log: &mut Log, text: &str) -> bool {
+    let tag = |name: &str| -> Option<String> {
+        let (_, rest) = text.split_once(&format!("<{name}>"))?;
+        Some(rest.split_once(&format!("</{name}>"))?.0.trim().to_string())
+    };
+    if !text.trim_start().starts_with("<task-notification>") {
+        return false;
+    }
+    if let (Some(id), Some(status)) = (tag("task-id"), tag("status")) {
+        let mut tasks = log.messages.iter_mut().rev().filter_map(|message| message.call.as_mut()?.task.as_mut());
+        if let Some(task) = tasks.find(|task| task.id == id) {
+            task.status = Some(status);
+        }
+    }
+    true
+}
+
 fn claude_command(log: &mut Log, text: &str) -> bool {
     if let Some(name) = tag(text, "command-name") {
         log.say(Role::User, &format!("{name} {}", tag(text, "command-args").unwrap_or_default()));
@@ -465,7 +490,7 @@ fn claude(json: &Value, log: &mut Log) {
         }
         Some("user") if content.is_string() => {
             let text = text_of(content);
-            if !claude_command(log, &text) {
+            if !notified(log, &text) && !claude_command(log, &text) {
                 log.say(Role::User, &text);
             }
         }
@@ -506,6 +531,11 @@ fn claude(json: &Value, log: &mut Log) {
                             log.picture(index, pictures);
                         }
                         if let Some(call) = log.result(id, text, &output, block["is_error"] == true) {
+                            if let (Some(id), Some(output)) =
+                                (result["backgroundTaskId"].as_str(), result["backgroundOutputPath"].as_str())
+                            {
+                                call.task = Some(Task { id: id.into(), output: output.into(), status: None });
+                            }
                             let hunks = result["structuredPatch"].as_array().into_iter().flatten();
                             call.patch(
                                 hunks
@@ -530,6 +560,12 @@ fn claude(json: &Value, log: &mut Log) {
             }
             texts.extend(answered.iter().map(String::as_str));
             log.user(&texts.join("\n"), images);
+        }
+        Some("attachment")
+            if json["attachment"]["type"] == "queued_command"
+                && json["attachment"]["commandMode"] == "task-notification" =>
+        {
+            notified(log, &text_of(&json["attachment"]["prompt"]));
         }
         Some("attachment")
             if json["attachment"]["type"] == "queued_command" && json["attachment"]["commandMode"] == "prompt" =>
@@ -842,6 +878,39 @@ mod tests {
                 (Role::User, "[context compacted automatically]")
             ]
         );
+    }
+
+    #[test]
+    fn follows_background_shells_until_they_finish() {
+        let notice = |id: &str| {
+            format!("<task-notification>\\n<task-id>{id}</task-id>\\n<status>completed</status>\\n</task-notification>")
+        };
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}}"#.to_string(),
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b1","backgroundOutputPath":"/tmp/b1.output"}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"sleep 9","run_in_background":true}}]}}"#.to_string(),
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b2","backgroundOutputPath":"/tmp/b2.output"}}"#.to_string(),
+            format!(r#"{{"type":"attachment","attachment":{{"type":"queued_command","prompt":"{}","commandMode":"task-notification"}}}}"#, notice("b2")),
+            format!(r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#, notice("b1")),
+        ];
+        let tasks = |count: usize| {
+            parse(Format::Claude, lines.iter().take(count).map(String::as_str))
+                .into_iter()
+                .filter_map(|message| message.call?.task)
+                .map(|task| (task.id, task.output, task.status))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tasks(4),
+            vec![
+                ("b1".into(), PathBuf::from("/tmp/b1.output"), None),
+                ("b2".into(), PathBuf::from("/tmp/b2.output"), None)
+            ]
+        );
+        let done = tasks(6);
+        assert_eq!(done[0].2.as_deref(), Some("completed"));
+        assert_eq!(done[1].2.as_deref(), Some("completed"));
+        assert_eq!(parse(Format::Claude, lines.iter().map(String::as_str)).len(), 2);
     }
 
     #[test]

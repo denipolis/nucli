@@ -109,11 +109,14 @@ pub struct Chat {
     drawn: Option<gpui::ListOffset>,
     hooked: bool,
     files_open: bool,
+    tasks_open: bool,
+    task_open: Option<String>,
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
     pub draft: String,
     code: std::rc::Rc<crate::chat_text::Code>,
     mode: Option<String>,
+    tasks: Vec<(char, String)>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
@@ -259,6 +262,23 @@ fn marker(text: &str) -> bool {
 }
 
 impl Chat {
+    pub fn shells(&self) -> Vec<crate::messages::Task> {
+        let count = self
+            .tasks
+            .iter()
+            .filter_map(|(_, task)| task.split_once(' '))
+            .filter(|(_, noun)| noun.starts_with("shell") || noun.ends_with("task") || noun.ends_with("tasks"))
+            .filter_map(|(count, _)| count.parse::<usize>().ok())
+            .sum();
+        let running: Vec<crate::messages::Task> = self
+            .messages
+            .iter()
+            .filter_map(|message| message.call.as_ref()?.task.clone())
+            .filter(|task| task.status.is_none())
+            .collect();
+        running[running.len().saturating_sub(count)..].to_vec()
+    }
+
     pub fn markdown(&self, agent: &str) -> String {
         let mut parts = Vec::new();
         let mut speaker = None;
@@ -1839,6 +1859,144 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
     )
 }
 
+fn tasks_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
+    let tasks: Vec<&str> = session
+        .chat
+        .tasks
+        .iter()
+        .map(|(_, task)| task.as_str())
+        .filter(|task| !task.ends_with(" agent") && !task.ends_with(" agents"))
+        .collect();
+    if tasks.is_empty() {
+        return None;
+    }
+    let open = session.chat.tasks_open;
+    let id = session.id.clone();
+    let tick = crate::store::store(cx).read(cx).tick_fast;
+    let summary = tasks.join(" · ");
+    let header = div()
+        .id(SharedString::from(format!("chat-tasks-{id}")))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(8.0))
+        .hover(|style| style.bg(theme.hover))
+        .child(div().flex_none().text_color(theme.cyan).child(icons::SPINNER[tick % icons::SPINNER.len()]))
+        .child(div().text_color(theme.muted).child(summary))
+        .child(div().flex_none().text_color(theme.faint).child(if open {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        }))
+        .child(div().flex_1())
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-tasks-manage-{id}")))
+                .flex_none()
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child("[manage]")
+                .tooltip(ui::tooltip("Open the agent's task manager in the terminal"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|session, _, window, cx| {
+                    let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
+                    session.terminal.write(&crate::strip::arrow('↓', application));
+                    session.toggle_chat(window, cx);
+                })),
+        )
+        .on_click(cx.listener(|session, _, _, cx| {
+            session.chat.tasks_open = !session.chat.tasks_open;
+            cx.notify();
+        }));
+    let row = |key: String| {
+        div()
+            .id(SharedString::from(key))
+            .flex()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .pl(px(24.0))
+            .hover(|style| style.bg(theme.hover))
+    };
+    let shells = session.chat.shells().into_iter().enumerate().map(|(index, task)| {
+        let label = session
+            .chat
+            .messages
+            .iter()
+            .filter_map(|message| message.call.as_ref())
+            .find(|call| call.task.as_ref().is_some_and(|known| known.id == task.id))
+            .map(|call| call.detail.clone())
+            .unwrap_or_else(|| task.id.clone());
+        let output = session.outputs.iter().find(|(path, _)| *path == task.output).map(|(_, text)| text.as_str());
+        let lines: Vec<&str> = output.unwrap_or_default().lines().filter(|line| !line.trim().is_empty()).collect();
+        let shown = session.chat.task_open.as_ref() == Some(&task.id);
+        let last = (!shown).then(|| lines.last().map(|line| line.to_string())).flatten();
+        let path = task.output.clone();
+        let key = task.id.clone();
+        let head = row(format!("chat-shell-{id}-{index}"))
+            .child(div().flex_none().text_color(theme.cyan).child(icons::TERMINAL))
+            .child(div().flex_none().max_w(px(320.0)).truncate().child(label))
+            .children(last.map(|line| div().min_w_0().truncate().text_color(theme.faint).child(line)))
+            .child(div().flex_1())
+            .child(div().flex_none().text_color(theme.faint).child(if shown {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            }))
+            .tooltip(ui::tooltip(if cfg!(target_os = "macos") {
+                "Show the output, [⌘ click] open the whole file"
+            } else {
+                "Show the output, [ctrl click] open the whole file"
+            }))
+            .on_click(cx.listener(move |session, event: &gpui::ClickEvent, _, cx| {
+                if event.modifiers().secondary(cx) {
+                    cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None));
+                    return;
+                }
+                session.chat.task_open = (session.chat.task_open.as_ref() != Some(&key)).then(|| key.clone());
+                cx.notify();
+            }));
+        let tail = shown.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .mx(px(8.0))
+                .ml(px(24.0))
+                .mb(px(4.0))
+                .px(px(8.0))
+                .border_l_1()
+                .border_color(theme.border)
+                .text_color(theme.muted)
+                .when(lines.is_empty(), |this| this.child(div().text_color(theme.faint).child("no output yet")))
+                .children(
+                    lines[lines.len().saturating_sub(12)..]
+                        .iter()
+                        .map(|line| div().min_w_0().truncate().child(line.to_string())),
+                )
+        });
+        div().child(head).children(tail)
+    });
+    let rows = open.then(|| {
+        div()
+            .id(SharedString::from(format!("chat-tasks-list-{id}")))
+            .max_h(px(240.0))
+            .overflow_y_scroll()
+            .children(shells.collect::<Vec<_>>())
+    });
+    Some(
+        div()
+            .flex_none()
+            .mx(px(10.0))
+            .mt(px(4.0))
+            .mb(px(4.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(header)
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 fn tally(call: &Call) -> Tally {
     if let Some(server) = &call.server {
         return Tally::Named("called", server.clone());
@@ -2780,6 +2938,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         None if lines.iter().any(|line| line.contains("? for shortcuts")) => session.chat.mode = None,
         None => {}
     }
+    if let Some(tasks) = crate::strip::tasks(&lines) {
+        session.chat.tasks = tasks;
+    }
     let asked = session.asked(&lines);
     session.chat.asking = asked.is_some();
     let input = composer.read(cx).focus_handle(cx);
@@ -2987,6 +3148,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             )
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
+    let tasks = asked.is_none().then(|| tasks_strip(session, &theme, cx)).flatten();
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
@@ -3000,6 +3162,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)).justify_center().pb(px(80.0)))
         .child(body)
         .child(bar)
+        .children(tasks)
         .children(edits)
         .child(input);
     let tint = theme.hover;

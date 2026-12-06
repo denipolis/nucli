@@ -22,6 +22,7 @@ struct Job {
     own: Option<AgentProfile>,
     conversation: Option<String>,
     chat: Option<Option<u64>>,
+    outputs: Vec<PathBuf>,
 }
 
 pub struct Probe {
@@ -31,6 +32,7 @@ pub struct Probe {
     pub branch: Option<String>,
     pub info: Option<AgentInfo>,
     pub messages: Option<(u64, Vec<crate::messages::Message>)>,
+    pub outputs: Vec<(PathBuf, String)>,
 }
 
 fn config_dirs(agent: &str, own: Option<&AgentProfile>, profiles: &[AgentProfile]) -> Vec<PathBuf> {
@@ -91,7 +93,8 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         let length = std::fs::metadata(path).ok()?.len();
         (Some(length) != known).then(|| (length, crate::messages::read(path, format)))
     });
-    Probe { process, claude, subagents, branch, info, messages }
+    let outputs = job.outputs.iter().map(|path| (path.clone(), claude::output(path))).collect();
+    Probe { process, claude, subagents, branch, info, messages, outputs }
 }
 
 fn capitalized(name: &str) -> String {
@@ -257,6 +260,7 @@ impl Store {
                     conversation: session.conversation.clone(),
                     chat: (session.kind == Kind::Agent || session.running_agent.is_some())
                         .then_some(session.chat.length),
+                    outputs: session.chat.shells().into_iter().map(|task| task.output).collect(),
                 })
             })
             .collect();
@@ -419,12 +423,16 @@ impl Session {
             self.terminal.write(&keys);
         }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
-        let changed = self.foreground != name || self.subagents != probe.subagents || self.agent_info != info;
+        let changed = self.foreground != name
+            || self.subagents != probe.subagents
+            || self.agent_info != info
+            || self.outputs != probe.outputs;
         self.foreground = name.clone();
         self.running_agent = agent_running.then(|| name.clone().unwrap_or_default());
         self.cwd = probe.process.as_ref().and_then(|info| info.cwd.clone()).or(self.cwd.take());
         self.branch = probe.branch;
         self.subagents = probe.subagents;
+        self.outputs = probe.outputs;
         self.agent_info = info;
         if let Some((length, messages)) = probe.messages {
             self.chat.update(length, messages);

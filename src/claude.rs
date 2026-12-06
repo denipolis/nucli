@@ -84,6 +84,12 @@ fn tail(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+pub fn output(path: &Path) -> String {
+    let text = tail(path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(200)..].join("\n")
+}
+
 fn latest(text: &str) -> Option<String> {
     text.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|json| {
         if json["type"] != "assistant" {
