@@ -47,7 +47,8 @@ pub struct TabInfo {
     pub running: bool,
     pub status: Option<(SharedString, Hsla)>,
     pub terminal: bool,
-    pub loose: bool,
+    pub gutter: f32,
+    pub numbered: bool,
     pub watched: bool,
     pub supervised: bool,
     pub subagents: Vec<crate::claude::Subagent>,
@@ -76,7 +77,8 @@ impl TabInfo {
             running: session.is_running(),
             status: status_glyph(session, theme, tick),
             terminal: session.kind == Kind::Terminal,
-            loose: false,
+            gutter: 12.0,
+            numbered: true,
             watched: false,
             supervised: session.supervised,
             subagents: session.subagents.clone(),
@@ -280,8 +282,7 @@ const JOIN_TIP: &str = if cfg!(target_os = "macos") {
 const LEAVE_TIP: &str =
     if cfg!(target_os = "macos") { "Remove from split [⌘-click]" } else { "Remove from split [ctrl-click]" };
 
-fn gutter(link: Option<Link>, tick: bool, loose: bool, theme: &crate::theme::Theme) -> gpui::Div {
-    let width = if loose { 10.0 } else { 12.0 };
+fn gutter(link: Option<Link>, tick: bool, width: f32, theme: &crate::theme::Theme) -> gpui::Div {
     let x = px(width - 8.0);
     let gutter = div().relative().flex_none().w(px(width));
     let Some(link) = link else { return gutter };
@@ -358,12 +359,14 @@ fn tab_row(
                 .group_hover(group.clone(), |style| style.bg(theme.hover))
         })
         .when_some(tint, |this, tint| this.child(stripe(tint)))
-        .child(
-            div()
-                .w(px(14.0))
-                .text_color(if selected { theme.on_accent } else { theme.faint })
-                .child(if (1..=9).contains(&number) { number.to_string() } else { String::new() }),
-        )
+        .when(info.numbered, |this| {
+            this.child(
+                div()
+                    .w(px(14.0))
+                    .text_color(if selected { theme.on_accent } else { theme.faint })
+                    .child(if (1..=9).contains(&number) { number.to_string() } else { String::new() }),
+            )
+        })
         .child(
             div()
                 .text_color(if selected { theme.on_accent } else { glyph_color.unwrap_or(theme.muted) })
@@ -437,7 +440,7 @@ fn tab_row(
         .id(SharedString::from(format!("tab-{id}")))
         .group(group)
         .flex()
-        .child(gutter(link, true, info.loose, &theme))
+        .child(gutter(link, true, info.gutter, &theme))
         .child(inner)
         .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
             if event.modifiers().secondary(cx) {
@@ -506,9 +509,16 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
         }
         let selected_group = state.selected_tab().and_then(|selected| crate::splits::group(&state.layouts, selected));
         let group_of = |id: Option<&&String>| id.and_then(|id| crate::splits::group(&state.layouts, id));
+        let number_of = |id: &String| order.iter().position(|tab| tab == id).map(|index| index + 1).unwrap_or(0);
+        let width = match loose {
+            false => 12.0,
+            true if tabs.iter().any(|id| group_of(Some(id)).is_some()) => 10.0,
+            true => 0.0,
+        };
+        let numbered = !loose || tabs.iter().any(|id| (1..=9).contains(&number_of(id)));
         for (index, id) in tabs.iter().enumerate() {
             let Some((_, session)) = sessions.iter().find(|(tab, _)| tab == *id) else { continue };
-            let number = order.iter().position(|tab| tab == *id).map(|index| index + 1).unwrap_or(0);
+            let number = number_of(id);
             let group = group_of(Some(id));
             let link = group.map(|group| Link {
                 first: group_of(index.checked_sub(1).and_then(|index| tabs.get(index))) != Some(group),
@@ -518,7 +528,8 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             let selected = !settings && state.selected_tab() == Some(id.as_str());
             let theme = ui::theme(cx);
             let mut info = TabInfo::new(session.read(cx), &theme, tick);
-            info.loose = loose;
+            info.gutter = width;
+            info.numbered = numbered;
             info.watched = crate::uplink::sidebar::watched(id, cx);
             let subagents = info.subagents.clone();
             rows.push(tab_row(view, project, info, number, selected, link, cx));
@@ -529,14 +540,14 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                     div()
                         .id(SharedString::from(format!("subagent-{}", subagent.id)))
                         .flex()
-                        .child(gutter(through, false, loose, &theme))
+                        .child(gutter(through, false, width, &theme))
                         .child(
                             div()
                                 .flex()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .pl(px(if loose { 36.0 } else { 34.0 }))
+                                .pl(px(if numbered { 34.0 } else { 14.0 }))
                                 .pr(px(8.0))
                                 .text_color(theme.muted)
                                 .hover(|style| style.bg(theme.hover))
@@ -560,22 +571,14 @@ fn settings_row(cx: &App) -> AnyElement {
     let theme = ui::theme(cx);
     div()
         .flex()
-        .child(gutter(None, false, true, &theme))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.0))
-                .pl(px(6.0))
-                .pr(px(8.0))
-                .bg(theme.accent)
-                .text_color(theme.on_accent)
-                .child(div().w(px(14.0)))
-                .child(icons::SETTINGS)
-                .child(div().flex_1().truncate().child("Settings")),
-        )
+        .items_center()
+        .gap(px(6.0))
+        .pl(px(6.0))
+        .pr(px(8.0))
+        .bg(theme.accent)
+        .text_color(theme.on_accent)
+        .child(icons::SETTINGS)
+        .child(div().flex_1().truncate().child("Settings"))
         .into_any_element()
 }
 
