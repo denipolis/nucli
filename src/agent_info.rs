@@ -425,25 +425,28 @@ fn claude_windows(config: &Path, found: &mut Found) {
     let model = read_json(&config.join("settings.json"))["model"].as_str().unwrap_or_default().to_string();
     found.long_context = model.ends_with("[1m]");
     let Ok(entries) = fs::read_dir(config.join("cache/model-catalog")) else { return };
+    let mut models: Vec<(bool, Entry)> = Vec::new();
     for entry in entries.flatten() {
         let json = read_json(&entry.path());
         for model in json["catalog"]["config"]["models"].as_array().into_iter().flatten() {
             if let (Some(id), Some(window)) = (model["id"].as_str(), model["runtime"]["max_input_tokens"].as_u64()) {
                 found.windows.insert(id.to_string(), window);
             }
-            if let (Some(id), Some(name), "main") =
-                (model["id"].as_str(), model["name"].as_str(), model["section"].as_str().unwrap_or_default())
-                && !found.models.iter().any(|known| known.name == id)
+            if let (Some(id), Some(name)) = (model["id"].as_str(), model["name"].as_str())
+                && !models.iter().any(|(_, known)| known.name == id)
             {
-                found.models.push(Entry {
+                let entry = Entry {
                     name: id.to_string(),
                     detail: name.to_string(),
                     description: model["description"].as_str().unwrap_or_default().to_string(),
                     ..Default::default()
-                });
+                };
+                models.push((model["section"] != "main", entry));
             }
         }
     }
+    models.sort_by_key(|(more, _)| *more);
+    found.models.extend(models.into_iter().map(|(_, entry)| entry));
 }
 
 fn pi_windows(config: &Path, found: &mut Found) {
@@ -652,8 +655,8 @@ mod tests {
         write(
             &config.join("cache/model-catalog/x.json"),
             concat!(
-                r#"{"catalog":{"config":{"models":[{"id":"claude-next","name":"Next","section":"main","#,
-                r#""runtime":{"max_input_tokens":1000000}},{"id":"claude-old","name":"Old","section":"overflow"}]}}}"#,
+                r#"{"catalog":{"config":{"models":[{"id":"claude-old","name":"Old","section":"overflow"},"#,
+                r#"{"id":"claude-next","name":"Next","section":"main","runtime":{"max_input_tokens":1000000}}]}}}"#,
             ),
         );
         let transcript = history::claude_project_dir(&config, &cwd).join("s-1.jsonl");
@@ -679,7 +682,7 @@ mod tests {
         assert_eq!(info.window, Some(1000000));
         assert_eq!(info.tokens, Some(300000));
         let models: Vec<_> = info.models.iter().map(|model| (model.name.as_str(), model.detail.as_str())).collect();
-        assert_eq!(models, [("claude-next", "Next")]);
+        assert_eq!(models, [("claude-next", "Next"), ("claude-old", "Old")]);
         let skills: Vec<_> = info.skills.iter().map(|skill| (skill.name.as_str(), skill.detail.as_str())).collect();
         assert_eq!(skills, [("summary", "user"), ("update-config", "built-in")]);
         assert_eq!(info.mcp.len(), 1);
