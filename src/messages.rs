@@ -549,8 +549,26 @@ fn picture(format: gpui::ImageFormat, bytes: Vec<u8>) -> Picture {
     Picture { image: Arc::new(gpui::Image::from_bytes(format, bytes)), width, height }
 }
 
+fn relayed(json: &Value) -> bool {
+    matches!(json["origin"]["kind"].as_str(), Some("coordinator" | "human"))
+}
+
+fn relayed_text(text: &str) -> &str {
+    let Some((_, message)) = text.split_once(" while you were working:\n") else { return text };
+    match message.rsplit_once("\n\n") {
+        Some((body, note)) if note.starts_with("Address this") || note.starts_with("This is how") => body,
+        _ => message,
+    }
+}
+
 fn claude(json: &Value, log: &mut Log) {
-    if (json["isSidechain"] == true && !log.sidechain) || json["isMeta"] == true || json["isCompactSummary"] == true {
+    if (json["isSidechain"] == true && !log.sidechain) || json["isCompactSummary"] == true {
+        return;
+    }
+    if json["isMeta"] == true {
+        if json["type"] == "user" && relayed(json) {
+            log.say(Role::User, relayed_text(&text_of(&json["message"]["content"])));
+        }
         return;
     }
     let content = &json["message"]["content"];
@@ -670,7 +688,8 @@ fn claude(json: &Value, log: &mut Log) {
             notified(log, json["content"].as_str().unwrap_or_default());
         }
         Some("attachment")
-            if json["attachment"]["type"] == "queued_command" && json["attachment"]["commandMode"] == "prompt" =>
+            if json["attachment"]["type"] == "queued_command"
+                && (json["attachment"]["commandMode"] == "prompt" || relayed(&json["attachment"])) =>
         {
             let prompt = &json["attachment"]["prompt"];
             let blocks = prompt.as_array().into_iter().flatten();
@@ -1008,6 +1027,35 @@ mod tests {
         assert_eq!((task.id.as_str(), task.status.as_deref()), ("b9", Some("stopped")));
         assert!(!log.messages.iter().any(|message| message.text.contains("SYSTEM NOTIFICATION")));
         assert!(parse(Format::Claude, lines.iter().map(String::as_str)).is_empty());
+    }
+
+    #[test]
+    fn shows_what_the_parent_sends_a_subagent() {
+        let lines = [
+            r#"{"type":"user","isSidechain":true,"message":{"content":"Do nothing"}}"#,
+            r#"{"type":"user","isSidechain":true,"isMeta":true,"message":{"content":"<system-reminder>\nhand back</system-reminder>"}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"done"}]}}"#,
+            r#"{"type":"user","isSidechain":true,"isMeta":true,"origin":{"kind":"coordinator"},"message":{"content":"The coordinator sent a message while you were working:\nPick cats or dogs.\n\nKeep it short.\n\nAddress this before completing your current task."}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"cats"}]}}"#,
+            r#"{"type":"attachment","isSidechain":true,"attachment":{"type":"queued_command","prompt":"Status check","origin":{"kind":"coordinator"},"isMeta":true}}"#,
+            r#"{"type":"user","isSidechain":true,"isMeta":true,"origin":{"kind":"human"},"message":{"content":"The user sent a new message while you were working:\ngo on\n\nThis is how Claude Code surfaces messages."}}"#,
+        ];
+        let mut log = Log { sidechain: true, ..Log::default() };
+        for line in lines {
+            log.line(Format::Claude, line);
+        }
+        let shown: Vec<_> = log.messages.iter().map(|message| (message.role, message.text.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                (Role::User, "Do nothing"),
+                (Role::Assistant, "done"),
+                (Role::User, "Pick cats or dogs.\n\nKeep it short."),
+                (Role::Assistant, "cats"),
+                (Role::User, "Status check"),
+                (Role::User, "go on"),
+            ]
+        );
     }
 
     #[test]
