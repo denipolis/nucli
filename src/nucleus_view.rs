@@ -483,6 +483,9 @@ fn task_lines(view: &WorkspaceView, session: &Entity<Session>, cx: &App) -> Vec<
             div().flex_none().text_color(theme.orange).child(format!("decides in {}:{:02}", left / 60, left % 60))
         }))
         .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
+        .children(data.worktree.as_ref().map(|worktree| {
+            div().flex_none().text_color(theme.faint).child(format!("{} {}", icons::BRANCH, worktree.branch))
+        }))
         .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)));
     let latest = latest(data).map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
     std::iter::once(line.into_any_element()).chain(latest).collect()

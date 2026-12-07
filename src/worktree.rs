@@ -1,0 +1,228 @@
+use std::path::{Path, PathBuf};
+
+use crate::git;
+use crate::persist::Worktree;
+
+pub fn slug(text: &str) -> String {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(String::from)
+        .collect();
+    let mut slug = String::new();
+    for word in words {
+        if !slug.is_empty() && slug.len() + word.len() >= 40 {
+            break;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(&word[..word.len().min(40)]);
+    }
+    slug
+}
+
+fn folder(project: &Path, branch: &str) -> PathBuf {
+    let name = project.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    project.with_file_name(format!("{name}-{branch}"))
+}
+
+fn has_branch(project: &Path, branch: &str) -> bool {
+    git::run(project, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_some()
+}
+
+pub fn add(project: &Path, name: &str, fallback: &str) -> Result<Worktree, String> {
+    let shown = project.display();
+    let top = git::run_checked(project, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| format!("{shown} is not a git repository, so it cannot have worktrees."))?;
+    let top = PathBuf::from(top.trim());
+    if std::fs::canonicalize(&top).ok() != std::fs::canonicalize(project).ok() {
+        return Err(format!(
+            "--worktree needs a project at the top of its git repository; {shown} is inside {}.",
+            top.display()
+        ));
+    }
+    let taken = |branch: &str| has_branch(project, branch) || folder(project, branch).exists();
+    let branch = if taken(name) { format!("{name}-{fallback}") } else { name.to_string() };
+    let path = folder(project, &branch);
+    git::run_checked(project, &["worktree", "add", "-b", &branch, &path.to_string_lossy()])
+        .map_err(|error| format!("Could not make the worktree {}: {error}", path.display()))?;
+    Ok(Worktree { path, branch })
+}
+
+fn dirty(dir: &Path, untracked: bool) -> Result<Vec<String>, String> {
+    let mode = if untracked { "--untracked-files=all" } else { "--untracked-files=no" };
+    let output = git::run_checked(dir, &["status", "--porcelain", mode])?;
+    Ok(output.lines().map(|line| line.get(3..).unwrap_or(line).to_string()).collect())
+}
+
+fn listed(files: &[String]) -> String {
+    let mut text = files.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > 8 {
+        text.push_str(&format!(" and {} more", files.len() - 8));
+    }
+    text
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Landed {
+    pub target: String,
+    pub commits: usize,
+}
+
+pub fn land(project: &Path, worktree: &Worktree) -> Result<Landed, String> {
+    let (path, branch) = (&worktree.path, &worktree.branch);
+    let target = git::run_checked(project, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|target| target.trim().to_string())
+        .map_err(|_| {
+            "The project is not on a branch (detached HEAD): check out the branch to land on first.".to_string()
+        })?;
+    if !path.is_dir() {
+        return Err(format!("The worktree {} is gone.", path.display()));
+    }
+    let current = git::run(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|name| name.trim().to_string());
+    if current.as_deref() != Some(branch.as_str()) {
+        return Err(format!(
+            "The worktree {} is not on its branch {branch}: finish or abort the rebase, merge or checkout in progress there and switch back to {branch}, then run nucli land again.",
+            path.display()
+        ));
+    }
+    let main = dirty(project, false)?;
+    if !main.is_empty() {
+        return Err(format!(
+            "The project's working tree has uncommitted changes ({}): commit or stash them first; Nucli lands only onto a clean tree.",
+            listed(&main)
+        ));
+    }
+    let own = dirty(path, true)?;
+    if !own.is_empty() {
+        return Err(format!(
+            "The worktree of {branch} has uncommitted changes ({}): the agent commits or removes them first, so nothing is lost when the worktree goes.",
+            listed(&own)
+        ));
+    }
+    if let Err(error) = git::run_checked(path, &["rebase", &target]) {
+        let conflicts: Vec<String> = git::run(path, &["diff", "--name-only", "--diff-filter=U"])
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect();
+        let _ = git::run(path, &["rebase", "--abort"]);
+        let why = if conflicts.is_empty() { error } else { format!("conflicts in {}", listed(&conflicts)) };
+        return Err(format!(
+            "{branch} does not rebase cleanly onto {target} ({why}). Nothing changed: the rebase was undone. Have the agent run `git rebase {target}` in its worktree, resolve the conflicts and finish the rebase, then run nucli land again."
+        ));
+    }
+    let range = format!("{target}..{branch}");
+    let commits =
+        git::run(project, &["rev-list", "--count", &range]).and_then(|count| count.trim().parse().ok()).unwrap_or(0);
+    git::run_checked(project, &["merge", "--ff-only", "--quiet", branch]).map_err(|error| {
+        format!("{branch} is rebased onto {target}, but {target} did not fast-forward to it: {error}")
+    })?;
+    Ok(Landed { target, commits })
+}
+
+pub fn remove(project: &Path, worktree: &Worktree) -> Result<(), String> {
+    git::run_checked(project, &["worktree", "remove", &worktree.path.to_string_lossy()])?;
+    git::run_checked(project, &["branch", "-d", &worktree.branch])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> PathBuf {
+        let base = std::env::temp_dir().join(format!("nucli-worktree-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| git::run_checked(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        dir
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        git::run_checked(dir, &["add", "."]).unwrap();
+        git::run_checked(dir, &["commit", "-qm", file]).unwrap();
+    }
+
+    fn head(dir: &Path, name: &str) -> String {
+        git::run_checked(dir, &["rev-parse", name]).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn names_the_branch_after_the_task() {
+        assert_eq!(slug("Faster search results!"), "faster-search-results");
+        assert_eq!(slug("  Über   fees_2 "), "ber-fees-2");
+        assert_eq!(slug("--"), "");
+        assert!(slug(&"word ".repeat(20)).len() < 40);
+    }
+
+    #[test]
+    fn makes_a_worktree_next_to_the_project() {
+        let dir = repo();
+        let worktree = add(&dir, "fees", "3f2a9c1d").unwrap();
+        assert_eq!(worktree, Worktree { path: dir.with_file_name("app-fees"), branch: "fees".into() });
+        assert!(worktree.path.join("a.txt").is_file());
+        let again = add(&dir, "fees", "3f2a9c1d").unwrap();
+        assert_eq!(again.branch, "fees-3f2a9c1d");
+        assert!(add(&dir.join("sub"), "x", "y").is_err());
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        assert!(add(&dir.join("sub"), "x", "y").unwrap_err().contains("top of its git repository"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn lands_a_branch_on_the_current_branch() {
+        let dir = repo();
+        let worktree = add(&dir, "fees", "id").unwrap();
+        commit(&worktree.path, "b.txt", "b\n");
+        commit(&dir, "c.txt", "c\n");
+        assert_eq!(land(&dir, &worktree).unwrap(), Landed { target: "main".into(), commits: 1 });
+        assert_eq!(head(&dir, "main"), head(&dir, "fees"));
+        assert!(dir.join("b.txt").is_file() && dir.join("c.txt").is_file());
+        remove(&dir, &worktree).unwrap();
+        assert!(!worktree.path.exists() && !has_branch(&dir, "fees"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_to_land_onto_a_dirty_tree() {
+        let dir = repo();
+        let worktree = add(&dir, "fees", "id").unwrap();
+        commit(&worktree.path, "b.txt", "b\n");
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        let before = head(&dir, "main");
+        assert!(land(&dir, &worktree).unwrap_err().contains("project's working tree has uncommitted changes (a.txt)"));
+        std::fs::write(dir.join("untracked.txt"), "x").unwrap();
+        git::run_checked(&dir, &["checkout", "a.txt"]).unwrap();
+        std::fs::write(worktree.path.join("loose.txt"), "x").unwrap();
+        assert!(land(&dir, &worktree).unwrap_err().contains("worktree of fees has uncommitted changes (loose.txt)"));
+        assert_eq!(head(&dir, "main"), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_to_land_a_branch_that_conflicts() {
+        let dir = repo();
+        let worktree = add(&dir, "fees", "id").unwrap();
+        commit(&worktree.path, "a.txt", "one\nfees\n");
+        commit(&dir, "a.txt", "one\nmain\n");
+        let (main, fees) = (head(&dir, "main"), head(&dir, "fees"));
+        let error = land(&dir, &worktree).unwrap_err();
+        assert!(error.contains("conflicts in a.txt") && error.contains("git rebase main"), "{error}");
+        assert_eq!((head(&dir, "main"), head(&dir, "fees")), (main, fees));
+        assert!(dirty(&worktree.path, true).unwrap().is_empty());
+        assert!(git::run(&worktree.path, &["symbolic-ref", "-q", "HEAD"]).is_some());
+        git::run_checked(&dir, &["checkout", "-q", "--detach"]).unwrap();
+        assert!(land(&dir, &worktree).unwrap_err().contains("detached HEAD"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}

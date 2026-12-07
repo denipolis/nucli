@@ -492,7 +492,7 @@ impl Workspace {
 #[derive(Clone)]
 pub enum Launcher {
     Agent(AgentProfile),
-    Task { profile: AgentProfile, prompt: Option<String> },
+    Task { profile: AgentProfile, prompt: Option<String>, id: Option<String>, cwd: Option<PathBuf> },
     Shell(ShellProfile),
     Resume(Conversation),
     Terminal,
@@ -672,8 +672,10 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, .. } = &launcher {
+                if let Launcher::Task { prompt, id, cwd, .. } = &launcher {
                     spec.prompt = prompt.clone();
+                    spec.id = id.clone();
+                    spec.cwd = cwd.clone().unwrap_or(spec.cwd);
                 }
                 (spec, false)
             }
@@ -1088,12 +1090,14 @@ impl Store {
                 None => continue,
             };
             let kind = tab.kind.unwrap_or(if panel { Kind::Terminal } else { Kind::Shell });
+            let worktree = tab.worktree.clone().filter(|worktree| worktree.path.is_dir());
             let mut spec = match kind {
                 Kind::Agent => {
                     let Some(profile) = tab.profile.as_ref().and_then(|name| profiles.iter().find(|p| &p.name == name))
                     else {
                         continue;
                     };
+                    let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
                     let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
                     spec.prompt = tab.task.clone().filter(|_| tab.supervised && !resume);
@@ -1116,6 +1120,7 @@ impl Store {
                     session.notifications = tab.notifications;
                     session.supervised = tab.supervised;
                     session.task = tab.task.clone();
+                    session.worktree = worktree;
                     session.chat.draft = tab.draft.clone().unwrap_or_default();
                 });
             }

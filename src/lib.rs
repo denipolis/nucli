@@ -77,6 +77,7 @@ mod uplink;
 mod usage;
 mod watcher;
 mod window;
+mod worktree;
 
 use nucli_core::icons;
 

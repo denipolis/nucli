@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use crate::control::{Reply, Request};
 
-const COMMANDS: [&str; 14] = [
-    "help", "tabs", "projects", "agents", "new", "read", "screen", "send", "keys", "close", "review", "open", "note",
-    "notes",
+const COMMANDS: [&str; 15] = [
+    "help", "tabs", "projects", "agents", "new", "land", "read", "screen", "send", "keys", "close", "review", "open",
+    "note", "notes",
 ];
 
 pub fn arguments() -> Option<Vec<String>> {

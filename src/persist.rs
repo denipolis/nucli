@@ -133,6 +133,15 @@ pub struct SavedTab {
     pub task: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub branch: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]

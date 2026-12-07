@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, Global, Keystroke};
+use gpui::{App, AsyncApp, Global, Keystroke};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile};
 use crate::messages::{self, Message, Role};
 use crate::note_text::Edit;
-use crate::persist::{Note, Side};
+use crate::persist::{Note, Side, Worktree};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
@@ -130,6 +130,15 @@ fn done(result: Result<String, String>) -> Answer {
     Box::new(move || result)
 }
 
+fn later(run: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'static, cx: &mut App) -> Answer {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    cx.spawn(async move |cx| {
+        let _ = sender.send(run(cx).await);
+    })
+    .detach();
+    Box::new(move || futures::executor::block_on(receiver).unwrap_or_else(|_| Err("Nucli did not answer.".into())))
+}
+
 fn handle(request: Request, cx: &mut App) -> Answer {
     let store = store::store(cx);
     let caller = request.tab.filter(|tab| store.read(cx).sessions.contains_key(tab));
@@ -147,7 +156,8 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "screen" => done(screen(caller, &args, cx)),
         "send" => send(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
         "keys" => done(press(caller, &args, cx)),
-        "new" => done(new(caller, &args, cx)),
+        "new" => new(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
+        "land" => land(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
         "close" => done(close(caller, &args, cx)),
         "review" => done(review(caller, &args, cx)),
         "open" => done(open(caller, &args, cx)),
@@ -173,14 +183,22 @@ nucli controls Nucli, the terminal this tab runs in.
 Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix works.
 
   nucli tabs                              tabs you can reach: id, kind, program, agent profile,
-                                          status, title; (nucleus) marks the tabs the Nucleus
-                                          started or messaged, which report to it
+                                          status, title; (branch <name>) marks a tab in a worktree
+                                          of its own, (nucleus) the tabs the Nucleus started or
+                                          messaged, which report to it
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start
-  nucli new <agent> [-p <project>] [--title <title>] [prompt]
+  nucli new <agent> [-p <project>] [--title <title>] [--worktree] [prompt]
                                           start an agent tab, with a first prompt if given
                                           (- reads the prompt from stdin); --title titles its
-                                          task note (the Nucleus only)
+                                          task note (the Nucleus only); --worktree starts it in a
+                                          new git worktree next to the project, on a new branch
+                                          named after the title (or the tab id)
+  nucli land <tab>                        rebase the branch of a --worktree tab onto the project's
+                                          current branch, fast-forward that branch to it, then
+                                          close the tab and remove its worktree and branch;
+                                          refused on conflicts and uncommitted changes, never
+                                          pushes (the Nucleus only)
   nucli read <tab> [count]                the agent's last turn, or its last <count> messages;
                                           the last message comes in full, earlier long ones are cut
   nucli screen <tab>                      what the tab shows right now
@@ -319,8 +337,13 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
                 let session = entity.read(cx);
                 let you = if caller == Some(session.id.as_str()) { " (you)" } else { "" };
                 let nucleus = if session.supervised { " (nucleus)" } else { "" };
+                let branch = session
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| format!(" (branch {})", worktree.branch))
+                    .unwrap_or_default();
                 format!(
-                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{nucleus}{you}",
+                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{you}",
                     short(&session.id),
                     kind_label(session),
                     program(session),
@@ -599,55 +622,140 @@ struct NewTab {
     project: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
+    worktree: bool,
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let mut rest = args.iter();
     let profile = rest.next().ok_or("Name an agent profile: run `nucli agents`.")?.clone();
-    let (mut project, mut title, mut words) = (None, None, Vec::new());
+    let (mut project, mut title, mut worktree, mut words) = (None, None, false, Vec::new());
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
             "--title" if title.is_none() && words.is_empty() => {
                 title = Some(rest.next().cloned().ok_or("--title needs a value.")?)
             }
+            "--worktree" if !worktree && words.is_empty() => worktree = true,
             _ => words.push(arg.clone()),
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt })
+    Ok(NewTab { profile, project, title, prompt, worktree })
 }
 
-fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
-    let NewTab { profile, project, title, prompt } = new_tab(args)?;
+fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
+    let NewTab { profile, project, title, prompt, worktree } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
     if title.is_some() && !supervised {
         return Err("--title titles the task note, which only the Nucleus gets.".into());
     }
     let profile = profile_named(&profile, cx)?;
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
-    let launcher = Launcher::Task { profile: profile.clone(), prompt };
+    let id = uuid::Uuid::new_v4().to_string();
+    let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
+    let (fallback, project) = (short(&id).to_string(), path.clone());
+    let start = move |worktree: Option<Worktree>, cx: &mut App| {
+        let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
+        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd };
+        let store = store::store(cx);
+        let Some(id) = store.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx)) else {
+            return Err(match worktree {
+                Some(worktree) => format!(
+                    "The agent did not start; its worktree {} on the branch {} stays.",
+                    paths::display(&worktree.path),
+                    worktree.branch
+                ),
+                None => "The agent did not start.".into(),
+            });
+        };
+        let branch = worktree
+            .as_ref()
+            .map(|worktree| format!(" on the branch {} in {}", worktree.branch, paths::display(&worktree.path)))
+            .unwrap_or_default();
+        if let Some(session) = store.read(cx).session(&id).cloned() {
+            session.update(cx, |session, _| {
+                session.supervised = supervised;
+                session.worktree = worktree;
+            });
+        }
+        if supervised {
+            let title = title.unwrap_or_default();
+            let note = Note { name: short(&id).to_string(), title, tab: Some(id.clone()), ..Default::default() };
+            store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
+        }
+        let place = store
+            .read(cx)
+            .workspace(&workspace)
+            .and_then(|workspace| workspace.project(&path))
+            .filter(|project| !project.is_scratch())
+            .map(|project| format!(" in {}", project.display_name()))
+            .unwrap_or_default();
+        let note = if supervised { format!(", with the task note {}", short(&id)) } else { String::new() };
+        Ok(format!("Started {} ({}){place}{branch}{note}.", short(&id), profile.name))
+    };
+    if !worktree {
+        return Ok(done(start(None, cx)));
+    }
+    if project.as_os_str().is_empty() {
+        return Err("--worktree needs a project: name it with -p <project>.".into());
+    }
+    let name = if name.is_empty() { fallback.clone() } else { name };
+    Ok(later(
+        async move |cx| {
+            let made =
+                cx.background_executor().spawn(async move { crate::worktree::add(&project, &name, &fallback) }).await?;
+            cx.update(|cx| start(Some(made), cx))
+        },
+        cx,
+    ))
+}
+
+fn land(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
     let store = store::store(cx);
-    let id = store
-        .update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx))
-        .ok_or("The agent did not start.")?;
-    if let Some(session) = store.read(cx).session(&id).cloned() {
-        session.update(cx, |session, _| session.supervised = supervised);
+    if caller.and_then(|caller| caller_place(store.read(cx), caller)).is_some_and(|place| !place.nucleus) {
+        return Err("Only the Nucleus lands branches.".into());
     }
-    if supervised {
-        let title = title.unwrap_or_default();
-        let note = Note { name: short(&id).to_string(), title, tab: Some(id.clone()), ..Default::default() };
-        store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
+    let entity = find(caller, args.first(), cx)?;
+    let session = entity.read(cx);
+    let id = session.id.clone();
+    let Some(worktree) = session.worktree.clone() else {
+        return Err(format!(
+            "Tab {} has no worktree of its own: only tabs started with nucli new --worktree land.",
+            short(&id)
+        ));
+    };
+    if session.activity == Activity::Working {
+        return Err(format!("Tab {} is still working: land it once it finished.", short(&id)));
     }
-    let place = store
+    let project = store
         .read(cx)
-        .workspace(&workspace)
-        .and_then(|workspace| workspace.project(&path))
-        .filter(|project| !project.is_scratch())
-        .map(|project| format!(" in {}", project.display_name()))
-        .unwrap_or_default();
-    let note = if supervised { format!(", with the task note {}", short(&id)) } else { String::new() };
-    Ok(format!("Started {} ({}){place}{note}.", short(&id), profile.name))
+        .workspace_of(&id)
+        .and_then(|workspace| workspace.project_of(&id))
+        .map(|project| project.path.clone())
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or("The tab is not in a project.")?;
+    Ok(later(
+        async move |cx| {
+            let (from, branch) = (project.clone(), worktree.clone());
+            let landed = cx.background_executor().spawn(async move { crate::worktree::land(&from, &branch) }).await?;
+            cx.update(|cx| store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx)));
+            let (folder, branch) = (paths::display(&worktree.path), worktree.branch.clone());
+            let removed =
+                cx.background_executor().spawn(async move { crate::worktree::remove(&project, &worktree) }).await;
+            let commits = match landed.commits {
+                1 => "1 commit".to_string(),
+                count => format!("{count} commits"),
+            };
+            let cleanup = match removed {
+                Ok(()) => "closed its tab and removed its worktree and branch".to_string(),
+                Err(error) => {
+                    format!("closed its tab, but the worktree {folder} or the branch {branch} stays: {error}")
+                }
+            };
+            Ok(format!("Landed {branch} on {} ({commits}, fast-forward); {cleanup}.", landed.target))
+        },
+        cx,
+    ))
 }
 
 fn close(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
@@ -656,8 +764,11 @@ fn close(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, 
     if Some(id.as_str()) == caller {
         return Err("That is your own tab.".into());
     }
+    let kept = entity.read(cx).worktree.as_ref().map(|worktree| {
+        format!("; its worktree {} on the branch {} stays", paths::display(&worktree.path), worktree.branch)
+    });
     store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx));
-    Ok(format!("Closed {}.", short(&id)))
+    Ok(format!("Closed {}{}.", short(&id), kept.unwrap_or_default()))
 }
 
 fn open(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
@@ -927,9 +1038,12 @@ mod tests {
                 profile: "claude".into(),
                 project: Some("app".into()),
                 title: Some("Faster_search".into()),
-                prompt: Some("fix the search".into())
+                prompt: Some("fix the search".into()),
+                worktree: false,
             }
         );
+        let isolated = new_tab(&args("claude --worktree -p app fix --worktree")).unwrap();
+        assert!(isolated.worktree && isolated.prompt.as_deref() == Some("fix --worktree"));
         let mut piped = args("claude --title Faster -p app");
         piped.push("line one\nline two".into());
         let tab = new_tab(&piped).unwrap();

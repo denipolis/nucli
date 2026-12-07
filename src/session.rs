@@ -73,6 +73,7 @@ pub struct Session {
     pub supervised: bool,
     pub trusted: bool,
     pub task: Option<String>,
+    pub worktree: Option<crate::persist::Worktree>,
     pub argument: Option<String>,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
@@ -243,6 +244,7 @@ impl Session {
                 supervised: false,
                 trusted: false,
                 task: None,
+                worktree: None,
                 argument: None,
                 inbox: Vec::new(),
                 typed: None,
@@ -407,6 +409,7 @@ impl Session {
             supervised: self.supervised,
             task: self.task.clone(),
             draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
+            worktree: self.worktree.clone(),
         }
     }
 
