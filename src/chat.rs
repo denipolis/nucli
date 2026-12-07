@@ -1071,6 +1071,7 @@ impl Session {
     }
 
     fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
+        self.typed = Some(std::time::Instant::now());
         self.type_message(&sent.typed(), cx);
         if !sent.images.is_empty() {
             let (at, paths) = (sent.at, sent.images.clone());

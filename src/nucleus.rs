@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Window};
 
@@ -40,7 +41,8 @@ How you work:
 - Continue an agent's work with nucli send <tab> \"<message>\" instead of starting another agent.
 - Do not poll, sleep or wait in a loop. When an agent you started or messaged finishes, waits for a decision or exits, Nucli types a line starting with [nucli] into your prompt. Until then, talk to the user or stop.
 - On [nucli] ... finished: nucli read <tab>, check the result against the task and send the agent what is missing. Once it is done, check its line in the plan, put the result in a line in its task note, and tell the user in a line or two. When nothing changed, update the notes and say nothing.
-- On [nucli] ... waiting: nucli screen <tab>. Answer with nucli keys only when the choice is safe and inside the task; otherwise ask the user. Never answer a question that widens what an agent may do (trusting a folder, always allowing a tool or a command, skipping permissions): the user answers those from the task note, which turns orange. Tell the user about a question once; when a [nucli] line only repeats what you already said, end your turn without a reply.
+- On [nucli] ... waiting: nucli screen <tab>. Decide routine questions at once with nucli keys, picking the recommended or the safest option: which approach, a worktree or not, how to split commits, offers such as plugin installs or setup wizards, a one-time permission for a safe command inside the task. Ask the user before anything outward-facing or hard to undo (pushing to production, deleting data, sending anything out) unless the user already allowed it. Never answer a question that widens what an agent may do (trusting a folder, always allowing a tool or a command, skipping permissions): the user answers those from the task note, which turns orange. Tell the user about a question once; when a [nucli] line only repeats what you already said, end your turn without a reply.
+- On [nucli] ... the user did not answer: decide now with the most conservative option that keeps the work going (do not push, keep the work local, decline the install). Never pick one that widens what an agent may do; when only such an option keeps the work going, leave the question to the user.
 - When work is ready for the user, ask for a review: nucli review -p <project> \"<what changed and why, in two lines>\" [file...]. The user sees the changed files in Nucli and approves (the files get staged) or declines with a reason; the answer arrives as a [nucli] line. On decline, send the reason to the agent. Do not commit unless the user asks.
 - Close agents whose work is done and reported with nucli close <tab>.
 - Show the user what matters as notes beside the chat; the chat itself stays short. `nucli note <name> '<text>'` creates or updates a note: keep the command on one line, in single quotes, with \\n where a new line starts, `nucli note rm <name>` removes it, `nucli notes` prints them all: read them when a conversation starts, so a fresh conversation picks up where the last one stopped. Notes take Markdown, with `- [ ]` and `- [x]` checklists.
@@ -52,6 +54,31 @@ How you work:
   - --left or --right places a note (the plan and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|blue|purple|gray> colors it, --title <title> names it. Give these only when you show a new note or title a new task note: the user moves, renames and recolors notes, so leave an existing note's place, title and color alone unless the user asks you to change them.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
+
+pub const DECIDE_AFTER: Duration = Duration::from_secs(120);
+
+#[derive(Debug, PartialEq)]
+enum Timer {
+    Off,
+    From(Instant),
+    Due,
+}
+
+fn timer(asked: Instant, now: Instant, waiting: bool, queued: bool, idle: bool, answered: Option<Instant>) -> Timer {
+    if !waiting || answered.is_some_and(|answered| answered > asked) {
+        Timer::Off
+    } else if queued {
+        Timer::From(now)
+    } else if idle && now.duration_since(asked) >= DECIDE_AFTER {
+        Timer::Due
+    } else {
+        Timer::From(asked)
+    }
+}
+
+pub fn decides_in(session: &Session) -> Option<Duration> {
+    session.asked.map(|asked| DECIDE_AFTER.saturating_sub(asked.elapsed()))
+}
 
 pub fn brief(workspace: &Workspace) -> String {
     let path = crate::session::nucli_path()
@@ -200,18 +227,63 @@ impl Store {
     }
 
     pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
-        let Some(session) = self.sessions.get(id) else { return };
-        let session = session.read(cx);
+        let Some(entity) = self.sessions.get(id).cloned() else { return };
+        let session = entity.read(cx);
         if !session.supervised {
             return;
         }
-        let (short, look) =
-            (crate::control::short(id), if session.activity == Activity::Waiting { "screen" } else { "read" });
+        let waiting = session.activity == Activity::Waiting;
+        let (short, look) = (crate::control::short(id), if waiting { "screen" } else { "read" });
         let line =
             format!("[nucli] tab {short} ({}): {text}. See it with `nucli {look} {short}`.", session.display_title());
-        let nucleus = self.workspace_of(id).and_then(|workspace| workspace.nucleus.tab.as_ref());
-        if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
+        if waiting {
+            entity.update(cx, |session, _| session.asked = Some(Instant::now()));
+        }
+        if let Some(nucleus) = self.nucleus_for(id) {
             nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        }
+    }
+
+    fn nucleus_for(&self, id: &str) -> Option<gpui::Entity<Session>> {
+        let nucleus = self.workspace_of(id)?.nucleus.tab.as_ref()?;
+        self.sessions.get(nucleus).cloned()
+    }
+
+    pub fn remind(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let asked: Vec<_> =
+            self.sessions.values().filter(|session| session.read(cx).asked.is_some()).cloned().collect();
+        for entity in asked {
+            let session = entity.read(cx);
+            let (Some(asked), Some(nucleus)) = (session.asked, self.nucleus_for(&session.id)) else { continue };
+            let short = crate::control::short(&session.id).to_string();
+            let line = format!(
+                "[nucli] tab {short} ({}): the user did not answer in {} minutes, decide now.",
+                session.display_title(),
+                DECIDE_AFTER.as_secs() / 60
+            );
+            let boss = nucleus.read(cx);
+            let prefix = format!("[nucli] tab {short} ");
+            let next = timer(
+                asked,
+                now,
+                session.activity == Activity::Waiting && session.exit.is_none(),
+                boss.inbox.iter().any(|line| line.starts_with(&prefix)),
+                boss.is_running() && boss.activity == Activity::Idle,
+                session.typed.max(boss.typed),
+            );
+            let asked = match next {
+                Timer::Off => None,
+                Timer::From(at) => Some(at),
+                Timer::Due => {
+                    nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+                    None
+                }
+            };
+            entity.update(cx, |session, cx| {
+                session.asked = asked;
+                cx.notify();
+            });
         }
     }
 
@@ -471,5 +543,19 @@ mod tests {
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
         let text = brief(&Workspace::new("Work"));
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
+    }
+
+    #[test]
+    fn decides_for_the_user_after_the_delay() {
+        let asked = Instant::now();
+        let later = asked + DECIDE_AFTER;
+        let soon = asked + Duration::from_secs(30);
+        assert_eq!(timer(asked, soon, true, false, true, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, true, false, true, None), Timer::Due);
+        assert_eq!(timer(asked, later, true, false, true, Some(asked - Duration::from_secs(5))), Timer::Due);
+        assert_eq!(timer(asked, later, true, false, false, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, true, true, true, None), Timer::From(later));
+        assert_eq!(timer(asked, later, false, false, true, None), Timer::Off);
+        assert_eq!(timer(asked, later, true, false, true, Some(soon)), Timer::Off);
     }
 }

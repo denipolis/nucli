@@ -510,6 +510,10 @@ fn task_lines(view: &WorkspaceView, session: &Entity<Session>, cx: &App) -> Vec<
                 .text_color(if waiting { theme.orange } else { theme.muted })
                 .child(short_status(data)),
         )
+        .children(nucleus::decides_in(data).filter(|_| waiting).map(|left| {
+            let left = left.as_secs();
+            div().flex_none().text_color(theme.orange).child(format!("decides in {}:{:02}", left / 60, left % 60))
+        }))
         .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
         .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)));
     let latest = latest(data).map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
