@@ -52,6 +52,10 @@ fn valid_tab(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.chars().all(|char| char.is_ascii_alphanumeric() || char == '-')
 }
 
+fn typing(data: &[u8]) -> bool {
+    !matches!(data, b"\x1b[I" | b"\x1b[O") && !data.starts_with(b"\x1b[<") && !data.starts_with(b"\x1b[M")
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0)
 }
@@ -961,7 +965,9 @@ impl Uplink {
                 term.scroll_display(alacritty_terminal::grid::Scroll::Bottom);
                 term.selection = None;
             }
-            session.typed = Some(Instant::now());
+            if typing(data) {
+                session.typed = Some(Instant::now());
+            }
             session.terminal.write_remote(data);
             cx.notify();
         });
@@ -1370,6 +1376,16 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_and_mouse_reports_are_not_typing() {
+        assert!(typing(b"y"));
+        assert!(typing(b"\x1b[A"));
+        assert!(!typing(b"\x1b[I"));
+        assert!(!typing(b"\x1b[O"));
+        assert!(!typing(b"\x1b[<0;3;4M"));
+        assert!(!typing(&[0x1b, b'[', b'M', 32, 35, 36]));
+    }
 
     #[test]
     fn remote_tab_ids_are_plain() {
