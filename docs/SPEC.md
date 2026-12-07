@@ -196,7 +196,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
   - `nucli projects`: reachable projects with their path and uncommitted changes.
   - `nucli agents`: the agent profiles.
   - `nucli new <agent> [-p <project>] [prompt]`: opens a tab with that profile (its name, or the agent's command such as `claude`) in the caller's project or the named one, without selecting it. Run by the Nucleus, it also adds a task note for the tab. The prompt is passed on the command line to Claude Code, Codex and pi, and typed into other agents (and on Windows) once their output has been quiet for 1.5 seconds.
-  - `nucli read <tab> [count]`: the agent's last turn (the last user message and everything after it), or its last `count` messages, read from its transcript: user and assistant text, and one line per tool call. Long messages are cut. Agents without a known transcript give the last 80 lines of output.
+  - `nucli read <tab> [count]`: the agent's last turn (the last user message and everything after it), or its last `count` messages, read from its transcript: user and assistant text, and one line per tool call. The last message comes in full; earlier long messages are cut. Agents without a known transcript give the last 80 lines of output.
   - `nucli screen <tab>`: the visible screen as text.
   - `nucli send <tab> <text>`: pastes the text into the tab and presses enter 150 ms later. `-` reads the text from stdin. Refused while the tab waits for a decision, and for the caller's own tab.
   - `nucli keys <tab> <key>...`: presses keys such as `enter`, `escape`, `up`, `tab`, `space`, `y`, `1` or `ctrl-c`.

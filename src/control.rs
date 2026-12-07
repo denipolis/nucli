@@ -176,7 +176,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli agents                            agent profiles that `nucli new` can start
   nucli new <agent> [-p <project>] [prompt]
                                           start an agent tab, with a first prompt if given
-  nucli read <tab> [count]                the agent's last turn, or its last <count> messages
+  nucli read <tab> [count]                the agent's last turn, or its last <count> messages;
+                                          the last message comes in full, earlier long ones are cut
   nucli screen <tab>                      what the tab shows right now
   nucli send <tab> <text>                 type a message into the tab and press enter
                                           (- reads the text from stdin)
@@ -360,11 +361,13 @@ fn clip(text: &str, limit: usize) -> String {
 }
 
 fn render(messages: &[Message]) -> String {
+    let last = messages.iter().rposition(|message| message.role != Role::Tool);
     let mut lines = Vec::new();
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
+        let limit = |limit: usize| if Some(index) == last { usize::MAX } else { limit };
         match message.role {
-            Role::User => lines.push(format!("[user]\n{}", clip(&message.text, 2000))),
-            Role::Assistant => lines.push(format!("[assistant]\n{}", clip(&message.text, 4000))),
+            Role::User => lines.push(format!("[user]\n{}", clip(&message.text, limit(2000)))),
+            Role::Assistant => lines.push(format!("[assistant]\n{}", clip(&message.text, limit(4000)))),
             Role::Tool => lines.extend(message.text.lines().map(|line| format!("  $ {}", clip(line, 160)))),
         }
     }
@@ -756,6 +759,11 @@ mod tests {
             "  $ Bash ls\n[assistant]\nok"
         );
         assert_eq!(clip("abcdef", 3), "abc… (3 more characters)");
+        let long = "x".repeat(5000);
+        let shown =
+            render(&[message(Role::Assistant, &long), message(Role::Assistant, &long), message(Role::Tool, "Bash ls")]);
+        assert_eq!(shown.matches("(1000 more characters)").count(), 1);
+        assert!(shown.contains(&format!("[assistant]\n{long}\n  $ Bash ls")));
         assert_eq!(note_text(&["- [ ] a\\n- [x]".into(), "b ".into()]), "- [ ] a\n- [x] b");
         assert_eq!(note_text(&["a.txt: a\\\\nb".into()]), "a.txt: a\\nb");
         for text in ["one\ntwo", "a\\nb\nc"] {
