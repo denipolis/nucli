@@ -22,6 +22,7 @@ pub struct Online {
     pub(crate) outbox: Outbox,
     routes: Routes,
     pub catalog: Catalog,
+    pub hello: Hello,
 }
 
 struct Dialing {
@@ -467,6 +468,7 @@ impl Link {
             outbox: connection.outbox,
             routes: connection.routes,
             catalog: Catalog::default(),
+            hello: connection.hello,
         };
         for ((watched_key, tab), feeds) in &self.watched {
             if *watched_key == key {

@@ -49,6 +49,7 @@ impl Home {
         };
         let online = address.is_some();
         let tabs = link.online.get(&key).map_or(0, |online| online.catalog.tabs.len());
+        let mismatch = link.online.get(&key).and_then(|online| online.hello.mismatch());
         let forgetting = self.forgetting == Some(key);
         let header = ui::bar(theme)
             .child(
@@ -62,6 +63,9 @@ impl Home {
             .flex_col()
             .child(ui::section("status", theme))
             .child(ui::label_value("state", div().text_color(color).child(state), theme))
+            .when_some(mismatch, |this, mismatch| {
+                this.child(ui::label_value("version", div().text_color(theme.orange).child(mismatch), theme))
+            })
             .child(ui::label_value("shared tabs", div().child(format!("{tabs}")), theme))
             .child(ui::label_value("system", div().child(system(&device.os).to_string()), theme))
             .child(ui::label_value("fingerprint", div().child(wire::fingerprint(&key)), theme))

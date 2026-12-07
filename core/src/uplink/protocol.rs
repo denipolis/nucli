@@ -19,6 +19,17 @@ pub struct Hello {
     pub protocol: u32,
 }
 
+impl Hello {
+    pub fn mismatch(&self) -> Option<String> {
+        let app = if self.os == "ios" { "Nucli Uplink" } else { "Nucli" };
+        match self.protocol.cmp(&PROTOCOL) {
+            std::cmp::Ordering::Less => Some(format!("older {app} {}, update it", self.version)),
+            std::cmp::Ordering::Greater => Some(format!("newer {app} {}, update this one", self.version)),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct RemoteTab {
@@ -504,6 +515,14 @@ mod tests {
         let message =
             Message::Request { id: 1, request: Request::MuteWorkspace { workspace: "w".into(), muted: true } };
         assert!(matches!(decode(&self::message(&message)), Some(Frame::Message(decoded)) if decoded == message));
+    }
+
+    #[test]
+    fn names_the_side_to_update() {
+        let peer = |os: &str, protocol| Hello { os: os.into(), version: "2.0".into(), protocol, ..Default::default() };
+        assert_eq!(peer("macos", PROTOCOL).mismatch(), None);
+        assert_eq!(peer("macos", PROTOCOL - 1).mismatch().as_deref(), Some("older Nucli 2.0, update it"));
+        assert_eq!(peer("ios", PROTOCOL + 1).mismatch().as_deref(), Some("newer Nucli Uplink 2.0, update this one"));
     }
 
     #[test]

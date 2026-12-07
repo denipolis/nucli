@@ -167,7 +167,10 @@ fn device_row(
             if watching > 0 {
                 text.push_str(&format!(" · watching {watching} of your tabs"));
             }
-            (text, theme.green)
+            match link.hello.mismatch() {
+                Some(mismatch) => (format!("{text} · {mismatch}"), theme.orange),
+                None => (text, theme.green),
+            }
         }
         (false, None) => {
             let mut text = format!("offline · {}", super::sidebar::seen(device));
