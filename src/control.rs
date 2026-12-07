@@ -187,7 +187,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           of its own, (nucleus) the tabs the Nucleus started or
                                           messaged, which report to it
   nucli projects                          open projects and their uncommitted changes
-  nucli agents                            agent profiles that `nucli new` can start
+  nucli agents                            agent profiles that `nucli new` can start, with the usage
+                                          limits a running tab of the profile reports
   nucli new <agent> [-p <project>] [--title <title>] [--worktree] [prompt]
                                           start an agent tab, with a first prompt if given
                                           (- reads the prompt from stdin); --title titles its
@@ -392,11 +393,23 @@ fn projects(caller: Option<&str>, cx: &App) -> String {
 }
 
 fn profiles(cx: &App) -> String {
+    let store = store::store(cx).read(cx);
+    let limits = |name: &str| {
+        let session = store.sessions.values().map(|session| session.read(cx)).find(|session| {
+            session.profile.as_deref() == Some(name)
+                && session.agent_info.as_ref().is_some_and(|info| !info.limits.is_empty())
+        })?;
+        let limits = &session.agent_info.as_ref()?.limits;
+        let text: Vec<String> = limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
+        Some(format!(" · {}", text.join(" ")))
+    };
     settings::get(cx)
         .agents
         .iter()
         .filter(|profile| profile.is_launchable())
-        .map(|profile| format!("{:<16} {}", profile.name, profile.summary()))
+        .map(|profile| {
+            format!("{:<16} {}{}", profile.name, profile.summary(), limits(&profile.name).unwrap_or_default())
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
