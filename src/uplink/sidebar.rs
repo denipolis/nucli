@@ -214,7 +214,7 @@ pub fn palette_items(theme: &Theme, cx: &App) -> Vec<crate::palette::Item> {
                     None => device.clone(),
                 })
                 .glyph(glyph, color.map(|color| color.color(theme.dark)))
-                .detail("remote tab")
+                .kind(crate::palette::Kind::Tab, "")
                 .rank(7),
             );
         }
@@ -243,7 +243,7 @@ pub fn workspace_items(cx: &App) -> Vec<crate::palette::Item> {
                     if workspace.open { "" } else { ", closed there" }
                 ))
                 .glyph(icons::UPLINK, None)
-                .detail("remote workspace")
+                .kind(crate::palette::Kind::Workspace, "")
                 .rank(6),
             );
         }

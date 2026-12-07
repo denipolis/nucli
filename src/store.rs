@@ -512,6 +512,8 @@ pub struct Store {
     pub ui: Ui,
     pub open_with: BTreeMap<String, Vec<String>>,
     pub skip_close_confirm_until: u64,
+    pub picks: crate::picks::Picks,
+    pub files: HashMap<(String, PathBuf), std::rc::Rc<Vec<String>>>,
     pub conversations: HashMap<PathBuf, Vec<Conversation>>,
     pub history: Option<Vec<Conversation>>,
     conversations_loading: std::collections::HashSet<PathBuf>,
@@ -567,6 +569,8 @@ impl Store {
             ui: state.ui,
             open_with: state.open_with,
             skip_close_confirm_until: state.skip_close_confirm_until,
+            picks: state.picks,
+            files: HashMap::new(),
             conversations: HashMap::new(),
             history: None,
             conversations_loading: Default::default(),
@@ -1065,6 +1069,7 @@ impl Store {
             ui: self.ui.clone(),
             open_with: self.open_with.clone(),
             skip_close_confirm_until: self.skip_close_confirm_until,
+            picks: self.picks.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);

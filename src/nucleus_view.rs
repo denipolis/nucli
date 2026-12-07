@@ -1019,7 +1019,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
     let root = leave::<NewTabWithoutProject>(root, cx);
     let root = leave::<NewTabInFolder>(root, cx);
     let root = leave::<OpenProject>(root, cx);
-    let root = leave::<QuickOpen>(root, cx);
     let root = leave::<ShowProjects>(root, cx);
     let root = leave::<ShowAgents>(root, cx);
     let root = leave::<ShowHistory>(root, cx);

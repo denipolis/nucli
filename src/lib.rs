@@ -50,6 +50,7 @@ mod palettes;
 mod panel;
 mod paths;
 mod persist;
+mod picks;
 mod process;
 mod prompt;
 mod resize;

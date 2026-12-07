@@ -75,9 +75,10 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `antigravity.rs` | Antigravity CLI: the conversation on screen from its log, saved conversations for History, the weekly quota from `agy usage --json` and the models from `agy models` (both run with `--log-file` pointed at the null device, so they add no log files, and cached by `usage::fetched`). |
 | `import.rs` | macOS only: one-time import of Nucli 1 preferences. |
 | `notify.rs` | Desktop notifications and the Dock badge. macOS uses `UNUserNotificationCenter`, which needs an app bundle, so an unbundled debug binary posts none. The older `NSUserNotificationCenter` is refused for a bundle identifier that has already used the new API, as Nucli 1 did. |
-| `palette.rs`, `palettes.rs` | Palette view (query, ranked rows, prompt mode) and its item lists. A prompt with `choices` lists its items above its input, each cut with `…` at the palette's edge: `enter` with an empty input runs the selected one, typed text runs the first. A palette with an `anchor` opens above that point instead of at the top, as the status chips' combobox. |
+| `palette.rs`, `palettes.rs` | Palette view (query, ranked rows, prompt mode) and its item lists. `palettes::command_palette` builds the one palette over every `Kind` of row; each row has a history key (`command:<id>`, `file:<path>`, `tab:<id>`, …), and `palette::rank` sorts by the match tier, then by `Picks::boost` plus the fuzzy score and the row's rank, while `palette::browse` lists the empty palette. Command keywords and title-word synonyms are the `KEYWORDS` and `SYNONYMS` tables in `commands.rs`. Files come from `backend::Query::Files` and the last list is kept in `Store::files` per workspace and project. A prompt with `choices` lists its items above its input, each cut with `…` at the palette's edge: `enter` with an empty input runs the selected one, typed text runs the first. A palette with an `anchor` opens above that point instead of at the top, as the status chips' combobox. |
 | `font_picker.rs` | Font combobox for terminals and the file view, used by the settings page and onboarding. Focus returns to whatever had it when the list closes. |
-| `fuzzy.rs` | Fuzzy scorer with match positions. |
+| `fuzzy.rs` | Fuzzy scorer with match positions. `find` matches a query against a title, an id, the kind name and keywords, word by word in any order, and grades the match in tiers: exact, word starts, one run inside a word, scattered. |
+| `picks.rs` | Palette history: per key the pick count, the last pick and the last queries, saved in `state.json`; `boost` is recency plus frequency, `learned` says the key was picked for exactly this query. |
 | `switcher.rs` | Tab switcher overlay. |
 | `splits.rs`, `splits_view.rs` | Layout tree, panes with their headers, drop rules and the drop preview. |
 | `menu.rs` | Context menu overlay. |
@@ -125,7 +126,7 @@ Background work reports itself with `store::begin_progress` and `store::finish_p
 
 Saving is debounced (`Store::schedule_save`). Terminal output is written only on quit and when a workspace closes (`Store::snapshot(true, _)`); `persist::prune_scrollback` removes files nothing refers to, because closed workspaces keep theirs.
 
-Tabs without a project live in `Workspace::scratch`, a `Project` with an empty path that the sidebar lists without a row of its own. `Project::cwd` turns it into the home folder, and the panel and quick open skip it.
+Tabs without a project live in `Workspace::scratch`, a `Project` with an empty path that the sidebar lists without a row of its own. `Project::cwd` turns it into the home folder, and the panel and the palette's files skip it.
 
 `Store::changed` calls `Workspace::normalize_groups`, which keeps the tabs of each split group next to each other in the project's tab list, in layout order. Every path that edits layouts or tab order relies on it, so the sidebar bracket never spans unrelated rows.
 

@@ -1,13 +1,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use crate::fuzzy;
+use crate::fuzzy::{self, Found};
 use crate::icons;
+use crate::picks::{self, Picks};
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -22,6 +23,10 @@ pub struct Item {
     pub color: Option<Hsla>,
     pub detail: SharedString,
     pub section: SharedString,
+    pub kind: Option<Kind>,
+    pub key: SharedString,
+    pub id: SharedString,
+    pub keywords: Vec<SharedString>,
     pub rank: i32,
     pub path: bool,
     pub digit: Option<usize>,
@@ -43,6 +48,10 @@ impl Item {
             color: None,
             detail: SharedString::default(),
             section: SharedString::default(),
+            kind: None,
+            key: SharedString::default(),
+            id: SharedString::default(),
+            keywords: Vec::new(),
             rank: 0,
             path: false,
             digit: None,
@@ -78,7 +87,85 @@ impl Item {
         self.rank = rank;
         self
     }
+
+    pub fn kind(mut self, kind: Kind, key: impl Into<SharedString>) -> Item {
+        self.kind = Some(kind);
+        self.key = key.into();
+        self
+    }
+
+    pub fn id(mut self, id: impl Into<SharedString>) -> Item {
+        self.id = id.into();
+        self
+    }
+
+    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Item {
+        self.keywords.extend(words.into_iter().map(Into::into));
+        self
+    }
+
+    fn keyword(&self, index: usize) -> Option<&SharedString> {
+        self.keywords.get(index)
+    }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Tab,
+    File,
+    Project,
+    Workspace,
+    Agent,
+    Shell,
+    Conversation,
+    Command,
+}
+
+impl Kind {
+    const ALL: [Kind; 8] = [
+        Kind::Tab,
+        Kind::File,
+        Kind::Project,
+        Kind::Workspace,
+        Kind::Agent,
+        Kind::Shell,
+        Kind::Conversation,
+        Kind::Command,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Tab => "tab",
+            Kind::File => "file",
+            Kind::Project => "project",
+            Kind::Workspace => "workspace",
+            Kind::Agent => "agent",
+            Kind::Shell => "shell",
+            Kind::Conversation => "conversation",
+            Kind::Command => "command",
+        }
+    }
+
+    fn section(self) -> &'static str {
+        match self {
+            Kind::Tab => "tabs",
+            Kind::File => "recent files",
+            Kind::Project => "projects",
+            Kind::Workspace => "workspaces",
+            Kind::Agent => "new agent",
+            Kind::Shell => "new shell",
+            Kind::Conversation => "conversations",
+            Kind::Command => "commands",
+        }
+    }
+
+    fn order(self) -> usize {
+        Kind::ALL.iter().position(|kind| *kind == self).unwrap_or(0)
+    }
+}
+
+const SHOWN: usize = 300;
+const RECENT: usize = 8;
 
 pub enum PaletteEvent {
     Confirm(Item, bool),
@@ -87,9 +174,104 @@ pub enum PaletteEvent {
     Text(String),
 }
 
-enum Row {
+#[derive(Debug, PartialEq)]
+pub enum Row {
     Header(SharedString),
-    Item { index: usize, positions: Vec<usize> },
+    Item { index: usize, found: Found },
+}
+
+fn item_row(index: usize) -> Row {
+    Row::Item { index, found: Found::default() }
+}
+
+fn query_of(text: &str, everything: bool) -> (&str, bool) {
+    match text.trim_start().strip_prefix('>') {
+        Some(rest) if everything => (rest.trim(), true),
+        _ => (text.trim(), false),
+    }
+}
+
+fn shown(item: &Item, scoped: bool) -> bool {
+    !scoped || item.kind == Some(Kind::Command)
+}
+
+pub fn rank(items: &[Item], query: &str, scoped: bool, picks: &Picks, now: u64) -> Vec<Row> {
+    let query = fuzzy::Query::new(query);
+    let mut ranked: Vec<(u8, i32, usize, Found)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| shown(item, scoped))
+        .filter_map(|(index, item)| {
+            let kind = item.kind.map_or("", Kind::label);
+            let keywords = item.keywords.iter().map(|word| word.as_ref());
+            let found = fuzzy::find(&query, &item.title, item.path, &item.id, kind, keywords)?;
+            let remembered = !item.key.is_empty();
+            let learned = remembered && picks.learned(&item.key, query.lower());
+            let tier = if learned { fuzzy::EXACT + 1 } else { found.tier };
+            let boost = if remembered { picks.boost(&item.key, now) } else { 0 };
+            Some((tier, found.score + item.rank + boost, index, found))
+        })
+        .collect();
+    let order = |a: &(u8, i32, usize, Found), b: &(u8, i32, usize, Found)| {
+        b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2))
+    };
+    if ranked.len() > SHOWN {
+        ranked.select_nth_unstable_by(SHOWN, order);
+        ranked.truncate(SHOWN);
+    }
+    ranked.sort_by(order);
+    ranked.into_iter().map(|(_, _, index, found)| Row::Item { index, found }).collect()
+}
+
+pub fn browse(items: &[Item], scoped: bool, picks: &Picks, now: u64) -> Vec<Row> {
+    let keyed: std::collections::HashMap<&str, usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| shown(item, scoped) && picks.contains(&item.key))
+        .map(|(index, item)| (item.key.as_ref(), index))
+        .collect();
+    let recent: Vec<usize> =
+        picks.recent(now).into_iter().filter_map(|key| keyed.get(key).copied()).take(RECENT).collect();
+    let mut rows = Vec::new();
+    if !recent.is_empty() {
+        rows.push(Row::Header("recent".into()));
+        rows.extend(recent.iter().map(|index| item_row(*index)));
+    }
+    let mut rest: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(index, item)| shown(item, scoped) && !item.hidden_when_empty && !recent.contains(index))
+        .map(|(index, _)| index)
+        .collect();
+    rest.sort_by_key(|index| items[*index].kind.map_or(Kind::ALL.len(), Kind::order));
+    let mut section = None;
+    for index in rest {
+        let kind = items[index].kind;
+        if kind != section {
+            section = kind;
+            if let Some(kind) = kind {
+                rows.push(Row::Header(kind.section().into()));
+            }
+        }
+        rows.push(item_row(index));
+    }
+    rows
+}
+
+fn sections(items: &[Item]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut section = SharedString::default();
+    for (index, item) in items.iter().enumerate() {
+        if item.hidden_when_empty {
+            continue;
+        }
+        if item.section != section && !item.section.is_empty() {
+            rows.push(Row::Header(item.section.clone()));
+        }
+        section = item.section.clone();
+        rows.push(item_row(index));
+    }
+    rows
 }
 
 pub struct Palette {
@@ -103,6 +285,8 @@ pub struct Palette {
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
     pub below: bool,
+    everything: bool,
+    scoped: bool,
     scroll: UniformListScrollHandle,
     _subscription: Subscription,
 }
@@ -150,6 +334,8 @@ impl Palette {
             digits: false,
             anchor: None,
             below: false,
+            everything: false,
+            scoped: false,
             scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
         };
@@ -160,6 +346,15 @@ impl Palette {
             palette.selected = row;
         }
         palette
+    }
+
+    pub fn everything(mut self, commands: bool, cx: &mut Context<Self>) -> Self {
+        self.everything = true;
+        if commands {
+            self.input.update(cx, |input, cx| input.insert(">", cx));
+        }
+        self.filter(cx);
+        self
     }
 
     pub fn anchored(mut self, position: gpui::Point<gpui::Pixels>) -> Self {
@@ -174,16 +369,20 @@ impl Palette {
     }
 
     pub fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
-        let current = self.current().map(|item| item.title.clone());
+        let current = self.current().map(|item| (item.key.clone(), item.title.clone()));
         self.items = items;
         self.filter(cx);
-        if let Some(title) = current
-            && let Some(row) = self
-                .rows
-                .iter()
-                .position(|row| matches!(row, Row::Item { index, .. } if self.items[*index].title == title))
+        if let Some((key, title)) = current
+            && let Some(row) = self.rows.iter().position(|row| match row {
+                Row::Item { index, .. } => {
+                    let item = &self.items[*index];
+                    if key.is_empty() { item.title == title } else { item.key == key }
+                }
+                Row::Header(_) => false,
+            })
         {
             self.selected = row;
+            self.scroll.scroll_to_item(self.selected, gpui::ScrollStrategy::Center);
         }
     }
 
@@ -195,38 +394,20 @@ impl Palette {
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).text.trim().to_string();
-        self.rows.clear();
-        if query.is_empty() {
-            let mut section = SharedString::default();
-            for (index, item) in self.items.iter().enumerate() {
-                if item.hidden_when_empty {
-                    continue;
-                }
-                if item.section != section && !item.section.is_empty() {
-                    self.rows.push(Row::Header(item.section.clone()));
-                }
-                section = item.section.clone();
-                self.rows.push(Row::Item { index, positions: Vec::new() });
-            }
-        } else if !self.prompt {
-            let mut ranked: Vec<(i32, usize, Vec<usize>)> = self
-                .items
-                .iter()
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    let found = if item.path {
-                        fuzzy::score_path(&query, &item.title)
-                    } else {
-                        fuzzy::score(&query, &item.title)
-                    };
-                    found.map(|(score, positions)| (score + item.rank, index, positions))
-                })
-                .collect();
-            ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            self.rows =
-                ranked.into_iter().take(300).map(|(_, index, positions)| Row::Item { index, positions }).collect();
-        }
+        let text = self.input.read(cx).text.clone();
+        let (query, scoped) = query_of(&text, self.everything);
+        self.scoped = scoped;
+        let store = crate::store::store(cx);
+        let picks = &store.read(cx).picks;
+        self.rows = if self.prompt && !query.is_empty() {
+            Vec::new()
+        } else if !query.is_empty() {
+            rank(&self.items, query, scoped, picks, picks::now())
+        } else if self.everything {
+            browse(&self.items, scoped, picks, picks::now())
+        } else {
+            sections(&self.items)
+        };
         self.selected = self.rows.iter().position(|row| matches!(row, Row::Item { .. })).unwrap_or(0);
         self.scroll.scroll_to_item(self.selected, gpui::ScrollStrategy::Top);
         self.preview(cx);
@@ -269,14 +450,39 @@ impl Palette {
             return;
         }
         if let Some(item) = self.current().cloned() {
+            if !item.key.is_empty() {
+                let text = self.input.read(cx).text.clone();
+                let query = query_of(&text, self.everything).0.to_string();
+                crate::store::store(cx).update(cx, |store, cx| {
+                    store.picks.record(&item.key, &query, picks::now());
+                    store.schedule_save(cx);
+                });
+            }
             cx.emit(PaletteEvent::Confirm(item, alternate));
+        }
+    }
+
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let step = match event.keystroke.key.as_str() {
+            "enter" if event.keystroke.modifiers.secondary(cx) => {
+                cx.stop_propagation();
+                self.confirm(true, cx);
+                return;
+            }
+            "pageup" => -1,
+            "pagedown" => 1,
+            _ => return,
+        };
+        cx.stop_propagation();
+        for _ in 0..10 {
+            self.move_by(step, cx);
         }
     }
 }
 
-fn highlighted(text: &SharedString, positions: &[usize], accent: Hsla) -> AnyElement {
+fn highlighted(text: &SharedString, positions: &[usize], accent: Hsla, active: bool) -> gpui::Div {
     if positions.is_empty() {
-        return div().child(text.clone()).into_any_element();
+        return div().child(text.clone());
     }
     let mut row = div().flex();
     let mut current = String::new();
@@ -286,23 +492,69 @@ fn highlighted(text: &SharedString, positions: &[usize], accent: Hsla) -> AnyEle
             return row;
         }
         let part = std::mem::take(text);
-        if marked { row.child(div().text_color(accent).child(part)) } else { row.child(part) }
+        if !marked {
+            return row.child(part);
+        }
+        let mark = div().text_color(accent).font_weight(FontWeight::BOLD);
+        row.child(if active { mark.underline() } else { mark }.child(part))
     };
     for (index, character) in text.chars().enumerate() {
-        let marked = positions.contains(&index);
+        let marked = positions.binary_search(&index).is_ok();
         if marked != current_marked {
             row = flush(row, &mut current, current_marked);
             current_marked = marked;
         }
         current.push(character);
     }
-    flush(row, &mut current, current_marked).into_any_element()
+    flush(row, &mut current, current_marked)
+}
+
+fn hint(glyph: &str, word: &str, key: &str) -> String {
+    if key.is_empty() { format!("{glyph} {word}") } else { format!("{glyph} {word} {key}") }
+}
+
+impl Palette {
+    fn hints(&self, choices: bool, count: usize) -> String {
+        let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
+        let close = hint(icons::CLOSE, "close", esc);
+        if choices && count > 0 {
+            return [
+                hint(icons::KEY_UP_DOWN, "move", ""),
+                hint(icons::CHECK, "choose", enter),
+                hint(icons::CLOSE, "cancel", esc),
+            ]
+            .join("  ");
+        }
+        if self.prompt {
+            return [hint(icons::CHECK, "ok", enter), hint(icons::CLOSE, "cancel", esc)].join("  ");
+        }
+        let mut hints = vec![hint(icons::KEY_UP_DOWN, "move", "")];
+        if !self.everything {
+            hints.extend([hint(icons::OPEN, "open", enter), close]);
+            return hints.join("  ");
+        }
+        let command = self.current().is_some_and(|item| item.kind == Some(Kind::Command));
+        hints.push(if command { hint(icons::RUN, "run", enter) } else { hint(icons::OPEN, "open", enter) });
+        if self.current().is_some_and(|item| item.alternate.is_some()) {
+            let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
+            hints.push(hint(icons::REVEAL, "default app", &format!("{primary}{enter}")));
+        }
+        hints.push(if self.scoped {
+            hint(icons::SEARCH, "everything", icons::KEY_BACKSPACE)
+        } else {
+            hint(icons::COMMAND, "commands", ">")
+        });
+        hints.push(close);
+        hints.join("  ")
+    }
 }
 
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let line = px((crate::settings::get(cx).ui_font_size() * 1.9).round());
+        let size = crate::settings::get(cx).ui_font_size();
+        let line = px((size * 1.9).round());
+        let kind_width = px((size * 0.62 * 12.0).round());
         let count = self.rows.len();
         let selected = self.selected;
         let list = uniform_list(
@@ -322,11 +574,18 @@ impl Render for Palette {
                             .text_color(theme.faint)
                             .child(ui::title(title))
                             .into_any_element(),
-                        Row::Item { index, positions } => {
+                        Row::Item { index, found } => {
                             let item = &palette.items[*index];
                             let active = row_index == selected;
                             let (text, faint) =
                                 if active { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
+                            let mark = if active { theme.on_accent } else { theme.accent };
+                            let subtitle = if item.id.is_empty() {
+                                div().child(item.subtitle.clone())
+                            } else {
+                                highlighted(&item.id, &found.id, mark, active)
+                            };
+                            let keyword = found.keyword.and_then(|index| item.keyword(index)).cloned();
                             div()
                                 .id(("palette-row", row_index))
                                 .h(line)
@@ -362,15 +621,36 @@ impl Render for Palette {
                                         .overflow_hidden()
                                         .child(match palette.choices {
                                             true => div().min_w_0().truncate().child(item.title.clone()),
-                                            false => div().flex_none().child(highlighted(
-                                                &item.title,
-                                                positions,
-                                                if active { theme.on_accent } else { theme.accent },
-                                            )),
+                                            false => highlighted(&item.title, &found.title, mark, active).flex_none(),
                                         })
-                                        .child(div().text_color(faint).truncate().child(item.subtitle.clone())),
+                                        .child(subtitle.min_w_0().truncate().text_color(faint))
+                                        .when_some(keyword, |row, keyword| {
+                                            row.child(
+                                                div()
+                                                    .flex_none()
+                                                    .flex()
+                                                    .gap(px(4.0))
+                                                    .text_color(faint)
+                                                    .child(icons::TAG)
+                                                    .child(highlighted(
+                                                        &keyword,
+                                                        &(0..keyword.chars().count()).collect::<Vec<_>>(),
+                                                        mark,
+                                                        active,
+                                                    )),
+                                            )
+                                        }),
                                 )
                                 .child(div().flex_none().text_color(faint).child(item.detail.clone()))
+                                .when(palette.everything, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .w(kind_width)
+                                            .text_color(if active { theme.on_accent } else { theme.faint })
+                                            .child(item.kind.map_or("", Kind::label)),
+                                    )
+                                })
                                 .into_any_element()
                         }
                     })
@@ -380,13 +660,20 @@ impl Render for Palette {
         .track_scroll(&self.scroll)
         .h(line * (count.clamp(1, 14) as f32));
         let choices = self.prompt && self.choices;
+        let title = if self.scoped { "commands" } else { self.title.as_ref() };
+        let width = match (self.anchor.is_some(), self.everything) {
+            (true, _) => 520.0,
+            (false, true) => 760.0,
+            (false, false) => 640.0,
+        };
         let mut body = div()
-            .w(px(if self.anchor.is_some() { 520.0 } else { 640.0 }))
+            .w(px(width))
             .bg(theme.elevated)
             .border_1()
             .border_color(theme.accent)
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()
                     .flex()
@@ -402,7 +689,7 @@ impl Render for Palette {
                             .px(px(4.0))
                             .bg(theme.accent)
                             .text_color(theme.on_accent)
-                            .child(ui::title(&self.title)),
+                            .child(ui::title(title)),
                     )
                     .when(!choices, |this| this.child(self.input.clone())),
             );
@@ -423,14 +710,7 @@ impl Render for Palette {
                     .child(self.input.clone()),
             );
         }
-        let (enter, esc, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CLOSE);
-        let hints = if choices && count > 0 {
-            format!("{} move  {} choose {enter}  {close} cancel {esc}", icons::KEY_UP_DOWN, icons::CHECK)
-        } else if self.prompt {
-            format!("{} ok {enter}  {close} cancel {esc}", icons::CHECK)
-        } else {
-            format!("{} move  {} open {enter}  {close} close {esc}", icons::KEY_UP_DOWN, icons::OPEN)
-        };
+        let hints = self.hints(choices, count);
         body.child(
             div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.faint).child(hints),
         )
@@ -438,3 +718,114 @@ impl Render for Palette {
 }
 
 use gpui::prelude::FluentBuilder;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{self, COMMANDS};
+
+    const NOW: u64 = 1000000000;
+
+    fn items() -> Vec<Item> {
+        let mut items: Vec<Item> = COMMANDS
+            .iter()
+            .map(|command| {
+                Item::new(command.title, |_, _, _| {})
+                    .id(command.name)
+                    .kind(Kind::Command, format!("command:{}", command.name))
+                    .keywords(commands::keywords(command))
+            })
+            .collect();
+        for path in [
+            "src/main.rs",
+            "src/domain/model.rs",
+            "src/terminal/mod.rs",
+            "docs/close.md",
+            "src/chat.rs",
+            "terminal.tsx",
+        ] {
+            let mut item = Item::new(path, |_, _, _| {}).kind(Kind::File, format!("file:{path}")).rank(-50);
+            item.path = true;
+            item.hidden_when_empty = true;
+            items.push(item);
+        }
+        items.push(Item::new("claude", |_, _, _| {}).kind(Kind::Tab, "tab:1").keywords(["nucli"]).rank(12));
+        items.push(Item::new("nucli", |_, _, _| {}).kind(Kind::Project, "project:/nucli").rank(10));
+        items
+    }
+
+    fn titles(items: &[Item], rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                Row::Header(title) => format!("# {title}"),
+                Row::Item { index, .. } => items[*index].title.to_string(),
+            })
+            .collect()
+    }
+
+    fn top(query: &str, picks: &Picks) -> Vec<String> {
+        let items = items();
+        titles(&items, &rank(&items, query, false, picks, NOW))
+    }
+
+    #[test]
+    fn finds_by_title_keyword_and_id() {
+        let none = Picks::default();
+        let terminal = top("terminal", &none);
+        assert!(terminal[..4].contains(&"Chat or Terminal".to_string()));
+        assert!(terminal.iter().position(|title| title == "terminal.tsx").unwrap() > 3);
+        assert_eq!(top("terminal.tsx", &none)[0], "terminal.tsx");
+        assert_eq!(top("kill", &none)[0], "Close");
+        assert_eq!(top("toggle_chat", &none)[0], "Chat or Terminal");
+        assert_eq!(top("toggle chat", &none)[0], "Chat or Terminal");
+        assert_eq!(top("chat terminal", &none)[0], "Chat or Terminal");
+        assert_eq!(top("close", &none)[0], "Close");
+        assert_eq!(top("preferences", &none)[0], "Settings…");
+        assert_eq!(top("nucli", &none)[..2], ["nucli", "claude"]);
+    }
+
+    #[test]
+    fn ranks_kinds_together() {
+        let none = Picks::default();
+        let main = top("main", &none);
+        let position = |title: &str| main.iter().position(|found| found == title).unwrap();
+        assert!(position("src/main.rs") < position("src/domain/model.rs"));
+        let close = top("close", &none);
+        assert!(close.iter().position(|title| title == "docs/close.md").unwrap() < 8);
+        assert!(top("file main", &none)[0] == "src/main.rs");
+        let items = items();
+        let scoped = titles(&items, &rank(&items, "main", true, &none, NOW));
+        assert!(scoped.iter().all(|title| !title.ends_with(".rs")));
+    }
+
+    #[test]
+    fn history_reorders_within_a_tier() {
+        let mut picks = Picks::default();
+        for _ in 0..3 {
+            picks.record("command:close_project", "", NOW - 60);
+        }
+        assert_eq!(top("close", &picks)[0], "Close");
+        assert_eq!(top("clo", &picks)[0], "Close Project");
+        picks.record("command:toggle_chat", "ch", NOW);
+        assert_eq!(top("ch", &picks)[0], "Chat or Terminal");
+        assert_eq!(top("CH ", &picks)[0], "Chat or Terminal");
+    }
+
+    #[test]
+    fn browses_recent_then_kinds() {
+        let items = items();
+        let mut picks = Picks::default();
+        picks.record("command:split_right", "", NOW - 3 * 86400);
+        picks.record("file:src/chat.rs", "", NOW - 60);
+        picks.record("command:gone", "", NOW);
+        let rows = titles(&items, &browse(&items, false, &picks, NOW));
+        assert_eq!(rows[..4], ["# recent", "src/chat.rs", "Split Right", "# tabs"]);
+        assert!(rows.contains(&"# projects".to_string()) && rows.contains(&"# commands".to_string()));
+        assert!(!rows.contains(&"src/main.rs".to_string()));
+        assert_eq!(rows.iter().filter(|row| *row == "Split Right").count(), 1);
+        let scoped = titles(&items, &browse(&items, true, &picks, NOW));
+        assert_eq!(scoped[..3], ["# recent", "Split Right", "# commands"]);
+        assert_eq!(query_of(" > split", true), ("split", true));
+        assert_eq!(query_of("> split", false), ("> split", false));
+    }
+}

@@ -32,8 +32,8 @@ actions!(
         NewNucleusNote,
         MoveOutOfProject,
         OpenProject,
-        QuickOpen,
         CommandPalette,
+        ShowCommands,
         Close,
         CloseProject,
         RenameTab,
@@ -170,8 +170,8 @@ pub const COMMANDS: &[Command] = &[
     command!("new_nucleus_note", "Nucleus: New Note…", NewNucleusNote, ""),
     command!("move_out_of_project", "Move Out of Project", MoveOutOfProject, ""),
     command!("open_project", "Open Project…", OpenProject, "cmd-o"),
-    command!("quick_open", "Quick Open", QuickOpen, "cmd-p"),
-    command!("command_palette", "Command Palette", CommandPalette, "cmd-shift-p"),
+    command!("command_palette", "Command Palette", CommandPalette, "cmd-p"),
+    command!("show_commands", "Show All Commands", ShowCommands, "cmd-shift-p"),
     command!("close", "Close", Close, "cmd-w"),
     command!("close_project", "Close Project", CloseProject, "cmd-shift-w"),
     command!("rename_tab", "Rename Tab", RenameTab, ""),
@@ -260,8 +260,106 @@ pub const COMMANDS: &[Command] = &[
     command!("quit", "Quit", Quit, "cmd-q"),
 ];
 
+const ALIASES: &[(&str, &str)] = &[("quick_open", "command_palette")];
+
 pub fn find(name: &str) -> Option<&'static Command> {
+    let name = ALIASES.iter().find(|(alias, _)| *alias == name).map_or(name, |(_, command)| *command);
     COMMANDS.iter().find(|command| command.name == name)
+}
+
+const KEYWORDS: &[(&str, &str)] = &[
+    ("toggle_chat", "view transcript tty"),
+    ("toggle_nucleus", "mode orchestrator"),
+    ("add_to_chat", "mention attach reference context send"),
+    ("copy_chat", "export markdown"),
+    ("ask_nucleus", "prompt message"),
+    ("new_nucleus_note", "sticky"),
+    ("move_out_of_project", "detach"),
+    ("toggle_terminal", "panel console bottom"),
+    ("new_terminal", "panel"),
+    ("tab_switcher", "recent mru"),
+    ("filter_list", "search"),
+    ("toggle_full_screen", "fullscreen maximize"),
+    ("clear", "scrollback"),
+    ("go_to_symbol", "outline"),
+    ("go_to_line", "jump"),
+    ("browse_folder", "breadcrumb"),
+    ("next_change", "hunk diff"),
+    ("previous_change", "hunk diff"),
+    ("open_settings", "preferences"),
+    ("toggle_keep_awake", "caffeinate sleep coffee"),
+    ("pair_device", "qr pair"),
+    ("configure_status_chips", "statusbar status bar"),
+    ("about", "version info"),
+    ("select_language", "syntax highlighting grammar mode"),
+    ("import_theme", "load"),
+    ("reset_layout", "default panels"),
+    ("show_commits", "log"),
+    ("new_tab_in_folder", "directory cwd"),
+    ("new_tab_without_project", "home scratch"),
+    ("restart_nucleus", "resume"),
+    ("choose_nucleus_agent", "profile"),
+    ("show_projects", "sidebar"),
+    ("show_agents", "sidebar running"),
+];
+
+const SYNONYMS: &[(&str, &str)] = &[
+    ("close", "kill exit quit end dismiss remove"),
+    ("new", "create add open spawn start launch"),
+    ("delete", "remove trash erase"),
+    ("rename", "name retitle label"),
+    ("terminal", "shell console tty cli"),
+    ("shell", "terminal console tty"),
+    ("agent", "ai assistant bot claude codex llm"),
+    ("tab", "session"),
+    ("workspace", "window"),
+    ("project", "folder repo repository directory"),
+    ("folder", "directory dir"),
+    ("settings", "preferences prefs options config configuration"),
+    ("keybindings", "shortcuts hotkeys keys keymap bindings"),
+    ("find", "search grep look"),
+    ("replace", "substitute"),
+    ("toggle", "switch flip"),
+    ("show", "open view reveal display"),
+    ("split", "pane divide"),
+    ("font", "text size"),
+    ("bigger", "zoom increase larger"),
+    ("smaller", "zoom decrease shrink"),
+    ("theme", "color colour scheme appearance"),
+    ("chat", "conversation transcript messages"),
+    ("conversation", "chat transcript session"),
+    ("history", "log past"),
+    ("changes", "diff modified git status"),
+    ("commit", "git log"),
+    ("copy", "clipboard"),
+    ("paste", "clipboard insert"),
+    ("undo", "revert"),
+    ("go", "jump navigate"),
+    ("definition", "declaration implementation"),
+    ("references", "usages callers"),
+    ("symbol", "outline function"),
+    ("notifications", "alerts notify"),
+    ("quit", "exit"),
+    ("minimize", "hide"),
+    ("dock", "sidebar panel"),
+    ("restart", "reload reset"),
+    ("clear", "cls wipe"),
+    ("detect", "scan discover"),
+    ("save", "write"),
+    ("nucleus", "orchestrator lead"),
+    ("uplink", "remote phone mobile"),
+    ("device", "phone mobile"),
+];
+
+pub fn keywords(command: &Command) -> Vec<&'static str> {
+    let mut words: Vec<&'static str> =
+        KEYWORDS.iter().filter(|(name, _)| *name == command.name).flat_map(|(_, words)| words.split(' ')).collect();
+    for word in command.title.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
+        words.extend(SYNONYMS.iter().filter(|(known, _)| *known == word).flat_map(|(_, synonyms)| synonyms.split(' ')));
+    }
+    words.sort_unstable();
+    words.dedup();
+    words
 }
 
 const OTHER_KEYS: &[(&str, &str)] = &[
@@ -385,7 +483,10 @@ pub fn read_overrides() -> Result<Vec<(String, Option<String>)>, String> {
 }
 
 fn rebound(map: &mut serde_json::Map<String, serde_json::Value>, name: &str, default: &str, key: Option<&str>) {
-    map.retain(|bound, value| value.as_str() != Some(name) && !(bound == default && value.is_null()));
+    map.retain(|bound, value| {
+        value.as_str().map(|value| find(value).map_or(value, |command| command.name)) != Some(name)
+            && !(bound == default && value.is_null())
+    });
     if let Some(key) = key.filter(|key| *key != default) {
         map.insert(key.to_string(), serde_json::Value::String(name.to_string()));
         if !default.is_empty() {
@@ -533,7 +634,6 @@ const FILE_MENU: &[&str] = &[
     "new_tab_without_project",
     "move_out_of_project",
     "open_project",
-    "quick_open",
     "-",
     "split_right",
     "split_down",
@@ -571,6 +671,7 @@ const EDIT_MENU: &[&str] = &[
 
 const VIEW_MENU: &[&str] = &[
     "command_palette",
+    "show_commands",
     "-",
     "toggle_nucleus",
     "ask_nucleus",
@@ -614,7 +715,7 @@ const GO_MENU: &[&str] = &[
     "go_back",
     "go_forward",
     "-",
-    "quick_open",
+    "command_palette",
     "go_to_symbol",
     "go_to_line",
     "browse_folder",
@@ -734,7 +835,8 @@ mod tests {
             assert!(find(name).is_some(), "{name}");
         }
         assert_eq!(platform_key(find("new_shell").unwrap(), false), "ctrl-t");
-        assert_eq!(platform_key(find("command_palette").unwrap(), false), "ctrl-shift-p");
+        assert_eq!(platform_key(find("command_palette").unwrap(), false), "ctrl-p");
+        assert_eq!(platform_key(find("show_commands").unwrap(), false), "ctrl-shift-p");
         assert_eq!(platform_key(find("new_tab_in_folder").unwrap(), false), "ctrl-alt-shift-t");
         assert_eq!(platform_key(find("toggle_terminal").unwrap(), false), "ctrl-`");
     }
@@ -775,7 +877,8 @@ mod tests {
             assert_eq!(resolve(&[], &terminal, key), Some(*name));
         }
         assert_eq!(resolve(&[], &terminal, "ctrl-t"), Some("new_shell"));
-        assert_eq!(resolve(&[], &terminal, "ctrl-p"), Some("quick_open"));
+        assert_eq!(resolve(&[], &terminal, "ctrl-p"), Some("command_palette"));
+        assert_eq!(resolve(&[], &terminal, "ctrl-shift-p"), Some("show_commands"));
         assert_eq!(resolve(&[], &terminal, "ctrl-shift-c"), Some("copy"));
         assert_eq!(resolve(&[], &terminal, "ctrl-shift-a"), Some("select_all"));
         assert_eq!(resolve(&[], &terminal, "f3"), Some("find_next"));
@@ -791,6 +894,29 @@ mod tests {
         }
         let taken = [("ctrl-e".to_string(), Some("new_shell".to_string()))];
         assert_eq!(resolve(&taken, &terminal, "ctrl-e"), Some("new_shell"));
+    }
+
+    #[test]
+    fn quick_open_opens_the_palette() {
+        assert_eq!(find("quick_open").map(|command| command.name), Some("command_palette"));
+        let old = [("ctrl-o".to_string(), Some("quick_open".to_string()))];
+        assert_eq!(resolve(&old, &["Workspace"], "ctrl-o"), Some("command_palette"));
+        let mut map = serde_json::Map::new();
+        map.insert("cmd-o".into(), serde_json::Value::String("quick_open".into()));
+        rebound(&mut map, "command_palette", "cmd-p", Some("cmd-k"));
+        assert!(!map.contains_key("cmd-o"));
+        assert_eq!(map.get("cmd-k").and_then(|value| value.as_str()), Some("command_palette"));
+    }
+
+    #[test]
+    fn keywords_name_real_commands() {
+        for (name, _) in KEYWORDS {
+            assert!(find(name).is_some(), "{name}");
+        }
+        assert!(keywords(find("close").unwrap()).contains(&"kill"));
+        assert!(keywords(find("close_project").unwrap()).contains(&"repo"));
+        assert!(keywords(find("toggle_chat").unwrap()).contains(&"transcript"));
+        assert!(keywords(find("open_settings").unwrap()).contains(&"preferences"));
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn location(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
             this.child(div().flex_none().text_color(theme.faint).child("›"))
                 .child(div().min_w_0().truncate().text_color(theme.muted).child(detail))
         })
-        .on_click(cx.listener(|view, _, window, cx| crate::actions::command_palette(view, window, cx)))
+        .on_click(cx.listener(|view, _, window, cx| crate::palettes::command_palette(view, false, window, cx)))
         .into_any_element()
 }
 

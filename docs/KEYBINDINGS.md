@@ -33,8 +33,8 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
 | Nucleus: pin a note of your own | `new_nucleus_note` | | |
 | Open project | `open_project` | `cmd-o` | `ctrl-o` |
-| Quick open a file | `quick_open` | `cmd-p` | `ctrl-p` |
-| Command palette | `command_palette` | `cmd-shift-p` | `ctrl-shift-p` |
+| Command palette: commands, files, tabs, projects, workspaces, agents and conversations | `command_palette` (also `quick_open`) | `cmd-p` | `ctrl-p` |
+| Command palette on commands only (`>`) | `show_commands` | `cmd-shift-p` | `ctrl-shift-p` |
 | Close file tab, else tab | `close` | `cmd-w` | `ctrl-w` |
 | Close project | `close_project` | `cmd-shift-w` | `ctrl-shift-w` |
 | Rename tab | `rename_tab` | | |
@@ -96,6 +96,8 @@ Search view: `enter` searches at once, `tab` moves between the fields, `cmd-ente
 Chat input of an agent tab: `enter` sends, `shift-enter` or `alt-enter` starts a new line, `up` and `down` move between lines and recall earlier messages from the first or last line, `down` past the latest one brings back the draft and never clears it (`up` in the empty input takes the queued messages back while Claude Code or pi works), `esc` interrupts a working agent, else drops the selection, then the quote. While the `@` file or `/` command list shows, `up` and `down` move in it, `tab` or `enter` inserts the chosen one and `esc` closes it. `cmd-c` copies the chat's selection when the input has none. `pageup` and `pagedown` scroll the conversation by most of its height; `cmd-up` and `cmd-down` (`ctrl-up` and `ctrl-down` on Linux and Windows) scroll to the previous or next message of the user, `cmd-down` past the last one to the end; on macOS they first move the cursor to the start or end of the input when it is not there yet.
 
 Text inputs (the chat input, the find and search fields, the palette) edit like native text fields: `alt-left` / `alt-right` move by word, `cmd-left` / `cmd-right` or `home` / `end` to the start or end of the line, `cmd-up` / `cmd-down` to the start or end of the text, and `shift` with any move selects. `alt-backspace` / `alt-delete` delete a word, `cmd-backspace` / `cmd-delete` delete to the start or end of the line, `cmd-z` / `cmd-shift-z` undo and redo, and the Emacs keys `ctrl-a`, `ctrl-e`, `ctrl-b`, `ctrl-f`, `ctrl-d`, `ctrl-h` and `ctrl-k` work. On Linux and Windows the word keys use `ctrl`, the text start and end are `ctrl-home` / `ctrl-end`, undo is `ctrl-z` and redo `ctrl-shift-z` or `ctrl-y`.
+
+Command palette: `up` and `down` move, `pageup` and `pagedown` move by 10 rows, `enter` runs or opens, `cmd-enter` (`ctrl-enter`) opens a file in the default app, `esc` closes. A query that starts with `>` searches commands only.
 
 New tab picker: arrows, `enter`, `1`–`9` launch the numbered agent or shell, `esc` closes. Rows under CONVERSATIONS resume that conversation.
 

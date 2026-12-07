@@ -4,7 +4,7 @@ use gpui::{App, AppContext, Context, PromptLevel, Window};
 
 use crate::commands::COMMANDS;
 use crate::icons;
-use crate::palette::{Item, Palette};
+use crate::palette::{Item, Kind, Palette};
 use crate::paths;
 use crate::persist::Selected;
 use crate::settings;
@@ -61,22 +61,26 @@ pub fn list_files(dir: &Path) -> Vec<String> {
 fn file_items(project: &Path, recent: &[String], files: &[String], cx: &App) -> Vec<Item> {
     let theme = ui::theme(cx);
     let mut items = Vec::new();
-    for (index, path) in recent.iter().chain(files.iter().filter(|file| !recent.contains(file))).enumerate() {
+    let rest = files.iter().filter(|file| !recent.contains(file));
+    for (index, path) in recent.iter().chain(rest).enumerate() {
         let name = path.rsplit('/').next().unwrap_or(path);
         let (glyph, color) = icons::file(name);
         let target = project.to_path_buf();
         let relative = path.clone();
         let full = project.join(path);
+        let opened = index < recent.len();
         let mut item = Item::new(path.clone(), move |view, window, cx| {
+            if crate::nucleus::shown(view, cx) {
+                crate::nucleus::set_shown(view, false, window, cx);
+            }
             crate::file_view::push_spot(view, cx);
             crate::file_view::open_file(view, &target, &relative, None, window, cx)
         })
         .glyph(glyph, Some(color.color(theme.dark)))
-        .rank(if index < recent.len() { 30 - index as i32 } else { 0 });
-        if index < recent.len() {
-            item = item.subtitle("recently opened");
-        }
+        .kind(Kind::File, format!("file:{}", full.display()))
+        .rank(if opened { -30 - index as i32 } else { -50 });
         item.path = true;
+        item.hidden_when_empty = !opened;
         item.alternate = Some(std::rc::Rc::new(move |_, _, cx| cx.open_with_system(&full)));
         items.push(item);
     }
@@ -84,51 +88,52 @@ fn file_items(project: &Path, recent: &[String], files: &[String], cx: &App) -> 
 }
 
 fn load_files(
-    workspace: &str,
+    workspace: String,
     project: PathBuf,
     palette: gpui::Entity<Palette>,
     recent: Vec<String>,
-    as_files: bool,
     cx: &mut Context<WorkspaceView>,
 ) {
     let progress = store::begin_progress("listing files", cx);
     let listed =
-        crate::backend::Backend::of(workspace, &project, cx).ask::<Vec<String>>(crate::backend::Query::Files, cx);
+        crate::backend::Backend::of(&workspace, &project, cx).ask::<Vec<String>>(crate::backend::Query::Files, cx);
     cx.spawn(async move |_, cx| {
         let files = listed.await.unwrap_or_default();
         cx.update(|cx| {
             store::finish_progress(progress, cx);
+            let key = (workspace, project.clone());
+            let cache = store::store(cx);
+            if cache.read(cx).files.get(&key).is_some_and(|known| **known == files) {
+                return;
+            }
+            let files = std::rc::Rc::new(files);
+            cache.update(cx, |store, _| store.files.insert(key, files.clone()));
             palette.update(cx, |palette, cx| {
-                let mut extra = file_items(&project, &recent, &files, cx);
-                if !as_files {
-                    for item in extra.iter_mut() {
-                        item.rank -= 50;
-                        item.detail = "file".into();
-                        item.hidden_when_empty = true;
-                    }
-                    let mut items: Vec<Item> = palette.items.iter().filter(|item| !item.path).cloned().collect();
-                    items.extend(extra);
-                    palette.set_items(items, cx);
-                } else {
-                    palette.set_items(extra, cx);
-                }
+                let mut items: Vec<Item> =
+                    palette.items.iter().filter(|item| item.kind != Some(Kind::File)).cloned().collect();
+                items.extend(file_items(&project, &recent, &files, cx));
+                palette.set_items(items, cx);
             });
         });
     })
     .detach();
 }
 
-pub fn quick_open(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(project) =
-        view.state(cx).and_then(|state| state.current_project()).filter(|project| !project.is_scratch()).cloned()
-    else {
-        crate::actions::command_palette(view, window, cx);
-        return;
-    };
-    let items = file_items(&project.path, &project.recent_files, &[], cx);
-    let placeholder = format!("search files in {}", project.display_name());
-    let palette = cx.new(|cx| Palette::new("open", &placeholder, items, 0, cx));
-    load_files(&view.workspace.clone(), project.path.clone(), palette.clone(), project.recent_files.clone(), true, cx);
+pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let mut items = everything(view, cx);
+    let project =
+        view.state(cx).and_then(|state| state.current_project()).filter(|project| !project.is_scratch()).cloned();
+    let workspace = view.workspace.clone();
+    if let Some(project) = &project {
+        let cached = view.store(cx).files.get(&(workspace.clone(), project.path.clone())).cloned();
+        let files = cached.as_deref().map_or(&[][..], Vec::as_slice);
+        items.extend(file_items(&project.path, &project.recent_files, files, cx));
+    }
+    let placeholder = "search files, tabs, projects, commands…  > commands only";
+    let palette = cx.new(|cx| Palette::new("palette", placeholder, items, 0, cx).everything(commands, cx));
+    if let Some(project) = project {
+        load_files(workspace, project.path, palette.clone(), project.recent_files, cx);
+    }
     view.show_palette(palette, window, cx);
 }
 
@@ -138,6 +143,8 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
     let mut items = Vec::new();
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
         for project in workspace.all_projects() {
+            let words: Vec<String> =
+                project.display_name().to_lowercase().split_whitespace().map(String::from).collect();
             for id in &project.tabs {
                 let Some(session) = store.session(id) else { continue };
                 let session = session.read(cx);
@@ -149,7 +156,8 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                     })
                     .subtitle(format!("{} · {}", project.display_name(), paths::display(session.working_dir())))
                     .glyph(glyph, color.map(|color| color.color(theme.dark)))
-                    .detail("tab")
+                    .kind(Kind::Tab, format!("tab:{id}"))
+                    .keywords(words.clone())
                     .rank(if workspace.id == view.workspace { 12 } else { 8 }),
                 );
             }
@@ -165,7 +173,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                 })
                 .subtitle(paths::display(&project.path))
                 .glyph(icons::FOLDER, Some(project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.accent)))
-                .detail("project")
+                .kind(Kind::Project, format!("project:{}", project.path.display()))
                 .rank(10),
             );
         }
@@ -187,21 +195,23 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             })
             .subtitle(subtitle)
             .glyph(icons::WINDOW, None)
-            .detail("workspace")
+            .kind(Kind::Workspace, format!("workspace:{}", workspace.id))
             .rank(6),
         );
     }
     let target = view.current_project_path(cx).unwrap_or_default();
     for profile in settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()) {
         let (target, launcher) = (target.clone(), Launcher::Agent(profile.clone()));
-        let (glyph, color) = icons::agent(&crate::agents::command_name(&profile.executable));
+        let command = crate::agents::command_name(&profile.executable);
+        let (glyph, color) = icons::agent(&command);
         items.push(
             Item::new(format!("New Tab: {}", profile.name), move |view, window, cx| {
                 crate::actions::launch(view, &target, launcher.clone(), window, cx)
             })
             .subtitle(profile.summary())
             .glyph(glyph, Some(color.color(theme.dark)))
-            .detail("agent")
+            .kind(Kind::Agent, format!("agent:{}", profile.name))
+            .keywords([command.to_lowercase(), "agent".to_string()])
             .rank(4),
         );
     }
@@ -213,7 +223,8 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             })
             .subtitle(shell.path.clone())
             .glyph(icons::TERMINAL, None)
-            .detail("shell")
+            .kind(Kind::Shell, format!("shell:{}", shell.path))
+            .keywords(["terminal", "shell"])
             .rank(4),
         );
     }
@@ -223,6 +234,8 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             let subtitle =
                 format!("{} · {}", conversation.profile, crate::history::relative_age(conversation.modified));
             let (glyph, color) = icons::agent(conversation.kind.command());
+            let key = format!("conversation:{}", conversation.id);
+            let profile = conversation.profile.to_lowercase();
             let launcher = Launcher::Resume(conversation);
             items.push(
                 Item::new(title, move |view, window, cx| {
@@ -230,20 +243,23 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                 })
                 .subtitle(subtitle)
                 .glyph(glyph, Some(color.color(theme.dark)))
-                .detail("conversation")
+                .kind(Kind::Conversation, key)
+                .keywords([profile])
                 .rank(2),
             );
         }
     }
-    for command in COMMANDS.iter().filter(|command| !matches!(command.name, "command_palette" | "quick_open")) {
+    for command in COMMANDS.iter().filter(|command| !matches!(command.name, "command_palette" | "show_commands")) {
         if !cfg!(target_os = "macos") && matches!(command.name, "hide" | "hide_others" | "show_all") {
             continue;
         }
         let action = command.action;
         items.push(
             Item::new(command.title, move |_, window, cx| window.dispatch_action(action(), cx))
-                .subtitle(command.name)
+                .id(command.name)
                 .glyph(icons::COMMAND, Some(theme.faint))
+                .kind(Kind::Command, format!("command:{}", command.name))
+                .keywords(crate::commands::keywords(command))
                 .detail(crate::commands::key_for(command.name, cx)),
         );
     }
@@ -258,7 +274,8 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                 });
             })
             .glyph(icons::WINDOW, None)
-            .detail("workspace"),
+            .kind(Kind::Workspace, format!("workspace:{}", workspace.id))
+            .keywords(["reopen", "restore"]),
         );
     }
     items

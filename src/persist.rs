@@ -297,6 +297,7 @@ pub struct StateFile {
     pub ui: Ui,
     pub open_with: BTreeMap<String, Vec<String>>,
     pub skip_close_confirm_until: u64,
+    pub picks: crate::picks::Picks,
 }
 
 impl StateFile {

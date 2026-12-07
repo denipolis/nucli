@@ -1363,12 +1363,6 @@ pub fn detect(cx: &mut App, agents_only: bool) {
     .detach();
 }
 
-pub fn command_palette(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let items = crate::palettes::everything(view, cx);
-    let palette = cx.new(|cx| Palette::new("palette", "search tabs, projects, commands, files…", items, 0, cx));
-    view.show_palette(palette, window, cx);
-}
-
 pub fn register(root: Stateful<gpui::Div>, nucleus: bool, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
     let root = shared(root, cx);
     if nucleus { crate::nucleus_view::register(root, cx) } else { normal(root, cx) }
@@ -1378,7 +1372,14 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
     root.on_action(cx.listener(|view, _: &NewWorkspace, window, cx| new_workspace(view, window, cx)))
         .on_action(cx.listener(|view, _: &RenameWorkspace, window, cx| rename_workspace(view, window, cx)))
         .on_action(cx.listener(|view, _: &DeleteWorkspace, window, cx| delete_workspace(view, window, cx)))
-        .on_action(cx.listener(|view, _: &CommandPalette, window, cx| command_palette(view, window, cx)))
+        .on_action(
+            cx.listener(|view, _: &CommandPalette, window, cx| {
+                crate::palettes::command_palette(view, false, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|view, _: &ShowCommands, window, cx| crate::palettes::command_palette(view, true, window, cx)),
+        )
         .on_action(cx.listener(|view, _: &SelectTheme, window, cx| crate::palettes::themes(view, window, cx)))
         .on_action(cx.listener(|_, _: &ImportTheme, window, cx| import_theme(window, cx)))
         .on_action(cx.listener(|_, _: &OpenThemesFolder, _, cx| {
@@ -1464,7 +1465,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
                 open_folder(view, path, window, cx);
             })
         }))
-        .on_action(cx.listener(|view, _: &QuickOpen, window, cx| crate::palettes::quick_open(view, window, cx)))
         .on_action(cx.listener(|view, _: &SelectLanguage, window, cx| crate::palettes::languages(view, window, cx)))
         .on_action(cx.listener(|view, _: &crate::commands::GoBack, window, cx| {
             crate::file_view::go_back(view, false, window, cx)

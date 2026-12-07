@@ -9,6 +9,7 @@ pub const KEY_TAB: &str = "\u{f0312}";
 pub const KEY_UP: &str = "\u{f005d}";
 pub const KEY_UP_DOWN: &str = "\u{f0e79}";
 pub const KEY_CMD: &str = "\u{f0633}";
+pub const KEY_BACKSPACE: &str = "\u{f0b5c}";
 pub const CLICK: &str = "\u{f0cfd}";
 pub const COPY: &str = "\u{ebcc}";
 pub const RUN: &str = "\u{eb2c}";
