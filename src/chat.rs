@@ -3372,13 +3372,20 @@ mod tests {
 
     #[test]
     fn finds_image_paths_in_the_input() {
-        let text = "look /tmp/a.png and '/tmp/my shot.PNG' at @src/b.png or /tmp/c.rs\n'/tmp/it'\\''s.jpg'";
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let text = &format!(
+            "look {root}/tmp/a.png and '{root}/tmp/my shot.PNG' at @src/b.png or /tmp/c.rs\n'{root}/tmp/it'\\''s.jpg'"
+        );
         let found = image_words(text);
         let paths: Vec<&str> = found.iter().map(|(_, path)| path.to_str().unwrap()).collect();
-        assert_eq!(paths, ["/tmp/a.png", "/tmp/my shot.PNG", "/tmp/it's.jpg"]);
-        assert_eq!(&text[found[1].0.clone()], "'/tmp/my shot.PNG'");
+        assert_eq!(
+            paths,
+            [format!("{root}/tmp/a.png"), format!("{root}/tmp/my shot.PNG"), format!("{root}/tmp/it's.jpg")]
+        );
+        assert_eq!(text[found[1].0.clone()], format!("'{root}/tmp/my shot.PNG'"));
         assert_eq!(without_images(text, &found), "look and at @src/b.png or /tmp/c.rs\n");
-        assert_eq!(without_images("/tmp/a.png fix it", &image_words("/tmp/a.png fix it")), "fix it");
+        let short = &format!("{root}/tmp/a.png fix it");
+        assert_eq!(without_images(short, &image_words(short)), "fix it");
     }
 
     #[test]
