@@ -58,7 +58,7 @@ pub fn list_files(dir: &Path) -> Vec<String> {
     files
 }
 
-fn file_items(project: &Path, recent: &[String], files: &[String], cx: &App) -> Vec<Item> {
+fn file_items(project: &Path, recent: &[String], files: &[String], local: bool, cx: &App) -> Vec<Item> {
     let theme = ui::theme(cx);
     let mut items = Vec::new();
     let rest = files.iter().filter(|file| !recent.contains(file));
@@ -81,7 +81,9 @@ fn file_items(project: &Path, recent: &[String], files: &[String], cx: &App) -> 
         .rank(if opened { -30 - index as i32 } else { -50 });
         item.path = true;
         item.hidden_when_empty = !opened;
-        item.alternate = Some(std::rc::Rc::new(move |_, _, cx| cx.open_with_system(&full)));
+        if local {
+            item.alternate = Some(std::rc::Rc::new(move |_, _, cx| cx.open_with_system(&full)));
+        }
         items.push(item);
     }
     items
@@ -106,12 +108,13 @@ fn load_files(
             if cache.read(cx).files.get(&key).is_some_and(|known| **known == files) {
                 return;
             }
+            let local = cache.read(cx).workspace(&key.0).is_some_and(|workspace| workspace.host.is_none());
             let files = std::rc::Rc::new(files);
             cache.update(cx, |store, _| store.files.insert(key, files.clone()));
             palette.update(cx, |palette, cx| {
                 let mut items: Vec<Item> =
                     palette.items.iter().filter(|item| item.kind != Some(Kind::File)).cloned().collect();
-                items.extend(file_items(&project, &recent, &files, cx));
+                items.extend(file_items(&project, &recent, &files, local, cx));
                 palette.set_items(items, cx);
             });
         });
@@ -124,10 +127,11 @@ pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Wi
     let project =
         view.state(cx).and_then(|state| state.current_project()).filter(|project| !project.is_scratch()).cloned();
     let workspace = view.workspace.clone();
+    let local = view.state(cx).is_some_and(|state| state.host.is_none());
     if let Some(project) = &project {
         let cached = view.store(cx).files.get(&(workspace.clone(), project.path.clone())).cloned();
         let files = cached.as_deref().map_or(&[][..], Vec::as_slice);
-        items.extend(file_items(&project.path, &project.recent_files, files, cx));
+        items.extend(file_items(&project.path, &project.recent_files, files, local, cx));
     }
     let placeholder = "search files, tabs, projects, commands…  > commands only";
     let palette = cx.new(|cx| Palette::new("palette", placeholder, items, 0, cx).everything(commands, cx));
@@ -200,6 +204,12 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
         );
     }
     let target = view.current_project_path(cx).unwrap_or_default();
+    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+        items.extend(crate::uplink::remote_actions::palette_items(view, &target, cx));
+        items.extend(commands(&theme, cx));
+        items.extend(reopen_items(view.store(cx)));
+        return items;
+    }
     for profile in settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()) {
         let (target, launcher) = (target.clone(), Launcher::Agent(profile.clone()));
         let command = crate::agents::command_name(&profile.executable);
@@ -249,6 +259,13 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             );
         }
     }
+    items.extend(commands(&theme, cx));
+    items.extend(reopen_items(store));
+    items
+}
+
+fn commands(theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
+    let mut items = Vec::new();
     for command in COMMANDS.iter().filter(|command| !matches!(command.name, "command_palette" | "show_commands")) {
         if !cfg!(target_os = "macos") && matches!(command.name, "hide" | "hide_others" | "show_all") {
             continue;
@@ -263,8 +280,12 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                 .detail(crate::commands::key_for(command.name, cx)),
         );
     }
-    let closed: Vec<_> = store.workspaces.iter().filter(|workspace| workspace.closed).cloned().collect();
-    for workspace in closed {
+    items
+}
+
+fn reopen_items(store: &store::Store) -> Vec<Item> {
+    let mut items = Vec::new();
+    for workspace in store.workspaces.iter().filter(|workspace| workspace.closed) {
         let id = workspace.id.clone();
         items.push(
             Item::new(format!("Reopen Workspace: {}", workspace.name), move |_, _, cx| {

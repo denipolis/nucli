@@ -686,3 +686,50 @@ pub fn project_files(key: Key, root: &Path, cx: &mut App) -> Option<super::FileL
     }
     files
 }
+
+pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &mut Context<WorkspaceView>) -> Vec<palette::Item> {
+    let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) else { return Vec::new() };
+    let theme = crate::ui::theme(cx);
+    let mut items = Vec::new();
+    for launcher in launchers(view, cx) {
+        let (path, name) = (project.to_path_buf(), launcher.name.clone());
+        let pick = super::mirror_id(&key, &launcher.name);
+        let item = palette::Item::new(
+            format!("New {}: {}", if launcher.agent { "Tab" } else { "Shell" }, launcher.name),
+            move |view, _, cx| open_launcher(view, &path, &name, cx),
+        )
+        .subtitle(launcher.command.clone());
+        items.push(
+            if launcher.agent {
+                let (glyph, color) = icons::agent(&launcher.command);
+                item.glyph(glyph, Some(color.color(theme.dark)))
+                    .kind(palette::Kind::Agent, format!("agent:{pick}"))
+                    .keywords([launcher.command.to_lowercase(), "agent".to_string()])
+            } else {
+                item.glyph(icons::TERMINAL, None)
+                    .kind(palette::Kind::Shell, format!("shell:{pick}"))
+                    .keywords(["terminal", "shell"])
+            }
+            .rank(4),
+        );
+    }
+    let wanted = project.to_string_lossy().into_owned();
+    let list = conversations(view, cx).unwrap_or_default();
+    for conversation in list.into_iter().filter(|conversation| conversation.project == wanted) {
+        let age =
+            crate::history::relative_age(std::time::UNIX_EPOCH + std::time::Duration::from_secs(conversation.modified));
+        let (glyph, color) = icons::agent(&conversation.agent);
+        let (workspace, id) = (view.workspace.clone(), conversation.id.clone());
+        items.push(
+            palette::Item::new(conversation.title.clone(), move |_, _, cx| {
+                resume_there(workspace.clone(), key, id.clone(), cx)
+            })
+            .subtitle(format!("{} · {age}", conversation.profile))
+            .glyph(glyph, Some(color.color(theme.dark)))
+            .kind(palette::Kind::Conversation, format!("conversation:{}", conversation.id))
+            .keywords([conversation.profile.to_lowercase()])
+            .rank(2),
+        );
+    }
+    items
+}
