@@ -402,6 +402,7 @@ pub enum ItemColor {
     Purple,
     Pink,
     Brown,
+    #[serde(other)]
     Gray,
 }
 

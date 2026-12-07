@@ -127,7 +127,8 @@ pub fn parse(root: &Value) -> Option<(Settings, StateFile)> {
         }
         let index = window_id(item).and_then(|window| by_window.get(&window).copied()).unwrap_or(0);
         let name = text(item, "name");
-        let color = serde_json::from_value(serde_json::Value::String(text(item, "color"))).ok();
+        let color = text(item, "color");
+        let color = crate::theme::ItemColor::ALL.into_iter().find(|known| known.title().eq_ignore_ascii_case(&color));
         workspaces[index].projects.push(ProjectFile {
             path: PathBuf::from(path),
             name: (!name.is_empty()).then_some(name),
@@ -191,6 +192,7 @@ mod tests {
         assert_eq!(settings.shells[0].path, "/bin/zsh");
         assert_eq!(state.workspaces.len(), 2);
         assert_eq!(state.workspaces[0].projects[0].path, PathBuf::from("/b"));
+        assert_eq!(state.workspaces[0].projects[0].color, None);
         assert_eq!(state.workspaces[1].projects[0].name.as_deref(), Some("A"));
         assert_eq!(state.workspaces[1].projects[0].color, Some(crate::theme::ItemColor::Red));
         assert!(state.workspaces[1].closed);

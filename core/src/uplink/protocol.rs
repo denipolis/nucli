@@ -205,60 +205,189 @@ pub enum Message {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     History,
-    Resume { conversation: String },
-    Folders { path: String },
-    AddProject { path: String, workspace: Option<String> },
-    OpenWorkspace { workspace: String },
-    RenameWorkspace { workspace: String, name: String },
-    MuteWorkspace { workspace: String, muted: bool },
-    Files { project: String, folder: String },
-    File { project: String, path: String },
-    Changes { project: String },
-    Diff { project: String, path: String, commit: Option<String> },
-    Log { project: String },
-    Commit { project: String, hash: String },
-    Branches { project: String },
-    Tree { project: String },
-    Download { project: String, path: String },
-    Upload { project: String, folder: String, name: String, size: u64 },
-    Attach { tab: String, name: String, size: u64 },
-    Query { project: String, query: serde_json::Value },
-    Act { project: String, action: Action },
-    Tab { tab: String, action: TabAction },
+    Resume {
+        conversation: String,
+    },
+    Folders {
+        path: String,
+    },
+    AddProject {
+        path: String,
+        workspace: Option<String>,
+    },
+    OpenWorkspace {
+        workspace: String,
+    },
+    RenameWorkspace {
+        workspace: String,
+        name: String,
+    },
+    MuteWorkspace {
+        workspace: String,
+        muted: bool,
+    },
+    Files {
+        project: String,
+        folder: String,
+    },
+    File {
+        project: String,
+        path: String,
+    },
+    Changes {
+        project: String,
+    },
+    Diff {
+        project: String,
+        path: String,
+        commit: Option<String>,
+    },
+    Log {
+        project: String,
+    },
+    Commit {
+        project: String,
+        hash: String,
+    },
+    Branches {
+        project: String,
+    },
+    Tree {
+        project: String,
+    },
+    Download {
+        project: String,
+        path: String,
+    },
+    Upload {
+        project: String,
+        folder: String,
+        name: String,
+        size: u64,
+    },
+    Attach {
+        tab: String,
+        name: String,
+        size: u64,
+    },
+    Query {
+        project: String,
+        query: serde_json::Value,
+    },
+    Act {
+        project: String,
+        action: Action,
+    },
+    Tab {
+        tab: String,
+        action: TabAction,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Action {
-    Create { path: String, folder: bool },
-    Rename { from: String, to: String },
-    Duplicate { path: String },
-    Delete { path: String },
-    Paste { source: String, from: String, folder: String, cut: bool },
-    Open { path: String },
-    Reveal { path: String },
-    Stage { paths: Vec<String> },
-    Unstage { paths: Vec<String> },
-    Discard { paths: Vec<String> },
-    Commit { message: String },
-    Switch { branch: String },
-    Track { remote: String },
-    Detach { hash: String },
-    Branch { name: String, at: Option<String> },
-    Tag { name: String, at: String },
-    CherryPick { hash: String },
-    Revert { hash: String },
-    Reset { hash: String, mode: Reset },
-    DeleteBranch { name: String },
-    DeleteTag { name: String },
-    Restore { hash: String, path: String },
-    RenameProject { name: String },
-    ColorProject { color: Option<ItemColor> },
-    MoveProject { workspace: String },
-    MuteProject { muted: bool },
+    Create {
+        path: String,
+        folder: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    Duplicate {
+        path: String,
+    },
+    Delete {
+        path: String,
+    },
+    Paste {
+        source: String,
+        from: String,
+        folder: String,
+        cut: bool,
+    },
+    Open {
+        path: String,
+    },
+    Reveal {
+        path: String,
+    },
+    Stage {
+        paths: Vec<String>,
+    },
+    Unstage {
+        paths: Vec<String>,
+    },
+    Discard {
+        paths: Vec<String>,
+    },
+    Commit {
+        message: String,
+    },
+    Switch {
+        branch: String,
+    },
+    Track {
+        remote: String,
+    },
+    Detach {
+        hash: String,
+    },
+    Branch {
+        name: String,
+        at: Option<String>,
+    },
+    Tag {
+        name: String,
+        at: String,
+    },
+    CherryPick {
+        hash: String,
+    },
+    Revert {
+        hash: String,
+    },
+    Reset {
+        hash: String,
+        mode: Reset,
+    },
+    DeleteBranch {
+        name: String,
+    },
+    DeleteTag {
+        name: String,
+    },
+    Restore {
+        hash: String,
+        path: String,
+    },
+    RenameProject {
+        name: String,
+    },
+    ColorProject {
+        color: Option<ItemColor>,
+    },
+    MoveProject {
+        workspace: String,
+    },
+    MuteProject {
+        muted: bool,
+    },
     CloseProject,
-    Write { path: String, text: String },
-    Replace { path: String, request: serde_json::Value, hits: serde_json::Value },
+    Write {
+        path: String,
+        text: String,
+    },
+    Replace {
+        path: String,
+        request: serde_json::Value,
+        hits: serde_json::Value,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -267,35 +396,81 @@ pub enum Reset {
     Soft,
     Mixed,
     Hard,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum TabAction {
-    Rename { title: String },
-    Color { color: Option<ItemColor> },
+    Rename {
+        title: String,
+    },
+    Color {
+        color: Option<ItemColor>,
+    },
     MoveOut,
-    Mute { muted: bool },
+    Mute {
+        muted: bool,
+    },
     Close,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    History { conversations: Vec<RemoteConversation> },
-    Folders { path: String, folders: Vec<String> },
-    Files { entries: Vec<RemoteEntry> },
-    File { text: String, truncated: bool, binary: bool },
-    Changes { branch: String, changes: Vec<RemoteChange> },
-    Diff { lines: Vec<RemoteLine> },
-    Log { commits: Vec<RemoteCommit> },
-    Commit { date: String, message: String, stats: String, changes: Vec<RemoteChange> },
-    Branches { current: String, branches: Vec<String> },
-    Tree { files: Vec<String> },
-    Attached { text: String },
-    Answer { value: serde_json::Value },
+    History {
+        conversations: Vec<RemoteConversation>,
+    },
+    Folders {
+        path: String,
+        folders: Vec<String>,
+    },
+    Files {
+        entries: Vec<RemoteEntry>,
+    },
+    File {
+        text: String,
+        truncated: bool,
+        binary: bool,
+    },
+    Changes {
+        branch: String,
+        changes: Vec<RemoteChange>,
+    },
+    Diff {
+        lines: Vec<RemoteLine>,
+    },
+    Log {
+        commits: Vec<RemoteCommit>,
+    },
+    Commit {
+        date: String,
+        message: String,
+        stats: String,
+        changes: Vec<RemoteChange>,
+    },
+    Branches {
+        current: String,
+        branches: Vec<String>,
+    },
+    Tree {
+        files: Vec<String>,
+    },
+    Attached {
+        text: String,
+    },
+    Answer {
+        value: serde_json::Value,
+    },
     Done,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -330,10 +505,11 @@ pub struct RemoteChange {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LineKind {
-    #[default]
-    Context,
     Added,
     Removed,
+    #[default]
+    #[serde(other)]
+    Context,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -361,6 +537,7 @@ pub struct RemoteCommit {
 pub enum Stop {
     Behind,
     NotShared,
+    #[serde(other)]
     Closed,
 }
 
@@ -433,10 +610,19 @@ pub fn chunk(id: u64, data: &[u8]) -> Vec<u8> {
     frame
 }
 
+fn known(message: Message) -> Message {
+    match message {
+        Message::Response { id, response: Response::Unknown } => {
+            Message::Response { id, response: Response::Failed { reason: "This answer needs a newer Nucli.".into() } }
+        }
+        message => message,
+    }
+}
+
 pub fn decode(frame: &[u8]) -> Option<Frame> {
     let (&kind, rest) = frame.split_first()?;
     if kind == MESSAGE {
-        return serde_json::from_slice(rest).ok().map(Frame::Message);
+        return serde_json::from_slice(rest).ok().map(known).map(Frame::Message);
     }
     let (&length, rest) = rest.split_first()?;
     let tab = std::str::from_utf8(rest.get(..length as usize)?).ok()?.to_string();
@@ -555,5 +741,59 @@ mod tests {
         assert!(decode(b"\x01\x01a\x00").is_none());
         assert!(decode(b"\x09\x01a").is_none());
         assert!(decode(b"\x00not json").is_none());
+    }
+
+    #[test]
+    fn unknown_variants_from_a_newer_peer_fall_back() {
+        let message = |json: &str| match decode(&[b"\x00", json.as_bytes()].concat()) {
+            Some(Frame::Message(message)) => message,
+            _ => panic!("dropped {json}"),
+        };
+        let catalog = message(
+            r#"{"type":"catalog","tabs":[{"id":"t","kind":"robot","activity":"napping","color":"ultraviolet"}],"projects":[{"path":"/p","color":"ultraviolet"}]}"#,
+        );
+        let Message::Catalog(catalog) = catalog else { panic!("not a catalog") };
+        assert_eq!(catalog.tabs[0].id, "t");
+        assert_eq!(catalog.tabs[0].kind, Kind::Shell);
+        assert_eq!(catalog.tabs[0].activity, Activity::Idle);
+        assert_eq!(catalog.tabs[0].color, Some(ItemColor::Gray));
+        assert_eq!(catalog.projects[0].color, Some(ItemColor::Gray));
+        let request = |json: &str| match message(json) {
+            Message::Request { id: 7, request } => request,
+            other => panic!("not a request: {other:?}"),
+        };
+        assert_eq!(request(r#"{"type":"request","id":7,"request":{"kind":"teleport","to":"x"}}"#), Request::Unknown);
+        assert_eq!(
+            request(r#"{"type":"request","id":7,"request":{"kind":"act","project":"/p","action":{"do":"fly"}}}"#),
+            Request::Act { project: "/p".into(), action: Action::Unknown }
+        );
+        assert_eq!(
+            request(
+                r#"{"type":"request","id":7,"request":{"kind":"act","project":"/p","action":{"do":"reset","hash":"abc","mode":"keep"}}}"#
+            ),
+            Request::Act { project: "/p".into(), action: Action::Reset { hash: "abc".into(), mode: Reset::Unknown } }
+        );
+        assert_eq!(
+            request(r#"{"type":"request","id":7,"request":{"kind":"tab","tab":"t","action":{"do":"pin"}}}"#),
+            Request::Tab { tab: "t".into(), action: TabAction::Unknown }
+        );
+        assert_eq!(
+            message(r#"{"type":"response","id":7,"response":{"kind":"hologram","depth":3}}"#),
+            Message::Response {
+                id: 7,
+                response: Response::Failed { reason: "This answer needs a newer Nucli.".into() }
+            }
+        );
+        assert_eq!(
+            message(r#"{"type":"response","id":7,"response":{"kind":"diff","lines":[{"kind":"moved","text":"x"}]}}"#),
+            Message::Response {
+                id: 7,
+                response: Response::Diff { lines: vec![RemoteLine { text: "x".into(), ..Default::default() }] }
+            }
+        );
+        assert_eq!(
+            message(r#"{"type":"stop","tab":"t","reason":"asleep"}"#),
+            Message::Stop { tab: "t".into(), reason: Stop::Closed }
+        );
     }
 }

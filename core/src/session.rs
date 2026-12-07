@@ -2,15 +2,17 @@
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Agent,
-    Shell,
     Terminal,
+    #[serde(other)]
+    Shell,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Activity {
-    #[default]
-    Idle,
     Working,
     Waiting,
+    #[default]
+    #[serde(other)]
+    Idle,
 }

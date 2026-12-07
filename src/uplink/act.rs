@@ -160,6 +160,7 @@ fn repository(root: &Path, action: Action) -> Result<(), String> {
                 Reset::Soft => "--soft",
                 Reset::Mixed => "--mixed",
                 Reset::Hard => "--hard",
+                Reset::Unknown => return Err("Unsupported action.".into()),
             };
             git(root, &["reset", mode, hash(&commit)?])
         }
@@ -286,6 +287,10 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
         }
         TabAction::Mute { muted } => actions::set_tab_notifications(&tab, !muted, cx),
         TabAction::Close => store::store(cx).update(cx, |store, cx| store.close_tab(&tab, cx)),
+        TabAction::Unknown => {
+            reply(outbox, id, Err("Unsupported action.".into()));
+            return;
+        }
     }
     reply(outbox, id, Ok(()));
 }
