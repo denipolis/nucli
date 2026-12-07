@@ -561,7 +561,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         let data = session.read(cx);
         data.activity == Activity::Waiting && data.exit.is_none()
     });
-    let tint = match note.color {
+    let tint = match crate::note_text::color(&state.nucleus.notes, note) {
         _ if waiting => theme.orange,
         Some(color) => color.color(theme.dark),
         None => default_tint,

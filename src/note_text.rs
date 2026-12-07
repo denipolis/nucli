@@ -79,6 +79,19 @@ pub fn target<'a>(notes: &'a [Note], name: &str) -> Option<&'a Note> {
     })
 }
 
+pub fn color(notes: &[Note], note: &Note) -> Option<crate::theme::ItemColor> {
+    let links = |other: &Note| {
+        other.text.lines().any(|line| match crate::chat_text::block(line) {
+            Block::Item(_, _, item) => {
+                linked(item).1.and_then(|name| target(notes, name)).is_some_and(|found| found.name == note.name)
+            }
+            _ => false,
+        })
+    };
+    note.color
+        .or_else(|| notes.iter().filter(|other| other.name != note.name && links(other)).find_map(|other| other.color))
+}
+
 pub fn folded(note: &Note, title: &str) -> bool {
     note.groups.get(title).copied().unwrap_or(title == DONE)
 }
@@ -157,15 +170,16 @@ fn heading(
         .into_any_element()
 }
 
-fn badge(view: &WorkspaceView, target: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn badge(view: &WorkspaceView, state: &Workspace, target: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
+    let tint = color(&state.nucleus.notes, target).map_or(theme.faint, |color| color.color(theme.dark));
     let session = target.tab.as_ref().and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
     let (glyph, color): (SharedString, _) = match session {
         Some(session) => crate::sidebar::status_glyph(session, &theme, view.store(cx).tick_fast)
             .unwrap_or_else(|| (icons::LINK.into(), theme.faint)),
         None => match nucleus_view::progress(&target.text) {
-            (_, 0) => (icons::LINK.into(), theme.faint),
-            (done, total) => (format!("{done}/{total}").into(), if done == total { theme.green } else { theme.faint }),
+            (_, 0) => (icons::LINK.into(), tint),
+            (done, total) => (format!("{done}/{total}").into(), if done == total { theme.green } else { tint }),
         },
     };
     div().flex_none().text_color(color).child(glyph).into_any_element()
@@ -225,7 +239,7 @@ fn lines(
                             .when(marker == "✓", |this| this.text_color(theme.faint))
                             .child(crate::chat::inline(item, &theme)),
                     )
-                    .children(target.map(|target| badge(view, target, cx)));
+                    .children(target.map(|target| badge(view, state, target, cx)));
                 if let Some(target) = target {
                     let name = target.name.clone();
                     rows.push(
@@ -307,6 +321,26 @@ mod tests {
         assert_eq!(target(&notes, "feature-a").map(|note| note.name.as_str()), Some("feature-a"));
         assert_eq!(target(&notes, "3f2a9c1d").map(|note| note.name.as_str()), Some("tests"));
         assert!(target(&notes, "missing").is_none());
+    }
+
+    #[test]
+    fn takes_the_color_of_the_note_that_links_it() {
+        use crate::theme::ItemColor;
+        let notes = vec![
+            Note { name: "plan".into(), text: "- [ ] Fees @fees".into(), ..Default::default() },
+            Note {
+                name: "fees".into(),
+                text: "- [ ] Tests @3f2a9c1d".into(),
+                color: Some(ItemColor::Teal),
+                ..Default::default()
+            },
+            Note { name: "3f2a9c1d".into(), tab: Some("3f2a9c1d-77".into()), ..Default::default() },
+            Note { name: "own".into(), color: Some(ItemColor::Pink), ..Default::default() },
+        ];
+        assert_eq!(color(&notes, &notes[2]), Some(ItemColor::Teal));
+        assert_eq!(color(&notes, &notes[1]), Some(ItemColor::Teal));
+        assert_eq!(color(&notes, &notes[3]), Some(ItemColor::Pink));
+        assert_eq!(color(&notes, &notes[0]), None);
     }
 
     #[test]
