@@ -2935,15 +2935,6 @@ fn composer_box(
                 })
                 .child(div().flex_1())
                 .children(info)
-                .when(session.nucleus, |this| {
-                    this.child(
-                        chip("terminal", theme.faint)
-                            .child(icons::TERMINAL)
-                            .child("terminal")
-                            .tooltip(ui::tooltip("Show the Nucleus terminal"))
-                            .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
-                    )
-                })
                 .when(working, |this| {
                     this.child(
                         div()
