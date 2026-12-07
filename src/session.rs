@@ -499,7 +499,8 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
                     .into_iter()
                     .map(|(key, value)| (key, crate::paths::expand(&value).to_string_lossy().into_owned()))
                     .collect();
-                ("cmd.exe".into(), vec!["/C".into(), profile.windows_command(&extra)], env)
+                let args = std::iter::once("/C".to_string()).chain(profile.windows_command(&extra)).collect();
+                ("cmd.exe".into(), args, env)
             } else {
                 let path = nucli_dir()
                     .map(|dir| format!("PATH={}:\"$PATH\" ", agents::quote(&dir.to_string_lossy())))
@@ -588,9 +589,16 @@ mod tests {
         };
         let (_, args, _) = command(&spec);
         let line = args.last().unwrap();
-        if !cfg!(windows) {
+        if cfg!(windows) {
             assert!(
-                line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*)' 'Bash(/")
+                args[..3] == ["/C", "claude", "--allowedTools"]
+                    && args[3].starts_with("Bash(nucli:*),Bash(")
+                    && args[4..] == ["--session-id", "id"],
+                "{args:?}"
+            );
+        } else {
+            assert!(
+                line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*),Bash(/")
                     && line.ends_with(":*)' '--session-id' 'id' 'go'"),
                 "{line}"
             );

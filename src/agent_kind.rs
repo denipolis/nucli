@@ -89,10 +89,9 @@ fn no_arguments(_: Option<&str>) -> Vec<String> {
 }
 
 fn claude_nucleus(nucli: Option<&str>) -> Vec<String> {
-    ["--allowedTools".to_string(), "Bash(nucli:*)".to_string()]
-        .into_iter()
-        .chain(nucli.map(|path| format!("Bash({path}:*)")))
-        .collect()
+    let tools: Vec<String> =
+        std::iter::once("Bash(nucli:*)".to_string()).chain(nucli.map(|path| format!("Bash({path}:*)"))).collect();
+    vec!["--allowedTools".into(), tools.join(",")]
 }
 
 fn codex_nucleus(_: Option<&str>) -> Vec<String> {

@@ -90,12 +90,11 @@ impl AgentProfile {
         assignments.chain(std::iter::once("exec".to_string())).chain(program).collect::<Vec<_>>().join(" ")
     }
 
-    pub fn windows_command(&self, extra: &[String]) -> String {
+    pub fn windows_command(&self, extra: &[String]) -> Vec<String> {
         std::iter::once(paths::expand(&self.executable).to_string_lossy().into_owned())
-            .chain((!self.arguments.is_empty()).then(|| self.arguments.clone()))
+            .chain(self.arguments.split_whitespace().map(String::from))
             .chain(extra.iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" ")
+            .collect()
     }
 }
 
@@ -325,5 +324,21 @@ mod tests {
         );
         assert_eq!(command_name("C:\\npm\\claude.CMD"), "claude");
         assert_eq!(AgentKind::from_executable("/usr/bin/codex"), Some(AgentKind::Codex));
+    }
+
+    #[test]
+    fn keeps_a_windows_path_in_one_argument() {
+        let profile = AgentProfile {
+            name: "work".into(),
+            executable: "claude".into(),
+            arguments: "--model  opus".into(),
+            ..Default::default()
+        };
+        let tools = "Bash(nucli:*),Bash(C:\\Users\\Some One\\Nucli Dev\\nucli.exe:*)";
+        let extra = AgentKind::Claude.nucleus_arguments(Some("C:\\Users\\Some One\\Nucli Dev\\nucli.exe"));
+        assert_eq!(extra, ["--allowedTools", tools]);
+        assert_eq!(profile.windows_command(&extra), ["claude", "--model", "opus", "--allowedTools", tools]);
+        assert_eq!(profile.shell_command(&extra), format!("exec 'claude' --model  opus '--allowedTools' '{tools}'"));
+        assert_eq!(AgentKind::Claude.nucleus_arguments(None), ["--allowedTools", "Bash(nucli:*)"]);
     }
 }
