@@ -21,6 +21,7 @@ pub use nucli_core::chips::Entry;
 pub struct Parsed {
     pub conversation: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub provider: Option<String>,
     pub tokens: Option<u64>,
     pub peak: u64,
@@ -77,6 +78,7 @@ pub fn parse_line(format: Format, line: &str, parsed: &mut Parsed) {
                 || line.contains("\"attachment\"")
                 || line.contains("Base directory for this skill")
                 || line.contains("compact_boundary")
+                || line.contains(EFFORT_SET)
         }
         Format::Codex => !line.contains("\"function_call_output\"") && !line.contains("\"reasoning\""),
         Format::Pi => !line.contains("\"role\":\"toolResult\""),
@@ -197,6 +199,8 @@ pub fn listing(content: &str) -> Vec<Entry> {
         .collect()
 }
 
+const EFFORT_SET: &str = "<local-command-stdout>Set effort level to ";
+
 fn claude(json: &Value, parsed: &mut Parsed) {
     if json["isSidechain"] == true {
         return;
@@ -206,6 +210,9 @@ fn claude(json: &Value, parsed: &mut Parsed) {
             let message = &json["message"];
             if let Some(model) = message["model"].as_str().filter(|model| !model.starts_with('<')) {
                 parsed.model = Some(model.to_string());
+            }
+            if let Some(effort) = json["effort"].as_str() {
+                parsed.effort = Some(effort.to_string());
             }
             let usage = &message["usage"];
             let tokens: u64 = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
@@ -231,7 +238,13 @@ fn claude(json: &Value, parsed: &mut Parsed) {
             }
         }
         "attachment" => claude_attachment(&json["attachment"], parsed),
-        "user" if json["isMeta"] == true => {
+        "user" if json["isMeta"] != true => {
+            let text = text(&json["message"]["content"]);
+            if let Some((_, rest)) = text.split_once(EFFORT_SET) {
+                parsed.effort = rest.split([' ', ':']).next().filter(|level| !level.is_empty()).map(String::from);
+            }
+        }
+        "user" => {
             if let Some(dir) = skill_dir(&text(&json["message"]["content"])) {
                 parsed.use_skill(skill_name(&dir), Some(dir.join("SKILL.md")));
             }
@@ -317,6 +330,7 @@ fn codex(json: &Value, parsed: &mut Parsed) {
             if let Some(model) = payload["model"].as_str() {
                 parsed.model = Some(model.to_string());
             }
+            parsed.effort = payload["effort"].as_str().map(String::from);
         }
         "compacted" => parsed.compactions += 1,
         "event_msg" if payload["type"] == "token_count" => {
@@ -379,6 +393,7 @@ fn pi(json: &Value, parsed: &mut Parsed) {
             parsed.model = json["modelId"].as_str().map(String::from).or(parsed.model.take());
             parsed.provider = json["provider"].as_str().map(String::from).or(parsed.provider.take());
         }
+        "thinking_level_change" => parsed.effort = json["thinkingLevel"].as_str().map(String::from),
         "compaction" => parsed.compactions += 1,
         "message" => {
             let message = &json["message"];
@@ -514,14 +529,16 @@ mod tests {
                 r#"{"type":"attachment","attachment":{"type":"mcp_instructions_delta","addedNames":["claude.ai Docs","codegraph"]}}"#,
                 r#"{"type":"attachment","attachment":{"type":"deferred_tools_delta","addedNames":["WebFetch","mcp__claude_ai_Docs__read","mcp__redis__get"]}}"#,
                 r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"Base directory for this skill: /home/u/.claude/plugins/cache/caveman/caveman/2.7.0/skills/caveman\n\n# Caveman"}]}}"#,
-                r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":900,"cache_creation":{"ephemeral_1h_input_tokens":100},"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__redis__get"},{"type":"tool_use","name":"Bash"}]}}"#,
+                r#"{"type":"assistant","effort":"high","timestamp":"2026-01-02T03:04:05.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":900,"cache_creation":{"ephemeral_1h_input_tokens":100},"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__redis__get"},{"type":"tool_use","name":"Bash"}]}}"#,
                 r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku","usage":{"input_tokens":5000}}}"#,
                 r#"{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}"#,
                 r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":250000}}"#,
                 r#"{"type":"attachment","attachment":{"type":"instructions","files":[{"path":"/work/CLAUDE.md","type":"Project"}]}}"#,
+                r#"{"type":"user","message":{"content":"<local-command-stdout>Set effort level to xhigh (this session only): Deeper</local-command-stdout>"}}"#,
             ],
         );
         assert_eq!(parsed.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(parsed.effort.as_deref(), Some("xhigh"));
         assert_eq!(parsed.tokens, Some(1002));
         assert_eq!(parsed.cache_ttl, Some(3600));
         assert_eq!(parsed.replied, crate::usage::parse_time("2026-01-02T03:04:05.000Z"));
@@ -555,7 +572,7 @@ mod tests {
             Format::Codex,
             &[
                 r#"{"type":"session_meta","payload":{"id":"c-1","cwd":"/work"}}"#,
-                r#"{"type":"turn_context","payload":{"model":"gpt-5-codex"}}"#,
+                r#"{"type":"turn_context","payload":{"model":"gpt-5-codex","effort":"high"}}"#,
                 r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
                 r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":9000,"output_tokens":500,"total_tokens":9500},"model_context_window":272000}}}"#,
                 r#"{"type":"response_item","payload":{"type":"function_call","name":"mcp__github__get_issue","call_id":"1"}}"#,
@@ -566,7 +583,7 @@ mod tests {
             ],
         );
         assert_eq!(parsed.conversation.as_deref(), Some("c-1"));
-        assert_eq!(parsed.model.as_deref(), Some("gpt-5-codex"));
+        assert_eq!((parsed.model.as_deref(), parsed.effort.as_deref()), (Some("gpt-5-codex"), Some("high")));
         assert_eq!((parsed.tokens, parsed.window), (Some(9500), Some(272000)));
         assert_eq!(parsed.calls.keys().collect::<Vec<_>>(), ["github", "linear"]);
         assert_eq!(parsed.used_skills[0].name, "pdf");
@@ -580,6 +597,7 @@ mod tests {
             &[
                 r#"{"type":"session","id":"p-1","cwd":"/work"}"#,
                 r#"{"type":"model_change","provider":"local","modelId":"qwen"}"#,
+                r#"{"type":"thinking_level_change","thinkingLevel":"medium"}"#,
                 r#"{"type":"message","message":{"role":"system","sections":{"project_context":"<project_instructions path=\"/home/u/AGENTS.md\">\nx\n</project_instructions>","skills":"<skill>\n<name>brainstorming</name>\n<description>Use &quot;this&quot;</description>\n<location>/s/brainstorming/SKILL.md</location>\n</skill>"}}}"#,
                 r#"{"type":"message","message":{"role":"assistant","model":"qwen","provider":"local","usage":{"input":10,"output":5,"cacheRead":100,"cacheWrite":0,"totalTokens":115},"content":[{"type":"toolCall","name":"read","arguments":{"path":"/s/brainstorming/SKILL.md"}}]}}"#,
                 r#"{"type":"message","message":{"role":"toolResult","content":"huge"}}"#,
@@ -587,6 +605,7 @@ mod tests {
         );
         assert_eq!(parsed.conversation.as_deref(), Some("p-1"));
         assert_eq!((parsed.model.as_deref(), parsed.provider.as_deref()), (Some("qwen"), Some("local")));
+        assert_eq!(parsed.effort.as_deref(), Some("medium"));
         assert_eq!(parsed.tokens, Some(115));
         assert_eq!(parsed.memory[0].path.as_deref(), Some(Path::new("/home/u/AGENTS.md")));
         assert_eq!(parsed.skills[0].description, "Use \"this\"");

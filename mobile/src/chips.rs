@@ -56,7 +56,11 @@ pub fn row(tab: &RemoteTab, time: u128, theme: &Theme) -> Option<AnyElement> {
             chips.push(chip(icons::INSTRUCTIONS, theme).child(format!("{} md", info.memory.len())));
         }
         if let Some(model) = &info.model {
-            chips.push(chip(icons::MODEL, theme).child(model.clone()));
+            chips.push(
+                chip(icons::MODEL, theme)
+                    .child(model.clone())
+                    .children(info.effort.clone().map(|effort| div().text_color(theme.muted).child(effort))),
+            );
         }
         if info.tokens.is_some() || info.compacting {
             let mut element = chip(icons::GAUGE, theme);

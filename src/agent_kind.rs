@@ -57,6 +57,12 @@ pub struct Agent {
     pub screen_menu: bool,
     pub queue_key: Option<fn(bool) -> &'static [u8]>,
     pub compact: Option<&'static str>,
+    pub effort: Option<Effort>,
+}
+
+pub struct Effort {
+    pub command: &'static str,
+    pub levels: &'static [&'static str],
 }
 
 pub const AGENTS: [&Agent; 14] = [
@@ -124,6 +130,7 @@ const CLAUDE: Agent = Agent {
     screen_menu: true,
     queue_key: Some(claude_queue),
     compact: Some("/compact"),
+    effort: Some(Effort { command: "/effort", levels: &["low", "medium", "high", "xhigh", "max"] }),
 };
 
 const CODEX: Agent = Agent {
@@ -163,6 +170,7 @@ const CODEX: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compact"),
+    effort: None,
 };
 
 const GEMINI: Agent = Agent {
@@ -200,6 +208,7 @@ const GEMINI: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compress"),
+    effort: None,
 };
 
 const AGY: Agent = Agent {
@@ -249,6 +258,7 @@ const AGY: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compact"),
+    effort: None,
 };
 
 const OPENCODE: Agent = Agent {
@@ -276,6 +286,7 @@ const OPENCODE: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compact"),
+    effort: None,
 };
 
 const PI: Agent = Agent {
@@ -303,6 +314,7 @@ const PI: Agent = Agent {
     screen_menu: false,
     queue_key: Some(pi_queue),
     compact: Some("/compact"),
+    effort: Some(Effort { command: "/thinking", levels: &["off", "minimal", "low", "medium", "high"] }),
 };
 
 const AMP: Agent = Agent {
@@ -330,6 +342,7 @@ const AMP: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: None,
+    effort: None,
 };
 
 const AIDER: Agent = Agent {
@@ -357,6 +370,7 @@ const AIDER: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: None,
+    effort: None,
 };
 
 const CURSOR_AGENT: Agent = Agent {
@@ -384,6 +398,7 @@ const CURSOR_AGENT: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compress"),
+    effort: None,
 };
 
 const GOOSE: Agent = Agent {
@@ -411,6 +426,7 @@ const GOOSE: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/summarize"),
+    effort: None,
 };
 
 const CRUSH: Agent = Agent {
@@ -438,6 +454,7 @@ const CRUSH: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: None,
+    effort: None,
 };
 
 const QWEN: Agent = Agent {
@@ -465,6 +482,7 @@ const QWEN: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compress"),
+    effort: None,
 };
 
 const COPILOT: Agent = Agent {
@@ -492,6 +510,7 @@ const COPILOT: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compact"),
+    effort: None,
 };
 
 const DROID: Agent = Agent {
@@ -519,6 +538,7 @@ const DROID: Agent = Agent {
     screen_menu: false,
     queue_key: None,
     compact: Some("/compress"),
+    effort: None,
 };
 
 impl AgentKind {

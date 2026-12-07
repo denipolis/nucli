@@ -11,6 +11,8 @@ use crate::theme::Theme;
 pub struct AgentInfo {
     pub agent: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub efforts: Vec<String>,
     pub tokens: Option<u64>,
     pub window: Option<u64>,
     pub skills: Vec<Entry>,

@@ -2559,6 +2559,22 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
         })
         .collect();
     if !items.is_empty() {
+        items.insert(0, crate::menu::Item::Header("model".into()));
+        items.push(crate::menu::Item::Separator);
+    }
+    let effort = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().effort.as_ref());
+    if let Some(effort) = effort.filter(|_| !info.efforts.is_empty()) {
+        items.push(crate::menu::Item::Header("effort".into()));
+        for level in &info.efforts {
+            let current = info.effort.as_deref() == Some(level.as_str());
+            let (session, command) = (session.clone(), format!("{} {level}", effort.command));
+            items.push(crate::menu::action(
+                format!("{} {level}", if current { "✓" } else { " " }),
+                move |_, _, cx| {
+                    let _ = session.update(cx, |session, cx| session.say(&command, cx));
+                },
+            ));
+        }
         items.push(crate::menu::Item::Separator);
     }
     items.push(crate::menu::action("Choose in the Terminal", move |_, window, cx| {
@@ -2595,8 +2611,9 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
     use crate::statusbar::Chip;
     if let Some(model) = info.model.clone().filter(|_| Chip::Model.shown(cx)) {
         chips.push(
-            chip("model", icons::MODEL, "Switch the model", SessionEvent::ModelMenu)
+            chip("model", icons::MODEL, "Switch the model or the effort", SessionEvent::ModelMenu)
                 .child(div().text_color(theme.muted).child(model))
+                .children(info.effort.clone().map(|effort| div().text_color(theme.faint).child(effort)))
                 .into_any_element(),
         );
     }

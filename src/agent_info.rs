@@ -31,6 +31,7 @@ struct Found {
     servers: Vec<(String, PathBuf)>,
     windows: HashMap<String, u64>,
     models: Vec<Entry>,
+    efforts: HashMap<String, Vec<String>>,
     long_context: bool,
 }
 
@@ -70,6 +71,11 @@ pub fn probe(request: &Request) -> AgentInfo {
     let found = discover(agent, &config, &request.cwd);
     info.window = window(&parsed, &found);
     info.model = parsed.model.clone();
+    info.effort = parsed.effort.clone();
+    info.efforts = agent.effort.as_ref().map_or_else(Vec::new, |effort| {
+        let model = parsed.model.as_deref().unwrap_or_default();
+        found.efforts.get(model).cloned().unwrap_or_else(|| effort.levels.iter().map(ToString::to_string).collect())
+    });
     info.tokens = parsed.tokens;
     info.compactions = parsed.compactions;
     info.conversation = parsed
@@ -432,6 +438,11 @@ fn claude_windows(config: &Path, found: &mut Found) {
             if let (Some(id), Some(window)) = (model["id"].as_str(), model["runtime"]["max_input_tokens"].as_u64()) {
                 found.windows.insert(id.to_string(), window);
             }
+            if let (Some(id), Some(levels)) = (model["id"].as_str(), model["runtime"]["effort_levels"].as_array()) {
+                found
+                    .efforts
+                    .insert(id.to_string(), levels.iter().filter_map(Value::as_str).map(String::from).collect());
+            }
             if let (Some(id), Some(name)) = (model["id"].as_str(), model["name"].as_str())
                 && !models.iter().any(|(_, known)| known.name == id)
             {
@@ -453,11 +464,25 @@ fn pi_windows(config: &Path, found: &mut Found) {
     let json = read_json(&config.join("models.json"));
     for provider in json["providers"].as_object().into_iter().flat_map(|providers| providers.values()) {
         for model in provider["models"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(window)) = (model["id"].as_str(), model["contextWindow"].as_u64()) {
+            let Some(id) = model["id"].as_str() else { continue };
+            if let Some(window) = model["contextWindow"].as_u64() {
                 found.windows.insert(id.to_string(), window);
             }
+            found.efforts.insert(id.to_string(), pi_thinking(model));
         }
     }
+}
+
+fn pi_thinking(model: &Value) -> Vec<String> {
+    if model["reasoning"] != true {
+        return vec!["off".into()];
+    }
+    let map = &model["thinkingLevelMap"];
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| !map[level].is_null() || (!matches!(*level, "xhigh" | "max") && map.get(level).is_none()))
+        .map(String::from)
+        .collect()
 }
 
 fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -656,7 +681,7 @@ mod tests {
             &config.join("cache/model-catalog/x.json"),
             concat!(
                 r#"{"catalog":{"config":{"models":[{"id":"claude-old","name":"Old","section":"overflow"},"#,
-                r#"{"id":"claude-next","name":"Next","section":"main","runtime":{"max_input_tokens":1000000}}]}}}"#,
+                r#"{"id":"claude-next","name":"Next","section":"main","runtime":{"max_input_tokens":1000000,"effort_levels":["low","max"]}}]}}}"#,
             ),
         );
         let transcript = history::claude_project_dir(&config, &cwd).join("s-1.jsonl");
@@ -681,6 +706,7 @@ mod tests {
         let info = probe(&request);
         assert_eq!(info.window, Some(1000000));
         assert_eq!(info.tokens, Some(300000));
+        assert_eq!(info.efforts, ["low", "max"]);
         let models: Vec<_> = info.models.iter().map(|model| (model.name.as_str(), model.detail.as_str())).collect();
         assert_eq!(models, [("claude-next", "Next"), ("claude-old", "Old")]);
         let skills: Vec<_> = info.skills.iter().map(|skill| (skill.name.as_str(), skill.detail.as_str())).collect();
@@ -690,6 +716,17 @@ mod tests {
         assert!(info.mcp[0].used);
         assert_eq!(info.memory, Vec::new());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lists_the_thinking_levels_pi_allows() {
+        let levels = |model: Value| pi_thinking(&model).join(" ");
+        assert_eq!(levels(serde_json::json!({"reasoning": false})), "off");
+        assert_eq!(levels(serde_json::json!({"reasoning": true})), "off minimal low medium high");
+        assert_eq!(
+            levels(serde_json::json!({"reasoning": true, "thinkingLevelMap": {"minimal": null, "max": "max"}})),
+            "off low medium high max"
+        );
     }
 
     #[test]

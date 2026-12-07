@@ -143,7 +143,7 @@ impl Chip {
             Chip::Uplink => "The computer a remote tab runs on, or the devices watching this tab",
             Chip::Skills => "Skills the agent can load, the used ones first",
             Chip::Instructions => "Instruction files the agent loaded (CLAUDE.md, AGENTS.md, …)",
-            Chip::Model => "The agent's current model",
+            Chip::Model => "The agent's current model and effort",
             Chip::Context => "Context window used by the conversation",
             Chip::Usage => "5-hour and 7-day usage of the Claude Code or Codex plan",
             Chip::Mcp => "MCP servers of the agent, the called ones first",
@@ -572,6 +572,7 @@ fn agent_chips(
             Chip::Model,
             clickable(chip("status-model", MODEL, theme), Chip::Model, theme, cx)
                 .child(model)
+                .children(info.effort.clone().map(|effort| div().text_color(theme.muted).child(effort)))
                 .on_click(cx.listener(menu_for(info.clone())))
                 .into_any_element(),
         ));
