@@ -135,6 +135,10 @@ pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Wi
     }
     let placeholder = "search files, tabs, projects, commands…  > commands only";
     let palette = cx.new(|cx| Palette::new("palette", placeholder, items, 0, cx).everything(commands, cx));
+    if !local {
+        let target = view.current_project_path(cx).unwrap_or_default();
+        crate::uplink::remote_actions::refresh_palette(view, palette.clone(), target, cx);
+    }
     if let Some(project) = project {
         load_files(workspace, project.path, palette.clone(), project.recent_files, cx);
     }

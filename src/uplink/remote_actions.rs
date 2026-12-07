@@ -505,40 +505,56 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
     items
 }
 
+fn stale_history(key: &Key, cx: &App) -> bool {
+    super::uplink(cx)
+        .and_then(|uplink| uplink.read(cx).histories.get(key).map(|(at, _)| at.elapsed()))
+        .is_none_or(|age| age > std::time::Duration::from_secs(15))
+}
+
+fn fetch_history(
+    key: Key,
+    cx: &mut Context<WorkspaceView>,
+    then: impl FnOnce(&mut WorkspaceView, &mut Context<WorkspaceView>) + 'static,
+) {
+    let Some(uplink) = super::uplink(cx) else { return };
+    let answered = uplink.update(cx, |uplink, _| {
+        let list = uplink.histories.get(&key).and_then(|(_, list)| list.clone());
+        uplink.histories.insert(key, (std::time::Instant::now(), list));
+        uplink.ask(key, Request::History)
+    });
+    cx.spawn(async move |view, cx| {
+        let Ok(Response::History { conversations }) = answered.await else { return };
+        cx.update(|cx| {
+            if let Some(uplink) = super::uplink(cx) {
+                uplink.update(cx, |uplink, _| {
+                    uplink.histories.insert(key, (std::time::Instant::now(), Some(conversations)));
+                });
+            }
+            store::store(cx).update(cx, |_, cx| cx.notify());
+        });
+        let _ = view.update(cx, then);
+    })
+    .detach();
+}
+
+fn cached_conversations(view: &WorkspaceView, key: &Key, cx: &App) -> Option<Vec<super::protocol::RemoteConversation>> {
+    let list = super::uplink(cx)?.read(cx).histories.get(key)?.1.clone()?;
+    let projects: Vec<String> = view
+        .state(cx)
+        .map(|state| state.all_projects().map(|project| project.path.to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    Some(list.into_iter().filter(|item| projects.contains(&item.project)).collect())
+}
+
 pub fn conversations(
     view: &WorkspaceView,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<Vec<super::protocol::RemoteConversation>> {
     let key = host(&view.workspace, cx)?;
-    let uplink = super::uplink(cx)?;
-    let (stale, list) = match uplink.read(cx).histories.get(&key) {
-        Some((at, list)) => (at.elapsed() > std::time::Duration::from_secs(15), list.clone()),
-        None => (true, None),
-    };
-    if stale {
-        let answered = uplink.update(cx, |uplink, _| {
-            uplink.histories.insert(key, (std::time::Instant::now(), list.clone()));
-            uplink.ask(key, Request::History)
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Response::History { conversations }) = answered.await {
-                cx.update(|cx| {
-                    if let Some(uplink) = super::uplink(cx) {
-                        uplink.update(cx, |uplink, _| {
-                            uplink.histories.insert(key, (std::time::Instant::now(), Some(conversations)));
-                        });
-                    }
-                    store::store(cx).update(cx, |_, cx| cx.notify());
-                });
-            }
-        })
-        .detach();
+    if stale_history(&key, cx) {
+        fetch_history(key, cx, |_, _| {});
     }
-    let projects: Vec<String> = view
-        .state(cx)
-        .map(|state| state.all_projects().map(|project| project.path.to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    list.map(|list| list.into_iter().filter(|item| projects.contains(&item.project)).collect())
+    cached_conversations(view, &key, cx)
 }
 
 pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<gpui::AnyElement> {
@@ -687,7 +703,29 @@ pub fn project_files(key: Key, root: &Path, cx: &mut App) -> Option<super::FileL
     files
 }
 
-pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &mut Context<WorkspaceView>) -> Vec<palette::Item> {
+pub fn refresh_palette(
+    view: &WorkspaceView,
+    palette: gpui::Entity<Palette>,
+    project: std::path::PathBuf,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Some(key) = host(&view.workspace, cx).filter(|key| control(&view.workspace, cx) && stale_history(key, cx))
+    else {
+        return;
+    };
+    fetch_history(key, cx, move |view, cx| {
+        let rows = palette_items(view, &project, cx);
+        palette.update(cx, |palette, cx| {
+            let conversation = |item: &palette::Item| item.kind == Some(palette::Kind::Conversation);
+            let mut items: Vec<palette::Item> =
+                palette.items.iter().filter(|item| !conversation(item)).cloned().collect();
+            items.extend(rows.into_iter().filter(conversation));
+            palette.set_items(items, cx);
+        });
+    });
+}
+
+pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<palette::Item> {
     let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) else { return Vec::new() };
     let theme = crate::ui::theme(cx);
     let mut items = Vec::new();
@@ -714,7 +752,7 @@ pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &mut Context<Work
         );
     }
     let wanted = project.to_string_lossy().into_owned();
-    let list = conversations(view, cx).unwrap_or_default();
+    let list = cached_conversations(view, &key, cx).unwrap_or_default();
     for conversation in list.into_iter().filter(|conversation| conversation.project == wanted) {
         let age =
             crate::history::relative_age(std::time::UNIX_EPOCH + std::time::Duration::from_secs(conversation.modified));
