@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::highlight::Token;
-use crate::messages::{Message, Role};
+use crate::messages::{Message, Picture, Role};
 use crate::session::{Session, SessionEvent};
 use crate::terminal::links::{Target, tokens};
 use crate::theme::Theme;
@@ -344,21 +344,120 @@ pub fn dedent(line: &str, indent: usize) -> &str {
     &line[spaces.min(indent)..]
 }
 
+pub fn image_tags(text: &str) -> Vec<(Range<usize>, usize)> {
+    text.match_indices("[Image #")
+        .filter_map(|(start, tag)| {
+            let tail = &text[start + tag.len()..];
+            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let number = tail[..digits].parse().ok()?;
+            tail[digits..].starts_with(']').then_some((start..start + tag.len() + digits + 1, number))
+        })
+        .collect()
+}
+
+pub fn image_label(number: usize) -> String {
+    format!("{} Image #{number}", crate::icons::file("image.png").0)
+}
+
+pub fn file_label(token: &str, path: &std::path::Path) -> String {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let suffix = token.rfind(name.as_str()).map_or("", |at| &token[at + name.len()..]);
+    let suffix = if suffix.starts_with(':') { suffix } else { "" };
+    format!("{}{name}{suffix}", if token.starts_with('@') { "@" } else { "" })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Swap {
+    pub raw: Range<usize>,
+    pub shown: Range<usize>,
+    pub text: String,
+    pub image: Option<usize>,
+}
+
+pub fn display(text: &str, links: &HashMap<String, Target>) -> (String, Vec<Swap>) {
+    let mut found: Vec<(Range<usize>, String, Option<usize>)> = tokens(text)
+        .into_iter()
+        .filter_map(|(range, token)| match links.get(token) {
+            Some(Target::File(path, _)) => Some((range, file_label(token, path), None)),
+            _ => None,
+        })
+        .filter(|(range, label, _)| text[range.clone()] != *label)
+        .collect();
+    for (range, number) in image_tags(text) {
+        found.retain(|(other, _, _)| other.end <= range.start || range.end <= other.start);
+        found.push((range, image_label(number), Some(number)));
+    }
+    found.sort_by_key(|(range, _, _)| range.start);
+    let mut shown = String::new();
+    let mut swaps = Vec::new();
+    let mut at = 0;
+    for (range, label, image) in found {
+        shown.push_str(&text[at..range.start]);
+        let start = shown.len();
+        shown.push_str(&label);
+        swaps.push(Swap {
+            raw: range.clone(),
+            shown: start..shown.len(),
+            text: text[range.clone()].to_string(),
+            image,
+        });
+        at = range.end;
+    }
+    shown.push_str(&text[at..]);
+    (shown, swaps)
+}
+
+fn moved(at: usize, swaps: &[Swap]) -> usize {
+    let mut shift = 0isize;
+    for swap in swaps {
+        if at >= swap.raw.end {
+            shift = swap.shown.end as isize - swap.raw.end as isize;
+        } else if at > swap.raw.start {
+            return swap.shown.start;
+        } else {
+            break;
+        }
+    }
+    (at as isize + shift) as usize
+}
+
+fn moved_range(range: &Range<usize>, swaps: &[Swap]) -> Range<usize> {
+    moved(range.start, swaps)..moved(range.end, swaps)
+}
+
+pub fn expand(text: &str, swaps: &[Swap], range: Range<usize>) -> String {
+    let mut out = String::new();
+    let mut at = range.start;
+    for swap in swaps.iter().filter(|swap| range.start <= swap.shown.start && swap.shown.end <= range.end) {
+        out.push_str(text.get(at..swap.shown.start).unwrap_or_default());
+        out.push_str(&swap.text);
+        at = swap.shown.end;
+    }
+    out.push_str(text.get(at..range.end).unwrap_or_default());
+    out
+}
+
 pub fn table_start(line: &str, next: Option<&&str>) -> bool {
     line.trim_start().starts_with('|') && next.is_some_and(|next| crate::chat::alignments(next).is_some())
 }
 
-pub fn shown(message: &Message) -> Vec<(Line, String)> {
+pub type Shown = (Line, String, Vec<Swap>);
+
+pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
+    let short = |text: &str| display(text, links);
     if message.role == Role::User {
         return message
             .text
             .lines()
             .enumerate()
-            .map(|(at, line)| ((at, 0), quoted(line).unwrap_or(line).to_string()))
+            .map(|(at, line)| {
+                let (text, swaps) = short(quoted(line).unwrap_or(line));
+                ((at, 0), text, swaps)
+            })
             .collect();
     }
     let lines: Vec<&str> = message.text.lines().collect();
-    let mut out = Vec::new();
+    let mut out: Vec<Shown> = Vec::new();
     let mut fenced: Option<usize> = None;
     let mut at = 0;
     while at < lines.len() {
@@ -368,11 +467,12 @@ pub fn shown(message: &Message) -> Vec<(Line, String)> {
             && table_start(line, lines.get(at))
             && let Some(aligns) = lines.get(at).and_then(|next| crate::chat::alignments(next))
         {
-            let row = |out: &mut Vec<(Line, String)>, index: usize, line: &str| {
+            let row = |out: &mut Vec<Shown>, index: usize, line: &str| {
                 let cells = crate::chat::cells(line);
-                out.extend(
-                    (0..aligns.len()).map(|cell| ((index, cell), marks(cells.get(cell).map_or("", String::as_str)).0)),
-                );
+                out.extend((0..aligns.len()).map(|cell| {
+                    let (text, swaps) = short(&marks(cells.get(cell).map_or("", String::as_str)).0);
+                    ((index, cell), text, swaps)
+                }));
             };
             row(&mut out, index, line);
             at += 1;
@@ -390,7 +490,7 @@ pub fn shown(message: &Message) -> Vec<(Line, String)> {
             continue;
         }
         if let Some(indent) = fenced {
-            out.push(((index, 0), dedent(line, indent).to_string()));
+            out.push(((index, 0), dedent(line, indent).to_string(), Vec::new()));
             continue;
         }
         if line.trim().is_empty() {
@@ -400,30 +500,31 @@ pub fn shown(message: &Message) -> Vec<(Line, String)> {
             Block::Heading(text) | Block::Item(_, _, text) | Block::Quote(text) | Block::Text(text) => text,
             Block::Rule => continue,
         };
-        out.push(((index, 0), marks(body).0));
+        let (text, swaps) = short(&marks(body).0);
+        out.push(((index, 0), text, swaps));
     }
     out
 }
 
-pub fn copied(messages: &[Message], from: Spot, to: Spot) -> String {
+pub fn copied(messages: &[Message], links: &HashMap<String, Target>, from: Spot, to: Spot) -> String {
     let (first, last) = ((from.message, from.line, from.cell), (to.message, to.line, to.cell));
     let mut parts: Vec<String> = Vec::new();
     for (index, message) in messages.iter().enumerate().take(to.message + 1).skip(from.message) {
         let mut lines: Vec<(usize, String)> = Vec::new();
-        for ((line, cell), text) in shown(message) {
+        for ((line, cell), text, swaps) in shown(message, links) {
             let key = (index, line, cell);
             if key < first || key > last {
                 continue;
             }
             let start = if key == first { from.offset.min(text.len()) } else { 0 };
             let end = if key == last { to.offset.min(text.len()) } else { text.len() };
-            let text = text.get(start..end.max(start)).unwrap_or_default();
+            let text = expand(&text, &swaps, start..end.max(start));
             match lines.last_mut() {
                 Some((previous, joined)) if *previous == line => {
                     joined.push_str(" | ");
-                    joined.push_str(text);
+                    joined.push_str(&text);
                 }
-                _ => lines.push((line, text.to_string())),
+                _ => lines.push((line, text)),
             }
         }
         if !lines.is_empty() {
@@ -436,6 +537,7 @@ pub fn copied(messages: &[Message], from: Spot, to: Spot) -> String {
 pub type Runs = Rc<RefCell<Vec<(Key, TextLayout)>>>;
 pub type Tabs = HashMap<String, Entity<Session>>;
 
+#[derive(Clone)]
 pub struct Paint<'a> {
     pub theme: &'a Theme,
     pub range: Option<(Spot, Spot)>,
@@ -447,6 +549,7 @@ pub struct Paint<'a> {
     pub query: &'a str,
     pub current: Option<Spot>,
     pub code: &'a Code,
+    pub images: &'a [(usize, Picture)],
 }
 
 pub type Colors = Vec<Vec<(Range<usize>, Token)>>;
@@ -494,7 +597,7 @@ pub fn hits(text: &str, query: &str) -> Vec<usize> {
 }
 
 pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyElement {
-    colored(text, key, markdown, &[], paint)
+    draw(text, key, markdown, true, &[], paint)
 }
 
 pub fn colored(
@@ -504,27 +607,57 @@ pub fn colored(
     syntax: &[(Range<usize>, Token)],
     paint: &Paint,
 ) -> AnyElement {
+    draw(text, key, markdown, false, syntax, paint)
+}
+
+enum Hit {
+    Link(Target),
+    Image(Option<Picture>),
+    Tab(String, Entity<Session>),
+}
+
+fn draw(
+    text: &str,
+    key: Option<Key>,
+    markdown: bool,
+    short: bool,
+    syntax: &[(Range<usize>, Token)],
+    paint: &Paint,
+) -> AnyElement {
     let theme = paint.theme;
-    let (shown, spans, named) = if markdown { marked(text) } else { (text.to_string(), Vec::new(), Vec::new()) };
+    let (raw, spans, named) = if markdown { marked(text) } else { (text.to_string(), Vec::new(), Vec::new()) };
+    let (shown, swaps) = if short { display(&raw, paint.links) } else { (raw.clone(), Vec::new()) };
+    let spans: Vec<(Range<usize>, Inline)> =
+        spans.into_iter().map(|(range, inline)| (moved_range(&range, &swaps), inline)).collect();
+    let named: Vec<(Range<usize>, String)> =
+        named.into_iter().map(|(range, url)| (moved_range(&range, &swaps), url)).collect();
     let selected = key.and_then(|key| selected(paint.range, key, shown.len()));
     let overlaps =
         |range: &Range<usize>| named.iter().any(|(name, _)| range.start < name.end && name.start < range.end);
-    let links: Vec<(Range<usize>, Target)> = tokens(&shown)
-        .into_iter()
+    let raw_tokens: Vec<(Range<usize>, &str)> =
+        tokens(&raw).into_iter().map(|(range, token)| (moved_range(&range, &swaps), token)).collect();
+    let mut targets: Vec<(Range<usize>, Hit)> = raw_tokens
+        .iter()
         .filter(|(range, _)| !overlaps(range))
-        .filter_map(|(range, token)| paint.links.get(token).map(|target| (range, target.clone())))
-        .chain(named.iter().map(|(range, url)| (range.clone(), target(url))))
+        .filter_map(|(range, token)| paint.links.get(*token).map(|target| (range.clone(), Hit::Link(target.clone()))))
+        .chain(named.iter().map(|(range, url)| (range.clone(), Hit::Link(target(url)))))
         .collect();
-    let tabs: Vec<(Range<usize>, String, Entity<Session>)> = tokens(&shown)
-        .into_iter()
-        .filter(|(range, token)| !overlaps(range) && !paint.links.contains_key(*token))
-        .filter_map(|(range, token)| paint.tabs.get(token).map(|tab| (range, token.to_string(), tab.clone())))
-        .collect();
+    targets.extend(swaps.iter().filter_map(|swap| {
+        let number = swap.image?;
+        let picture = paint.images.iter().find(|(known, _)| *known == number).map(|(_, picture)| picture.clone());
+        Some((swap.shown.clone(), Hit::Image(picture)))
+    }));
+    targets.extend(
+        raw_tokens.iter().filter(|(range, token)| !overlaps(range) && !paint.links.contains_key(*token)).filter_map(
+            |(range, token)| {
+                paint.tabs.get(*token).map(|tab| (range.clone(), Hit::Tab(token.to_string(), tab.clone())))
+            },
+        ),
+    );
     let mut points: Vec<usize> = vec![0, shown.len()];
     points.extend(spans.iter().flat_map(|(range, _)| [range.start, range.end]));
     points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
-    points.extend(links.iter().flat_map(|(range, _)| [range.start, range.end]));
-    points.extend(tabs.iter().flat_map(|(range, _, _)| [range.start, range.end]));
+    points.extend(targets.iter().flat_map(|(range, _)| [range.start, range.end]));
     let found: Vec<Range<usize>> = match key {
         Some(_) => hits(&shown, paint.query).into_iter().map(|at| at..at + paint.query.len()).collect(),
         None => Vec::new(),
@@ -544,11 +677,7 @@ pub fn colored(
             let inline =
                 spans.iter().find(|(span, _)| within(span, &range)).map(|(_, inline)| *inline).unwrap_or_default();
             let Inline { bold, code, italic, strike } = inline;
-            let link = links
-                .iter()
-                .map(|(link, _)| link)
-                .chain(tabs.iter().map(|(tab, _, _)| tab))
-                .any(|link| within(link, &range));
+            let link = targets.iter().any(|(link, _)| within(link, &range));
             let chosen = selected.as_ref().is_some_and(|selected| within(selected, &range));
             let hit = found.iter().find(|found| within(found, &range));
             let current = hit.is_some_and(|hit| Some(hit.start) == now);
@@ -585,46 +714,41 @@ pub fn colored(
     let id = SharedString::from(format!("chat-run-{key:?}-{shown}"));
     let styled = StyledText::new(shown).with_highlights(highlights);
     let layout = styled.layout().clone();
-    let element = if links.is_empty() && tabs.is_empty() {
+    let element = if targets.is_empty() {
         styled.into_any_element()
     } else {
         let session = paint.session.clone();
-        let (mut ranges, targets): (Vec<Range<usize>>, Vec<Target>) = links.into_iter().unzip();
-        ranges.extend(tabs.iter().map(|(range, _, _)| range.clone()));
-        let ids: Vec<String> = tabs.iter().map(|(_, id, _)| id.clone()).collect();
-        let files: Vec<(Range<usize>, std::path::PathBuf, Option<usize>)> = ranges
-            .iter()
-            .zip(&targets)
-            .filter_map(|(range, target)| match target {
-                Target::File(path, line) => Some((range.clone(), path.clone(), *line)),
-                Target::Url(_) => None,
-            })
-            .collect();
-        let text = InteractiveText::new(id, styled).on_click(ranges, move |index, window, cx| {
-            match targets.get(index).cloned() {
-                Some(Target::Url(url)) => cx.open_url(&url),
-                Some(Target::File(path, line)) => {
+        let (ranges, targets): (Vec<Range<usize>>, Vec<Hit>) = targets.into_iter().unzip();
+        let targets = Rc::new(targets);
+        let tips = targets.clone();
+        let spans = ranges.clone();
+        InteractiveText::new(id, styled)
+            .on_click(ranges, move |index, window, cx| match targets.get(index) {
+                Some(Hit::Link(Target::Url(url))) => cx.open_url(url),
+                Some(Hit::Link(Target::File(path, line))) => {
+                    let (path, line) = (path.clone(), *line);
                     let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
                 }
-                None if window.modifiers().secondary(cx) => {
-                    if let Some(tab) = ids.get(index - targets.len()).cloned() {
-                        let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::Watch(tab)));
-                    }
+                Some(Hit::Image(Some(picture))) => {
+                    let image = picture.image.clone();
+                    let _ = session.update(cx, |session, cx| session.open_image(image, cx));
                 }
-                None => {}
-            }
-        });
-        if tabs.is_empty() && files.is_empty() {
-            text.into_any_element()
-        } else {
-            text.tooltip(move |at, _, cx| {
-                if let Some((_, path, line)) = files.iter().find(|(range, _, _)| range.contains(&at)) {
-                    return Some(crate::chat_preview::file(path.clone(), *line, cx));
+                Some(Hit::Tab(tab, _)) if window.modifiers().secondary(cx) => {
+                    let tab = tab.clone();
+                    let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::Watch(tab)));
                 }
-                tabs.iter().find(|(range, _, _)| range.contains(&at)).map(|(_, _, tab)| crate::chat::preview(tab, cx))
+                _ => {}
+            })
+            .tooltip(move |at, _, cx| {
+                let index = spans.iter().position(|range| range.contains(&at))?;
+                match &tips[index] {
+                    Hit::Link(Target::File(path, line)) => Some(crate::chat_preview::file(path.clone(), *line, cx)),
+                    Hit::Image(Some(picture)) => Some(crate::chat_preview::picture(picture.clone(), cx)),
+                    Hit::Tab(_, tab) => Some(crate::chat::preview(tab, cx)),
+                    _ => None,
+                }
             })
             .into_any_element()
-        }
     };
     let Some(key) = key else { return element };
     let runs = paint.runs.clone();
@@ -654,7 +778,7 @@ mod tests {
             Role::Assistant,
             "# Title\n\nrun `cargo test`\n- **one**\n```\nfn a() {}\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nend",
         );
-        let lines = shown(&message);
+        let lines = texts(&message);
         assert_eq!(
             lines,
             vec![
@@ -711,11 +835,11 @@ mod tests {
     fn strips_quote_marks() {
         let user = Message::new(Role::User, "> quoted line\n>\nmy answer");
         assert_eq!(
-            shown(&user),
+            texts(&user),
             vec![((0, 0), "quoted line".to_string()), ((1, 0), String::new()), ((2, 0), "my answer".to_string())]
         );
         let agent = Message::new(Role::Assistant, "> **note**\ntext");
-        assert_eq!(shown(&agent), vec![((0, 0), "note".to_string()), ((1, 0), "text".to_string())]);
+        assert_eq!(texts(&agent), vec![((0, 0), "note".to_string()), ((1, 0), "text".to_string())]);
         assert_eq!(quoted("a > b"), None);
     }
 
@@ -734,12 +858,47 @@ mod tests {
         ];
         let from = Spot { message: 0, line: 1, offset: 3, ..Spot::default() };
         let to = Spot { message: 1, line: 2, offset: 4, ..Spot::default() };
-        assert_eq!(copied(&messages, from, to), "ond\n\nreply here\nmore");
+        assert_eq!(copied(&messages, &HashMap::new(), from, to), "ond\n\nreply here\nmore");
         let table =
             vec![Message::new(Role::Assistant, "| Tool | Who |\n|---|:---:|\n| `edit` | **the** agent |\n| x |")];
         let from = Spot { line: 0, cell: 1, ..Spot::default() };
         let to = Spot { line: 3, cell: 1, offset: 0, ..Spot::default() };
-        assert_eq!(copied(&table, from, to), "Who\nedit | the agent\nx | ");
+        assert_eq!(copied(&table, &HashMap::new(), from, to), "Who\nedit | the agent\nx | ");
+    }
+
+    fn texts(message: &Message) -> Vec<(Line, String)> {
+        shown(message, &HashMap::new()).into_iter().map(|(line, text, _)| (line, text)).collect()
+    }
+
+    #[test]
+    fn shortens_file_links_and_images() {
+        let file = |path: &str, line| Target::File(std::path::PathBuf::from(path), line);
+        let links: HashMap<String, Target> = [
+            ("/var/www/html/index.html".to_string(), file("/var/www/html/index.html", None)),
+            ("@src/ui.rs".to_string(), file("/p/src/ui.rs", None)),
+            ("src/chat.rs:12:4".to_string(), file("/p/src/chat.rs", Some(12))),
+            ("README.md".to_string(), file("/p/README.md", None)),
+            ("https://x.io/a/b.html".to_string(), Target::Url("https://x.io/a/b.html".to_string())),
+        ]
+        .into();
+        let image = crate::icons::file("image.png").0;
+        let text = "see /var/www/html/index.html, @src/ui.rs and `src/chat.rs:12:4` in README.md https://x.io/a/b.html";
+        let (shown, swaps) = display(text, &links);
+        assert_eq!(shown, "see index.html, @ui.rs and `chat.rs:12:4` in README.md https://x.io/a/b.html");
+        assert_eq!(swaps.len(), 3);
+        assert_eq!(&shown[swaps[1].shown.clone()], "@ui.rs");
+        assert_eq!(expand(&shown, &swaps, 0..shown.len()), text);
+        assert_eq!(expand(&shown, &swaps, 4..8), "inde");
+        let (shown, swaps) = display("look [Image #3] and [Image #x]", &links);
+        assert_eq!(shown, format!("look {image} Image #3 and [Image #x]"));
+        assert_eq!((swaps[0].image, swaps[0].text.as_str()), (Some(3), "[Image #3]"));
+        assert_eq!(moved(15, &swaps), swaps[0].shown.end);
+        assert_eq!(moved(7, &swaps), swaps[0].shown.start);
+        let messages = vec![Message::new(Role::User, "fix @src/ui.rs now")];
+        let from = Spot::default();
+        let to = Spot { offset: "fix @ui.rs now".len(), ..Spot::default() };
+        assert_eq!(copied(&messages, &links, from, to), "fix @src/ui.rs now");
+        assert_eq!(image_tags("a [Image #12] b [Image #] [Image #4"), vec![(2..13, 12)]);
     }
 
     #[test]

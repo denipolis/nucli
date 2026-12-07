@@ -103,7 +103,7 @@ pub fn find(token: &str, cwd: &Path, project: &Path, is_file: &dyn Fn(&Path) -> 
             return Some(Target::Url(token.to_string()));
         }
     }
-    let token = token.strip_prefix("file://").unwrap_or(token);
+    let token = token.strip_prefix("file://").or_else(|| token.strip_prefix('@')).unwrap_or(token);
     let (path, line) = split_position(token);
     if path.is_empty() {
         return None;
@@ -164,6 +164,7 @@ mod tests {
         assert_eq!(classify("https://a.io", cwd, other), Some(Target::Url("https://a.io".into())));
         assert_eq!(classify("a.rs:12:4", cwd, other), Some(Target::File(dir.join("a.rs"), Some(12))));
         assert_eq!(classify("a.rs", other, cwd), Some(Target::File(dir.join("a.rs"), None)));
+        assert_eq!(classify("@a.rs:3", cwd, other), Some(Target::File(dir.join("a.rs"), Some(3))));
         assert_eq!(classify("missing.rs", cwd, other), None);
     }
 

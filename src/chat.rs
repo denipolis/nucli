@@ -69,21 +69,14 @@ fn words(text: &str) -> String {
 }
 
 fn untag(text: &str) -> String {
-    let mut rest = text;
     let mut out = String::new();
-    while let Some(start) = rest.find("[Image #") {
-        let tail = &rest[start + 8..];
-        let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        out.push_str(&rest[..start]);
-        if digits > 0 && tail[digits..].starts_with(']') {
-            out.push(' ');
-            rest = &tail[digits + 1..];
-        } else {
-            out.push_str("[Image #");
-            rest = tail;
-        }
+    let mut at = 0;
+    for (range, _) in crate::chat_text::image_tags(text) {
+        out.push_str(&text[at..range.start]);
+        out.push(' ');
+        at = range.end;
     }
-    out + rest
+    out + &text[at..]
 }
 
 #[derive(Default)]
@@ -642,9 +635,9 @@ impl Session {
                 Row::Tools(..) => None,
             })
             .flat_map(|message| {
-                let lines = crate::chat_text::shown(&chat.messages[message]);
+                let lines = crate::chat_text::shown(&chat.messages[message], &chat.links);
                 let query = query.as_str();
-                lines.into_iter().flat_map(move |((line, cell), text)| {
+                lines.into_iter().flat_map(move |((line, cell), text, _)| {
                     crate::chat_text::hits(&text, query).into_iter().map(move |offset| crate::chat_text::Spot {
                         message,
                         line,
@@ -672,7 +665,7 @@ impl Session {
         }
     }
 
-    fn open_image(&mut self, image: std::sync::Arc<gpui::Image>, cx: &mut Context<Self>) {
+    pub fn open_image(&mut self, image: std::sync::Arc<gpui::Image>, cx: &mut Context<Self>) {
         let path =
             crate::paths::cache_dir().join("chat-images").join(format!("{}.{}", image.id, image.format.extension()));
         cx.spawn(async move |session, cx| {
@@ -693,7 +686,7 @@ impl Session {
 
     pub fn selected_text(&self) -> Option<String> {
         let (from, to) = self.chat.selection.ordered()?;
-        Some(crate::chat_text::copied(&self.chat.messages, from, to)).filter(|text| !text.is_empty())
+        Some(crate::chat_text::copied(&self.chat.messages, &self.chat.links, from, to)).filter(|text| !text.is_empty())
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
@@ -743,7 +736,9 @@ impl Session {
         for message in self.chat.messages.iter().skip(from) {
             let texts: Vec<String> = match &message.call {
                 Some(call) => vec![call.detail.clone(), call.detail.replace(&project, "")],
-                None => crate::chat_text::shown(message).into_iter().map(|(_, text)| text).collect(),
+                None => {
+                    crate::chat_text::shown(message, &Default::default()).into_iter().map(|(_, text, _)| text).collect()
+                }
             };
             for text in texts {
                 for (_, token) in crate::terminal::links::tokens(&text) {
@@ -1345,14 +1340,35 @@ fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<g
     })
 }
 
+fn call_file(call: &Call, look: &Look) -> Option<(PathBuf, Option<usize>)> {
+    match look.paint.links.get(call.detail.as_str()) {
+        Some(crate::terminal::links::Target::File(path, line)) => Some((path.clone(), *line)),
+        _ => None,
+    }
+}
+
 fn title(call: &Call, look: &Look) -> gpui::Div {
-    let detail = call.detail.replace(&look.project, "");
-    div()
-        .flex()
-        .child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone()))
-        .when(!detail.is_empty(), |this| {
-            this.child(div().min_w_0().truncate().text_color(look.theme.muted).child(format!("({detail})")))
-        })
+    let file = call_file(call, look);
+    let detail = match &file {
+        Some((path, _)) => crate::chat_text::file_label(&call.detail, path),
+        None => call.detail.replace(&look.project, ""),
+    };
+    div().flex().child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone())).when(
+        !detail.is_empty(),
+        |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("chat-call-detail-{}", call.detail)))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(look.theme.muted)
+                    .child(format!("({detail})"))
+                    .when_some(file, |this, (path, line)| {
+                        this.tooltip(move |_, cx| crate::chat_preview::file(path.clone(), line, cx))
+                    }),
+            )
+        },
+    )
 }
 
 const DIFF_SHOWN: usize = 12;
@@ -1468,6 +1484,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         _ if call.result.is_some() => ("●", theme.green),
         _ => ("●", theme.faint),
     };
+    let file = call_file(&call, look);
     let line = match &call.server {
         Some(server) if call.count > 1 => {
             let (verb, end) = if running { ("Calling", "…") } else { ("Called", "") };
@@ -1482,10 +1499,6 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
     let long_input = call.input.contains('\n') || call.input.chars().count() > call.detail.chars().count() + 2;
     let more = !call.output.is_empty() || long_input || call.diff.len() > DIFF_SHOWN;
     let session = look.paint.session.clone();
-    let file = match look.paint.links.get(call.detail.as_str()) {
-        Some(crate::terminal::links::Target::File(path, line)) => Some((path.clone(), *line)),
-        _ => None,
-    };
     let group = SharedString::from(format!("chat-call-group-{index}"));
     let open_file = file.map(|(path, line)| {
         let session = look.paint.session.clone();
@@ -1635,6 +1648,7 @@ impl gpui::Render for DiffPreview {
             query: "",
             current: None,
             code: &self.code,
+            images: &[],
         };
         div()
             .occlude()
@@ -1727,6 +1741,7 @@ impl gpui::Render for ChatPreview {
                 query: "",
                 current: None,
                 code: &chat.code,
+                images: &[],
             },
         };
         let rows: Vec<AnyElement> = chat.rows[chat.rows.len().saturating_sub(PREVIEW_ROWS)..]
@@ -2081,12 +2096,18 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
             let total = message.text.lines().count();
             let folded = total > FOLD_LINES && !look.opened.contains(&index);
+            let numbered: Vec<(usize, crate::messages::Picture)> = crate::chat_text::image_tags(&message.text)
+                .into_iter()
+                .map(|(_, number)| number)
+                .zip(message.images.iter().cloned())
+                .collect();
+            let paint = Paint { images: &numbered, ..look.paint.clone() };
             let lines =
                 message.text.lines().take(if folded { FOLD_SHOWN } else { total }).enumerate().map(|(line, text)| {
                     let key = (!pending).then_some((index, line, 0));
                     match crate::chat_text::quoted(text) {
-                        Some(quote) => quote_line(run(quote, key, false, &look.paint), theme),
-                        None => div().min_h(px(4.0)).child(run(text, key, false, &look.paint)),
+                        Some(quote) => quote_line(run(quote, key, false, &paint), theme),
+                        None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
                     }
                 });
             let fold = (total > FOLD_LINES && !pending).then(|| {
@@ -2963,6 +2984,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 query: &query,
                 current,
                 code: &code,
+                images: &[],
             },
         };
         match rows.get(index) {

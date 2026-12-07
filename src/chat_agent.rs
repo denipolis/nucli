@@ -157,6 +157,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
                 query: "",
                 current: None,
                 code: &code,
+                images: &[],
             },
         };
         match rows.get(index) {

@@ -134,6 +134,7 @@ impl Render for FilePreview {
             query: "",
             current: None,
             code: &self.code,
+            images: &[],
         };
         let body = match &self.lines {
             None => vec![div().px(px(6.0)).text_color(theme.faint).child("reading…")],
