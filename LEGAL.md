@@ -49,6 +49,7 @@ Direct dependencies, declared in the workspace's `Cargo.toml` files (`Cargo.toml
 | [spake2](https://github.com/RustCrypto/PAKEs) | MIT OR Apache-2.0 | Uplink: password-authenticated key exchange that turns a short pairing code into a strong key |
 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) | Apache-2.0 OR MIT | Uplink: finding Nucli devices on the local network (multicast DNS service discovery) |
 | [qrcode](https://github.com/kennytm/qrcode-rust) | MIT OR Apache-2.0 | Uplink: the QR code of a pairing link, drawn as squares (no image output) |
+| [chrono](https://github.com/chronotope/chrono), [iana-time-zone](https://github.com/strawlab/iana-time-zone) | MIT OR Apache-2.0 | Auto-ping: reading the reset time of an agent's usage limit in its time zone, and showing it in local time |
 | [getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 | Uplink: random pairing codes from the operating system's secure random source |
 | [if-addrs](https://github.com/messense/if-addrs) | MIT OR BSD-3-Clause | Uplink: listing this device's network addresses on the settings page and in the pairing link |
 

@@ -215,6 +215,12 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
 }
 
 fn status_text(session: &Session) -> String {
+    if session.exit.is_none()
+        && session.activity == Activity::Idle
+        && let Some(at) = session.limited_until()
+    {
+        return crate::limit::status(at);
+    }
     let notice = session.notice.as_ref().filter(|_| session.attention);
     match (session.exit, session.activity, notice) {
         (Some(Some(code)), ..) if code != 0 => format!("exited with code {code}"),

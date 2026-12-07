@@ -424,6 +424,12 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
                 theme,
             ))
             .child(row(
+                "Auto-ping",
+                "Tell an agent to continue once its usage limit resets",
+                checkbox("auto-ping", current.auto_ping, |settings, on| settings.auto_ping = on, theme),
+                theme,
+            ))
+            .child(row(
                 "Settings file",
                 "Everything on these pages is stored here",
                 button("edit-settings", "settings.json", theme)

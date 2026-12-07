@@ -229,23 +229,26 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text
 
-Statuses: working, waiting (asks for permission or input), background (its turn ended while background shells,
-monitors or agents still run; it reports finished once they end), idle, done (finished and not seen yet), exited.
+Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
+it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
+still run; it reports finished once they end), idle, done (finished and not seen yet), exited.
 ";
 
 pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
-pub fn status(session: &Session) -> &'static str {
-    match (session.exit, session.activity) {
-        (Some(_), _) => "exited",
-        (_, Activity::Working) => "working",
-        (_, Activity::Waiting) => "waiting",
+pub fn status(session: &Session) -> String {
+    let word = match (session.exit, session.activity, session.limited_until()) {
+        (Some(_), ..) => "exited",
+        (_, Activity::Working, _) => "working",
+        (_, Activity::Waiting, _) => "waiting",
+        (_, _, Some(at)) => return crate::limit::status(at),
         _ if session.background => "background",
         _ if session.attention => "done",
         _ => "idle",
-    }
+    };
+    word.into()
 }
 
 struct Place {
@@ -900,7 +903,7 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
             let mut head = vec![note.name.clone()];
             head.extend(Some(note.title.clone()).filter(|title| !title.is_empty()));
             if let Some(tab) = &note.tab {
-                let status = store.session(tab).map(|session| status(session.read(cx))).unwrap_or("closed");
+                let status = store.session(tab).map(|session| status(session.read(cx))).unwrap_or("closed".into());
                 head.push(format!("tab {} {status}", short(tab)));
             }
             if let Some(path) = &note.changes {

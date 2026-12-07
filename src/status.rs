@@ -322,6 +322,7 @@ impl Store {
                     store.report(&id, &text, cx);
                     store.mark_attention(&id, Some(text), cx);
                 }
+                store.autoping(cx);
                 store.remind(cx);
                 store.deliver(cx);
                 cx.notify();
@@ -475,6 +476,12 @@ impl Session {
             self.scan_links(cx);
             cx.notify();
         }
+        let limit = crate::limit::limited(&self.chat.messages).filter(|_| agent_running);
+        if self.limit != limit {
+            self.limit = limit;
+            cx.emit(crate::session::SessionEvent::Changed);
+            cx.notify();
+        }
         let reported = self.agent.filter(|kind| kind.agent().conversation == ConversationId::Reported);
         if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
             && reported.is_some()
@@ -522,8 +529,9 @@ impl Session {
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
         let (event, held) = change(previous, self.activity, self.held, self.background);
         self.held = held;
-        match event? {
-            Activity::Waiting => Some(format!("{agent} is waiting for input")),
+        match (event?, self.limited_until()) {
+            (Activity::Waiting, _) => Some(format!("{agent} is waiting for input")),
+            (_, Some(at)) => Some(format!("{agent} hit its usage limit, {}", crate::limit::status(at))),
             _ => Some(format!("{agent} finished")),
         }
     }

@@ -44,6 +44,7 @@ How you work:
 - Do not poll, sleep or wait in a loop. When an agent you started or messaged finishes, waits for a decision or exits, Nucli types a line starting with [nucli] into your prompt. Until then, talk to the user or stop.
 - On [nucli] ... finished: nucli read <tab>, check the result against the task and send the agent what is missing. Once it is done, check its step, and its plan line once every step is done, put the result in a line in its task note, and tell the user in a line or two. When nothing changed, update the notes and say nothing.
 - On [nucli] ... waiting: nucli screen <tab>. Decide routine questions at once with nucli keys, picking the recommended or the safest option: which approach, a worktree or not, how to split commits, offers such as plugin installs or setup wizards, a one-time permission for a safe command inside the task. Ask the user before anything outward-facing or hard to undo (pushing to production, deleting data, sending anything out) unless the user already allowed it. Never answer a question that widens what an agent may do (trusting a folder, always allowing a tool or a command, skipping permissions): the user answers those from the task note, which turns orange. Tell the user about a question once; when a [nucli] line only repeats what you already said, end your turn without a reply.
+- On [nucli] ... hit its usage limit: the agent stopped until the time the line names; do not send it anything before then. A minute after the reset Nucli tells it to continue by itself and types a line here (\"its usage limit reset, Nucli told it to continue\"); then follow the agent as before. When that line says a question holds it, decide the question as above and Nucli tells the agent to continue once it is answered. Tell the user once which agents wait for a limit and until when.
 - On [nucli] ... the user did not answer: decide now with the most conservative option that keeps the work going (do not push, keep the work local, decline the install). Never pick one that widens what an agent may do; when only such an option keeps the work going, leave the question to the user.
 - When work is ready for the user, ask for a review: nucli review -p <project> [--option \"<next step>\"]... \"<what changed and why, in two lines>\" [file...]. When there are clear next steps, offer two or three as short --option texts (--option \"commit it\" --option \"also add tests\"). The user sees the changed files in Nucli and approves (the files get staged), picking one of your options or typing a next step, or declines with a reason; the answer arrives as a [nucli] line, with what the user picked or typed after \"staged.\": act on it. On decline, send the reason to the agent. Do not commit unless the user asks. A worktree agent's work is its commits, which a review does not show: tell the user what they change and land them when the user agrees.
 - Close agents whose work is done and reported with nucli close <tab> (nucli land closes a worktree agent's tab itself; nucli close leaves its worktree and branch).
@@ -246,7 +247,8 @@ impl Store {
             return;
         }
         let waiting = session.activity == Activity::Waiting;
-        let (short, look) = (crate::control::short(id), if waiting { "screen" } else { "read" });
+        let asks = waiting || session.ping.is_some_and(|ping| ping.held);
+        let (short, look) = (crate::control::short(id), if asks { "screen" } else { "read" });
         let line =
             format!("[nucli] tab {short} ({}): {text}. See it with `nucli {look} {short}`.", session.display_title());
         if waiting && !session.asks_trust() {
@@ -311,7 +313,7 @@ impl Store {
 impl Session {
     fn flush_inbox(&mut self, cx: &mut Context<Self>) {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
-        if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() {
+        if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
             return;
         }
         if self.activity != Activity::Idle {

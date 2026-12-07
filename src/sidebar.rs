@@ -57,7 +57,9 @@ pub struct TabInfo {
 impl TabInfo {
     pub fn new(session: &Session, theme: &crate::theme::Theme, tick: usize) -> TabInfo {
         let title = session.display_title();
-        let subtitle = if session.is_running() {
+        let subtitle = if let Some(at) = session.limited_until().filter(|_| session.is_running()) {
+            crate::limit::status(at)
+        } else if session.is_running() {
             session
                 .program()
                 .filter(|name| !title.contains(name))
@@ -129,6 +131,9 @@ pub fn status_glyph(session: &Session, theme: &crate::theme::Theme, tick: usize)
     }
     if session.activity == Activity::Working {
         return Some((icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent));
+    }
+    if session.limited_until().is_some() {
+        return Some((icons::LIMITS.into(), theme.orange));
     }
     if session.attention {
         return Some((icons::CHECK.into(), theme.green));

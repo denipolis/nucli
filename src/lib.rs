@@ -36,6 +36,7 @@ mod history;
 mod hold;
 #[cfg(target_os = "macos")]
 mod import;
+mod limit;
 mod menu;
 mod messages;
 mod navigate;

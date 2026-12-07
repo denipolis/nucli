@@ -80,6 +80,8 @@ pub struct Session {
     pub asked: Option<std::time::Instant>,
     pub background: bool,
     pub held: bool,
+    pub limit: Option<crate::limit::Limited>,
+    pub ping: Option<crate::limit::Ping>,
     pub chat: crate::chat::Chat,
     _events: Task<()>,
 }
@@ -251,6 +253,8 @@ impl Session {
                 asked: None,
                 background: false,
                 held: false,
+                limit: None,
+                ping: None,
                 chat: Default::default(),
                 _events: task,
             };

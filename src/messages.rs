@@ -110,6 +110,7 @@ pub struct Message {
     pub images: Vec<Picture>,
     pub error: bool,
     pub task: Option<Task>,
+    pub resets: Option<std::time::SystemTime>,
 }
 
 impl Message {
@@ -123,6 +124,7 @@ impl Message {
             images: Vec::new(),
             error: false,
             task: None,
+            resets: None,
         }
     }
 }
@@ -731,7 +733,17 @@ fn claude(json: &Value, log: &mut Log) {
                 .take_while(|message| message.role != Role::User || message.text.starts_with('['))
                 .any(|message| message.error && message.text == text.trim());
             if !text.trim().is_empty() && !repeated {
-                log.messages.push(Message { at: log.time, error: true, ..Message::new(Role::Assistant, text.trim()) });
+                let resets = json["apiErrorParams"]["rate_limit_info"]["resetsAt"]
+                    .as_u64()
+                    .filter(|_| json["apiError"] == "usage_limit_reached")
+                    .map(|seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                    .or_else(|| crate::limit::parse(text.trim(), log.time.unwrap_or_else(std::time::SystemTime::now)));
+                log.messages.push(Message {
+                    at: log.time,
+                    error: true,
+                    resets,
+                    ..Message::new(Role::Assistant, text.trim())
+                });
             }
         }
         Some("assistant") => {
@@ -1267,6 +1279,23 @@ mod tests {
             vec![(Role::Assistant, "Working on it."), (Role::Assistant, "You've hit your 5-hour limit")]
         );
         assert_eq!((messages[0].error, messages[1].error), (false, true));
+    }
+
+    #[test]
+    fn reads_when_a_usage_limit_resets() {
+        let lines = [
+            r#"{"type":"assistant","timestamp":"2026-12-07T05:20:00.846Z","isApiErrorMessage":true,"apiError":"usage_limit_reached","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":1796630400}},"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 9am (Europe/Berlin)"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"continue"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T05:21:00.000Z","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"Claude AI usage limit reached|1796634000"}]}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 529 Overloaded"}]}}"#,
+        ];
+        let messages = parse(Format::Claude, lines.into_iter());
+        let resets: Vec<Option<u64>> = messages
+            .iter()
+            .filter(|message| message.error)
+            .map(|message| message.resets.map(|at| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()))
+            .collect();
+        assert_eq!(resets, vec![Some(1796630400), Some(1796634000), None]);
     }
 
     #[test]
