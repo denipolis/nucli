@@ -2732,7 +2732,7 @@ fn composer_box(
                 )
                 .children(mode.map(|mode| {
                     let color = match mode.as_str() {
-                        "plan mode" => theme.accent,
+                        "plan mode" => theme.blue,
                         "accept edits" => theme.yellow,
                         "bypass permissions" => theme.red,
                         "auto mode" => theme.green,
