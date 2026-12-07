@@ -261,6 +261,14 @@ pub struct Note {
     pub groups: std::collections::BTreeMap<String, bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<[f32; 2]>,
+    #[serde(skip)]
+    pub checks: BTreeMap<String, Check>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Check {
+    Pending,
+    Rejected(String, std::time::Instant),
 }
 
 impl NucleusFile {

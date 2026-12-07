@@ -5,13 +5,14 @@ use gpui::{
 };
 
 use crate::chat_text::Block;
-use crate::persist::Note;
+use crate::persist::{Check, Note};
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus_view, ui};
 
 pub const DONE: &str = "Done";
 const GROUPS: [&str; 3] = ["Working", "Has Blockers", "To Do"];
+pub const REJECTED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Debug, PartialEq)]
 pub enum Edit {
@@ -19,6 +20,8 @@ pub enum Edit {
     Add(String, Option<String>),
     Move(String, String),
     Remove(String),
+    Close(String),
+    Reopen(String),
 }
 
 pub fn edit(text: &str, edit: &Edit) -> Result<String, String> {
@@ -47,15 +50,103 @@ pub fn edit(text: &str, edit: &Edit) -> Result<String, String> {
         }
         Edit::Move(query, group) => {
             let at = find(&lines, query)?;
-            let moved: Vec<String> = lines.drain(at..at + span(&lines, at)).collect();
-            let depth = indent(&moved[0]);
-            let mut moved: Vec<String> =
-                moved.iter().map(|line| crate::chat_text::dedent(line, depth).to_string()).collect();
-            moved[0] = check(&moved[0], false)?;
-            place(&mut lines, moved, Some(group));
+            move_to(&mut lines, at, group)?;
+        }
+        Edit::Close(query) => {
+            let at = find(&lines, query)?;
+            lines[at] = check(&strike(&lines[at], true), true)?;
+        }
+        Edit::Reopen(query) => {
+            let at = find(&lines, query)?;
+            lines[at] = strike(&lines[at], false);
+            let grouped = blocks(&lines).any(|(_, block)| matches!(block, Block::Heading(_)));
+            match grouped && indent(&lines[at]) == 0 {
+                true => move_to(&mut lines, at, "To Do")?,
+                false => lines[at] = check(&lines[at], false)?,
+            }
         }
     }
     Ok(lines.join("\n"))
+}
+
+fn move_to(lines: &mut Vec<String>, at: usize, group: &str) -> Result<(), String> {
+    let moved: Vec<String> = lines.drain(at..at + span(lines, at)).collect();
+    let depth = indent(&moved[0]);
+    let mut moved: Vec<String> = moved.iter().map(|line| crate::chat_text::dedent(line, depth).to_string()).collect();
+    moved[0] = check(&moved[0], false)?;
+    place(lines, moved, Some(group));
+    Ok(())
+}
+
+pub fn plain(text: &str) -> &str {
+    text.strip_prefix("~~").and_then(|text| text.strip_suffix("~~")).unwrap_or(text)
+}
+
+pub fn closed(item: &str) -> bool {
+    plain(linked(item).0) != linked(item).0
+}
+
+fn strike(line: &str, on: bool) -> String {
+    let Block::Item(_, _, item) = crate::chat_text::block(line) else { return line.to_string() };
+    let head = &line[..line.len() - item.len()];
+    let (text, link) = linked(item);
+    let text = if on { format!("~~{}~~", plain(text)) } else { plain(text).to_string() };
+    format!("{head}{text}{}", link.map(|link| format!(" @{link}")).unwrap_or_default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Check,
+    Withdraw,
+    Close,
+    Reopen,
+}
+
+pub fn pick(note: &mut Note, item: &str, pick: Pick) -> Result<String, String> {
+    match pick {
+        Pick::Check => _ = note.checks.insert(item.to_string(), Check::Pending),
+        Pick::Withdraw => _ = note.checks.remove(item),
+        Pick::Close => note.text = edit(&note.text, &Edit::Close(item.to_string()))?,
+        Pick::Reopen => note.text = edit(&note.text, &Edit::Reopen(item.to_string()))?,
+    }
+    prune(note);
+    let (text, link) = linked(item);
+    let link = link.map(|link| format!(" (linked to @{link})")).unwrap_or_default();
+    let about = format!("\"{}\"{link} in the note {}", plain(text), note.name);
+    Ok(match pick {
+        Pick::Check => format!("[nucli] the user checked {about}: verify it, then confirm or reject it."),
+        Pick::Withdraw => format!("[nucli] the user unchecked {about} before you confirmed it: leave it open."),
+        Pick::Close => format!("[nucli] the user closed {about} as not needed: stop the work on it."),
+        Pick::Reopen => format!("[nucli] the user reopened {about}."),
+    })
+}
+
+pub fn reject(note: &mut Note, query: &str, reason: &str) -> Result<(), String> {
+    if reason.trim().is_empty() {
+        return Err("--reject needs the item and a short reason.".into());
+    }
+    let lines: Vec<String> = note.text.lines().map(String::from).collect();
+    let at = find(&lines, query)?;
+    let Block::Item(_, "○", item) = crate::chat_text::block(&lines[at]) else {
+        return Err(format!("\"{}\" is not an open checklist item.", query.trim()));
+    };
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    note.checks.insert(item.trim_end().to_string(), Check::Rejected(reason, std::time::Instant::now()));
+    Ok(())
+}
+
+pub fn prune(note: &mut Note) {
+    let open: Vec<&str> = note
+        .text
+        .lines()
+        .filter_map(|line| match crate::chat_text::block(line) {
+            Block::Item(_, "○", item) => Some(item.trim_end()),
+            _ => None,
+        })
+        .collect();
+    note.checks.retain(|item, check| {
+        open.contains(&item.as_str()) && !matches!(check, Check::Rejected(_, at) if at.elapsed() >= REJECTED_FOR)
+    });
 }
 
 fn indent(line: &str) -> usize {
@@ -83,9 +174,11 @@ fn find(lines: &[String], query: &str) -> Result<usize, String> {
         })
         .collect();
     let exact: Vec<&(usize, &str)> =
-        items.iter().filter(|(_, item)| *item == query || linked(item).0 == query).collect();
+        items.iter().filter(|(_, item)| *item == query || plain(linked(item).0) == query).collect();
+    let prefix =
+        |item: &str| item.starts_with(query) || item.strip_prefix("~~").is_some_and(|rest| rest.starts_with(query));
     let hits = match exact.is_empty() {
-        true => items.iter().filter(|(_, item)| item.starts_with(query)).collect(),
+        true => items.iter().filter(|(_, item)| prefix(item)).collect(),
         false => exact,
     };
     let list = |hits: Vec<&(usize, &str)>| hits.iter().map(|(_, item)| format!("\n  {item}")).collect::<String>();
@@ -342,47 +435,8 @@ fn lines(
         let row = match crate::chat_text::block(line) {
             Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, &theme)),
             Block::Item(depth, marker, item) => {
-                let (text, link) = linked(item);
-                let target = link.and_then(|link| target(&state.nucleus.notes, link));
-                let item = if target.is_some() { text } else { item };
-                let row = div()
-                    .flex()
-                    .gap(px(6.0))
-                    .pl(px(depth as f32 * 8.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(10.0))
-                            .text_color(match marker {
-                                "✓" => theme.green,
-                                "○" => color.unwrap_or(theme.muted),
-                                _ => theme.faint,
-                            })
-                            .child(marker.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(marker == "✓", |this| this.text_color(theme.faint))
-                            .child(crate::chat::inline(item, &theme)),
-                    )
-                    .children(target.map(|target| badge(view, state, target, cx)));
-                if let Some(target) = target {
-                    let name = target.name.clone();
-                    rows.push(
-                        row.id(SharedString::from(format!("note-line-{}-{index}", note.name)))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.hover))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                cx.stop_propagation();
-                                nucleus_view::flash(view, name.clone(), cx);
-                            }))
-                            .into_any_element(),
-                    );
-                    continue;
-                }
-                row
+                rows.extend(item_rows(view, state, note, (depth, marker, item), color, *index, cx));
+                continue;
             }
             Block::Quote(quote) => div()
                 .pl(px(8.0))
@@ -396,6 +450,125 @@ fn lines(
         rows.push(row.into_any_element());
     }
     rows
+}
+
+fn item_rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    (depth, marker, item): (usize, &str, &str),
+    color: Option<Hsla>,
+    index: usize,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
+    let theme = ui::theme(cx);
+    let key = item.trim_end().to_string();
+    let (text, link) = linked(item);
+    let target = link.and_then(|link| target(&state.nucleus.notes, link));
+    let shown = if target.is_some() { text } else { item };
+    let check = note.checks.get(&key).filter(|_| marker == "○");
+    let pending = check == Some(&Check::Pending);
+    let reason = match check {
+        Some(Check::Rejected(reason, at)) if at.elapsed() < REJECTED_FOR => Some(reason.clone()),
+        _ => None,
+    };
+    let (glyph, tint) = match marker {
+        "○" if pending => (icons::CLOCK, theme.accent),
+        "✓" if closed(&key) => ("×", theme.faint),
+        "✓" => (marker, theme.green),
+        "○" => (marker, color.unwrap_or(theme.muted)),
+        _ => (marker, theme.faint),
+    };
+    let choice = match marker {
+        "○" if pending => Some((Pick::Withdraw, "Take the check back")),
+        "○" => Some((Pick::Check, "Done? The Nucleus checks it")),
+        "✓" => Some((Pick::Reopen, "Reopen")),
+        _ => None,
+    };
+    let id = SharedString::from(format!("note-line-{}-{index}", note.name));
+    let (name, picked_key) = (note.name.clone(), key.clone());
+    let mark = div()
+        .id(SharedString::from(format!("note-mark-{}-{index}", note.name)))
+        .flex_none()
+        .min_w(px(10.0))
+        .text_color(tint)
+        .child(glyph.to_string())
+        .when_some(choice, |this, (choice, tip)| {
+            this.cursor_pointer()
+                .hover(|style| style.text_color(theme.accent))
+                .tooltip(ui::tooltip(tip))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    picked(view, &name, &picked_key, choice, cx);
+                }))
+        });
+    let (name, closed_key) = (note.name.clone(), key.clone());
+    let row = div()
+        .id(id.clone())
+        .group(id.clone())
+        .flex()
+        .gap(px(6.0))
+        .pl(px(depth as f32 * 8.0))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(marker == "✓", |this| this.text_color(theme.faint))
+                .when(pending, |this| this.text_color(theme.muted))
+                .child(crate::chat::inline(shown, &theme)),
+        )
+        .when(pending, |this| this.child(div().flex_none().text_color(theme.faint).child("checking")))
+        .when(marker == "○", |this| {
+            this.child(
+                nucleus_view::hover_action(
+                    format!("note-close-{}-{index}", note.name),
+                    id.clone(),
+                    icons::CLOSE,
+                    "Not needed: close it",
+                    &theme,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    picked(view, &name, &closed_key, Pick::Close, cx);
+                })),
+            )
+        })
+        .children(target.map(|target| badge(view, state, target, cx)));
+    let row = match target {
+        Some(target) => {
+            let name = target.name.clone();
+            row.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                nucleus_view::flash(view, name.clone(), cx);
+            }))
+        }
+        None => row,
+    };
+    let reason = reason.map(|reason| {
+        div()
+            .pl(px(depth as f32 * 8.0 + 16.0))
+            .text_color(theme.orange)
+            .child(crate::chat::inline(&reason, &theme))
+            .into_any_element()
+    });
+    std::iter::once(row.into_any_element()).chain(reason).collect()
+}
+
+fn picked(view: &mut WorkspaceView, name: &str, item: &str, choice: Pick, cx: &mut Context<WorkspaceView>) {
+    let mut told = None;
+    nucleus_view::change_note(view, name, cx, |note| told = pick(note, item, choice).ok());
+    let Some(line) = told else { return };
+    let workspace = view.workspace.clone();
+    let heard = crate::store::store(cx).update(cx, |store, cx| store.tell_nucleus(&workspace, line, cx));
+    if !heard && choice == Pick::Check {
+        nucleus_view::change_note(view, name, cx, |note| {
+            if let Ok(text) = edit(&note.text, &Edit::Done(item.to_string())) {
+                note.text = text;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +659,82 @@ mod tests {
         assert!(removed.starts_with("## Working\n- [ ] Search"));
         assert!(!removed.contains("tests pass"));
         assert_eq!(edited("- [ ] a\n- [ ] b", Edit::Remove("b".into())), "- [ ] a");
+    }
+
+    #[test]
+    fn closes_and_reopens_an_item() {
+        let closed = edited(PLAN, Edit::Close("Fees".into()));
+        assert!(closed.starts_with("## Working\n- [x] ~~Fees · app~~ @fees\n  - tests pass\n- [ ] Search"));
+        assert!(super::closed("~~Fees · app~~ @fees") && !super::closed("Fees · app @fees"));
+        assert_eq!(outline(&closed)[3], group(Some(DONE), &["- [x] ~~Fees · app~~ @fees", "  - tests pass"]));
+        assert_eq!(edited(&closed, Edit::Done("Fees · app".into())), closed);
+        assert_eq!(edited(&closed, Edit::Done("Fe".into())), closed);
+        let reopened = edited(&closed, Edit::Reopen("Fees".into()));
+        assert!(reopened.starts_with("## Working\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs"));
+        assert!(reopened.contains("```\n- [ ] Fees · app @fees\n  - tests pass\n\n## Notes"));
+        assert_eq!(edited("- [ ] a\n- [x] ~~b~~", Edit::Reopen("b".into())), "- [ ] a\n- [ ] b");
+        assert_eq!(edited("- [ ] a\n- [x] b", Edit::Reopen("b".into())), "- [ ] a\n- [ ] b");
+        assert_eq!(edited("- [ ] b", Edit::Close("b".into())), "- [x] ~~b~~");
+        let nested = edited("## To Do\n- [ ] a\n  - [x] ~~b~~", Edit::Reopen("b".into()));
+        assert_eq!(nested, "## To Do\n- [ ] a\n  - [ ] b");
+    }
+
+    fn plan() -> Note {
+        Note { name: "late-fees".into(), text: PLAN.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_check_waits_for_the_nucleus() {
+        let mut note = plan();
+        let line = pick(&mut note, "Search · web @3f2a9c1d", Pick::Check).unwrap();
+        assert_eq!(
+            line,
+            "[nucli] the user checked \"Search · web\" (linked to @3f2a9c1d) in the note late-fees: verify it, then confirm or reject it."
+        );
+        assert_eq!(note.text, PLAN);
+        assert_eq!(note.checks.get("Search · web @3f2a9c1d"), Some(&Check::Pending));
+        let line = pick(&mut note, "Search · web @3f2a9c1d", Pick::Withdraw).unwrap();
+        assert!(line.contains("unchecked \"Search · web\"") && note.checks.is_empty());
+        pick(&mut note, "Search · web @3f2a9c1d", Pick::Check).unwrap();
+        note.text = edit(&note.text, &Edit::Done("Search".into())).unwrap();
+        prune(&mut note);
+        assert!(note.checks.is_empty());
+    }
+
+    #[test]
+    fn a_rejected_check_shows_its_reason() {
+        let mut note = plan();
+        pick(&mut note, "Docs", Pick::Check).unwrap();
+        reject(&mut note, "Do", "  the deploy\n is still running ").unwrap();
+        assert!(
+            matches!(note.checks.get("Docs"), Some(Check::Rejected(reason, _)) if reason == "the deploy is still running")
+        );
+        assert_eq!(note.text, PLAN);
+        prune(&mut note);
+        assert_eq!(note.checks.len(), 1);
+        note.checks.insert("Docs".into(), Check::Rejected("old".into(), std::time::Instant::now() - REJECTED_FOR));
+        prune(&mut note);
+        assert!(note.checks.is_empty());
+        assert!(reject(&mut note, "Docs", " ").is_err());
+        assert!(reject(&mut note, "Nothing", "no").unwrap_err().contains("No item"));
+        let mut done = Note { text: "- [x] a".into(), ..Default::default() };
+        assert!(reject(&mut done, "a", "no").unwrap_err().contains("not an open"));
+    }
+
+    #[test]
+    fn closing_or_reopening_tells_the_nucleus() {
+        let mut note = plan();
+        pick(&mut note, "Docs", Pick::Check).unwrap();
+        let line = pick(&mut note, "Docs", Pick::Close).unwrap();
+        assert_eq!(line, "[nucli] the user closed \"Docs\" in the note late-fees as not needed: stop the work on it.");
+        assert!(note.text.contains("- [x] ~~Docs~~") && note.checks.is_empty());
+        let line = pick(&mut note, "~~Docs~~", Pick::Reopen).unwrap();
+        assert_eq!(line, "[nucli] the user reopened \"Docs\" in the note late-fees.");
+        assert_eq!(
+            note.text,
+            PLAN.replace("- [ ] Docs\n```\n- [ ] Fake in code\n```", "```\n- [ ] Fake in code\n```\n- [ ] Docs")
+        );
+        assert!(pick(&mut note, "Missing", Pick::Close).is_err());
     }
 
     #[test]

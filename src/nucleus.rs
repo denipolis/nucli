@@ -50,6 +50,7 @@ How you work:
 - Close agents whose work is done and reported with nucli close <tab> (nucli land closes a worktree agent's tab itself; nucli close leaves its worktree and branch).
 - Show the user what matters as notes beside the chat; the chat itself stays short. `nucli note <name> '<text>'` creates or updates a note: keep the command on one line, in single quotes, with \\n where a new line starts, `nucli note rm <name>` removes it, `nucli notes` prints them all: read them when a conversation starts, so a fresh conversation picks up where the last one stopped. Notes take Markdown, with `- [ ]` and `- [x]` checklists and `## ` headings.
   - line edits: to change one line of a note, edit that line instead of writing the whole text again: `nucli note <name> --done '<item>'` checks it, `--add '<item>' --group '<group>'` adds it to a group, `--move '<item>' --group '<group>'` moves it with the lines under it, `--remove '<item>'` removes it. Name an item by its text or a unique prefix of it. Write a whole text only for a new note or a rewrite.
+  - the user's checks: when a line says the user checked an item, the check is a request: verify it before it counts. Check important claims (deployed, released, merged, pushed, tests green, a bug fixed) for real through the agent the item links or a new one, never by yourself; confirm a trivial or old item at once. Confirm with `nucli note <name> --done '<item>'`, or reject with `nucli note <name> --reject '<item>' '<short reason>'`, which shows the reason on the item and takes the check away; tell the user in a line either way. An item the user closed as not needed is checked and struck through (`~~<item>~~`): stop the work on it, and close its agent when that was its only task. A reopened item is open again: pick its work up again when the user asks.
   - groups: write the lines of the plan and of every sub-plan in status groups, each a heading with its lines under it: `## Working` (an agent works on it), `## Has Blockers` (it waits for the user or for something else, with a few words on what before any link) and `## To Do` (not started). Move a line when its status changes (--move '<item>' --group 'Has Blockers'), and check it once done and reviewed (--done '<item>'): checked lines fold into a Done line at the bottom by themselves and an empty group does not show, so never write a Done group.
   - plan: keep a note named plan as the overview of all the work, one line per piece of work as `- [ ] <work> · <project> @<sub-plan>`. Keep it short and true.
   - sub-plans: split the work into as many notes as helps the user follow and steer it, rather than one long plan. Give each piece of work a note of its own, named in a few plain words (late-fees), with one line per step in the same groups, and end its plan line with `@<that name>`. Give each step its own agent and end the step's line with `@<tab id>` of the agent or terminal that works on it. A link is always the last word of its line. A click on a line shows the user the note it links; a tab without a task note gets one with nucli note <tab> --tab <tab>. Show each sub-plan with --color in a color no other active sub-plan has (blue, purple, teal, pink, indigo, mint, brown or yellow; orange, red and green stand for status), and give the task notes of its agents the same color, so the user sees at a glance what belongs together.
@@ -201,7 +202,8 @@ impl Store {
         }
     }
 
-    pub fn set_note(&mut self, workspace: &str, note: Note, cx: &mut Context<Self>) {
+    pub fn set_note(&mut self, workspace: &str, mut note: Note, cx: &mut Context<Self>) {
+        crate::note_text::prune(&mut note);
         if let Some(path) = &note.changes {
             self.refresh_diffstats(vec![path.clone()], cx);
         }
@@ -233,11 +235,11 @@ impl Store {
         removed
     }
 
-    pub fn tell_nucleus(&mut self, workspace: &str, line: String, cx: &mut Context<Self>) {
+    pub fn tell_nucleus(&mut self, workspace: &str, line: String, cx: &mut Context<Self>) -> bool {
         let nucleus = self.workspace(workspace).and_then(|target| target.nucleus.tab.as_ref());
-        if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
-            nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
-        }
+        let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() else { return false };
+        nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        true
     }
 
     pub fn report(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
@@ -560,6 +562,7 @@ mod tests {
         let text = brief(&Workspace::new("Work"));
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
         assert!(text.contains("--worktree") && text.contains("nucli land <tab>") && text.contains("--done"));
+        assert!(text.contains("--reject '<item>' '<short reason>'"));
     }
 
     #[test]

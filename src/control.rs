@@ -227,6 +227,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           move an item and the lines under it to the end of a group
                                           (unchecked; --group Done checks it in place)
   nucli note <name> --remove <item>       remove an item and the lines under it
+  nucli note <name> --reject <item> <reason>
+                                          refuse the user's check of an item: the reason shows on it
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text
 
@@ -858,11 +860,12 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     let fresh = known.is_none();
     let mut note = known.unwrap_or_else(|| Note { name: name.clone(), ..Default::default() });
     let mut side = None;
-    let (mut words, mut edits) = (Vec::new(), Vec::new());
+    let (mut words, mut edits, mut rejects) = (Vec::new(), Vec::new(), Vec::new());
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value."));
         match arg.as_str() {
             "--done" => edits.push(Edit::Done(value()?)),
+            "--reject" => rejects.push((value()?, value()?)),
             "--add" => edits.push(Edit::Add(value()?, None)),
             "--move" => edits.push(Edit::Move(value()?, String::new())),
             "--remove" => edits.push(Edit::Remove(value()?)),
@@ -880,10 +883,11 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
             _ => words.push(arg.clone()),
         }
     }
-    if !words.is_empty() && !edits.is_empty() {
+    let edited = !edits.is_empty() || !rejects.is_empty();
+    if !words.is_empty() && edited {
         return Err("Give the note's whole text or line edits, not both.".into());
     }
-    if fresh && !edits.is_empty() {
+    if fresh && edited {
         return Err(format!("No note {name} to edit. Run `nucli notes`."));
     }
     if !words.is_empty() {
@@ -891,6 +895,9 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     }
     for change in &edits {
         note.text = crate::note_text::edit(&note.text, change)?;
+    }
+    for (item, reason) in &rejects {
+        crate::note_text::reject(&mut note, item, reason)?;
     }
     if side.is_some() {
         note.position = None;
@@ -900,7 +907,16 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         true => Side::Right,
         false => note.side,
     });
-    store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
+    store.update(cx, |store, cx| {
+        store.set_note(&workspace, note, cx);
+        if !rejects.is_empty() {
+            cx.spawn(async |store, cx| {
+                cx.background_executor().timer(crate::note_text::REJECTED_FOR).await;
+                let _ = store.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    });
     Ok(format!("{} the note {name}.", if fresh { "Showed" } else { "Updated" }))
 }
 
