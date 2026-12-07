@@ -136,7 +136,7 @@ The file view's split groups live in `Project::groups` and `Project::file_layout
 
 `commands::COMMANDS` is the only list of commands: it drives key bindings, the palette and the macOS menus. A binding's context limits where it applies (`Terminal`, `FileView`, `TextInput`). `keybindings.json` is applied on top of the defaults, and a `null` becomes `NoAction` in every context.
 
-On Linux and Windows `ctrl` letters must reach programs in the terminal, so defaults keep the macOS key and translate the modifiers: `cmd` to `ctrl-shift`, `cmd-shift` and `ctrl-cmd` to `ctrl-alt-shift`, `cmd-alt` to `ctrl-alt` (`docs/KEYBINDINGS.md`). The file view and text inputs add their own `ctrl` bindings in their contexts.
+The table holds the macOS key only. On Linux and Windows `commands::platform_key` replaces `cmd` with `ctrl`, except for the commands in `OTHER_KEYS`, where the translated key clashes (`docs/KEYBINDINGS.md`). Programs in a terminal still need some `ctrl` letters, so `commands::layout` binds `TERMINAL_KEYS` to `NoAction` in `Terminal && !Chat`, after the defaults and before `keybindings.json`, and binds `TERMINAL_FALLBACKS` there for the commands they displace. The terminal under an agent's chat view keeps focus while a question card shows, and `!Chat` leaves the keys to Nucli there. GPUI ranks a binding without context like one in the deepest context and breaks ties by order, so the terminal's `NoAction` wins over the default and loses to the user's file. The file view and text inputs add their own `ctrl` bindings in their contexts.
 
 ## Terminal
 

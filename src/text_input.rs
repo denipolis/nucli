@@ -89,8 +89,6 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", NextField, context),
         KeyBinding::new("up", Up, context),
         KeyBinding::new("down", Down, context),
-        KeyBinding::new("ctrl-p", Up, context),
-        KeyBinding::new("ctrl-n", Down, context),
         KeyBinding::new("shift-enter", Newline, Some("TextInput && multiline")),
         KeyBinding::new("alt-enter", Newline, Some("TextInput && multiline")),
     ];
@@ -113,6 +111,8 @@ pub fn bindings() -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-h", Backspace, context),
             KeyBinding::new("ctrl-d", Delete, context),
             KeyBinding::new("ctrl-k", DeleteToEnd, context),
+            KeyBinding::new("ctrl-p", Up, context),
+            KeyBinding::new("ctrl-n", Down, context),
         ]);
     } else {
         keys.extend([

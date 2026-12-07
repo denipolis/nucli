@@ -4,7 +4,7 @@ How Nucli behaves, from the user's point of view. The code follows this document
 
 ## Platforms
 
-macOS 12+, Linux (X11 and Wayland) and Windows 10+. Everything below applies to all three unless a section says otherwise. Shortcuts are written with the macOS keys; `docs/KEYBINDINGS.md` lists the Linux and Windows defaults.
+macOS 12+, Linux (X11 and Wayland) and Windows 10+. Everything below applies to all three unless a section says otherwise. Shortcuts are written with the macOS keys; on Linux and Windows `ctrl` takes the place of `⌘`, and `docs/KEYBINDINGS.md` lists the exceptions.
 
 ## Window
 
@@ -211,6 +211,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
 
 ## Terminal
 
+- On Linux and Windows the `ctrl` letters shells and agents need reach the program while the terminal shows and has focus: `ctrl-a`, `ctrl-c`, `ctrl-d`, `ctrl-e`, `ctrl-k`, `ctrl-l`, `ctrl-o`, `ctrl-r`, `ctrl-w` and every other one Nucli does not bind. Copy, paste, select all and clear are `ctrl-shift-c`, `ctrl-shift-v`, `ctrl-shift-a` and `ctrl-shift-k` there, and the commands on `ctrl-e`, `ctrl-l` and `ctrl-w` move to `ctrl-shift-e`, `ctrl-shift-l` and `ctrl-f4` (`docs/KEYBINDINGS.md`).
 - On Windows `ctrl-c` copies the selection when there is one and interrupts otherwise, and `ctrl-v` pastes, as in Windows Terminal.
 - `shift-enter` sends a line feed when the program has not asked for the kitty keyboard protocol, so agents add a new line while shells still run the command.
 - Real terminal emulation: 256 colors and true color, alternate screen, mouse reporting, bracketed paste, the kitty keyboard protocol (so `⇧↩` reaches agents), OSC 8 hyperlinks, IME.

@@ -121,24 +121,16 @@ pub struct Command {
     pub name: &'static str,
     pub title: &'static str,
     pub mac: &'static str,
-    pub other: &'static str,
     pub context: Option<&'static str>,
     pub action: fn() -> Box<dyn Action>,
 }
 
 macro_rules! command {
-    ($name:literal, $title:literal, $action:ident, $mac:literal, $other:literal) => {
-        Command { name: $name, title: $title, mac: $mac, other: $other, context: None, action: || Box::new($action) }
+    ($name:literal, $title:literal, $action:ident, $mac:literal) => {
+        Command { name: $name, title: $title, mac: $mac, context: None, action: || Box::new($action) }
     };
-    ($name:literal, $title:literal, $action:ident, $mac:literal, $other:literal, $context:literal) => {
-        Command {
-            name: $name,
-            title: $title,
-            mac: $mac,
-            other: $other,
-            context: Some($context),
-            action: || Box::new($action),
-        }
+    ($name:literal, $title:literal, $action:ident, $mac:literal, $context:literal) => {
+        Command { name: $name, title: $title, mac: $mac, context: Some($context), action: || Box::new($action) }
     };
 }
 
@@ -157,124 +149,155 @@ macro_rules! word {
 pub(crate) use {primary, word};
 
 pub const COMMANDS: &[Command] = &[
-    command!("new_workspace", "New Workspace", NewWorkspace, "cmd-n", "ctrl-shift-n"),
-    command!("rename_workspace", "Rename Workspace", RenameWorkspace, "", ""),
-    command!("delete_workspace", "Delete Workspace", DeleteWorkspace, "", ""),
-    command!("new_shell", "New Shell", NewShell, "cmd-t", "ctrl-shift-t"),
-    command!("new_agent", "New Agent", NewAgent, "cmd-shift-t", "ctrl-alt-shift-t"),
-    command!("new_shell_picker", "New Shell…", NewShellPicker, "", ""),
-    command!("new_agent_picker", "New Agent…", NewAgentPicker, "", ""),
-    command!("new_tab_picker", "New Tab…", NewTabPicker, "", ""),
-    command!("new_tab_in_folder", "New Tab in Folder…", NewTabInFolder, "cmd-alt-shift-t", "ctrl-alt-t"),
-    command!("new_tab_without_project", "New Tab Without Project…", NewTabWithoutProject, "", ""),
-    command!("toggle_nucleus", "Nucleus", ToggleNucleus, "cmd-j", "ctrl-shift-j"),
-    command!("toggle_chat", "Chat or Terminal", ToggleChat, "cmd-e", "ctrl-shift-e"),
-    command!("add_to_chat", "Add File or Selection to Chat", AddToChat, "cmd-l", "ctrl-shift-l"),
-    command!("copy_chat", "Copy Conversation as Markdown", CopyChat, "", ""),
-    command!("restart_nucleus", "Nucleus: Restart", RestartNucleus, "", ""),
-    command!("new_nucleus_conversation", "Nucleus: New Conversation", NewNucleusConversation, "", ""),
-    command!("choose_nucleus_agent", "Nucleus: Choose Agent…", ChooseNucleusAgent, "", ""),
-    command!("ask_nucleus", "Nucleus: Ask…", AskNucleus, "cmd-shift-j", "ctrl-alt-shift-j"),
-    command!("new_nucleus_note", "Nucleus: New Note…", NewNucleusNote, "", ""),
-    command!("move_out_of_project", "Move Out of Project", MoveOutOfProject, "", ""),
-    command!("open_project", "Open Project…", OpenProject, "cmd-o", "ctrl-shift-o"),
-    command!("quick_open", "Quick Open", QuickOpen, "cmd-p", "ctrl-shift-p"),
-    command!("command_palette", "Command Palette", CommandPalette, "cmd-shift-p", "ctrl-alt-shift-p"),
-    command!("close", "Close", Close, "cmd-w", "ctrl-shift-w"),
-    command!("close_project", "Close Project", CloseProject, "cmd-shift-w", "ctrl-alt-shift-w"),
-    command!("rename_tab", "Rename Tab", RenameTab, "", ""),
-    command!("split_right", "Split Right", SplitRight, "cmd-d", "ctrl-shift-d"),
-    command!("split_down", "Split Down", SplitDown, "cmd-shift-d", "ctrl-alt-shift-d"),
-    command!("close_split", "Close Split", CloseSplit, "cmd-alt-w", "ctrl-alt-w"),
-    command!("focus_left", "Focus Left Split", FocusLeft, "cmd-alt-left", "ctrl-alt-left"),
-    command!("focus_right", "Focus Right Split", FocusRight, "cmd-alt-right", "ctrl-alt-right"),
-    command!("focus_up", "Focus Upper Split", FocusUp, "cmd-alt-up", "ctrl-alt-up"),
-    command!("focus_down", "Focus Lower Split", FocusDown, "cmd-alt-down", "ctrl-alt-down"),
-    command!("toggle_terminal", "Toggle Terminal Panel", ToggleTerminal, "ctrl-`", "ctrl-`"),
-    command!("new_terminal", "New Terminal", NewTerminal, "ctrl-shift-`", "ctrl-shift-`"),
-    command!("tab_switcher", "Tab Switcher", TabSwitcher, "ctrl-tab", "ctrl-tab"),
-    command!("tab_switcher_back", "Tab Switcher Back", TabSwitcherBack, "ctrl-shift-tab", "ctrl-shift-tab"),
-    command!("next_tab", "Next Tab", NextTab, "cmd-shift-]", "ctrl-alt-shift-]"),
-    command!("previous_tab", "Previous Tab", PreviousTab, "cmd-shift-[", "ctrl-alt-shift-["),
-    command!("toggle_left_dock", "Collapse or Expand Left Dock", ToggleLeftDock, "", ""),
-    command!("toggle_right_dock", "Collapse or Expand Right Dock", ToggleRightDock, "", ""),
-    command!("toggle_top_dock", "Collapse or Expand Top Dock", ToggleTopDock, "", ""),
-    command!("toggle_bottom_dock", "Collapse or Expand Bottom Dock", ToggleBottomDock, "", ""),
-    command!("reset_layout", "Reset Panel Layout", ResetLayout, "", ""),
-    command!("filter_list", "Filter List", FilterList, "cmd-alt-f", "ctrl-alt-f"),
-    command!("show_projects", "Show Projects", ShowProjects, "", ""),
-    command!("show_agents", "Show Agents", ShowAgents, "", ""),
-    command!("show_history", "Show Conversation History", ShowHistory, "", ""),
-    command!("toggle_uplink", "Turn Uplink On or Off", ToggleUplink, "", ""),
-    command!("pair_device", "Uplink: Connect a Device…", PairDevice, "", ""),
-    command!("show_files", "Show Files", ShowFiles, "", ""),
-    command!("show_changes", "Show Changes", ShowChanges, "", ""),
-    command!("show_commits", "Show Commit History", ShowCommits, "", ""),
-    command!("find_in_files", "Find in Files", FindInFiles, "cmd-shift-f", "ctrl-alt-shift-f"),
-    command!("replace_in_files", "Replace in Files", ReplaceInFiles, "cmd-shift-h", "ctrl-alt-shift-h"),
-    command!("next_search_result", "Next Search Result", NextSearchResult, "f4", "f4", "FileView || SearchView"),
+    command!("new_workspace", "New Workspace", NewWorkspace, "cmd-n"),
+    command!("rename_workspace", "Rename Workspace", RenameWorkspace, ""),
+    command!("delete_workspace", "Delete Workspace", DeleteWorkspace, ""),
+    command!("new_shell", "New Shell", NewShell, "cmd-t"),
+    command!("new_agent", "New Agent", NewAgent, "cmd-shift-t"),
+    command!("new_shell_picker", "New Shell…", NewShellPicker, ""),
+    command!("new_agent_picker", "New Agent…", NewAgentPicker, ""),
+    command!("new_tab_picker", "New Tab…", NewTabPicker, ""),
+    command!("new_tab_in_folder", "New Tab in Folder…", NewTabInFolder, "cmd-alt-shift-t"),
+    command!("new_tab_without_project", "New Tab Without Project…", NewTabWithoutProject, ""),
+    command!("toggle_nucleus", "Nucleus", ToggleNucleus, "cmd-j"),
+    command!("toggle_chat", "Chat or Terminal", ToggleChat, "cmd-e"),
+    command!("add_to_chat", "Add File or Selection to Chat", AddToChat, "cmd-l"),
+    command!("copy_chat", "Copy Conversation as Markdown", CopyChat, ""),
+    command!("restart_nucleus", "Nucleus: Restart", RestartNucleus, ""),
+    command!("new_nucleus_conversation", "Nucleus: New Conversation", NewNucleusConversation, ""),
+    command!("choose_nucleus_agent", "Nucleus: Choose Agent…", ChooseNucleusAgent, ""),
+    command!("ask_nucleus", "Nucleus: Ask…", AskNucleus, "cmd-shift-j"),
+    command!("new_nucleus_note", "Nucleus: New Note…", NewNucleusNote, ""),
+    command!("move_out_of_project", "Move Out of Project", MoveOutOfProject, ""),
+    command!("open_project", "Open Project…", OpenProject, "cmd-o"),
+    command!("quick_open", "Quick Open", QuickOpen, "cmd-p"),
+    command!("command_palette", "Command Palette", CommandPalette, "cmd-shift-p"),
+    command!("close", "Close", Close, "cmd-w"),
+    command!("close_project", "Close Project", CloseProject, "cmd-shift-w"),
+    command!("rename_tab", "Rename Tab", RenameTab, ""),
+    command!("split_right", "Split Right", SplitRight, "cmd-d"),
+    command!("split_down", "Split Down", SplitDown, "cmd-shift-d"),
+    command!("close_split", "Close Split", CloseSplit, "cmd-alt-w"),
+    command!("focus_left", "Focus Left Split", FocusLeft, "cmd-alt-left"),
+    command!("focus_right", "Focus Right Split", FocusRight, "cmd-alt-right"),
+    command!("focus_up", "Focus Upper Split", FocusUp, "cmd-alt-up"),
+    command!("focus_down", "Focus Lower Split", FocusDown, "cmd-alt-down"),
+    command!("toggle_terminal", "Toggle Terminal Panel", ToggleTerminal, "ctrl-`"),
+    command!("new_terminal", "New Terminal", NewTerminal, "ctrl-shift-`"),
+    command!("tab_switcher", "Tab Switcher", TabSwitcher, "ctrl-tab"),
+    command!("tab_switcher_back", "Tab Switcher Back", TabSwitcherBack, "ctrl-shift-tab"),
+    command!("next_tab", "Next Tab", NextTab, "cmd-shift-]"),
+    command!("previous_tab", "Previous Tab", PreviousTab, "cmd-shift-["),
+    command!("toggle_left_dock", "Collapse or Expand Left Dock", ToggleLeftDock, ""),
+    command!("toggle_right_dock", "Collapse or Expand Right Dock", ToggleRightDock, ""),
+    command!("toggle_top_dock", "Collapse or Expand Top Dock", ToggleTopDock, ""),
+    command!("toggle_bottom_dock", "Collapse or Expand Bottom Dock", ToggleBottomDock, ""),
+    command!("reset_layout", "Reset Panel Layout", ResetLayout, ""),
+    command!("filter_list", "Filter List", FilterList, "cmd-alt-f"),
+    command!("show_projects", "Show Projects", ShowProjects, ""),
+    command!("show_agents", "Show Agents", ShowAgents, ""),
+    command!("show_history", "Show Conversation History", ShowHistory, ""),
+    command!("toggle_uplink", "Turn Uplink On or Off", ToggleUplink, ""),
+    command!("pair_device", "Uplink: Connect a Device…", PairDevice, ""),
+    command!("show_files", "Show Files", ShowFiles, ""),
+    command!("show_changes", "Show Changes", ShowChanges, ""),
+    command!("show_commits", "Show Commit History", ShowCommits, ""),
+    command!("find_in_files", "Find in Files", FindInFiles, "cmd-shift-f"),
+    command!("replace_in_files", "Replace in Files", ReplaceInFiles, "cmd-shift-h"),
+    command!("next_search_result", "Next Search Result", NextSearchResult, "f4", "FileView || SearchView"),
     command!(
         "previous_search_result",
         "Previous Search Result",
         PreviousSearchResult,
         "shift-f4",
-        "shift-f4",
         "FileView || SearchView"
     ),
-    command!("toggle_full_screen", "Toggle Full Screen", ToggleFullScreen, "ctrl-cmd-f", "f11"),
-    command!("font_bigger", "Bigger Font", FontBigger, "cmd-=", "ctrl-="),
-    command!("font_smaller", "Smaller Font", FontSmaller, "cmd--", "ctrl--"),
-    command!("font_reset", "Reset Font Size", FontReset, "cmd-0", "ctrl-0"),
-    command!("clear", "Clear Terminal", Clear, "cmd-k", "ctrl-shift-k", "Terminal"),
-    command!("find", "Find", Find, "cmd-f", "ctrl-shift-f"),
-    command!("find_next", "Find Next", FindNext, "cmd-g", "ctrl-shift-g"),
-    command!("find_previous", "Find Previous", FindPrevious, "cmd-shift-g", "ctrl-alt-shift-g"),
-    command!("replace", "Replace", Replace, "cmd-r", "ctrl-shift-r", "FileView"),
-    command!("undo", "Undo", Undo, "cmd-z", "ctrl-z", "FileView"),
-    command!("redo", "Redo", Redo, "cmd-shift-z", "ctrl-shift-z", "FileView"),
-    command!("cut", "Cut", Cut, "cmd-x", "ctrl-x", "FileView"),
-    command!("copy", "Copy", Copy, "cmd-c", "ctrl-shift-c", "Terminal"),
-    command!("paste", "Paste", Paste, "cmd-v", "ctrl-shift-v", "Terminal"),
-    command!("select_all", "Select All", SelectAll, "cmd-a", "ctrl-shift-a", "Terminal"),
-    command!("save", "Save File", Save, "cmd-s", "ctrl-s", "FileView"),
-    command!("next_change", "Next Change", NextChange, "f7", "f7", "FileView"),
-    command!("previous_change", "Previous Change", PreviousChange, "shift-f7", "shift-f7", "FileView"),
-    command!("go_to_definition", "Go to Definition", GoToDefinition, "f12", "f12", "FileView"),
-    command!("find_references", "Find References", FindReferences, "shift-f12", "shift-f12", "FileView"),
-    command!("go_to_symbol", "Go to Symbol in File…", GoToSymbol, "cmd-shift-o", "ctrl-alt-shift-o"),
-    command!("go_to_line", "Go to Line…", GoToLine, "ctrl-g", "ctrl-g", "FileView"),
-    command!("browse_folder", "Browse Folder of File…", BrowseFolder, "cmd-shift-.", "ctrl-alt-shift-.", "FileView"),
-    command!("go_back", "Go Back", GoBack, "ctrl--", "alt-left", "FileView"),
-    command!("go_forward", "Go Forward", GoForward, "ctrl-shift--", "alt-right", "FileView"),
-    command!("hide_file_view", "Hide File View", HideFileView, "escape", "escape", "FileView"),
-    command!("open_settings", "Settings…", OpenSettings, "cmd-,", "ctrl-,"),
-    command!("open_settings_file", "Open Settings File", OpenSettingsFile, "", ""),
-    command!("open_keybindings", "Open Keybindings", OpenKeybindings, "", ""),
-    command!("open_keybindings_file", "Open Keybindings File", OpenKeybindingsFile, "", ""),
-    command!("select_theme", "Select Theme", SelectTheme, "", ""),
-    command!("import_theme", "Import Theme…", ImportTheme, "", ""),
-    command!("open_themes_folder", "Open Themes Folder", OpenThemesFolder, "", ""),
-    command!("select_language", "Select Language", SelectLanguage, "", ""),
-    command!("detect_agents", "Detect Agents", DetectAgents, "", ""),
-    command!("detect_shells", "Detect Shells", DetectShells, "", ""),
-    command!("toggle_notifications", "Toggle Notifications", ToggleNotifications, "", ""),
-    command!("toggle_keep_awake", "Turn Keep Awake On or Off", ToggleKeepAwake, "", ""),
-    command!("configure_status_chips", "Status Chips…", ConfigureStatusChips, "", ""),
-    command!("minimize", "Minimize", Minimize, "cmd-m", ""),
-    command!("zoom", "Zoom", Zoom, "", ""),
-    command!("hide", "Hide Nucli", Hide, "cmd-h", ""),
-    command!("hide_others", "Hide Others", HideOthers, "cmd-alt-h", ""),
-    command!("show_all", "Show All", ShowAll, "", ""),
-    command!("about", "About Nucli", About, "", ""),
-    command!("quit", "Quit", Quit, "cmd-q", "ctrl-shift-q"),
+    command!("toggle_full_screen", "Toggle Full Screen", ToggleFullScreen, "ctrl-cmd-f"),
+    command!("font_bigger", "Bigger Font", FontBigger, "cmd-="),
+    command!("font_smaller", "Smaller Font", FontSmaller, "cmd--"),
+    command!("font_reset", "Reset Font Size", FontReset, "cmd-0"),
+    command!("clear", "Clear Terminal", Clear, "cmd-k", "Terminal"),
+    command!("find", "Find", Find, "cmd-f"),
+    command!("find_next", "Find Next", FindNext, "cmd-g"),
+    command!("find_previous", "Find Previous", FindPrevious, "cmd-shift-g"),
+    command!("replace", "Replace", Replace, "cmd-r", "FileView"),
+    command!("undo", "Undo", Undo, "cmd-z", "FileView"),
+    command!("redo", "Redo", Redo, "cmd-shift-z", "FileView"),
+    command!("cut", "Cut", Cut, "cmd-x", "FileView"),
+    command!("copy", "Copy", Copy, "cmd-c", "Terminal"),
+    command!("paste", "Paste", Paste, "cmd-v", "Terminal"),
+    command!("select_all", "Select All", SelectAll, "cmd-a", "Terminal"),
+    command!("save", "Save File", Save, "cmd-s", "FileView"),
+    command!("next_change", "Next Change", NextChange, "f7", "FileView"),
+    command!("previous_change", "Previous Change", PreviousChange, "shift-f7", "FileView"),
+    command!("go_to_definition", "Go to Definition", GoToDefinition, "f12", "FileView"),
+    command!("find_references", "Find References", FindReferences, "shift-f12", "FileView"),
+    command!("go_to_symbol", "Go to Symbol in File…", GoToSymbol, "cmd-shift-o"),
+    command!("go_to_line", "Go to Line…", GoToLine, "ctrl-g", "FileView"),
+    command!("browse_folder", "Browse Folder of File…", BrowseFolder, "cmd-shift-.", "FileView"),
+    command!("go_back", "Go Back", GoBack, "ctrl--", "FileView"),
+    command!("go_forward", "Go Forward", GoForward, "ctrl-shift--", "FileView"),
+    command!("hide_file_view", "Hide File View", HideFileView, "escape", "FileView"),
+    command!("open_settings", "Settings…", OpenSettings, "cmd-,"),
+    command!("open_settings_file", "Open Settings File", OpenSettingsFile, ""),
+    command!("open_keybindings", "Open Keybindings", OpenKeybindings, ""),
+    command!("open_keybindings_file", "Open Keybindings File", OpenKeybindingsFile, ""),
+    command!("select_theme", "Select Theme", SelectTheme, ""),
+    command!("import_theme", "Import Theme…", ImportTheme, ""),
+    command!("open_themes_folder", "Open Themes Folder", OpenThemesFolder, ""),
+    command!("select_language", "Select Language", SelectLanguage, ""),
+    command!("detect_agents", "Detect Agents", DetectAgents, ""),
+    command!("detect_shells", "Detect Shells", DetectShells, ""),
+    command!("toggle_notifications", "Toggle Notifications", ToggleNotifications, ""),
+    command!("toggle_keep_awake", "Turn Keep Awake On or Off", ToggleKeepAwake, ""),
+    command!("configure_status_chips", "Status Chips…", ConfigureStatusChips, ""),
+    command!("minimize", "Minimize", Minimize, "cmd-m"),
+    command!("zoom", "Zoom", Zoom, ""),
+    command!("hide", "Hide Nucli", Hide, "cmd-h"),
+    command!("hide_others", "Hide Others", HideOthers, "cmd-alt-h"),
+    command!("show_all", "Show All", ShowAll, ""),
+    command!("about", "About Nucli", About, ""),
+    command!("quit", "Quit", Quit, "cmd-q"),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
 }
 
-pub fn default_key(command: &Command) -> &'static str {
-    if cfg!(target_os = "macos") { command.mac } else { command.other }
+const OTHER_KEYS: &[(&str, &str)] = &[
+    ("toggle_full_screen", "f11"),
+    ("find_next", "f3"),
+    ("find_previous", "shift-f3"),
+    ("go_back", "alt-left"),
+    ("go_forward", "alt-right"),
+    ("copy", "ctrl-shift-c"),
+    ("paste", "ctrl-shift-v"),
+    ("select_all", "ctrl-shift-a"),
+    ("clear", "ctrl-shift-k"),
+    ("minimize", ""),
+    ("hide", ""),
+    ("hide_others", ""),
+];
+
+const TERMINAL_KEYS: &[&str] = &["ctrl-d", "ctrl-e", "ctrl-l", "ctrl-o", "ctrl-w"];
+
+const SHOWN_TERMINAL: &str = "Terminal && !Chat";
+
+const TERMINAL_FALLBACKS: &[(&str, &str)] =
+    &[("toggle_chat", "ctrl-shift-e"), ("add_to_chat", "ctrl-shift-l"), ("close", "ctrl-f4")];
+
+fn platform_key(command: &Command, mac: bool) -> String {
+    if mac {
+        return command.mac.to_string();
+    }
+    match OTHER_KEYS.iter().find(|(name, _)| *name == command.name) {
+        Some((_, key)) => key.to_string(),
+        None => command.mac.replace("cmd", "ctrl"),
+    }
+}
+
+pub fn default_key(command: &Command) -> String {
+    platform_key(command, cfg!(target_os = "macos"))
 }
 
 #[derive(Default)]
@@ -380,7 +403,7 @@ pub fn rebind(name: &str, key: Option<&str>) {
         },
         Err(_) => serde_json::Map::new(),
     };
-    rebound(&mut map, name, default_key(command), key);
+    rebound(&mut map, name, &default_key(command), key);
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         let _ = paths::write_atomic(&paths::keybindings_file(), format!("{json}\n").as_bytes());
     }
@@ -438,36 +461,61 @@ pub fn binding(key: &str, action: Box<dyn Action>, context: Option<&str>, cx: &A
     KeyBinding::load(key, action, predicate, false, None, cx).ok()
 }
 
+struct Bound {
+    key: String,
+    command: Option<&'static Command>,
+    context: Option<&'static str>,
+}
+
+fn layout(mac: bool, overrides: &[(String, Option<String>)], keys: &mut HashMap<&'static str, String>) -> Vec<Bound> {
+    let mut bound = Vec::new();
+    for command in COMMANDS {
+        let key = platform_key(command, mac);
+        if !key.is_empty() {
+            keys.insert(command.name, key.clone());
+            bound.push(Bound { key, command: Some(command), context: command.context });
+        }
+    }
+    if !mac {
+        for key in TERMINAL_KEYS {
+            bound.push(Bound { key: key.to_string(), command: None, context: Some(SHOWN_TERMINAL) });
+        }
+        for (name, key) in TERMINAL_FALLBACKS {
+            bound.push(Bound { key: key.to_string(), command: find(name), context: Some(SHOWN_TERMINAL) });
+        }
+    }
+    for (key, name) in overrides {
+        match name.as_deref().and_then(find) {
+            Some(command) => {
+                keys.insert(command.name, key.clone());
+                bound.push(Bound { key: key.clone(), command: Some(command), context: command.context });
+            }
+            None => {
+                keys.retain(|_, bound| bound != key);
+                for context in [None, Some("Terminal"), Some("FileView")] {
+                    bound.push(Bound { key: key.clone(), command: None, context });
+                }
+            }
+        }
+    }
+    bound
+}
+
 pub fn apply(cx: &mut App, extra: Vec<KeyBinding>) {
     cx.clear_key_bindings();
     cx.bind_keys(extra);
     let mut keys = Keys::default();
+    let overrides = read_overrides().unwrap_or_else(|error| {
+        keys.error = Some(error);
+        Vec::new()
+    });
     let mut bindings = Vec::new();
-    for command in COMMANDS {
-        let key = default_key(command);
-        if !key.is_empty() {
-            keys.by_name.insert(command.name, key.to_string());
-            bindings.extend(bindings_for(key, command.action, command.context, cx));
-        }
-    }
-    match read_overrides() {
-        Ok(overrides) => {
-            for (key, name) in overrides {
-                match name.as_deref().and_then(find) {
-                    Some(command) => {
-                        keys.by_name.insert(command.name, key.clone());
-                        bindings.extend(bindings_for(&key, command.action, command.context, cx));
-                    }
-                    None => {
-                        keys.by_name.retain(|_, bound| *bound != key);
-                        for context in [None, Some("Terminal"), Some("FileView")] {
-                            bindings.extend(bindings_for(&key, || Box::new(NoAction), context, cx));
-                        }
-                    }
-                }
-            }
-        }
-        Err(error) => keys.error = Some(error),
+    for bound in layout(cfg!(target_os = "macos"), &overrides, &mut keys.by_name) {
+        let action: fn() -> Box<dyn Action> = match bound.command {
+            Some(command) => command.action,
+            None => || Box::new(NoAction),
+        };
+        bindings.extend(bindings_for(&bound.key, action, bound.context, cx));
     }
     cx.bind_keys(bindings);
     cx.set_global(keys);
@@ -657,12 +705,92 @@ mod tests {
 
     #[test]
     fn default_keys_do_not_conflict() {
-        for key in [|command: &Command| command.mac, |command: &Command| command.other] {
+        for mac in [true, false] {
+            let keyed: Vec<(String, &Command)> = COMMANDS
+                .iter()
+                .map(|command| (platform_key(command, mac), command))
+                .filter(|(key, _)| !key.is_empty())
+                .collect();
             let mut seen = std::collections::HashSet::new();
-            for command in COMMANDS.iter().filter(|command| !key(command).is_empty()) {
-                assert!(seen.insert((key(command), command.context)), "{} {}", command.name, key(command));
+            for (key, command) in &keyed {
+                assert!(seen.insert((key.clone(), command.context)), "{} {key}", command.name);
+                if command.context.is_some() {
+                    assert!(!keyed.iter().any(|(other, global)| other == key && global.context.is_none()), "{key}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn other_keys_follow_mac_keys() {
+        for command in COMMANDS {
+            let translated = command.mac.replace("cmd", "ctrl");
+            match OTHER_KEYS.iter().find(|(name, _)| *name == command.name) {
+                Some((_, key)) => assert_ne!(*key, translated, "{}", command.name),
+                None => assert_eq!(platform_key(command, false), translated, "{}", command.name),
+            }
+        }
+        for (name, _) in OTHER_KEYS.iter().chain(TERMINAL_FALLBACKS) {
+            assert!(find(name).is_some(), "{name}");
+        }
+        assert_eq!(platform_key(find("new_shell").unwrap(), false), "ctrl-t");
+        assert_eq!(platform_key(find("command_palette").unwrap(), false), "ctrl-shift-p");
+        assert_eq!(platform_key(find("new_tab_in_folder").unwrap(), false), "ctrl-alt-shift-t");
+        assert_eq!(platform_key(find("toggle_terminal").unwrap(), false), "ctrl-`");
+    }
+
+    #[derive(Clone, PartialEq, gpui::Action)]
+    #[action(namespace = test, no_json, no_register)]
+    struct Marker(&'static str);
+
+    fn resolve(overrides: &[(String, Option<String>)], contexts: &[&str], key: &str) -> Option<&'static str> {
+        let bindings = layout(false, overrides, &mut HashMap::new())
+            .into_iter()
+            .map(|bound| {
+                let key: &'static str = bound.key.leak();
+                match bound.command {
+                    Some(command) => KeyBinding::new(key, Marker(command.name), bound.context),
+                    None => KeyBinding::new(key, NoAction, bound.context),
+                }
+            })
+            .collect();
+        let keymap = gpui::Keymap::new(bindings);
+        let stack: Vec<gpui::KeyContext> =
+            contexts.iter().map(|context| gpui::KeyContext::parse(context).unwrap()).collect();
+        let keystroke = gpui::Keystroke::parse(key.to_string().leak()).unwrap();
+        let (found, _) = keymap.bindings_for_input(&[keystroke], &stack);
+        found.first().map(|binding| binding.action().as_any().downcast_ref::<Marker>().unwrap().0)
+    }
+
+    #[test]
+    fn terminal_keeps_shell_keys() {
+        let terminal = ["Workspace", "Terminal"];
+        for key in TERMINAL_KEYS.iter().chain(&["ctrl-a", "ctrl-b", "ctrl-c", "ctrl-g", "ctrl-k", "ctrl-r", "ctrl-u"]) {
+            assert_eq!(resolve(&[], &terminal, key), None, "{key}");
+        }
+        for key in TERMINAL_KEYS {
+            assert!(resolve(&[], &["Workspace"], key).is_some(), "{key}");
+        }
+        for (name, key) in TERMINAL_FALLBACKS {
+            assert_eq!(resolve(&[], &terminal, key), Some(*name));
+        }
+        assert_eq!(resolve(&[], &terminal, "ctrl-t"), Some("new_shell"));
+        assert_eq!(resolve(&[], &terminal, "ctrl-p"), Some("quick_open"));
+        assert_eq!(resolve(&[], &terminal, "ctrl-shift-c"), Some("copy"));
+        assert_eq!(resolve(&[], &terminal, "ctrl-shift-a"), Some("select_all"));
+        assert_eq!(resolve(&[], &terminal, "f3"), Some("find_next"));
+        let file = ["Workspace", "FileView"];
+        assert_eq!(resolve(&[], &file, "ctrl-w"), Some("close"));
+        assert_eq!(resolve(&[], &file, "ctrl-d"), Some("split_right"));
+        assert_eq!(resolve(&[], &file, "ctrl-g"), Some("go_to_line"));
+        assert_eq!(resolve(&[], &file, "ctrl-e"), Some("toggle_chat"));
+        assert_eq!(resolve(&[], &["Workspace", "Terminal", "TextInput"], "ctrl-e"), Some("toggle_chat"));
+        for key in TERMINAL_KEYS {
+            assert!(resolve(&[], &["Workspace", "Chat", "Terminal"], key).is_some(), "{key}");
+            assert!(resolve(&[], &["Workspace", "Chat", "TextInput"], key).is_some(), "{key}");
+        }
+        let taken = [("ctrl-e".to_string(), Some("new_shell".to_string()))];
+        assert_eq!(resolve(&taken, &terminal, "ctrl-e"), Some("new_shell"));
     }
 
     #[test]

@@ -2,41 +2,49 @@
 
 Defaults below. Every command can be rebound under Settings, Keybindings, or in `keybindings.json` (palette: "Open Keybindings File"): `{"cmd-t": "new_shell", "cmd-shift-d": null}`. Keys use `cmd`, `ctrl`, `alt`, `shift` and names like `enter`, `escape`, `tab`, `space`, `left`, `pageup`, `f7`; `null` removes a default. The command palette shows each command's name and current key.
 
-On Linux and Windows every default uses the same key as on macOS with the modifiers translated: `cmd` becomes `ctrl-shift`, `cmd-shift` becomes `ctrl-alt-shift`, `cmd-alt` becomes `ctrl-alt` and `ctrl-cmd` becomes `ctrl-alt-shift`. Plain `ctrl` letters belong to the terminal (`ctrl-c`, `ctrl-r`, …). Exceptions: font size and settings use plain `ctrl`, `new_tab_in_folder` is `ctrl-alt-t` because `ctrl-alt-shift-t` is `new_agent`, full screen is `f11` because `ctrl-alt-shift-f` is `find_in_files`, go back and forward are `alt-left` and `alt-right` in the file view, and inside the file view and text inputs the usual `ctrl-c`, `ctrl-v`, `ctrl-x`, `ctrl-a`, `ctrl-z`, `ctrl-shift-z` and `ctrl-s` work.
+On Linux and Windows every default is the macOS key with `cmd` replaced by `ctrl`: `cmd-t` is `ctrl-t`, `cmd-shift-p` is `ctrl-shift-p`, `cmd-alt-w` is `ctrl-alt-w`, and keys that already use `ctrl` on macOS stay as they are. Exceptions, where the translated key would clash or the platform has its own convention:
+
+- Full screen is `f11`, because `ctrl-cmd-f` would become `ctrl-f`, which is `find`.
+- Find next and previous are `f3` and `shift-f3`, because `ctrl-g` is `go_to_line` in the file view, as on macOS.
+- Go back and forward are `alt-left` and `alt-right`, because `ctrl--` is `font_smaller`.
+- Copy, paste, select all and clear in a terminal are `ctrl-shift-c`, `ctrl-shift-v`, `ctrl-shift-a` and `ctrl-shift-k`, as in Linux terminals and Windows Terminal, because `ctrl-c`, `ctrl-v`, `ctrl-a` and `ctrl-k` belong to the program in the terminal. On Windows `ctrl-c` also copies while text is selected and interrupts otherwise, and `ctrl-v` pastes.
+- Minimize, Hide Nucli and Hide Others have no key.
+
+While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and `ctrl-w` go to the program in it (end of input, end of line, clear screen, an agent's transcript, delete word), like every `ctrl` letter Nucli does not bind (`ctrl-a`, `ctrl-b`, `ctrl-c`, `ctrl-g`, `ctrl-k`, `ctrl-r`, `ctrl-u`, …). There `toggle_chat` is `ctrl-shift-e`, `add_to_chat` is `ctrl-shift-l` and `close` is `ctrl-f4`; split right and open project are in the menus and the palette. `ctrl-f`, `ctrl-j`, `ctrl-n`, `ctrl-p`, `ctrl-q` and `ctrl-t` keep their commands in a terminal; the arrows and `shift-enter` do their shell jobs. An agent tab's chat view keeps these keys for Nucli, also while a question card sends other keys to the agent. A key bound in `keybindings.json` takes precedence over the terminal. Inside the file view and text inputs the usual `ctrl-c`, `ctrl-v`, `ctrl-x`, `ctrl-a`, `ctrl-z`, `ctrl-shift-z` and `ctrl-s` work.
 
 | Command | Name | macOS | Linux, Windows |
 |---|---|---|---|
-| New workspace | `new_workspace` | `cmd-n` | `ctrl-shift-n` |
-| New shell (last used), hold for the shell picker | `new_shell` | `cmd-t` | `ctrl-shift-t` |
-| New agent (last used), hold for the agent picker | `new_agent` | `cmd-shift-t` | `ctrl-alt-shift-t` |
+| New workspace | `new_workspace` | `cmd-n` | `ctrl-n` |
+| New shell (last used), hold for the shell picker | `new_shell` | `cmd-t` | `ctrl-t` |
+| New agent (last used), hold for the agent picker | `new_agent` | `cmd-shift-t` | `ctrl-shift-t` |
 | Shell picker | `new_shell_picker` | | |
 | Agent picker | `new_agent_picker` | | |
 | New tab picker | `new_tab_picker` | | |
-| New tab in another folder | `new_tab_in_folder` | `cmd-alt-shift-t` | `ctrl-alt-t` |
+| New tab in another folder | `new_tab_in_folder` | `cmd-alt-shift-t` | `ctrl-alt-shift-t` |
 | New tab without project | `new_tab_without_project` | | |
 | Move tab or panel terminal out of its project | `move_out_of_project` | | |
-| Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-shift-j` |
-| Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-alt-shift-j` |
-| Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-shift-e` |
-| Add the file or its selected lines, or a terminal's selected text, to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-shift-l` |
+| Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-j` |
+| Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-shift-j` |
+| Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-e` |
+| Add the file or its selected lines, or a terminal's selected text, to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-l` |
 | Copy the shown agent tab's conversation as Markdown | `copy_chat` | | |
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
 | Nucleus: pin a note of your own | `new_nucleus_note` | | |
-| Open project | `open_project` | `cmd-o` | `ctrl-shift-o` |
-| Quick open a file | `quick_open` | `cmd-p` | `ctrl-shift-p` |
-| Command palette | `command_palette` | `cmd-shift-p` | `ctrl-alt-shift-p` |
-| Close file tab, else tab | `close` | `cmd-w` | `ctrl-shift-w` |
-| Close project | `close_project` | `cmd-shift-w` | `ctrl-alt-shift-w` |
+| Open project | `open_project` | `cmd-o` | `ctrl-o` |
+| Quick open a file | `quick_open` | `cmd-p` | `ctrl-p` |
+| Command palette | `command_palette` | `cmd-shift-p` | `ctrl-shift-p` |
+| Close file tab, else tab | `close` | `cmd-w` | `ctrl-w` |
+| Close project | `close_project` | `cmd-shift-w` | `ctrl-shift-w` |
 | Rename tab | `rename_tab` | | |
-| Split right / down (file view: active file into a new group) | `split_right` / `split_down` | `cmd-d` / `cmd-shift-d` | `ctrl-shift-d` / `ctrl-alt-shift-d` |
+| Split right / down (file view: active file into a new group) | `split_right` / `split_down` | `cmd-d` / `cmd-shift-d` | `ctrl-d` / `ctrl-shift-d` |
 | Close split (file view: merge the group) | `close_split` | `cmd-alt-w` | `ctrl-alt-w` |
 | Focus split left / right / up / down | `focus_left` … | `cmd-alt-left` … | `ctrl-alt-left` … |
 | Terminal panel: show and focus, hide when focused | `toggle_terminal` | ``ctrl-` `` | ``ctrl-` `` |
 | New terminal in the panel | `new_terminal` | ``ctrl-shift-` `` | ``ctrl-shift-` `` |
 | Tab switcher (hold the modifier, release to switch) | `tab_switcher` / `tab_switcher_back` | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
-| Next / previous tab | `next_tab` / `previous_tab` | `cmd-shift-]` / `cmd-shift-[` | `ctrl-alt-shift-]` / `ctrl-alt-shift-[` |
+| Next / previous tab | `next_tab` / `previous_tab` | `cmd-shift-]` / `cmd-shift-[` | `ctrl-shift-]` / `ctrl-shift-[` |
 | Collapse or expand a dock | `toggle_left_dock` / `toggle_right_dock` / `toggle_top_dock` / `toggle_bottom_dock` | | |
 | Reset the panel layout | `reset_layout` | | |
 | Filter the shown list | `filter_list` | `cmd-alt-f` | `ctrl-alt-f` |
@@ -44,22 +52,22 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Turn Uplink on or off | `toggle_uplink` | | |
 | Uplink: pair a device (shows a one-time code) | `pair_device` | | |
 | Show Files / Changes / History (commits) | `show_files` / `show_changes` / `show_commits` | | |
-| Find in files (shows Search) / replace in files | `find_in_files` / `replace_in_files` | `cmd-shift-f` / `cmd-shift-h` | `ctrl-alt-shift-f` / `ctrl-alt-shift-h` |
+| Find in files (shows Search) / replace in files | `find_in_files` / `replace_in_files` | `cmd-shift-f` / `cmd-shift-h` | `ctrl-shift-f` / `ctrl-shift-h` |
 | Next / previous search result (file view and Search) | `next_search_result` / `previous_search_result` | `f4` / `shift-f4` | `f4` / `shift-f4` |
 | Full screen | `toggle_full_screen` | `ctrl-cmd-f` | `f11` |
 | Font bigger / smaller / reset | `font_bigger` … | `cmd-=` / `cmd--` / `cmd-0` | `ctrl-=` / `ctrl--` / `ctrl-0` |
 | Clear terminal and scrollback | `clear` | `cmd-k` | `ctrl-shift-k` |
-| Find / next / previous | `find` / `find_next` / `find_previous` | `cmd-f` / `cmd-g` / `cmd-shift-g` | `ctrl-shift-f` / `ctrl-shift-g` / `ctrl-alt-shift-g` |
-| Replace in the file view | `replace` | `cmd-r` | `ctrl-shift-r` |
+| Find / next / previous | `find` / `find_next` / `find_previous` | `cmd-f` / `cmd-g` / `cmd-shift-g` | `ctrl-f` / `f3` / `shift-f3` |
+| Replace in the file view | `replace` | `cmd-r` | `ctrl-r` |
 | Copy / paste / select all in a terminal (on Windows `ctrl-c` also copies while text is selected, otherwise it interrupts, and `ctrl-v` pastes) | `copy` / `paste` / `select_all` | `cmd-c` / `cmd-v` / `cmd-a` | `ctrl-shift-c` / `ctrl-shift-v` / `ctrl-shift-a` |
 | Undo / redo / cut in the file view | `undo` / `redo` / `cut` | `cmd-z` / `cmd-shift-z` / `cmd-x` | `ctrl-z` / `ctrl-shift-z` / `ctrl-x` |
 | Save file | `save` | `cmd-s` | `ctrl-s` |
 | Next / previous change | `next_change` / `previous_change` | `f7` / `shift-f7` | `f7` / `shift-f7` |
 | Go to definition (also `cmd`-click, `cmd-alt`-click opens it to the right) | `go_to_definition` | `f12` | `f12` |
 | Find references (a list of the name's matches in the project) | `find_references` | `shift-f12` | `shift-f12` |
-| Go to symbol in file | `go_to_symbol` | `cmd-shift-o` | `ctrl-alt-shift-o` |
+| Go to symbol in file | `go_to_symbol` | `cmd-shift-o` | `ctrl-shift-o` |
 | Go to line (`line` or `line:column`) | `go_to_line` | `ctrl-g` | `ctrl-g` |
-| Browse the folder of the shown file (the breadcrumbs' list) | `browse_folder` | `cmd-shift-.` | `ctrl-alt-shift-.` |
+| Browse the folder of the shown file (the breadcrumbs' list) | `browse_folder` | `cmd-shift-.` | `ctrl-shift-.` |
 | Go back / forward (also the mouse's back and forward buttons) | `go_back` / `go_forward` | `ctrl--` / `ctrl-shift--` | `alt-left` / `alt-right` |
 | Hide the file view | `hide_file_view` | `escape` | `escape` |
 | Settings page | `open_settings` | `cmd-,` | `ctrl-,` |
@@ -73,7 +81,7 @@ On Linux and Windows every default uses the same key as on macOS with the modifi
 | Detect agents / shells | `detect_agents` / `detect_shells` | | |
 | Toggle notifications | `toggle_notifications` | | |
 | Turn keep awake on or off | `toggle_keep_awake` | | |
-| Quit | `quit` | `cmd-q` | `ctrl-shift-q` |
+| Quit | `quit` | `cmd-q` | `ctrl-q` |
 
 While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab` and `previous_tab` act on the panel's shells instead of the tabs.
 
