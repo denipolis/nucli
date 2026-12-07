@@ -434,6 +434,7 @@ impl Session {
             self.terminal.anchor_prompt(self.kind != Kind::Agent && !agent_running);
         }
         let lines = if agent_running { self.terminal.screen_lines() } else { Vec::new() };
+        self.background = agent_running && crate::strip::background(&lines).unwrap_or(self.background);
         let compacting = lines.iter().any(|line| compacting(line));
         self.chat.tasks.note_stopped(&probe.subagents, &lines);
         let subagents: Vec<Subagent> =
@@ -519,19 +520,61 @@ impl Session {
             cx.notify();
         }
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
-        match (previous, self.activity) {
-            (Activity::Working, Activity::Idle) => Some(format!("{agent} finished")),
-            (previous, Activity::Waiting) if previous != Activity::Waiting => {
-                Some(format!("{agent} is waiting for input"))
-            }
-            _ => None,
+        let (event, held) = change(previous, self.activity, self.held, self.background);
+        self.held = held;
+        match event? {
+            Activity::Waiting => Some(format!("{agent} is waiting for input")),
+            _ => Some(format!("{agent} finished")),
         }
+    }
+}
+
+fn change(previous: Activity, activity: Activity, held: bool, background: bool) -> (Option<Activity>, bool) {
+    match (previous, activity) {
+        (Activity::Working, Activity::Idle) if background => (None, true),
+        (Activity::Working, Activity::Idle) => (Some(Activity::Idle), false),
+        (Activity::Idle, Activity::Idle) if held && !background => (Some(Activity::Idle), false),
+        (previous, Activity::Waiting) if previous != Activity::Waiting => (Some(Activity::Waiting), false),
+        (_, Activity::Idle) => (None, held),
+        _ => (None, false),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_trust, compacting, trust_keys};
+    use super::{asks_trust, change, compacting, trust_keys};
+    use crate::session::Activity;
+
+    #[test]
+    fn finishes_once_the_background_tasks_end() {
+        let rule = "─".repeat(40);
+        let screen = |footer: &str| -> Vec<String> {
+            format!("⏺ Started the job\n{rule}\n❯ \n{rule}\n{footer}\n").lines().map(str::to_string).collect()
+        };
+        let polls = [
+            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"),
+            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"),
+            (Activity::Working, "  1 shell, 1 monitor still running"),
+            (Activity::Idle, "  1 shell, 1 monitor still running"),
+            (Activity::Idle, "  1 shell, 1 monitor still running"),
+            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell"),
+            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell"),
+            (Activity::Idle, "  ? for shortcuts"),
+            (Activity::Idle, "  ? for shortcuts"),
+        ];
+        let (mut previous, mut held, mut events) = (Activity::Idle, false, Vec::new());
+        for (activity, footer) in polls {
+            let background = crate::strip::background(&screen(footer)).unwrap();
+            let (event, next) = change(previous, activity, held, background);
+            events.extend(event);
+            (previous, held) = (activity, next);
+        }
+        assert_eq!(events, vec![Activity::Idle]);
+        assert!(!crate::strip::background(&screen("  1 MCP server failed · /mcp")).unwrap());
+        assert_eq!(change(Activity::Working, Activity::Idle, false, false), (Some(Activity::Idle), false));
+        assert_eq!(change(Activity::Idle, Activity::Waiting, true, true), (Some(Activity::Waiting), false));
+        assert_eq!(change(Activity::Idle, Activity::Working, true, true), (None, false));
+    }
 
     #[test]
     fn spots_compaction_spinners() {

@@ -225,6 +225,7 @@ fn status_text(session: &Session) -> String {
         (_, Activity::Working, _) => "working".into(),
         (_, Activity::Waiting, Some((text, _))) => text.clone(),
         (_, Activity::Waiting, None) => "waiting for a decision".into(),
+        _ if session.background => "working in background".into(),
         (_, _, Some((text, time))) => format!("{text} · {}", crate::history::relative_age(*time)),
         _ => "idle".into(),
     }

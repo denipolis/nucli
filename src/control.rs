@@ -196,7 +196,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text
 
-Statuses: working, waiting (asks for permission or input), idle, done (finished and not seen yet), exited.
+Statuses: working, waiting (asks for permission or input), background (its turn ended while background shells,
+monitors or agents still run; it reports finished once they end), idle, done (finished and not seen yet), exited.
 ";
 
 pub fn short(id: &str) -> &str {
@@ -208,6 +209,7 @@ pub fn status(session: &Session) -> &'static str {
         (Some(_), _) => "exited",
         (_, Activity::Working) => "working",
         (_, Activity::Waiting) => "waiting",
+        _ if session.background => "background",
         _ if session.attention => "done",
         _ => "idle",
     }

@@ -77,6 +77,8 @@ pub struct Session {
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
     pub asked: Option<std::time::Instant>,
+    pub background: bool,
+    pub held: bool,
     pub chat: crate::chat::Chat,
     _events: Task<()>,
 }
@@ -245,6 +247,8 @@ impl Session {
                 inbox: Vec::new(),
                 typed: None,
                 asked: None,
+                background: false,
+                held: false,
                 chat: Default::default(),
                 _events: task,
             };

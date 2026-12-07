@@ -262,6 +262,14 @@ pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
     )
 }
 
+pub fn background(lines: &[String]) -> Option<bool> {
+    let tasks = tasks(lines)?;
+    Some(tasks.iter().any(|(_, task)| {
+        let noun = task.split_once(' ').map_or("", |(_, noun)| noun);
+        ["shell", "monitor", "agent", "background task"].iter().any(|kind| noun.starts_with(kind))
+    }))
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TaskDialog {
     List { current: Option<usize>, rows: Vec<(usize, String)>, stops: bool },
