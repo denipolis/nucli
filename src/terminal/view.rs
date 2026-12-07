@@ -6,14 +6,12 @@ use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
-use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement, Style, Styled, UTF16Selection, Window, anchored, deferred, div, img, point, px,
-    relative, size,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size, Style, Styled,
+    UTF16Selection, Window, anchored, deferred, div, img, point, px, relative, size,
 };
 
 use crate::commands;
@@ -642,21 +640,6 @@ impl Render for Session {
             .child(self.terminal_area(window, cx))
             .children(bar)
             .children(preview)
-            .when(self.chat.capable && self.nucleus, |this| {
-                this.child(
-                    div()
-                        .id(SharedString::from(format!("terminal-chat-{}", self.id)))
-                        .absolute()
-                        .top(px(4.0))
-                        .right(px(10.0))
-                        .px(px(4.0))
-                        .bg(theme.background)
-                        .text_color(theme.faint)
-                        .hover(|style| style.text_color(theme.accent))
-                        .child(format!("{} chat", crate::icons::CHAT))
-                        .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx))),
-                )
-            })
             .into_any_element()
     }
 }
