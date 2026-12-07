@@ -330,10 +330,7 @@ fn prompt_text(content: &Value) -> Option<String> {
         Value::Array(parts) => parts.iter().find(|part| part["type"] == "text")?["text"].as_str()?,
         _ => return None,
     };
-    let text = text.trim();
-    if text.is_empty() || text.starts_with('<') {
-        return None;
-    }
+    let text = crate::messages::user_text(text)?;
     Some(text.chars().take(200).collect::<String>().replace(['\r', '\n'], " "))
 }
 
@@ -358,6 +355,13 @@ mod tests {
 
     fn source(kind: AgentKind, dir: &Path) -> Source {
         Source { profile: format!("{kind:?}"), kind, dir: dir.to_path_buf() }
+    }
+
+    #[test]
+    fn titles_pasted_prompts() {
+        let pasted = "\n\n<pasted_content id=\"4b2e\">\nlong\npaste\n</pasted_content id=\"4b2e\">\n";
+        assert_eq!(prompt_text(&Value::from(pasted)).as_deref(), Some("long paste"));
+        assert_eq!(prompt_text(&Value::from("<command-name>/clear</command-name>")), None);
     }
 
     #[test]

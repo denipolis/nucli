@@ -253,20 +253,15 @@ impl Log {
     }
 
     fn say(&mut self, role: Role, text: &str) {
-        let text = text.trim();
-        let user = role == Role::User;
-        if user && text.starts_with('<') && !text.starts_with("<pasted_content id=\"") {
-            return;
-        }
-        let text = if user { unpasted(text) } else { text.to_string() };
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
+        let text = match role {
+            Role::User => user_text(text),
+            _ => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
+        };
+        let Some(text) = text else { return };
         match self.messages.last_mut() {
             Some(last) if last.role == role && role == Role::Assistant => {
                 last.text.push('\n');
-                last.text.push_str(text);
+                last.text.push_str(&text);
             }
             _ => self.messages.push(Message { at: self.time, ..Message::new(role, text) }),
         }
@@ -401,6 +396,14 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let start = text.find(&format!("<{name}>"))? + name.len() + 2;
     let end = text[start..].find(&format!("</{name}>"))? + start;
     Some(text[start..end].trim())
+}
+
+pub fn user_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.starts_with('<') && !text.starts_with("<pasted_content id=\"") {
+        return None;
+    }
+    Some(unpasted(text).trim().to_string()).filter(|text| !text.is_empty())
 }
 
 fn unpasted(text: &str) -> String {
