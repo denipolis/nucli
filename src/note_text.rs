@@ -73,7 +73,7 @@ fn move_to(lines: &mut Vec<String>, at: usize, group: &str) -> Result<(), String
     let moved: Vec<String> = lines.drain(at..at + span(lines, at)).collect();
     let depth = indent(&moved[0]);
     let mut moved: Vec<String> = moved.iter().map(|line| crate::chat_text::dedent(line, depth).to_string()).collect();
-    moved[0] = check(&moved[0], false)?;
+    moved[0] = check(&strike(&moved[0], false), false)?;
     place(lines, moved, Some(group));
     Ok(())
 }
@@ -675,6 +675,7 @@ mod tests {
         assert_eq!(edited("- [ ] a\n- [x] ~~b~~", Edit::Reopen("b".into())), "- [ ] a\n- [ ] b");
         assert_eq!(edited("- [ ] a\n- [x] b", Edit::Reopen("b".into())), "- [ ] a\n- [ ] b");
         assert_eq!(edited("- [ ] b", Edit::Close("b".into())), "- [x] ~~b~~");
+        assert_eq!(edited("- [x] ~~b~~ @t", Edit::Move("b".into(), "To Do".into())), "## To Do\n- [ ] b @t");
         let nested = edited("## To Do\n- [ ] a\n  - [x] ~~b~~", Edit::Reopen("b".into()));
         assert_eq!(nested, "## To Do\n- [ ] a\n  - [ ] b");
     }
