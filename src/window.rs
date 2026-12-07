@@ -49,6 +49,7 @@ pub struct WorkspaceView {
     pub shown_tab: Option<String>,
     pub settings: Option<crate::settings_view::SettingsPage>,
     pub diff: Option<crate::nucleus_view::Diff>,
+    pub flash: crate::nucleus_view::Flash,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,6 +229,7 @@ impl WorkspaceView {
             shown_tab: None,
             settings: None,
             diff: None,
+            flash: Default::default(),
             _subscriptions: subscriptions,
         }
     }

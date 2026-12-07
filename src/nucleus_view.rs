@@ -11,6 +11,26 @@ use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, nucleus, ui};
 
+const FLASH: std::time::Duration = std::time::Duration::from_millis(1200);
+
+#[derive(Default)]
+pub struct Flash {
+    note: Option<(String, std::time::Instant)>,
+    scroll: bool,
+    columns: [gpui::ScrollHandle; 2],
+}
+
+pub fn flash(view: &mut WorkspaceView, name: String, cx: &mut Context<WorkspaceView>) {
+    view.flash.note = Some((name, std::time::Instant::now()));
+    view.flash.scroll = true;
+    cx.notify();
+    cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(FLASH).await;
+        let _ = view.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
+
 pub struct Diff {
     pub project: std::path::PathBuf,
     pub file: String,
@@ -409,7 +429,7 @@ fn note_menu(note: &Note) -> Vec<menu::Item> {
     items
 }
 
-fn progress(text: &str) -> (usize, usize) {
+pub fn progress(text: &str) -> (usize, usize) {
     text.lines().fold((0, 0), |(done, total), line| match crate::chat_text::block(line) {
         crate::chat_text::Block::Item(_, "✓", _) => (done + 1, total + 1),
         crate::chat_text::Block::Item(_, "○", _) => (done, total + 1),
@@ -520,7 +540,8 @@ fn change_lines(view: &WorkspaceView, path: &std::path::Path, cx: &mut Context<W
 fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let session = note.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
-    let watched = note.tab.is_some() && state.nucleus.watching == note.tab && view.diff.is_none();
+    let flashing = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
+    let watched = flashing || note.tab.is_some() && state.nucleus.watching == note.tab && view.diff.is_none();
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match (&session, &note.changes) {
         (Some(session), _) => {
             let data = session.read(cx);
@@ -592,7 +613,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, cx));
         }
-        lines.extend(crate::note_text::rows(note, cx));
+        lines.extend(crate::note_text::rows(view, state, note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
     let items = note_menu(note);
@@ -639,10 +660,16 @@ fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &
     view.select_tab(id, window, cx);
 }
 
-fn gutter(id: &'static str, width: gpui::Pixels, cards: Vec<AnyElement>) -> Option<AnyElement> {
+fn gutter(
+    id: &'static str,
+    width: gpui::Pixels,
+    cards: Vec<AnyElement>,
+    scroll: &gpui::ScrollHandle,
+) -> Option<AnyElement> {
     (!cards.is_empty()).then(|| {
         div()
             .id(id)
+            .track_scroll(scroll)
             .flex_none()
             .w(width)
             .max_h_full()
@@ -678,8 +705,15 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
     let mut left = Vec::new();
     let mut right = crate::review::cards(view, cx);
     let mut placed = Vec::new();
+    let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
+    let [left_scroll, right_scroll] = &view.flash.columns;
     for note in &state.nucleus.notes {
         let card = note_card(view, state, note, cx);
+        let reveal = |column: &Vec<AnyElement>, scroll: &gpui::ScrollHandle| {
+            if wanted.as_ref() == Some(&note.name) {
+                scroll.scroll_to_item(column.len());
+            }
+        };
         match position(note) {
             Some(at) => {
                 let x = at.x.min(area.width - width).max(px(0.0));
@@ -698,13 +732,19 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
                         .into_any_element(),
                 );
             }
-            None if note.side == Side::Left && !merged => left.push(card),
-            None => right.push(card),
+            None if note.side == Side::Left && !merged => {
+                reveal(&left, left_scroll);
+                left.push(card);
+            }
+            None => {
+                reveal(&right, right_scroll);
+                right.push(card);
+            }
         }
     }
     Notes {
-        left: gutter("nucleus-notes-left", width, left),
-        right: gutter("nucleus-notes-right", width, right),
+        left: gutter("nucleus-notes-left", width, left, left_scroll),
+        right: gutter("nucleus-notes-right", width, right, right_scroll),
         placed,
     }
 }
@@ -850,6 +890,7 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<Worksp
         (None, None) => welcome(view, &state, cx),
     };
     let Notes { left, right, placed } = notes(view, &state, window, cx);
+    view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
     let overlay = view.diff.is_none();
     let width = notes_width(window);

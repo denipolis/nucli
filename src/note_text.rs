@@ -6,6 +6,7 @@ use gpui::{
 
 use crate::chat_text::Block;
 use crate::persist::Note;
+use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus_view, ui};
 
@@ -58,6 +59,26 @@ pub fn outline(text: &str) -> Vec<Group<'_>> {
     groups
 }
 
+pub fn linked(item: &str) -> (&str, Option<&str>) {
+    let item = item.trim_end();
+    let (text, last) = item.rsplit_once(' ').unwrap_or(("", item));
+    match last.strip_prefix('@') {
+        Some(name)
+            if !name.is_empty()
+                && name.chars().all(|character| character.is_alphanumeric() || matches!(character, '-' | '_')) =>
+        {
+            (text.trim_end(), Some(name))
+        }
+        _ => (item, None),
+    }
+}
+
+pub fn target<'a>(notes: &'a [Note], name: &str) -> Option<&'a Note> {
+    notes.iter().find(|note| note.name == name).or_else(|| {
+        notes.iter().find(|note| note.tab.as_ref().is_some_and(|tab| !name.is_empty() && tab.starts_with(name)))
+    })
+}
+
 pub fn folded(note: &Note, title: &str) -> bool {
     note.groups.get(title).copied().unwrap_or(title == DONE)
 }
@@ -74,15 +95,18 @@ fn count(lines: &[&str]) -> usize {
     depths.into_iter().filter(|depth| *depth == top).count()
 }
 
-pub fn rows(note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
     let mut rows = Vec::new();
+    let mut index = 0;
     for group in outline(&note.text) {
         let folded = group.title.is_some_and(|title| folded(note, title));
         if let Some(title) = group.title {
             rows.push(heading(note, title, count(&group.lines), folded, cx));
         }
-        if !folded {
-            rows.extend(lines(&group.lines, cx));
+        if folded {
+            index += group.lines.len();
+        } else {
+            rows.extend(lines(view, state, note, &group.lines, &mut index, cx));
         }
     }
     rows
@@ -114,11 +138,33 @@ fn heading(note: &Note, title: &str, count: usize, folded: bool, cx: &mut Contex
         .into_any_element()
 }
 
-fn lines(lines: &[&str], cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+fn badge(view: &WorkspaceView, target: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = ui::theme(cx);
+    let session = target.tab.as_ref().and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
+    let (glyph, color): (SharedString, _) = match session {
+        Some(session) => crate::sidebar::status_glyph(session, &theme, view.store(cx).tick_fast)
+            .unwrap_or_else(|| (icons::LINK.into(), theme.faint)),
+        None => match nucleus_view::progress(&target.text) {
+            (_, 0) => (icons::LINK.into(), theme.faint),
+            (done, total) => (format!("{done}/{total}").into(), if done == total { theme.green } else { theme.faint }),
+        },
+    };
+    div().flex_none().text_color(color).child(glyph).into_any_element()
+}
+
+fn lines(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    lines: &[&str],
+    index: &mut usize,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let mut code = false;
     let mut rows = Vec::new();
     for line in lines {
+        *index += 1;
         if line.trim_start().starts_with("```") {
             code = !code;
             continue;
@@ -133,28 +179,49 @@ fn lines(lines: &[&str], cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
         }
         let row = match crate::chat_text::block(line) {
             Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, &theme)),
-            Block::Item(depth, marker, item) => div()
-                .flex()
-                .gap(px(6.0))
-                .pl(px(depth as f32 * 8.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(10.0))
-                        .text_color(match marker {
-                            "✓" => theme.green,
-                            "○" => theme.muted,
-                            _ => theme.faint,
-                        })
-                        .child(marker.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(marker == "✓", |this| this.text_color(theme.faint))
-                        .child(crate::chat::inline(item, &theme)),
-                ),
+            Block::Item(depth, marker, item) => {
+                let (text, link) = linked(item);
+                let target = link.and_then(|link| target(&state.nucleus.notes, link));
+                let item = if target.is_some() { text } else { item };
+                let row = div()
+                    .flex()
+                    .gap(px(6.0))
+                    .pl(px(depth as f32 * 8.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(10.0))
+                            .text_color(match marker {
+                                "✓" => theme.green,
+                                "○" => theme.muted,
+                                _ => theme.faint,
+                            })
+                            .child(marker.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(marker == "✓", |this| this.text_color(theme.faint))
+                            .child(crate::chat::inline(item, &theme)),
+                    )
+                    .children(target.map(|target| badge(view, target, cx)));
+                if let Some(target) = target {
+                    let name = target.name.clone();
+                    rows.push(
+                        row.id(SharedString::from(format!("note-line-{}-{index}", note.name)))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                nucleus_view::flash(view, name.clone(), cx);
+                            }))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                row
+            }
             Block::Quote(quote) => div()
                 .pl(px(8.0))
                 .border_l_2()
@@ -198,6 +265,28 @@ mod tests {
     fn counts_the_items_of_a_group() {
         assert_eq!(count(&["- [ ] a", "  - [ ] a1", "- [ ] b", "text"]), 2);
         assert_eq!(count(&["text"]), 0);
+    }
+
+    #[test]
+    fn reads_the_link_at_the_end_of_an_item() {
+        assert_eq!(linked("Build feature A · app @feature-a"), ("Build feature A · app", Some("feature-a")));
+        assert_eq!(linked("Test it @3f2a9c1d "), ("Test it", Some("3f2a9c1d")));
+        assert_eq!(linked("@plan"), ("", Some("plan")));
+        assert_eq!(linked("mail me@host.dev"), ("mail me@host.dev", None));
+        assert_eq!(linked("see @plan."), ("see @plan.", None));
+        assert_eq!(linked("a @ b"), ("a @ b", None));
+        assert_eq!(linked("plain"), ("plain", None));
+    }
+
+    #[test]
+    fn finds_the_linked_note() {
+        let notes = vec![
+            Note { name: "feature-a".into(), ..Default::default() },
+            Note { name: "tests".into(), tab: Some("3f2a9c1d-77".into()), ..Default::default() },
+        ];
+        assert_eq!(target(&notes, "feature-a").map(|note| note.name.as_str()), Some("feature-a"));
+        assert_eq!(target(&notes, "3f2a9c1d").map(|note| note.name.as_str()), Some("tests"));
+        assert!(target(&notes, "missing").is_none());
     }
 
     #[test]
