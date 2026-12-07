@@ -1,11 +1,12 @@
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, InteractiveElement,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    Size, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, px,
-    relative, size,
+    AnyElement, AnyView, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, SharedString, Size, StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, actions, div, fill, point, px, relative, size,
 };
 
 use gpui::prelude::FluentBuilder;
@@ -134,6 +135,45 @@ pub enum InputEvent {
     NextField,
 }
 
+#[derive(Clone)]
+pub struct Atom {
+    pub range: Range<usize>,
+    pub label: SharedString,
+    pub tip: Tip,
+}
+
+pub type Tip = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+type Swaps = Vec<(Range<usize>, Range<usize>)>;
+
+fn to_shown(at: usize, swaps: &Swaps) -> usize {
+    let mut shift = 0isize;
+    for (real, shown) in swaps {
+        if at >= real.end {
+            shift = shown.end as isize - real.end as isize;
+        } else if at > real.start {
+            return shown.start;
+        } else {
+            break;
+        }
+    }
+    (at as isize + shift) as usize
+}
+
+fn to_real(at: usize, swaps: &Swaps) -> usize {
+    let mut shift = 0isize;
+    for (real, shown) in swaps {
+        if at >= shown.end {
+            shift = real.end as isize - shown.end as isize;
+        } else if at > shown.start {
+            return if at - shown.start <= shown.len() / 2 { real.start } else { real.end };
+        } else {
+            break;
+        }
+    }
+    (at as isize + shift) as usize
+}
+
 pub struct TextInput {
     focus: FocusHandle,
     pub text: String,
@@ -148,6 +188,8 @@ pub struct TextInput {
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     typing: bool,
+    atoms: Vec<Atom>,
+    atoms_for: String,
 }
 
 const MAX_LINES: f32 = 10.0;
@@ -156,6 +198,7 @@ struct Layout {
     lines: Vec<(usize, WrappedLine)>,
     line_height: Pixels,
     scroll: Pixels,
+    swaps: Swaps,
 }
 
 impl Layout {
@@ -164,6 +207,7 @@ impl Layout {
     }
 
     fn position(&self, offset: usize) -> Point<Pixels> {
+        let offset = to_shown(offset, &self.swaps);
         let mut top = px(0.0);
         for (start, line) in &self.lines {
             if offset <= start + line.len() {
@@ -176,6 +220,10 @@ impl Layout {
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
+        to_real(self.shown_index_at(position), &self.swaps)
+    }
+
+    fn shown_index_at(&self, position: Point<Pixels>) -> usize {
         let mut top = px(0.0);
         for (index, (start, line)) in self.lines.iter().enumerate() {
             let height = line.size(self.line_height).height;
@@ -234,7 +282,33 @@ impl TextInput {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            atoms: Vec::new(),
+            atoms_for: String::new(),
         }
+    }
+
+    pub fn set_atoms(&mut self, atoms: Vec<Atom>, cx: &mut Context<Self>) {
+        self.atoms = atoms;
+        self.atoms_for = self.text.clone();
+        cx.notify();
+    }
+
+    fn atoms(&self) -> &[Atom] {
+        if self.atoms_for == self.text { &self.atoms } else { &[] }
+    }
+
+    fn snap(&self, offset: usize, back: bool) -> usize {
+        self.atoms()
+            .iter()
+            .find(|atom| atom.range.start < offset && offset < atom.range.end)
+            .map_or(offset, |atom| if back { atom.range.start } else { atom.range.end })
+    }
+
+    fn apart(&self, range: &Range<usize>, text: &str) -> (bool, bool) {
+        let typed = |edge: Option<char>| edge.is_some_and(|edge| !edge.is_whitespace());
+        let before = typed(text.chars().next()) && self.atoms().iter().any(|atom| atom.range.end == range.start);
+        let after = typed(text.chars().last()) && self.atoms().iter().any(|atom| atom.range.start == range.end);
+        (before, after)
     }
 
     pub fn cursor_offset(&self) -> usize {
@@ -335,7 +409,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let offset = self.boundary(offset);
+        let offset = self.snap(self.boundary(offset), offset < self.cursor());
         self.selected = offset..offset;
         self.reversed = false;
         self.typing = false;
@@ -343,7 +417,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let offset = self.boundary(offset);
+        let offset = self.snap(self.boundary(offset), offset < self.cursor());
         self.typing = false;
         if self.reversed {
             self.selected.start = offset
@@ -358,10 +432,16 @@ impl TextInput {
     }
 
     fn previous(&self, offset: usize) -> usize {
+        if let Some(atom) = self.atoms().iter().find(|atom| atom.range.end == offset) {
+            return atom.range.start;
+        }
         self.text[..offset].char_indices().next_back().map(|(index, _)| index).unwrap_or(0)
     }
 
     fn next(&self, offset: usize) -> usize {
+        if let Some(atom) = self.atoms().iter().find(|atom| atom.range.start == offset) {
+            return atom.range.end;
+        }
         self.text[offset..].chars().next().map(|c| offset + c.len_utf8()).unwrap_or(self.text.len())
     }
 
@@ -412,6 +492,7 @@ impl TextInput {
     }
 
     fn erase(&mut self, target: usize, cx: &mut Context<Self>) {
+        let target = self.snap(target, target < self.cursor());
         let range = match self.selected.is_empty() {
             true => target.min(self.cursor())..target.max(self.cursor()),
             false => self.selected.clone(),
@@ -614,7 +695,12 @@ impl EntityInputHandler for TextInput {
         let range =
             range.map(|range| self.range_from_utf16(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         self.remember(true);
-        self.apply(range, text, cx);
+        let (before, after) = self.apart(&range, text);
+        self.apply(range, &format!("{}{text}{}", if before { " " } else { "" }, if after { " " } else { "" }), cx);
+        if after {
+            let at = self.selected.end - 1;
+            self.selected = at..at;
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -692,38 +778,62 @@ impl IntoElement for InputElement {
     }
 }
 
-fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>, Pixels) {
+fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>, Pixels, Swaps) {
     let theme = ui::theme(cx);
     let style = window.text_style();
-    let (text, color) = if input.text.is_empty() {
-        (input.placeholder.clone(), theme.faint)
-    } else {
-        (SharedString::from(input.text.clone()), theme.text)
-    };
+    let size = style.font_size.to_pixels(window.rem_size());
     let base = TextRun {
-        len: text.len(),
+        len: 0,
         font: style.font(),
-        color,
+        color: theme.text,
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let runs = match &input.marked {
-        Some(marked) if !input.text.is_empty() => vec![
-            TextRun { len: marked.start, ..base.clone() },
+    if input.text.is_empty() {
+        let text = input.placeholder.clone();
+        return (text.clone(), vec![TextRun { len: text.len(), color: theme.faint, ..base }], size, Vec::new());
+    }
+    let mut shown = String::new();
+    let mut swaps = Swaps::new();
+    let mut at = 0;
+    for atom in input.atoms() {
+        shown.push_str(&input.text[at..atom.range.start]);
+        let start = shown.len();
+        shown.push_str(&atom.label);
+        swaps.push((atom.range.clone(), start..shown.len()));
+        at = atom.range.end;
+    }
+    shown.push_str(&input.text[at..]);
+    let marked = input.marked.as_ref().map(|marked| to_shown(marked.start, &swaps)..to_shown(marked.end, &swaps));
+    let mut points = vec![0, shown.len()];
+    points.extend(swaps.iter().flat_map(|(_, label)| [label.start, label.end]));
+    points.extend(marked.iter().flat_map(|marked| [marked.start, marked.end]));
+    points.sort();
+    points.dedup();
+    let runs = points
+        .windows(2)
+        .map(|pair| {
+            let within = |range: &Range<usize>| range.start <= pair[0] && pair[1] <= range.end;
+            let atom = swaps.iter().any(|(_, label)| within(label));
+            let underline = match (atom, marked.as_ref().is_some_and(within)) {
+                (true, _) => Some(theme.accent.opacity(0.6)),
+                (false, true) => Some(theme.text),
+                _ => None,
+            };
             TextRun {
-                len: marked.end - marked.start,
-                underline: Some(UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false }),
+                len: pair[1] - pair[0],
+                color: if atom { theme.accent } else { theme.text },
+                underline: underline.map(|color| UnderlineStyle {
+                    color: Some(color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
                 ..base.clone()
-            },
-            TextRun { len: text.len() - marked.end, ..base },
-        ]
-        .into_iter()
-        .filter(|run| run.len > 0)
-        .collect(),
-        _ => vec![base],
-    };
-    (text, runs, style.font_size.to_pixels(window.rem_size()))
+            }
+        })
+        .collect();
+    (shown.into(), runs, size, swaps)
 }
 
 fn shape(
@@ -772,7 +882,7 @@ impl Element for InputElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
-        let (text, runs, font_size) = styled(input, window, cx);
+        let (text, runs, font_size, _) = styled(input, window, cx);
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
@@ -798,10 +908,11 @@ impl Element for InputElement {
     ) -> Prepaint {
         let theme = ui::theme(cx);
         let input = self.input.read(cx);
-        let (text, runs, font_size) = styled(input, window, cx);
+        let (text, runs, font_size, swaps) = styled(input, window, cx);
         let width = input.multiline.then_some(bounds.size.width);
         let line_height = window.line_height();
-        let mut layout = Layout { lines: shape(text, &runs, font_size, width, window), line_height, scroll: px(0.0) };
+        let lines = shape(text, &runs, font_size, width, window);
+        let mut layout = Layout { lines, line_height, scroll: px(0.0), swaps };
         let cursor_index = if input.text.is_empty() { 0 } else { input.cursor() };
         let at = layout.position(cursor_index);
         layout.scroll = (at.y + line_height - bounds.size.height).max(px(0.0));
@@ -850,10 +961,39 @@ impl Element for InputElement {
                 window.paint_quad(cursor);
             }
         });
-        self.input.update(cx, |input, _| {
+        self.input.update(cx, |input, cx| {
+            let moved = |old: &Layout| old.swaps != layout.swaps || old.scroll != layout.scroll;
+            if !input.atoms().is_empty() && (input.layout.as_ref().is_none_or(moved) || input.bounds != Some(bounds)) {
+                cx.notify();
+            }
             input.layout = Some(layout);
             input.bounds = Some(bounds);
         });
+    }
+}
+
+impl TextInput {
+    fn tips(&self) -> Vec<AnyElement> {
+        let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return Vec::new() };
+        self.atoms()
+            .iter()
+            .enumerate()
+            .flat_map(|(index, atom)| {
+                let quads = layout.quads(&atom.range, bounds.size.width);
+                quads.into_iter().enumerate().map(move |(part, quad)| {
+                    let tip = atom.tip.clone();
+                    div()
+                        .id(SharedString::from(format!("input-atom-{index}-{part}")))
+                        .absolute()
+                        .left(quad.origin.x)
+                        .top(quad.origin.y - layout.scroll)
+                        .w(quad.size.width)
+                        .h(quad.size.height)
+                        .tooltip(move |window, cx| tip(window, cx))
+                        .into_any_element()
+                })
+            })
+            .collect()
     }
 }
 
@@ -861,6 +1001,7 @@ impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = settings::get(cx).ui_font_size();
         div()
+            .relative()
             .key_context(if self.multiline { "TextInput multiline" } else { "TextInput" })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -937,6 +1078,7 @@ impl Render for TextInput {
             .on_action(cx.listener(|_, _: &NextField, _, cx| cx.emit(InputEvent::NextField)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .child(InputElement { input: cx.entity() })
+            .children(self.tips())
     }
 }
 
@@ -950,5 +1092,12 @@ mod tests {
         assert_eq!(word_start("a×b", 4), 3);
         assert_eq!(word_start("привіт світ", "привіт світ".len()), "привіт ".len());
         assert_eq!(word_start("word", 4), 0);
+    }
+
+    #[test]
+    fn maps_offsets_around_atoms() {
+        let swaps: Swaps = vec![(4..14, 4..10), (20..30, 16..18)];
+        assert_eq!([0, 4, 9, 14, 17, 20, 30, 32].map(|at| to_shown(at, &swaps)), [0, 4, 4, 10, 13, 16, 18, 20]);
+        assert_eq!([0, 4, 6, 8, 10, 13, 17, 18, 20].map(|at| to_real(at, &swaps)), [0, 4, 4, 14, 14, 17, 20, 30, 32]);
     }
 }

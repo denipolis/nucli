@@ -68,6 +68,55 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn image_words(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find(|c: char| !c.is_whitespace()).map(|skip| at + skip) {
+        let rest = &text[start..];
+        let bare = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (length, word) = match rest.strip_prefix('\'').and_then(|_| quoted_end(rest)) {
+            Some(end) => (end, rest[1..end - 1].replace("'\\''", "'")),
+            None => (bare, rest[..bare].to_string()),
+        };
+        let path = PathBuf::from(word);
+        if path.is_absolute() && crate::editor::is_image(&path) {
+            found.push((start..start + length, path));
+        }
+        at = start + length;
+    }
+    found
+}
+
+fn quoted_end(rest: &str) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        let close = at + rest[at..].find('\'')?;
+        if !rest[close..].starts_with("'\\''") {
+            return Some(close + 1);
+        }
+        at = close + 4;
+    }
+}
+
+fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (range, _) in found {
+        out.push_str(&text[at..range.start]);
+        at = range.end;
+        if text[at..].starts_with(' ') && (out.is_empty() || out.ends_with(char::is_whitespace)) {
+            at += 1;
+        }
+    }
+    out + &text[at..]
+}
+
+fn insert_word(composer: &mut TextInput, word: &str, cx: &mut Context<TextInput>) {
+    let before = composer.text[..composer.cursor_offset()].chars().next_back();
+    let gap = before.is_some_and(|before| !before.is_whitespace());
+    composer.insert(&format!("{}{word} ", if gap { " " } else { "" }), cx);
+}
+
 fn untag(text: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
@@ -418,10 +467,7 @@ impl Session {
         }
         self.show_chat(window, cx);
         let composer = self.composer(cx);
-        composer.update(cx, |composer, cx| {
-            let gap = !composer.text.is_empty() && !composer.text.ends_with([' ', '\n']);
-            composer.insert(&format!("{}{text} ", if gap { " " } else { "" }), cx);
-        });
+        composer.update(cx, |composer, cx| insert_word(composer, text, cx));
         self.focus_view(window, cx);
         cx.notify();
     }
@@ -455,12 +501,76 @@ impl Session {
     }
 
     pub fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        for path in paths {
+        let (images, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|path| crate::editor::is_image(path));
+        for path in files {
             if !self.chat.attachments.contains(&path) {
                 self.chat.attachments.push(path);
             }
         }
+        let composer = self.composer(cx);
+        composer.update(cx, |composer, cx| {
+            let known: Vec<PathBuf> = image_words(&composer.text).into_iter().map(|(_, path)| path).collect();
+            let words: Vec<String> =
+                images.iter().filter(|path| !known.contains(path)).map(|path| shell_word(path)).collect();
+            if !words.is_empty() {
+                insert_word(composer, &words.join(" "), cx);
+            }
+        });
         cx.notify();
+    }
+
+    fn detach(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.chat.attachments.retain(|attached| attached != path);
+        let composer = self.composer(cx);
+        composer.update(cx, |composer, cx| {
+            if let Some((range, _)) = image_words(&composer.text).into_iter().find(|(_, image)| image == path) {
+                let end = if composer.text[range.end..].starts_with(' ') { range.end + 1 } else { range.end };
+                composer.splice(range.start..end, "", cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = self.chat.composer.clone() else { return };
+        let text = composer.read(cx).text.clone();
+        let wanted: Vec<String> = crate::terminal::links::tokens(&text)
+            .into_iter()
+            .map(|(_, token)| token)
+            .filter(|token| token.starts_with('@') && crate::terminal::links::might_be_target(token))
+            .filter(|token| self.chat.checked.insert(token.to_string()))
+            .map(str::to_string)
+            .collect();
+        self.resolve(wanted, cx);
+        let images = image_words(&text);
+        let mut atoms: Vec<crate::text_input::Atom> = images
+            .iter()
+            .enumerate()
+            .map(|(index, (range, path))| {
+                let path = path.clone();
+                crate::text_input::Atom {
+                    range: range.clone(),
+                    label: crate::chat_text::image_label(index + 1).into(),
+                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::image(path.clone(), cx)),
+                }
+            })
+            .collect();
+        for (range, token) in crate::terminal::links::tokens(&text) {
+            let inside = images.iter().any(|(image, _)| range.start < image.end && image.start < range.end);
+            if let (false, true, Some(crate::terminal::links::Target::File(path, line))) =
+                (inside, token.starts_with('@'), self.chat.links.get(token))
+            {
+                let (label, path, line) = (crate::chat_text::file_label(token, path), path.clone(), *line);
+                atoms.push(crate::text_input::Atom {
+                    range,
+                    label: label.into(),
+                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::file(path.clone(), line, cx)),
+                });
+            }
+        }
+        atoms.sort_by_key(|atom| atom.range.start);
+        composer.update(cx, |composer, cx| composer.set_atoms(atoms, cx));
     }
 
     fn pick_attachments(&mut self, cx: &mut Context<Self>) {
@@ -509,10 +619,11 @@ impl Session {
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
-        let text = composer.read(cx).text.trim().to_string();
-        let (images, files): (Vec<PathBuf>, Vec<PathBuf>) =
-            self.chat.attachments.iter().cloned().partition(|path| crate::editor::is_image(path));
-        let paths: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
+        let typed = composer.read(cx).text.clone();
+        let found = image_words(&typed);
+        let text = without_images(&typed, &found).trim().to_string();
+        let images: Vec<PathBuf> = found.into_iter().map(|(_, path)| path).collect();
+        let paths: Vec<String> = self.chat.attachments.iter().map(|path| shell_word(path)).collect();
         let quote = self
             .chat
             .reply
@@ -604,15 +715,10 @@ impl Session {
     }
 
     fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
-        for path in sent.iter().flat_map(|sent| &sent.images) {
-            if !self.chat.attachments.contains(path) {
-                self.chat.attachments.push(path.clone());
-            }
-        }
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
             let draft = composer.text.trim().to_string();
-            let texts = sent.into_iter().map(|sent| sent.text).filter(|text| !text.is_empty());
+            let texts = sent.iter().map(Sent::typed).filter(|text| !text.is_empty());
             let text = texts.chain((!draft.is_empty()).then_some(draft));
             let text = text.collect::<Vec<_>>().join("\n\n");
             composer.clear(cx);
@@ -748,6 +854,10 @@ impl Session {
                 }
             }
         }
+        self.resolve(wanted, cx);
+    }
+
+    fn resolve(&mut self, wanted: Vec<String>, cx: &mut Context<Self>) {
         if wanted.is_empty() {
             return;
         }
@@ -775,6 +885,7 @@ impl Session {
                 let mut links = (*session.chat.links).clone();
                 links.extend(found);
                 session.chat.links = std::rc::Rc::new(links);
+                session.composer_changed(cx);
                 cx.notify();
             });
         })
@@ -1038,6 +1149,7 @@ impl Session {
                     session.chat.draft = text;
                     crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx));
                 }
+                session.composer_changed(cx);
                 session.complete(cx);
                 cx.notify();
             }
@@ -1078,6 +1190,7 @@ impl Session {
         })
         .detach();
         self.chat.composer = Some(composer.clone());
+        self.composer_changed(cx);
         composer
     }
 }
@@ -2456,6 +2569,7 @@ fn question(
 fn attachment(
     path: &std::path::Path,
     index: usize,
+    label: Option<String>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
@@ -2488,7 +2602,7 @@ fn attachment(
                 )
             }
         })
-        .child(div().min_w_0().truncate().child(name))
+        .child(div().min_w_0().truncate().child(label.unwrap_or(name)))
         .child(
             div()
                 .id(SharedString::from(format!("chat-detach-{index}")))
@@ -2496,10 +2610,7 @@ fn attachment(
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.red))
                 .child(icons::CROSS)
-                .on_click(cx.listener(move |session, _, _, cx| {
-                    session.chat.attachments.retain(|path| *path != target);
-                    cx.notify();
-                })),
+                .on_click(cx.listener(move |session, _, _, cx| session.detach(&target, cx))),
         )
         .into_any_element()
 }
@@ -2690,8 +2801,14 @@ fn composer_box(
     let id = session.id.clone();
     let claude = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Claude);
     let mode = mode.or_else(|| claude.then(|| "default mode".to_string()));
-    let attachments: Vec<AnyElement> =
-        session.chat.attachments.iter().enumerate().map(|(index, path)| attachment(path, index, theme, cx)).collect();
+    let images = image_words(&composer.read(cx).text);
+    let files = session.chat.attachments.iter().map(|path| (path.clone(), None));
+    let images = images.into_iter().enumerate().map(|(index, (_, path))| (path, Some(format!("Image #{}", index + 1))));
+    let attachments: Vec<AnyElement> = files
+        .chain(images)
+        .enumerate()
+        .map(|(index, (path, label))| attachment(&path, index, label, theme, cx))
+        .collect();
     let working = session.activity == Activity::Working;
     let agent = session.profile.clone().filter(|_| session.nucleus).map(|profile| {
         let (glyph, color) = profile_glyph(session, cx);
@@ -3250,6 +3367,17 @@ mod tests {
         let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "[Image #1]") };
         assert!(!sent("").taken_by(&old));
         assert_eq!(untag("a [Image #12] b [Image #x]"), "a   b [Image #x]");
+    }
+
+    #[test]
+    fn finds_image_paths_in_the_input() {
+        let text = "look /tmp/a.png and '/tmp/my shot.PNG' at @src/b.png or /tmp/c.rs\n'/tmp/it'\\''s.jpg'";
+        let found = image_words(text);
+        let paths: Vec<&str> = found.iter().map(|(_, path)| path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/tmp/a.png", "/tmp/my shot.PNG", "/tmp/it's.jpg"]);
+        assert_eq!(&text[found[1].0.clone()], "'/tmp/my shot.PNG'");
+        assert_eq!(without_images(text, &found), "look and at @src/b.png or /tmp/c.rs\n");
+        assert_eq!(without_images("/tmp/a.png fix it", &image_words("/tmp/a.png fix it")), "fix it");
     }
 
     #[test]
