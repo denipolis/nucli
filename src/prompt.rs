@@ -101,9 +101,11 @@ impl Render for Prompt {
                             )
                             .child(buttons)
                             .child(div().mt(px(8.0)).text_color(theme.faint).child(format!(
-                                "{} move  {} choose  {} cancel",
+                                "{} move  {} choose {}  {} cancel {}",
                                 icons::KEY_UP_DOWN,
+                                icons::CHECK,
                                 icons::KEY_ENTER,
+                                icons::CLOSE,
                                 icons::KEY_ESC
                             ))),
                     ),

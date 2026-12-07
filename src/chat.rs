@@ -2562,11 +2562,11 @@ fn question(
         }
     }
     card = card.children(paragraph.take().map(prose));
-    let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
+    let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
     let hint = if options.is_some() {
-        format!("{} move  {enter} choose  {esc} cancel  or click an option", icons::KEY_UP_DOWN)
+        format!("{} move  {check} choose {enter}  {close} cancel {esc}  or click an option", icons::KEY_UP_DOWN)
     } else {
-        format!("keys go to the agent  {enter} confirm  {esc} cancel")
+        format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
 }
