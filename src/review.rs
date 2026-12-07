@@ -2,11 +2,12 @@ use gpui::prelude::FluentBuilder;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::git::Change;
+use crate::palette::{self, Palette};
 use crate::store::{self, Store};
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
@@ -17,6 +18,7 @@ pub struct Review {
     pub project: PathBuf,
     pub requester: Option<String>,
     pub note: String,
+    pub options: Vec<String>,
     pub files: Option<Vec<Change>>,
 }
 
@@ -40,26 +42,12 @@ pub fn changes(dir: &Path, wanted: &[String]) -> Vec<Change> {
 }
 
 impl Store {
-    pub fn request_review(
-        &mut self,
-        workspace: String,
-        project: PathBuf,
-        requester: Option<String>,
-        note: String,
-        wanted: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> u64 {
+    pub fn request_review(&mut self, mut review: Review, wanted: Vec<String>, cx: &mut Context<Self>) -> u64 {
         self.next_review += 1;
         let id = self.next_review;
-        let dir = project.clone();
-        self.reviews.push(Review {
-            id,
-            workspace,
-            project,
-            requester: requester.clone(),
-            note: note.clone(),
-            files: None,
-        });
+        review.id = id;
+        let (dir, requester, note) = (review.project.clone(), review.requester.clone(), review.note.clone());
+        self.reviews.push(review);
         cx.spawn(async move |this, cx| {
             let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
             let _ = this.update(cx, |store, cx| {
@@ -87,7 +75,46 @@ impl Store {
     }
 }
 
-fn approve(id: u64, cx: &mut Context<WorkspaceView>) {
+fn approved(count: usize, staged: Result<(), String>, said: &str) -> String {
+    let text = match staged {
+        Ok(()) => format!("approved by the user: {count} files staged."),
+        Err(error) => format!("approved by the user, but staging failed: {}.", error.trim().trim_end_matches('.')),
+    };
+    match said.trim() {
+        "" => text,
+        said => format!("{text} {said}"),
+    }
+}
+
+fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(review) = view.store(cx).reviews.iter().find(|review| review.id == id) else { return };
+    let finish = move |said: String, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        if view.diff.is_some() {
+            crate::nucleus::watch(view, None, window, cx);
+        }
+        approve(id, said, cx);
+    };
+    let theme = ui::theme(cx);
+    let first = palette::Item::new("approve", move |view, window, cx| {
+        finish(view.prompt_text.trim().to_string(), view, window, cx)
+    })
+    .glyph(icons::CHECK, Some(theme.green));
+    let options = review.options.clone().into_iter().map(|option| {
+        palette::Item::new(option.clone(), move |view, window, cx| finish(option.clone(), view, window, cx))
+            .glyph(icons::REPLY, None)
+    });
+    let items: Vec<palette::Item> = std::iter::once(first).chain(options).collect();
+    view.prompt_text.clear();
+    let palette = cx.new(|cx| {
+        let mut palette = Palette::new("approve · anything to add?", "type your own", items, 0, cx);
+        palette.prompt = true;
+        palette.choices = true;
+        palette
+    });
+    view.show_palette(palette, window, cx);
+}
+
+fn approve(id: u64, said: String, cx: &mut Context<WorkspaceView>) {
     let store = store::store(cx);
     let Some(review) = store.read(cx).reviews.iter().find(|review| review.id == id) else { return };
     let (dir, paths): (PathBuf, Vec<String>) =
@@ -98,10 +125,7 @@ fn approve(id: u64, cx: &mut Context<WorkspaceView>) {
             .background_executor()
             .spawn(async move { if paths.is_empty() { Ok(()) } else { crate::git::stage(&dir, &paths) } })
             .await;
-        let text = match result {
-            Ok(()) => format!("approved by the user: {count} files staged."),
-            Err(error) => format!("approved by the user, but staging failed: {}", error.trim()),
-        };
+        let text = approved(count, result, &said);
         store.update(cx, |store, cx| store.answer_review(id, text, cx));
     })
     .detach();
@@ -221,14 +245,9 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                         theme.green,
                                         cx,
                                     )
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
-                                            if view.diff.is_some() {
-                                                crate::nucleus::watch(view, None, window, cx);
-                                            }
-                                            approve(id, cx);
-                                        },
-                                    )),
+                                    .on_click(
+                                        cx.listener(move |view, _, window, cx| approve_dialog(view, id, window, cx)),
+                                    ),
                                 )
                                 .child(
                                     button(
@@ -258,6 +277,16 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adds_what_the_user_said_to_the_approval() {
+        assert_eq!(approved(2, Ok(()), ""), "approved by the user: 2 files staged.");
+        assert_eq!(approved(2, Ok(()), " commit it "), "approved by the user: 2 files staged. commit it");
+        assert_eq!(
+            approved(0, Err("fatal: x\n".into()), "push"),
+            "approved by the user, but staging failed: fatal: x. push"
+        );
+    }
 
     #[test]
     fn lists_the_reviewed_changes() {

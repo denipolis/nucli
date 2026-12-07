@@ -99,6 +99,7 @@ pub struct Palette {
     rows: Vec<Row>,
     selected: usize,
     pub prompt: bool,
+    pub choices: bool,
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
     pub below: bool,
@@ -145,6 +146,7 @@ impl Palette {
             rows: Vec::new(),
             selected: 0,
             prompt: false,
+            choices: false,
             digits: false,
             anchor: None,
             below: false,
@@ -261,7 +263,7 @@ impl Palette {
         if self.prompt {
             let text = self.input.read(cx).text.clone();
             cx.emit(PaletteEvent::Text(text));
-            if let Some(item) = self.items.first().cloned() {
+            if let Some(item) = self.current().or(self.items.first()).cloned() {
                 cx.emit(PaletteEvent::Confirm(item, alternate));
             }
             return;
@@ -358,11 +360,14 @@ impl Render for Palette {
                                         .min_w_0()
                                         .gap(px(10.0))
                                         .overflow_hidden()
-                                        .child(div().flex_none().child(highlighted(
-                                            &item.title,
-                                            positions,
-                                            if active { theme.on_accent } else { theme.accent },
-                                        )))
+                                        .child(match palette.choices {
+                                            true => div().min_w_0().truncate().child(item.title.clone()),
+                                            false => div().flex_none().child(highlighted(
+                                                &item.title,
+                                                positions,
+                                                if active { theme.on_accent } else { theme.accent },
+                                            )),
+                                        })
                                         .child(div().text_color(faint).truncate().child(item.subtitle.clone())),
                                 )
                                 .child(div().flex_none().text_color(faint).child(item.detail.clone()))
@@ -374,6 +379,7 @@ impl Render for Palette {
         )
         .track_scroll(&self.scroll)
         .h(line * (count.clamp(1, 14) as f32));
+        let choices = self.prompt && self.choices;
         let mut body = div()
             .w(px(if self.anchor.is_some() { 520.0 } else { 640.0 }))
             .bg(theme.elevated)
@@ -398,13 +404,29 @@ impl Render for Palette {
                             .text_color(theme.on_accent)
                             .child(ui::title(&self.title)),
                     )
-                    .child(self.input.clone()),
+                    .when(!choices, |this| this.child(self.input.clone())),
             );
         if count > 0 {
             body = body.child(list);
         }
+        if choices {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(line)
+                    .px(px(10.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().w(px(16.0)).flex_none().text_color(theme.muted).child(icons::EDIT))
+                    .child(self.input.clone()),
+            );
+        }
         let (enter, esc, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CLOSE);
-        let hints = if self.prompt {
+        let hints = if choices && count > 0 {
+            format!("{} move  {} choose {enter}  {close} cancel {esc}", icons::KEY_UP_DOWN, icons::CHECK)
+        } else if self.prompt {
             format!("{} ok {enter}  {close} cancel {esc}", icons::CHECK)
         } else {
             format!("{} move  {} open {enter}  {close} close {esc}", icons::KEY_UP_DOWN, icons::OPEN)

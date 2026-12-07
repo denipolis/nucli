@@ -190,8 +190,10 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           for / and ! commands)
   nucli keys <tab> <key>...               press keys: enter, escape, up, down, tab, space, y, 1, ctrl-c
   nucli close <tab>                       close a tab
-  nucli review [-p <project>] <note> [file...]
-                                          ask the user to review uncommitted changes (all, or these files)
+  nucli review [-p <project>] [--option <next step>]... <note> [file...]
+                                          ask the user to review uncommitted changes (all, or these files);
+                                          approving offers each --option, so the user can pick a next step
+                                          or type one
   nucli open <folder>                     add a folder to the workspace as a project (the Nucleus only)
   nucli note <name> [--title <title>] [--tab <tab>] [--changes <project>] [--left|--right]
              [--color <color>] [text]     show a note to the user beside the Nucleus chat, or update it
@@ -779,19 +781,51 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
     Ok(if lines.is_empty() { "No notes.".into() } else { lines.join("\n") })
 }
 
+#[derive(Debug, PartialEq)]
+struct ReviewArgs {
+    project: Option<String>,
+    options: Vec<String>,
+    note: String,
+    files: Vec<String>,
+}
+
+fn review_args(args: &[String]) -> Result<ReviewArgs, String> {
+    let mut rest = args.iter();
+    let (mut project, mut options, mut words) = (None, Vec::new(), Vec::new());
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-p" | "--project" if project.is_none() && words.is_empty() => {
+                project = Some(rest.next().cloned().ok_or("-p needs a project.")?)
+            }
+            "--option" => {
+                let option = rest.next().map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+                options.push(option.filter(|text| !text.is_empty()).ok_or("--option needs a text.")?);
+            }
+            _ => words.push(arg.clone()),
+        }
+    }
+    let (note, files) = words
+        .split_first()
+        .ok_or("Say what to review: nucli review [--option \"<next step>\"]... \"<note>\" [file...]")?;
+    Ok(ReviewArgs { project, options, note: note.clone(), files: files.to_vec() })
+}
+
 fn review(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
-    let (project, rest) = match args {
-        [flag, project, rest @ ..] if flag == "-p" || flag == "--project" => (Some(project.as_str()), rest),
-        rest => (None, rest),
-    };
-    let (note, files) = rest.split_first().ok_or("Say what to review: nucli review \"<note>\" [file...]")?;
-    let (workspace, path) = target_project(caller, project, cx)?;
-    if path.as_os_str().is_empty() {
+    let ReviewArgs { project, options, note, files } = review_args(args)?;
+    let (workspace, project) = target_project(caller, project.as_deref(), cx)?;
+    if project.as_os_str().is_empty() {
         return Err("Name the project: nucli review -p <project> ...".into());
     }
-    let id = store::store(cx).update(cx, |store, cx| {
-        store.request_review(workspace, path, caller.map(String::from), note.clone(), files.to_vec(), cx)
-    });
+    let review = crate::review::Review {
+        id: 0,
+        workspace,
+        project,
+        requester: caller.map(String::from),
+        note,
+        options,
+        files: None,
+    };
+    let id = store::store(cx).update(cx, |store, cx| store.request_review(review, files, cx));
     Ok(format!(
         "Review {id} is waiting for the user. Nucli types the decision into your prompt as a [nucli] line; until then, stop or talk to the user."
     ))
@@ -876,6 +910,34 @@ mod tests {
         assert_eq!(new_tab(&args("claude fix --title x")).unwrap().title, None);
         assert!(new_tab(&args("claude --title")).is_err());
         assert!(new_tab(&[]).is_err());
+    }
+
+    #[test]
+    fn reads_the_review_options() {
+        let args = |list: &[&str]| list.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            review_args(&args(&[
+                "-p",
+                "app",
+                "--option",
+                "commit it",
+                "faster search",
+                "src",
+                "--option",
+                " add\n tests "
+            ]))
+            .unwrap(),
+            ReviewArgs {
+                project: Some("app".into()),
+                options: vec!["commit it".into(), "add tests".into()],
+                note: "faster search".into(),
+                files: vec!["src".into()],
+            }
+        );
+        assert_eq!(review_args(&args(&["note"])).unwrap().options, Vec::<String>::new());
+        assert!(review_args(&args(&["note", "--option"])).is_err());
+        assert!(review_args(&args(&["note", "--option", " "])).is_err());
+        assert!(review_args(&args(&["-p", "app"])).is_err());
     }
 
     #[test]
