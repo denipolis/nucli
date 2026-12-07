@@ -64,8 +64,16 @@ enum Timer {
     Due,
 }
 
-fn timer(asked: Instant, now: Instant, waiting: bool, queued: bool, idle: bool, answered: Option<Instant>) -> Timer {
-    if !waiting || answered.is_some_and(|answered| answered > asked) {
+fn timer(
+    asked: Instant,
+    now: Instant,
+    waiting: bool,
+    trust: bool,
+    queued: bool,
+    idle: bool,
+    answered: Option<Instant>,
+) -> Timer {
+    if !waiting || trust || answered.is_some_and(|answered| answered > asked) {
         Timer::Off
     } else if queued {
         Timer::From(now)
@@ -236,7 +244,7 @@ impl Store {
         let (short, look) = (crate::control::short(id), if waiting { "screen" } else { "read" });
         let line =
             format!("[nucli] tab {short} ({}): {text}. See it with `nucli {look} {short}`.", session.display_title());
-        if waiting {
+        if waiting && !session.asks_trust() {
             entity.update(cx, |session, _| session.asked = Some(Instant::now()));
         }
         if let Some(nucleus) = self.nucleus_for(id) {
@@ -268,6 +276,7 @@ impl Store {
                 asked,
                 now,
                 session.activity == Activity::Waiting && session.exit.is_none(),
+                session.asks_trust(),
                 boss.inbox.iter().any(|line| line.starts_with(&prefix)),
                 boss.is_running() && boss.activity == Activity::Idle,
                 session.typed.max(boss.typed),
@@ -550,12 +559,13 @@ mod tests {
         let asked = Instant::now();
         let later = asked + DECIDE_AFTER;
         let soon = asked + Duration::from_secs(30);
-        assert_eq!(timer(asked, soon, true, false, true, None), Timer::From(asked));
-        assert_eq!(timer(asked, later, true, false, true, None), Timer::Due);
-        assert_eq!(timer(asked, later, true, false, true, Some(asked - Duration::from_secs(5))), Timer::Due);
-        assert_eq!(timer(asked, later, true, false, false, None), Timer::From(asked));
-        assert_eq!(timer(asked, later, true, true, true, None), Timer::From(later));
-        assert_eq!(timer(asked, later, false, false, true, None), Timer::Off);
-        assert_eq!(timer(asked, later, true, false, true, Some(soon)), Timer::Off);
+        assert_eq!(timer(asked, soon, true, false, false, true, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, true, false, false, true, None), Timer::Due);
+        assert_eq!(timer(asked, later, true, false, false, true, Some(asked - Duration::from_secs(5))), Timer::Due);
+        assert_eq!(timer(asked, later, true, false, false, false, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, true, false, true, true, None), Timer::From(later));
+        assert_eq!(timer(asked, later, false, false, false, true, None), Timer::Off);
+        assert_eq!(timer(asked, later, true, false, false, true, Some(soon)), Timer::Off);
+        assert_eq!(timer(asked, later, true, true, false, true, None), Timer::Off);
     }
 }

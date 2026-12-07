@@ -423,6 +423,10 @@ impl Store {
 }
 
 impl Session {
+    pub fn asks_trust(&self) -> bool {
+        self.terminal.screen_lines().iter().any(|line| asks_trust(line))
+    }
+
     pub fn apply(&mut self, probe: Probe, agents: &HashSet<String>, cx: &mut Context<Self>) -> Option<String> {
         let name = probe.process.as_ref().map(|info| info.name.clone());
         let agent_running = name.as_ref().is_some_and(|name| agents.contains(name));
@@ -489,7 +493,7 @@ impl Session {
             if self.kind == Kind::Agent && self.conversation.as_deref() != Some(&status.session_id) {
                 self.conversation = Some(status.session_id.clone());
             }
-        } else if agent_running && !self.nucleus && self.terminal.screen_lines().iter().any(|line| asks_trust(line)) {
+        } else if agent_running && !self.nucleus && self.asks_trust() {
             self.activity = Activity::Waiting;
             self.pending = self.argument.take().or(self.pending.take());
         } else if agent_running {
