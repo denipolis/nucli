@@ -57,7 +57,9 @@ pub struct RemoteTab {
 
 impl RemoteTab {
     pub fn limited_until(&self) -> Option<SystemTime> {
-        self.limited.filter(|reset| SystemTime::now() < *reset + LIMIT_GRACE)
+        let now = SystemTime::now();
+        let year = std::time::Duration::from_secs(366 * 86400);
+        self.limited.filter(|reset| *reset < now + year && now < *reset + LIMIT_GRACE)
     }
 
     pub fn alert(&self, before: &RemoteTab) -> Option<String> {
@@ -533,6 +535,12 @@ mod tests {
         assert_eq!(tab.limited_until(), tab.limited);
         let past = RemoteTab { limited: Some(now - Duration::from_secs(120)), ..Default::default() };
         assert_eq!(past.limited_until(), None);
+        let years = RemoteTab { limited: Some(now + Duration::from_secs(3650 * 86400)), ..Default::default() };
+        assert_eq!(years.limited_until(), None);
+        let end = format!(r#"{{"limited":{{"secs_since_epoch":{},"nanos_since_epoch":999999999}}}}"#, i64::MAX - 1);
+        if let Ok(end) = serde_json::from_str::<RemoteTab>(&end) {
+            assert_eq!(end.limited_until(), None);
+        }
         let older: RemoteTab = serde_json::from_str(r#"{"id":"t"}"#).unwrap();
         assert_eq!(older.limited, None);
         let catalog = Message::Catalog(Catalog { tabs: vec![tab], ..Default::default() });
