@@ -18,6 +18,7 @@ pub enum Item {
     Action { label: SharedString, key: String, run: Run },
     Colors { current: Option<ItemColor>, run: ColorRun },
     Header(SharedString),
+    Meter { label: SharedString, percent: u64, detail: SharedString },
     Separator,
 }
 
@@ -139,6 +140,26 @@ pub fn render(menu: &Menu, cx: &mut Context<WorkspaceView>) -> AnyElement {
             }
             Item::Header(label) => {
                 div().px(px(10.0)).pt(px(4.0)).text_color(theme.faint).child(ui::title(label)).into_any_element()
+            }
+            Item::Meter { label, percent, detail } => {
+                let color = nucli_core::chips::level(*percent, &theme);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(2.0))
+                    .child(div().text_color(theme.muted).child(label.clone()))
+                    .child(
+                        div()
+                            .w(px(160.0))
+                            .h(px(10.0))
+                            .bg(theme.border)
+                            .child(div().h_full().w(px(1.6 * (*percent).min(100) as f32)).bg(color)),
+                    )
+                    .child(div().w(px(36.0)).text_color(color).child(format!("{percent}%")))
+                    .child(div().text_color(theme.faint).child(detail.clone()))
+                    .into_any_element()
             }
             Item::Separator => div().my(px(4.0)).h(px(1.0)).bg(theme.border).into_any_element(),
         };

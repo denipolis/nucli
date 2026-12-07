@@ -815,13 +815,15 @@ impl Store {
                     });
                 }
             }
-            SessionEvent::AgentMenu(position) => {
+            SessionEvent::ContextMenu(position) | SessionEvent::LimitsMenu(position) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
+                    let items = match event {
+                        SessionEvent::ContextMenu(_) => crate::statusbar::context_menu(&info, entity.downgrade()),
+                        _ => crate::statusbar::limits_menu(&info),
+                    };
                     let position = *position;
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, _, cx| {
-                            view.open_menu(position, crate::statusbar::agent_menu(&info), cx)
-                        });
+                        let _ = window.update(cx, |view, _, cx| view.open_menu(position, items, cx));
                     });
                 }
             }

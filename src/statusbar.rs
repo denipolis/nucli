@@ -4,7 +4,8 @@ use std::time::SystemTime;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, PromptLevel, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Pixels, Point, PromptLevel, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    px,
 };
 
 use crate::agent_info::AgentInfo;
@@ -363,9 +364,10 @@ fn session_chips(
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Chips {
+    let tab = session.downgrade();
     let session = session.read(cx);
     if let Some(remote) = session.remote.clone() {
-        return mirror_chips(session, remote, theme, cx);
+        return mirror_chips(session, tab, remote, theme, cx);
     }
     let folder = session.working_dir().to_path_buf();
     let (reveal, copy) = (folder.clone(), folder.clone());
@@ -411,7 +413,7 @@ fn session_chips(
         let root = project.unwrap_or_else(|| folder.clone());
         let chat = session.chat.shown && session.chat.capable;
         chips.extend(
-            agent_chips(Rc::new(info), Some(root), theme, cx)
+            agent_chips(Rc::new(info), tab, Some(root), theme, cx)
                 .into_iter()
                 .filter(|(chip, _)| !chat || !matches!(chip, Chip::Model | Chip::Context | Chip::Usage)),
         );
@@ -451,6 +453,7 @@ fn watched_chip(session: &Session, theme: &Theme, cx: &Context<WorkspaceView>) -
 
 fn mirror_chips(
     session: &Session,
+    tab: WeakEntity<Session>,
     remote: crate::session::Remote,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
@@ -514,12 +517,18 @@ fn mirror_chips(
     chips.extend(program_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
         let root = Some(PathBuf::from(&remote.root)).filter(|root| !root.as_os_str().is_empty());
-        chips.extend(agent_chips(Rc::new(info), root, theme, cx));
+        chips.extend(agent_chips(Rc::new(info), tab, root, theme, cx));
     }
     chips
 }
 
-fn agent_chips(info: Rc<AgentInfo>, root: Option<PathBuf>, theme: &Theme, cx: &Context<WorkspaceView>) -> Chips {
+fn agent_chips(
+    info: Rc<AgentInfo>,
+    session: WeakEntity<Session>,
+    root: Option<PathBuf>,
+    theme: &Theme,
+    cx: &Context<WorkspaceView>,
+) -> Chips {
     let mut chips = Chips::new();
     let used = |entries: &[Entry]| entries.iter().filter(|entry| entry.used).count();
     let count = |element: Stateful<Div>, total: usize, label: &str, used: usize| {
@@ -586,7 +595,14 @@ fn agent_chips(info: Rc<AgentInfo>, root: Option<PathBuf>, theme: &Theme, cx: &C
         if info.compactions > 0 {
             element = element.child(div().text_color(theme.muted).child(format!("compacted {}x", info.compactions)));
         }
-        chips.push((Chip::Context, element.on_click(cx.listener(menu_for(info.clone()))).into_any_element()));
+        let context = info.clone();
+        let menu = move |view: &mut WorkspaceView,
+                         event: &gpui::ClickEvent,
+                         _: &mut Window,
+                         cx: &mut Context<WorkspaceView>| {
+            view.open_menu(event.position(), context_menu(&context, session.clone()), cx)
+        };
+        chips.push((Chip::Context, element.on_click(cx.listener(menu)).into_any_element()));
     }
     if !info.limits.is_empty() && Chip::Usage.shown(cx) {
         let mut element = clickable(chip("status-usage", LIMITS, theme), Chip::Usage, theme, cx);
@@ -596,7 +612,14 @@ fn agent_chips(info: Rc<AgentInfo>, root: Option<PathBuf>, theme: &Theme, cx: &C
                 .child(div().text_color(theme.muted).child(limit.label()))
                 .child(div().text_color(level(percent, theme)).child(format!("{percent}%")));
         }
-        chips.push((Chip::Usage, element.on_click(cx.listener(menu_for(info.clone()))).into_any_element()));
+        let limits = info.clone();
+        let menu = move |view: &mut WorkspaceView,
+                         event: &gpui::ClickEvent,
+                         _: &mut Window,
+                         cx: &mut Context<WorkspaceView>| {
+            view.open_menu(event.position(), limits_menu(&limits), cx)
+        };
+        chips.push((Chip::Usage, element.on_click(cx.listener(menu)).into_any_element()));
     }
     if !info.mcp.is_empty() && Chip::Mcp.shown(cx) {
         let element = clickable(chip("status-mcp", MCP, theme), Chip::Mcp, theme, cx);
@@ -619,20 +642,38 @@ fn agent_chips(info: Rc<AgentInfo>, root: Option<PathBuf>, theme: &Theme, cx: &C
     chips
 }
 
-pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
-    let name = crate::agents::AgentKind::from_executable(&info.agent)
+fn agent_name(info: &AgentInfo) -> String {
+    crate::agents::AgentKind::from_executable(&info.agent)
         .map(|kind| kind.display_name().to_string())
-        .unwrap_or_else(|| info.agent.clone());
+        .unwrap_or_else(|| info.agent.clone())
+}
+
+pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
+    let name = agent_name(info);
     let mut items = vec![menu::Item::Header(match &info.model {
         Some(model) => format!("{name} · {model}").into(),
         None => name.into(),
     })];
-    if let Some(used) = info.tokens {
-        let text = match info.window.filter(|window| *window > 0) {
-            Some(window) => format!("context {} of {} ({}%)", tokens(used), tokens(window), used * 100 / window),
-            None => format!("context {}", tokens(used)),
-        };
-        items.push(menu::Item::Header(text.into()));
+    if let Some(started) = info.started {
+        items.push(menu::Item::Header(format!("running for {}", running(started)).into()));
+    }
+    items.extend(transcript_items(info));
+    items
+}
+
+pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu::Item> {
+    let mut items = vec![menu::Item::Header(match &info.model {
+        Some(model) => format!("context · {model}").into(),
+        None => "context".into(),
+    })];
+    match (info.tokens, info.window.filter(|window| *window > 0)) {
+        (Some(used), Some(window)) => items.push(menu::Item::Meter {
+            label: "used".into(),
+            percent: used * 100 / window,
+            detail: format!("{} of {}", tokens(used), tokens(window)).into(),
+        }),
+        (Some(used), None) => items.push(menu::Item::Header(format!("{} used", tokens(used)).into())),
+        (None, _) => {}
     }
     if info.compacting {
         items.push(menu::Item::Header("compacting now".into()));
@@ -641,16 +682,36 @@ pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
         let times = if info.compactions == 1 { "once".to_string() } else { format!("{} times", info.compactions) };
         items.push(menu::Item::Header(format!("compacted {times}").into()));
     }
+    let compact = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().compact);
+    if let Some(command) = compact.filter(|_| !info.compacting) {
+        items.push(menu::Item::Separator);
+        items.push(menu::action("Compact", move |_, _, cx| {
+            let _ = session.update(cx, |session, cx| session.say(command, cx));
+        }));
+    }
+    items.extend(transcript_items(info));
+    items
+}
+
+pub fn limits_menu(info: &AgentInfo) -> Vec<menu::Item> {
+    let mut items = vec![menu::Item::Header(format!("usage limits · {}", agent_name(info)).into())];
+    let width = info.limits.iter().map(|limit| limit.label().chars().count()).max().unwrap_or_default();
     for limit in &info.limits {
-        let mut text = format!("{} limit {}% used", limit.label(), limit.current());
-        if let Some(resets) = limit.resets.and_then(|resets| resets.duration_since(SystemTime::now()).ok()) {
-            text.push_str(&format!(", resets in {}", duration(resets.as_secs())));
-        }
-        items.push(menu::Item::Header(text.into()));
+        let detail = match limit.resets.and_then(|resets| resets.duration_since(SystemTime::now()).ok()) {
+            Some(resets) => format!("resets in {}", duration(resets.as_secs())),
+            None => String::new(),
+        };
+        items.push(menu::Item::Meter {
+            label: format!("{:<width$}", limit.label()).into(),
+            percent: limit.current(),
+            detail: detail.into(),
+        });
     }
-    if let Some(started) = info.started {
-        items.push(menu::Item::Header(format!("running for {}", running(started)).into()));
-    }
+    items
+}
+
+fn transcript_items(info: &AgentInfo) -> Vec<menu::Item> {
+    let mut items = Vec::new();
     if let Some(path) = info.transcript.clone() {
         let (open, reveal) = (path.clone(), path.clone());
         items.push(menu::Item::Separator);

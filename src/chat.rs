@@ -2601,7 +2601,7 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
         );
     }
     if (info.tokens.is_some() || info.compacting) && Chip::Context.shown(cx) {
-        let mut element = chip("context", icons::GAUGE, "Context details", SessionEvent::AgentMenu);
+        let mut element = chip("context", icons::GAUGE, "Context details", SessionEvent::ContextMenu);
         if info.compacting {
             let spinner = icons::SPINNER[crate::store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
             element = element.child(div().text_color(theme.accent).child(format!("{spinner} compacting")));
@@ -2617,7 +2617,7 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
         chips.push(element.into_any_element());
     }
     if !info.limits.is_empty() && Chip::Usage.shown(cx) {
-        let mut element = chip("limits", icons::LIMITS, "Usage limits", SessionEvent::AgentMenu);
+        let mut element = chip("limits", icons::LIMITS, "Usage limits", SessionEvent::LimitsMenu);
         for limit in &info.limits {
             let percent = limit.current();
             element = element

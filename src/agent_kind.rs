@@ -56,6 +56,7 @@ pub struct Agent {
     pub commands: &'static [(&'static str, &'static str)],
     pub screen_menu: bool,
     pub queue_key: Option<fn(bool) -> &'static [u8]>,
+    pub compact: Option<&'static str>,
 }
 
 pub const AGENTS: [&Agent; 14] = [
@@ -122,6 +123,7 @@ const CLAUDE: Agent = Agent {
     commands: &[],
     screen_menu: true,
     queue_key: Some(claude_queue),
+    compact: Some("/compact"),
 };
 
 const CODEX: Agent = Agent {
@@ -160,6 +162,7 @@ const CODEX: Agent = Agent {
     ],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compact"),
 };
 
 const GEMINI: Agent = Agent {
@@ -196,6 +199,7 @@ const GEMINI: Agent = Agent {
     ],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compress"),
 };
 
 const AGY: Agent = Agent {
@@ -244,6 +248,7 @@ const AGY: Agent = Agent {
     ],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compact"),
 };
 
 const OPENCODE: Agent = Agent {
@@ -270,6 +275,7 @@ const OPENCODE: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compact"),
 };
 
 const PI: Agent = Agent {
@@ -296,6 +302,7 @@ const PI: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: Some(pi_queue),
+    compact: Some("/compact"),
 };
 
 const AMP: Agent = Agent {
@@ -322,6 +329,7 @@ const AMP: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: None,
 };
 
 const AIDER: Agent = Agent {
@@ -348,6 +356,7 @@ const AIDER: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: None,
 };
 
 const CURSOR_AGENT: Agent = Agent {
@@ -374,6 +383,7 @@ const CURSOR_AGENT: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compress"),
 };
 
 const GOOSE: Agent = Agent {
@@ -400,6 +410,7 @@ const GOOSE: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/summarize"),
 };
 
 const CRUSH: Agent = Agent {
@@ -426,6 +437,7 @@ const CRUSH: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: None,
 };
 
 const QWEN: Agent = Agent {
@@ -452,6 +464,7 @@ const QWEN: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compress"),
 };
 
 const COPILOT: Agent = Agent {
@@ -478,6 +491,7 @@ const COPILOT: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compact"),
 };
 
 const DROID: Agent = Agent {
@@ -504,6 +518,7 @@ const DROID: Agent = Agent {
     commands: &[],
     screen_menu: false,
     queue_key: None,
+    compact: Some("/compress"),
 };
 
 impl AgentKind {

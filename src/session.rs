@@ -20,7 +20,8 @@ pub enum SessionEvent {
     Run(String),
     Watch(String),
     Menu(gpui::Point<gpui::Pixels>, Option<crate::terminal::links::Target>),
-    AgentMenu(gpui::Point<gpui::Pixels>),
+    ContextMenu(gpui::Point<gpui::Pixels>),
+    LimitsMenu(gpui::Point<gpui::Pixels>),
     ModelMenu(gpui::Point<gpui::Pixels>),
     CanvasMenu(gpui::Point<gpui::Pixels>),
 }
