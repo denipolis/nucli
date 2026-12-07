@@ -48,6 +48,7 @@ pub struct TabInfo {
     pub status: Option<(SharedString, Hsla)>,
     pub terminal: bool,
     pub gutter: f32,
+    pub indent: f32,
     pub watched: bool,
     pub supervised: bool,
     pub subagents: Vec<crate::claude::Subagent>,
@@ -77,6 +78,7 @@ impl TabInfo {
             status: status_glyph(session, theme, tick),
             terminal: session.kind == Kind::Terminal,
             gutter: 12.0,
+            indent: 26.0,
             watched: false,
             supervised: session.supervised,
             subagents: session.subagents.clone(),
@@ -338,7 +340,7 @@ fn tab_row(
         .min_w_0()
         .items_center()
         .gap(px(6.0))
-        .pl(px(6.0))
+        .pl(px(info.indent))
         .pr(px(8.0))
         .relative()
         .when(selected, |this| this.bg(theme.accent))
@@ -493,6 +495,7 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             true if tabs.iter().any(|id| group_of(Some(id)).is_some()) => 10.0,
             true => 0.0,
         };
+        let indent = if loose { 6.0 } else { 26.0 };
         for (index, id) in tabs.iter().enumerate() {
             let Some((_, session)) = sessions.iter().find(|(tab, _)| tab == *id) else { continue };
             let group = group_of(Some(id));
@@ -505,6 +508,7 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             let theme = ui::theme(cx);
             let mut info = TabInfo::new(session.read(cx), &theme, tick);
             info.gutter = width;
+            info.indent = indent;
             info.watched = crate::uplink::sidebar::watched(id, cx);
             let subagents = info.subagents.clone();
             rows.push(tab_row(view, project, info, selected, link, cx));
@@ -525,7 +529,7 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(6.0))
-                                .pl(px(14.0))
+                                .pl(px(indent + 8.0))
                                 .pr(px(8.0))
                                 .text_color(theme.muted)
                                 .hover(|style| style.bg(theme.hover))
