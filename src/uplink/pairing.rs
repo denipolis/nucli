@@ -616,19 +616,19 @@ fn actions(step: &Step, theme: &Theme) -> Div {
     };
     let row = div().flex().flex_none().items_center().gap(px(8.0));
     match step {
-        Step::Connect => row.child(close(format!("{} close", icons::KEY_ESC))),
-        Step::Waiting { .. } => row.child(close(format!("{} cancel", icons::KEY_ESC))),
+        Step::Connect => row.child(close(format!("{} close", icons::CLOSE))),
+        Step::Waiting { .. } => row.child(close(format!("{} cancel", icons::CLOSE))),
         Step::Asked { .. } => row
             .child(
-                button("pairing-deny", format!("{} deny", icons::KEY_ESC), theme)
+                button("pairing-deny", format!("{} deny", icons::CROSS), theme)
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.deny(cx))),
             )
             .child(
-                primary("pairing-allow", "allow", theme)
+                primary("pairing-allow", format!("{} allow", icons::CHECK), theme)
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, _| uplink.allow())),
             ),
         Step::Permissions { .. } => row.child(
-            primary("pairing-done", format!("{} done", icons::KEY_ENTER), theme)
+            primary("pairing-done", format!("{} done", icons::CHECK), theme)
                 .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.close_dialog(cx))),
         ),
     }

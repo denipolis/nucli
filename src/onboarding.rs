@@ -499,7 +499,7 @@ impl Onboarding {
                     }),
             )
             .child(
-                primary("start-setup", format!("{} next", icons::KEY_ENTER), &theme)
+                primary("start-setup", format!("{} next", icons::ARROW_RIGHT), &theme)
                     .on_click(cx.listener(|view, _, window, cx| view.next(window, cx))),
             );
         div()
@@ -749,13 +749,17 @@ impl Onboarding {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            settings_view::button("back", format!("{} back", icons::KEY_ESC), &theme)
+                            settings_view::button("back", format!("{} back", icons::ARROW_LEFT), &theme)
                                 .on_click(cx.listener(|view, _, _, cx| view.back(cx))),
                         )
                         .child(
                             primary(
                                 "next",
-                                format!("{} {}", icons::KEY_ENTER, if last { "start" } else { "next" }),
+                                if last {
+                                    format!("{} start", icons::PLAY)
+                                } else {
+                                    format!("{} next", icons::ARROW_RIGHT)
+                                },
                                 &theme,
                             )
                             .on_click(cx.listener(|view, _, window, cx| view.next(window, cx))),

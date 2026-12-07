@@ -2776,8 +2776,8 @@ fn composer_box(
                             .px(px(6.0))
                             .text_color(theme.red)
                             .hover(|style| style.bg(theme.hover))
-                            .child(format!("{} stop", icons::KEY_ESC))
-                            .tooltip(ui::tooltip("Interrupt the agent"))
+                            .child(icons::STOP)
+                            .tooltip(ui::tooltip(format!("Interrupt the agent {}", icons::KEY_ESC)))
                             .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b"))),
                     )
                 })
@@ -2789,7 +2789,7 @@ fn composer_box(
                         .when(!ready, |this| this.text_color(theme.faint))
                         .child(format!(
                             "{} {}",
-                            icons::KEY_ENTER,
+                            icons::SEND,
                             match (working, session.chat.cache_warned) {
                                 (true, _) => "queue",
                                 (false, true) => "send anyway",

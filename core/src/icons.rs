@@ -19,6 +19,7 @@ pub const RESTART: &str = "\u{ead2}";
 pub const CONTINUE: &str = "\u{eacf}";
 pub const STOP: &str = "\u{f04d}";
 pub const TABS: &str = "\u{f04e9}";
+pub const ARROW_LEFT: &str = "\u{ea9b}";
 pub const ARROW_RIGHT: &str = "\u{ea9c}";
 pub const TRASH: &str = "\u{ea81}";
 pub const QR_SCAN: &str = "\u{f0433}";

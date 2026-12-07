@@ -617,7 +617,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             this.child(div().flex_none().text_color(color).child(format!("{done}/{total}")))
         })
         .when(working, |this| {
-            this.child(action("stop", icons::KEY_ESC, "Interrupt the agent").on_click(move |_, _, cx| {
+            this.child(action("stop", icons::STOP, "Interrupt the agent").on_click(move |_, _, cx| {
                 if let Some(session) = &stop {
                     session.update(cx, |session, _| session.terminal.write(b"\x1b"));
                 }

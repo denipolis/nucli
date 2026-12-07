@@ -255,7 +255,12 @@ fn device_row(
                                 .gap_y(px(4.0))
                                 .child(div().text_color(theme.faint).child("also reach it at"))
                                 .child(field(&manual, 300.0, theme).min_w_0())
-                                .child(div().text_color(theme.faint).child(format!("{} save", icons::KEY_ENTER)))
+                                .child(
+                                    button(format!("uplink-manual-{id}"), format!("{} save", icons::CHECK), theme)
+                                        .on_click(move |_, _, cx| {
+                                            manual.update(cx, |_, cx| cx.emit(InputEvent::Submit))
+                                        }),
+                                )
                         }))
                         .child(
                             div()
