@@ -171,7 +171,9 @@ nucli controls Nucli, the terminal this tab runs in.
 
 Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix works.
 
-  nucli tabs                              tabs you can reach: id, kind, agent, status, title
+  nucli tabs                              tabs you can reach: id, kind, program, agent profile,
+                                          status, title; (nucleus) marks the tabs the Nucleus
+                                          started or messaged, which report to it
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start
   nucli new <agent> [-p <project>] [--title <title>] [prompt]
@@ -305,11 +307,13 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
             .map(|entity| {
                 let session = entity.read(cx);
                 let you = if caller == Some(session.id.as_str()) { " (you)" } else { "" };
+                let nucleus = if session.supervised { " (nucleus)" } else { "" };
                 format!(
-                    "  {}  {:<12} {:<10} {:<8} {}{you}",
+                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{nucleus}{you}",
                     short(&session.id),
                     kind_label(session),
                     program(session),
+                    session.profile.as_deref().unwrap_or("-"),
                     status(session),
                     session.display_title()
                 )

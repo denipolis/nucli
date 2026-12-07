@@ -193,7 +193,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
 - Tabs are named by the first 8 characters of their id; any unique prefix works.
 - Commands:
   - `nucli help`: the commands.
-  - `nucli tabs`: reachable projects and their tabs: id, agent or shell, program, status (`working`, `waiting`, `background`, `idle`, `done`, `exited`), title.
+  - `nucli tabs`: reachable projects and their tabs: id, agent or shell, program, agent profile (`-` for none), status (`working`, `waiting`, `background`, `idle`, `done`, `exited`), title, and `(nucleus)` for the tabs the Nucleus started or messaged, which report to it.
   - `nucli projects`: reachable projects with their path and uncommitted changes.
   - `nucli agents`: the agent profiles.
   - `nucli new <agent> [-p <project>] [--title <title>] [prompt]`: opens a tab with that profile (its name, or the agent's command such as `claude`) in the caller's project or the named one, without selecting it. `-` reads the prompt from stdin. Run by the Nucleus, it also adds a task note for the tab, titled by `--title` (an option only the Nucleus gets). The prompt is passed on the command line to Claude Code, Codex and pi, and typed into other agents (and on Windows) once their output has been quiet for 1.5 seconds.
