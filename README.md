@@ -15,7 +15,7 @@
 - Uplink: pair your computers and phone once (pick the other one, allow it there, check that both show the same number), then watch, type into and start their agents from any of them, directly and end-to-end encrypted, with no server in between
 - Nucli Uplink, an iPhone and iPad app to do the same from your phone
 - A settings page, backed by plain JSON files you can also edit
-- No telemetry; no network calls unless you turn on Uplink
+- No telemetry; no network calls except Uplink and the usage limits chip, both off until you turn them on, and the update check, which `auto_update` `off` stops
 
 ## Installing
 
