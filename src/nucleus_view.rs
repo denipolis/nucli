@@ -585,7 +585,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             } else if done == total {
                 theme.green
             } else {
-                theme.faint
+                tint
             };
             this.child(div().flex_none().text_color(color).child(format!("{done}/{total}")))
         })

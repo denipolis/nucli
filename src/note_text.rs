@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -83,6 +83,16 @@ pub fn folded(note: &Note, title: &str) -> bool {
     note.groups.get(title).copied().unwrap_or(title == DONE)
 }
 
+pub fn status(title: &str, theme: &crate::theme::Theme) -> Option<Hsla> {
+    match title.to_lowercase().as_str() {
+        "working" => Some(theme.blue),
+        "has blockers" => Some(theme.orange),
+        "to do" => Some(theme.muted),
+        "done" => Some(theme.green.opacity(0.7)),
+        _ => None,
+    }
+}
+
 fn count(lines: &[&str]) -> usize {
     let depths: Vec<usize> = lines
         .iter()
@@ -96,23 +106,32 @@ fn count(lines: &[&str]) -> usize {
 }
 
 pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    let theme = ui::theme(cx);
     let mut rows = Vec::new();
     let mut index = 0;
     for group in outline(&note.text) {
         let folded = group.title.is_some_and(|title| folded(note, title));
+        let color = group.title.and_then(|title| status(title, &theme));
         if let Some(title) = group.title {
-            rows.push(heading(note, title, count(&group.lines), folded, cx));
+            rows.push(heading(note, title, count(&group.lines), folded, color, cx));
         }
         if folded {
             index += group.lines.len();
         } else {
-            rows.extend(lines(view, state, note, &group.lines, &mut index, cx));
+            rows.extend(lines(view, state, note, &group.lines, color, &mut index, cx));
         }
     }
     rows
 }
 
-fn heading(note: &Note, title: &str, count: usize, folded: bool, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn heading(
+    note: &Note,
+    title: &str,
+    count: usize,
+    folded: bool,
+    color: Option<Hsla>,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let (name, key) = (note.name.clone(), title.to_string());
     let chevron = if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
@@ -122,7 +141,7 @@ fn heading(note: &Note, title: &str, count: usize, folded: bool, cx: &mut Contex
         .items_center()
         .gap(px(6.0))
         .mt(px(2.0))
-        .text_color(theme.muted)
+        .text_color(color.unwrap_or(theme.muted))
         .hover(|style| style.bg(theme.hover))
         .child(div().flex_none().min_w(px(10.0)).text_color(theme.faint).child(chevron))
         .child(
@@ -157,6 +176,7 @@ fn lines(
     state: &Workspace,
     note: &Note,
     lines: &[&str],
+    color: Option<Hsla>,
     index: &mut usize,
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
@@ -193,7 +213,7 @@ fn lines(
                             .min_w(px(10.0))
                             .text_color(match marker {
                                 "✓" => theme.green,
-                                "○" => theme.muted,
+                                "○" => color.unwrap_or(theme.muted),
                                 _ => theme.faint,
                             })
                             .child(marker.to_string()),
@@ -287,6 +307,15 @@ mod tests {
         assert_eq!(target(&notes, "feature-a").map(|note| note.name.as_str()), Some("feature-a"));
         assert_eq!(target(&notes, "3f2a9c1d").map(|note| note.name.as_str()), Some("tests"));
         assert!(target(&notes, "missing").is_none());
+    }
+
+    #[test]
+    fn colors_the_status_groups() {
+        let theme = crate::theme::resolve("nucli", true, &[]);
+        assert_eq!(status("Working", &theme), Some(theme.blue));
+        assert_eq!(status("has blockers", &theme), Some(theme.orange));
+        assert_eq!(status("To Do", &theme), Some(theme.muted));
+        assert!(status(DONE, &theme).is_some() && status("Notes", &theme).is_none());
     }
 
     #[test]
