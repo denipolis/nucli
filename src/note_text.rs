@@ -135,6 +135,18 @@ pub fn reject(note: &mut Note, query: &str, reason: &str) -> Result<(), String> 
     Ok(())
 }
 
+pub fn listed(note: &Note) -> Vec<String> {
+    note.text
+        .lines()
+        .map(|line| match crate::chat_text::block(line) {
+            Block::Item(_, "○", item) if note.checks.get(item.trim_end()) == Some(&Check::Pending) => {
+                format!("{} (checking)", line.trim_end())
+            }
+            _ => line.to_string(),
+        })
+        .collect()
+}
+
 pub fn prune(note: &mut Note) {
     let open: Vec<&str> = note
         .text
@@ -697,7 +709,11 @@ mod tests {
         let line = pick(&mut note, "Search · web @3f2a9c1d", Pick::Withdraw).unwrap();
         assert!(line.contains("unchecked \"Search · web\"") && note.checks.is_empty());
         pick(&mut note, "Search · web @3f2a9c1d", Pick::Check).unwrap();
+        let lines = listed(&note);
+        assert_eq!(lines[3], "- [ ] Search · web @3f2a9c1d (checking)");
+        assert_eq!(lines.iter().filter(|line| line.ends_with("(checking)")).count(), 1);
         note.text = edit(&note.text, &Edit::Done("Search".into())).unwrap();
+        assert!(!listed(&note).concat().contains("(checking)"));
         prune(&mut note);
         assert!(note.checks.is_empty());
     }

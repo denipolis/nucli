@@ -230,7 +230,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli note <name> --reject <item> <reason>
                                           refuse the user's check of an item: the reason shows on it
   nucli note rm <name>                    remove a note
-  nucli notes                             the notes, with their text
+  nucli notes                             the notes, with their text; (checking) marks a check of the user
+                                          that waits for --done or --reject
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
 it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
@@ -944,7 +945,10 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
                 (None, Side::Left) => "left".into(),
                 (None, Side::Right) => "right".into(),
             });
-            let body: String = note.text.lines().map(|line| format!("\n  {line}").trim_end().to_string()).collect();
+            let body: String = crate::note_text::listed(note)
+                .iter()
+                .map(|line| format!("\n  {line}").trim_end().to_string())
+                .collect();
             format!("{}{body}", head.join(" · "))
         })
         .collect();
