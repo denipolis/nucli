@@ -483,7 +483,7 @@ Clicking a row opens its details: the fingerprint, **also reach it at**, and the
 
 ## Nucli Uplink
 
-Nucli Uplink is the phone app: a remote control for the computers running Nucli. It runs no terminals of its own; everything it shows runs on a paired computer, over Uplink. Look and wording follow the desktop app: one monospace font, square corners, inverted blocks for the active choice, bracketed buttons.
+Nucli Uplink is the phone app: a remote control for the computers running Nucli. It runs no terminals of its own; everything it shows runs on a paired computer, over Uplink. Look and wording follow the desktop app: one monospace font, square corners, inverted blocks for the active choice, buttons that show a Nerd Font glyph before their word (written in brackets here, as in the rest of this spec).
 
 - **Welcome**: on first launch, the animated pixel logo, three steps (run Nucli, turn on Uplink, pair this phone) and `[get started]`, which opens Add a computer.
 - **Add a computer** (also `add computer` on the computers list) pairs by any of:
