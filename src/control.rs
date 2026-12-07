@@ -174,8 +174,10 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli tabs                              tabs you can reach: id, kind, agent, status, title
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start
-  nucli new <agent> [-p <project>] [prompt]
+  nucli new <agent> [-p <project>] [--title <title>] [prompt]
                                           start an agent tab, with a first prompt if given
+                                          (- reads the prompt from stdin); --title titles its
+                                          task note (the Nucleus only)
   nucli read <tab> [count]                the agent's last turn, or its last <count> messages;
                                           the last message comes in full, earlier long ones are cut
   nucli screen <tab>                      what the tab shows right now
@@ -576,23 +578,40 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
     Err(format!("No project \"{wanted}\" here. Run `nucli projects`."))
 }
 
-fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+#[derive(Debug, PartialEq)]
+struct NewTab {
+    profile: String,
+    project: Option<String>,
+    title: Option<String>,
+    prompt: Option<String>,
+}
+
+fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let mut rest = args.iter();
-    let name = rest.next().ok_or("Name an agent profile: run `nucli agents`.")?;
-    let mut project = None;
-    let mut words = Vec::new();
+    let profile = rest.next().ok_or("Name an agent profile: run `nucli agents`.")?.clone();
+    let (mut project, mut title, mut words) = (None, None, Vec::new());
     while let Some(arg) = rest.next() {
-        if (arg == "-p" || arg == "--project") && project.is_none() && words.is_empty() {
-            project = rest.next().cloned();
-        } else {
-            words.push(arg.clone());
+        match arg.as_str() {
+            "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
+            "--title" if title.is_none() && words.is_empty() => {
+                title = Some(rest.next().cloned().ok_or("--title needs a value.")?)
+            }
+            _ => words.push(arg.clone()),
         }
     }
-    let profile = profile_named(name, cx)?;
-    let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    let launcher = Launcher::Task { profile: profile.clone(), prompt };
+    Ok(NewTab { profile, project, title, prompt })
+}
+
+fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+    let NewTab { profile, project, title, prompt } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
+    if title.is_some() && !supervised {
+        return Err("--title titles the task note, which only the Nucleus gets.".into());
+    }
+    let profile = profile_named(&profile, cx)?;
+    let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
+    let launcher = Launcher::Task { profile: profile.clone(), prompt };
     let store = store::store(cx);
     let id = store
         .update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx))
@@ -601,7 +620,8 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, St
         session.update(cx, |session, _| session.supervised = supervised);
     }
     if supervised {
-        let note = Note { name: short(&id).to_string(), tab: Some(id.clone()), ..Default::default() };
+        let title = title.unwrap_or_default();
+        let note = Note { name: short(&id).to_string(), title, tab: Some(id.clone()), ..Default::default() };
         store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
     }
     let place = store
@@ -831,6 +851,27 @@ mod tests {
         assert!(reached(&later, known, &sent));
         assert!(checks_delivery("continue"));
         assert!(!checks_delivery("/compact") && !checks_delivery("!ls"));
+    }
+
+    #[test]
+    fn reads_the_new_tab_options() {
+        let args = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            new_tab(&args("claude -p app --title Faster_search fix the search")).unwrap(),
+            NewTab {
+                profile: "claude".into(),
+                project: Some("app".into()),
+                title: Some("Faster_search".into()),
+                prompt: Some("fix the search".into())
+            }
+        );
+        let mut piped = args("claude --title Faster -p app");
+        piped.push("line one\nline two".into());
+        let tab = new_tab(&piped).unwrap();
+        assert_eq!((tab.project.as_deref(), tab.prompt.as_deref()), (Some("app"), Some("line one\nline two")));
+        assert_eq!(new_tab(&args("claude fix --title x")).unwrap().title, None);
+        assert!(new_tab(&args("claude --title")).is_err());
+        assert!(new_tab(&[]).is_err());
     }
 
     #[test]
