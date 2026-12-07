@@ -166,7 +166,7 @@ pub struct Chat {
     rows: Vec<Row>,
     expanded: HashSet<usize>,
     opened: HashSet<usize>,
-    recall: Option<usize>,
+    recall: Option<(usize, String)>,
     list: Option<ListState>,
     composer: Option<Entity<TextInput>>,
 }
@@ -252,6 +252,30 @@ fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
     list.set_offset_from_scrollbar(gpui::point(px(0.0), -target));
     session.chat.stepped = None;
     cx.notify();
+}
+
+fn recall_step(
+    sent: &[String],
+    recall: Option<&(usize, String)>,
+    older: bool,
+    text: &str,
+) -> Option<(Option<(usize, String)>, String)> {
+    let shown =
+        recall.filter(|(index, _)| text.trim().is_empty() || sent.get(*index).is_some_and(|entry| entry == text));
+    match (shown, older) {
+        (Some((index, draft)), true) => {
+            let index = (*index).min(sent.len()).saturating_sub(1);
+            Some((Some((index, draft.clone())), sent.get(index)?.clone()))
+        }
+        (Some((index, draft)), false) => Some(match sent.get(index + 1) {
+            Some(next) => (Some((index + 1, draft.clone())), next.clone()),
+            None => (None, draft.clone()),
+        }),
+        (None, true) if recall.is_none_or(|(_, draft)| draft.trim().is_empty()) => {
+            Some((Some((sent.len().checked_sub(1)?, text.to_string())), sent.last()?.clone()))
+        }
+        _ => None,
+    }
 }
 
 fn clear_input(sent: &[Sent]) -> Vec<u8> {
@@ -650,10 +674,13 @@ impl Session {
         let text = quote.unwrap_or_default() + &text;
         let text = text.trim_end().to_string();
         self.chat.reply = None;
-        self.chat.recall = None;
+        let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
         self.chat.unsent = false;
         self.chat.attachments.clear();
-        composer.update(cx, |composer, cx| composer.clear(cx));
+        composer.update(cx, |composer, cx| {
+            composer.clear(cx);
+            composer.insert(&draft, cx);
+        });
         let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new() };
         if self.is_running() {
             self.send(sent, cx);
@@ -710,16 +737,16 @@ impl Session {
             let _ = session.update(cx, |session, _| session.terminal.write(&clear));
         })
         .detach();
-        self.chat.recall = None;
         self.take_back(queued, cx);
     }
 
     fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
+        let aside = self.chat.recall.take().map(|(_, draft)| draft);
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
-            let draft = composer.text.trim().to_string();
+            let drafts = std::iter::once(composer.text.clone()).chain(aside).map(|text| text.trim().to_string());
             let texts = sent.iter().map(Sent::typed).filter(|text| !text.is_empty());
-            let text = texts.chain((!draft.is_empty()).then_some(draft));
+            let text = texts.chain(drafts.filter(|text| !text.is_empty()));
             let text = text.collect::<Vec<_>>().join("\n\n");
             composer.clear(cx);
             composer.insert(&text, cx);
@@ -1111,17 +1138,9 @@ impl Session {
             .chain(self.chat.outgoing.iter().map(|sent| sent.text.clone()))
             .collect();
         let Some(composer) = self.chat.composer.clone() else { return };
-        if sent.is_empty() {
-            return;
-        }
-        let index = match (self.chat.recall, older) {
-            (None, true) => Some(sent.len() - 1),
-            (None, false) => None,
-            (Some(index), true) => Some(index.saturating_sub(1)),
-            (Some(index), false) => (index + 1 < sent.len()).then_some(index + 1),
-        };
-        self.chat.recall = index;
-        let text = index.map(|index| sent[index].clone()).unwrap_or_default();
+        let text = composer.read(cx).text.clone();
+        let Some((recall, text)) = recall_step(&sent, self.chat.recall.as_ref(), older, &text) else { return };
+        self.chat.recall = recall;
         composer.update(cx, |composer, cx| {
             composer.clear(cx);
             composer.insert(&text, cx);
@@ -1146,7 +1165,8 @@ impl Session {
         cx.subscribe(&composer, |session, composer, event: &InputEvent, cx| match event {
             InputEvent::Changed => {
                 let text = composer.read(cx).text.clone();
-                if text != session.chat.draft {
+                let aside = session.chat.recall.as_ref().is_some_and(|(_, draft)| !draft.trim().is_empty());
+                if text != session.chat.draft && !aside {
                     session.chat.draft = text;
                     crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx));
                 }
@@ -3345,6 +3365,30 @@ const FRESH_COLUMN: f32 = 720.0;
 mod tests {
     use super::*;
     use crate::chat_text::Inline;
+
+    #[test]
+    fn recalling_sent_messages_keeps_the_draft() {
+        let sent = ["first".to_string(), "second".to_string()];
+        let browsing = |index: usize, draft: &str| Some((index, draft.to_string()));
+        assert_eq!(recall_step(&sent, None, false, "draft"), None);
+        assert_eq!(recall_step(&sent, None, true, "draft"), Some((browsing(1, "draft"), "second".into())));
+        let at_second = (1, "draft".to_string());
+        assert_eq!(recall_step(&sent, Some(&at_second), true, "second"), Some((browsing(0, "draft"), "first".into())));
+        assert_eq!(
+            recall_step(&sent, Some(&(0, "draft".into())), false, "first"),
+            Some((browsing(1, "draft"), "second".into()))
+        );
+        assert_eq!(recall_step(&sent, Some(&at_second), false, "second"), Some((None, "draft".into())));
+        assert_eq!(recall_step(&sent, Some(&at_second), false, ""), Some((None, "draft".into())));
+        assert_eq!(recall_step(&sent, Some(&at_second), true, "second, edited"), None);
+        assert_eq!(recall_step(&sent, Some(&at_second), false, "second, edited"), None);
+        assert_eq!(
+            recall_step(&sent, Some(&(1, String::new())), true, "second, edited"),
+            Some((browsing(1, "second, edited"), "second".into()))
+        );
+        assert_eq!(recall_step(&[], None, true, "draft"), None);
+        assert_eq!(recall_step(&[], Some(&(3, "draft".into())), false, ""), Some((None, "draft".into())));
+    }
 
     #[test]
     fn matches_sent_messages_with_their_images() {
