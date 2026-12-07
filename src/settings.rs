@@ -30,6 +30,15 @@ pub enum StatusChips {
     EveryPane,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoUpdate {
+    Off,
+    #[default]
+    Notify,
+    Install,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct UplinkSettings {
@@ -90,6 +99,7 @@ pub struct Settings {
     pub chip_order: Vec<String>,
     pub usage_limits: bool,
     pub auto_ping: bool,
+    pub auto_update: AutoUpdate,
     pub agents: Vec<AgentProfile>,
     pub shells: Vec<ShellProfile>,
     pub uplink: UplinkSettings,
@@ -117,6 +127,7 @@ impl Default for Settings {
             chip_order: Vec::new(),
             usage_limits: false,
             auto_ping: true,
+            auto_update: AutoUpdate::Notify,
             agents: Vec::new(),
             shells: Vec::new(),
             uplink: UplinkSettings::default(),

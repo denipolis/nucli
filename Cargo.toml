@@ -27,6 +27,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sysinfo = "0.40.1"
 trash = "5"
 tree-sitter = "0.27.1"
@@ -58,7 +59,6 @@ block = "0.1"
 core-graphics = "0.24"
 objc = "0.2"
 plist = "1"
-sha2 = "0.10"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify-rust = "4"

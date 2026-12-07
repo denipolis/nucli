@@ -174,18 +174,26 @@ fn keychain(_: &Path) -> Option<String> {
     None
 }
 
-fn request(url: &str, headers: &[String], body: Option<&str>) -> Option<Value> {
-    let mut command = Command::new("curl");
+#[cfg(windows)]
+pub fn hidden(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(program);
+    command.creation_flags(0x08000000);
+    command
+}
+
+#[cfg(not(windows))]
+pub fn hidden(program: &str) -> Command {
+    Command::new(program)
+}
+
+pub fn request(url: &str, headers: &[String], body: Option<&str>) -> Option<Value> {
+    let mut command = hidden("curl");
     command.args(["-sSf", "-m", "10", "-H", "@-"]);
     if let Some(body) = body {
         command.args(["-H", "Content-Type: application/json", "--data-binary", body]);
     }
     command.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let mut child = command.spawn().ok()?;
     let text: String = headers.iter().map(|header| format!("{header}\n")).collect();
     let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());

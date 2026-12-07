@@ -112,6 +112,7 @@ actions!(
         Hide,
         HideOthers,
         ShowAll,
+        CheckForUpdates,
         About,
         Quit,
     ]
@@ -256,6 +257,7 @@ pub const COMMANDS: &[Command] = &[
     command!("hide", "Hide Nucli", Hide, "cmd-h"),
     command!("hide_others", "Hide Others", HideOthers, "cmd-alt-h"),
     command!("show_all", "Show All", ShowAll, ""),
+    command!("check_for_updates", "Check for Updates…", CheckForUpdates, ""),
     command!("about", "About Nucli", About, ""),
     command!("quit", "Quit", Quit, "cmd-q"),
 ];
@@ -291,6 +293,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("pair_device", "qr pair"),
     ("configure_status_chips", "statusbar status bar"),
     ("about", "version info"),
+    ("check_for_updates", "upgrade release version new install"),
     ("select_language", "syntax highlighting grammar mode"),
     ("import_theme", "load"),
     ("reset_layout", "default panels"),
@@ -733,7 +736,11 @@ pub const WINDOW_MENUS: [&str; 5] = ["File", "Edit", "View", "Go", "Window"];
 
 pub fn window_menu(index: usize) -> Vec<&'static str> {
     match index {
-        0 => FILE_MENU.iter().chain(&["-", "open_settings", "about", "-", "quit"]).copied().collect(),
+        0 => FILE_MENU
+            .iter()
+            .chain(&["-", "open_settings", "about", "check_for_updates", "-", "quit"])
+            .copied()
+            .collect(),
         1 => EDIT_MENU.to_vec(),
         2 => VIEW_MENU.to_vec(),
         3 => GO_MENU.to_vec(),
@@ -760,7 +767,7 @@ pub fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Nucli".into(),
-            items: items(&["about", "-", "open_settings", "-"])
+            items: items(&["about", "check_for_updates", "-", "open_settings", "-"])
                 .into_iter()
                 .chain([MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator()])
                 .chain(items(&["hide", "hide_others", "show_all", "-", "quit"]))

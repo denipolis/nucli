@@ -10,6 +10,7 @@ use crate::session::{Activity, Kind, Session};
 use crate::settings;
 use crate::store::PROGRESS_DELAY;
 use crate::ui;
+use crate::update::Phase;
 use crate::window::WorkspaceView;
 
 const TRAFFIC_LIGHT_CENTER: f32 = 17.0;
@@ -351,6 +352,37 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
     )
 }
 
+fn update(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let (version, phase) = crate::update::pending(cx)?;
+    let theme = ui::theme(cx);
+    let (glyph, color, tip) = match phase {
+        Phase::Downloading => {
+            (icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()], theme.accent, "downloading")
+        }
+        Phase::Ready => (icons::ARROW_UP, theme.green, "restart to install"),
+        Phase::Failed(_) => (icons::ARROW_UP, theme.orange, "the download failed"),
+        Phase::Idle => (icons::ARROW_UP, theme.accent, "available"),
+    };
+    Some(
+        div()
+            .id("update")
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.0))
+            .h_full()
+            .px(px(8.0))
+            .text_color(theme.muted)
+            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+            .child(div().text_color(color).child(glyph))
+            .child(version.clone())
+            .tooltip(ui::tooltip(format!("Nucli {version}: {tip}")))
+            .on_click(|_, window, cx| crate::update::show(window, cx))
+            .into_any_element(),
+    )
+}
+
 fn keep_awake(cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let on = crate::awake::is_on(cx);
@@ -498,6 +530,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .h_full()
                 .items_center()
                 .child(status)
+                .children(update(view, cx))
                 .child(keep_awake(cx))
                 .when(client_decorated, |this| {
                     let control = |id: &'static str, glyph: &'static str| {

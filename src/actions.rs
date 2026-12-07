@@ -1070,8 +1070,16 @@ pub fn drop_folders(
 }
 
 pub fn request_quit(cx: &mut App) {
+    leave(cx, |cx| cx.quit());
+}
+
+pub fn request_restart(cx: &mut App) {
+    leave(cx, App::restart);
+}
+
+fn leave(cx: &mut App, finish: fn(&mut App)) {
     if !cx.has_global::<store::StoreHandle>() {
-        cx.quit();
+        finish(cx);
         return;
     }
     let handles: Vec<_> = store::store(cx).read(cx).windows.values().copied().collect();
@@ -1080,7 +1088,7 @@ pub fn request_quit(cx: &mut App) {
         .filter(|handle| handle.read(cx).is_ok_and(|view| crate::file_view::any_dirty(view, cx)))
         .collect();
     let Some(first) = dirty.first().copied() else {
-        cx.quit();
+        finish(cx);
         return;
     };
     let answer = first.update(cx, |_, window, cx| {
@@ -1104,7 +1112,7 @@ pub fn request_quit(cx: &mut App) {
                     let _ = handle.update(cx, |view, _, cx| crate::file_view::save_all(view, cx));
                 }
             }
-            cx.quit();
+            finish(cx);
         });
     })
     .detach();
@@ -1412,6 +1420,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|_, _: &Hide, _, cx| cx.hide()))
         .on_action(cx.listener(|_, _: &HideOthers, _, cx| cx.hide_other_apps()))
         .on_action(cx.listener(|_, _: &ShowAll, _, cx| cx.unhide_other_apps()))
+        .on_action(cx.listener(|_, _: &CheckForUpdates, window, cx| crate::update::check_now(window, cx)))
         .on_action(cx.listener(|_, _: &About, window, cx| {
             let detail =
                 format!("Version {}\nMIT License. Maple Mono NF font under SIL OFL 1.1.", env!("CARGO_PKG_VERSION"));

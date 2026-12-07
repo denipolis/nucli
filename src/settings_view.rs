@@ -8,7 +8,7 @@ use crate::agents::{self, AgentProfile, ShellProfile};
 use crate::commands::{self, COMMANDS, Keys};
 use crate::icons;
 use crate::persist::{Selected, SettingsSection};
-use crate::settings::{self, Appearance, CursorShape, Settings, StatusChips};
+use crate::settings::{self, Appearance, AutoUpdate, CursorShape, Settings, StatusChips};
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{CustomTheme, Theme};
@@ -427,6 +427,22 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
                 "Auto-ping",
                 "Tell an agent to continue once its usage limit resets",
                 checkbox("auto-ping", current.auto_ping, |settings, on| settings.auto_ping = on, theme),
+                theme,
+            ))
+            .child(row(
+                "Updates",
+                "Check GitHub for a new version. Install on restart downloads it in the background",
+                segments(
+                    "auto-update",
+                    &[
+                        ("Off", AutoUpdate::Off),
+                        ("Notify", AutoUpdate::Notify),
+                        ("Install on restart", AutoUpdate::Install),
+                    ],
+                    current.auto_update,
+                    |settings, value| settings.auto_update = value,
+                    theme,
+                ),
                 theme,
             ))
             .child(row(

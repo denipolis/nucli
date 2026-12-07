@@ -75,6 +75,7 @@ mod theme;
 mod titlebar;
 mod transcript;
 mod ui;
+mod update;
 mod uplink;
 mod usage;
 mod watcher;
@@ -306,6 +307,7 @@ pub fn run() {
     if let Some(args) = cli::arguments() {
         std::process::exit(cli::run(args));
     }
+    update::apply_staged();
     let application = start_application();
     let (opened, mut opened_events) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
     application.on_open_urls(move |urls| {
@@ -315,6 +317,7 @@ pub fn run() {
         load_fonts(cx);
         let (settings, onboarding) = first_launch(cx);
         cx.set_global(settings);
+        update::init(cx);
         theme::reload(cx);
         ui::init(cx);
         cx.set_prompt_builder(prompt::build);
