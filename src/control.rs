@@ -144,7 +144,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "agents" => done(Ok(profiles(cx))),
         "read" => read(caller, &args, cx),
         "screen" => done(screen(caller, &args, cx)),
-        "send" => done(send(caller, &args, cx)),
+        "send" => send(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
         "keys" => done(press(caller, &args, cx)),
         "new" => done(new(caller, &args, cx)),
         "close" => done(close(caller, &args, cx)),
@@ -180,7 +180,10 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           the last message comes in full, earlier long ones are cut
   nucli screen <tab>                      what the tab shows right now
   nucli send <tab> <text>                 type a message into the tab and press enter
-                                          (- reads the text from stdin)
+                                          (- reads the text from stdin); refused while the tab
+                                          shows a question, menu or dialog; says whether the
+                                          message reached the agent's conversation (not checked
+                                          for / and ! commands)
   nucli keys <tab> <key>...               press keys: enter, escape, up, down, tab, space, y, 1, ctrl-c
   nucli close <tab>                       close a tab
   nucli review [-p <project>] <note> [file...]
@@ -422,30 +425,72 @@ fn text_argument(args: &[String]) -> Result<String, String> {
     if text.trim().is_empty() { Err("Nothing to send.".into()) } else { Ok(text) }
 }
 
-fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+fn reached(messages: &[Message], known: usize, sent: &crate::chat::Sent) -> bool {
+    messages.iter().filter(|message| message.role == Role::User).skip(known).any(|message| sent.taken_by(message))
+}
+
+fn checks_delivery(text: &str) -> bool {
+    !text.starts_with(['/', '!'])
+}
+
+fn user_count(messages: &[Message]) -> usize {
+    messages.iter().filter(|message| message.role == Role::User).count()
+}
+
+fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
     let entity = find(caller, args.first(), cx)?;
     let text = text_argument(args.get(1..).unwrap_or_default())?;
     let session = entity.read(cx);
+    let id = short(&session.id).to_string();
     if Some(session.id.as_str()) == caller {
         return Err("That is your own tab.".into());
     }
     if session.exit.is_some() {
-        return Err(format!("Tab {} has exited.", short(&session.id)));
+        return Err(format!("Tab {id} has exited."));
     }
-    if session.activity == Activity::Waiting {
+    let agent = session.kind == Kind::Agent || session.running_agent.is_some();
+    if session.activity == Activity::Waiting || agent && session.asked(&session.terminal.screen_lines()).is_some() {
         return Err(format!(
-            "Tab {} is waiting for a decision. Look at it with `nucli screen {}` and answer with `nucli keys`.",
-            short(&session.id),
-            short(&session.id)
+            "Tab {id} shows a question, menu or dialog, which would take the message as keys. Look at it with `nucli screen {id}` and answer with `nucli keys {id} <key>...`."
         ));
     }
-    let id = short(&session.id).to_string();
+    let working = session.activity == Activity::Working;
+    let transcript = session
+        .agent_info
+        .as_ref()
+        .and_then(|info| Some((info.transcript.clone()?, crate::agent_info::format(&info.agent)?)));
     let supervised = is_nucleus(caller, cx);
     entity.update(cx, |session, cx| {
         session.supervised |= supervised;
         session.type_message(&text, cx);
     });
-    Ok(format!("Sent to {id}."))
+    Ok(Box::new(move || {
+        if !checks_delivery(&text) {
+            return Ok(format!(
+                "Typed into {id}; a command stays out of its conversation, so delivery is not checked."
+            ));
+        }
+        let Some((path, format)) = transcript else {
+            return Ok(format!("Typed into {id}; its conversation is unknown, so delivery is not checked."));
+        };
+        let sent = crate::chat::Sent::new(&text);
+        let known = user_count(&messages::read(&path, format));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(250));
+            if reached(&messages::read(&path, format), known, &sent) {
+                return Ok(format!("Sent to {id}: the message is in its conversation."));
+            }
+        }
+        match working {
+            true => Ok(format!(
+                "Typed into {id} while it works: the message is not in its conversation yet and waits in its queue. Check it later with `nucli read {id}`."
+            )),
+            false => Err(format!(
+                "The message did not reach {id}: it is not in its conversation after 5 seconds. Look at the tab with `nucli screen {id}`."
+            )),
+        }
+    }))
 }
 
 fn key_bytes(
@@ -769,6 +814,21 @@ mod tests {
         for text in ["one\ntwo", "a\\nb\nc"] {
             assert_eq!(unescape(&escape(text)), text);
         }
+    }
+
+    #[test]
+    fn checks_that_a_sent_message_reached_the_agent() {
+        let messages = vec![message(Role::User, "continue"), message(Role::Assistant, "ok")];
+        let known = user_count(&messages);
+        let sent = crate::chat::Sent::new("continue");
+        assert!(!reached(&messages, known, &sent));
+        let mut later = messages.clone();
+        later.push(message(Role::User, "something else"));
+        assert!(!reached(&later, known, &sent));
+        later.push(message(Role::User, "continue"));
+        assert!(reached(&later, known, &sent));
+        assert!(checks_delivery("continue"));
+        assert!(!checks_delivery("/compact") && !checks_delivery("!ls"));
     }
 
     #[test]

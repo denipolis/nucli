@@ -34,6 +34,10 @@ pub struct Sent {
 }
 
 impl Sent {
+    pub fn new(text: &str) -> Sent {
+        Sent { text: text.to_string(), at: crate::terminal::now_ms(), images: Vec::new(), pictures: Vec::new() }
+    }
+
     fn typed(&self) -> String {
         let images = self.images.iter().map(|path| shell_word(path)).collect::<Vec<_>>().join(" ");
         [self.text.as_str(), images.as_str()]
@@ -43,7 +47,7 @@ impl Sent {
             .join("\n\n")
     }
 
-    fn taken_by(&self, message: &Message) -> bool {
+    pub fn taken_by(&self, message: &Message) -> bool {
         let after = message.at.is_none_or(|at| {
             at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
         });
@@ -935,7 +939,7 @@ impl Session {
         crate::strip::frame(lines).filter(|(top, bottom)| !crate::strip::dialog(lines, *top, *bottom))
     }
 
-    fn asked(&self, lines: &[String]) -> Option<(usize, usize)> {
+    pub fn asked(&self, lines: &[String]) -> Option<(usize, usize)> {
         if self.agent().is_some_and(|agent| agent.input_frame) {
             return crate::strip::frame(lines)
                 .filter(|(top, bottom)| self.is_running() && crate::strip::dialog(lines, *top, *bottom));
@@ -1092,9 +1096,7 @@ impl Session {
     }
 
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
-        let sent =
-            Sent { text: text.to_string(), at: crate::terminal::now_ms(), images: Vec::new(), pictures: Vec::new() };
-        self.send(sent, cx);
+        self.send(Sent::new(text), cx);
     }
 
     fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {

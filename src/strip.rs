@@ -390,6 +390,16 @@ mod tests {
     }
 
     #[test]
+    fn sees_a_setup_dialog() {
+        let text = format!(
+            "⏺ Earlier answer\n\n{RULE_LINE}\n Teach auto mode about your environment?\n\n Auto mode works better when it knows your tools.\n\n ❯ 1. Yes, set it up\n   2. Not now\n\n Enter to confirm · Esc to cancel\n"
+        );
+        let lines = screen(&text, 30);
+        let (top, last) = strip(&lines, None).unwrap();
+        assert!(dialog(&lines, top, last));
+    }
+
+    #[test]
     fn ignores_the_echoed_prompt_above_a_dialog() {
         let text = format!(
             "{RULE_LINE}\n> please ask me first\n{RULE_LINE}\n Do you want to make this edit?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
