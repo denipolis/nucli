@@ -20,6 +20,7 @@ pub struct Subagent {
     pub description: String,
     pub kind: String,
     pub latest: Option<String>,
+    pub path: PathBuf,
 }
 
 pub fn process(pid: u32, dirs: &[PathBuf]) -> Option<ClaudeProcess> {
@@ -48,7 +49,7 @@ pub fn running_subagents(folder: &Path, since: Option<SystemTime>) -> Vec<Subage
             let id = base.strip_prefix("agent-")?;
             let modified = entry.metadata().ok()?.modified().ok()?;
             let tail = tail(&entry.path())?;
-            let waiting = finished(&tail) && waiting(&tail) && since.is_some_and(|since| modified >= since);
+            let waiting = finished(&tail) && since.is_some_and(|since| modified >= since) && waiting(&entry.path());
             let busy = !finished(&tail) && now.duration_since(modified).unwrap_or_default() < Duration::from_secs(600);
             if !busy && !waiting {
                 return None;
@@ -61,13 +62,28 @@ pub fn running_subagents(folder: &Path, since: Option<SystemTime>) -> Vec<Subage
                     id: id.into(),
                     description,
                     kind: meta["agentType"].as_str().unwrap_or_default().into(),
-                    latest: latest(&tail),
+                    latest: if busy { latest(&tail) } else { None },
+                    path: entry.path(),
                 },
             ))
         })
         .collect();
     running.sort_by_key(|(modified, _)| *modified);
     running.into_iter().map(|(_, subagent)| subagent).collect()
+}
+
+pub fn subagent_tasks(subagents: &[Subagent]) -> Vec<crate::messages::Task> {
+    subagents
+        .iter()
+        .flat_map(|subagent| {
+            let owner = subagent.description.clone();
+            crate::messages::read(&subagent.path, crate::transcript::Format::Claude)
+                .into_iter()
+                .filter_map(|message| message.task)
+                .filter(|task| task.status.is_none())
+                .map(move |task| crate::messages::Task { owner: Some(owner.clone()), ..task })
+        })
+        .collect()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -100,11 +116,10 @@ fn latest(text: &str) -> Option<String> {
     })
 }
 
-fn waiting(text: &str) -> bool {
-    text.split("\"backgroundTaskId\":\"")
-        .skip(1)
-        .filter_map(|rest| rest.split_once('"'))
-        .any(|(id, _)| !text.contains(&format!("<task-id>{id}</task-id>")))
+fn waiting(path: &Path) -> bool {
+    crate::messages::read(path, crate::transcript::Format::Claude)
+        .iter()
+        .any(|message| message.task.as_ref().is_some_and(|task| task.status.is_none()))
 }
 
 fn finished(text: &str) -> bool {
@@ -162,9 +177,13 @@ mod tests {
         write(&folder.join("agent-tool.jsonl"), r#"{"type":"user","toolEndsTurn":true}"#, 1);
         write(&folder.join("agent-stale.jsonl"), busy, 601);
         write(&folder.join("notes.jsonl"), busy, 1);
-        let shell = r#"{"type":"user","toolUseResult":{"backgroundTaskId":"b1"}}"#;
+        let shell = concat!(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x"}}]}}"#,
+            "\n",
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b1","backgroundOutputPath":"/tmp/b1"}}"#
+        );
         let done = r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#;
-        let told = r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>b1</task-id>"}}"#;
+        let told = r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>"}}"#;
         write(&folder.join("agent-wait.jsonl"), &format!("{shell}\n{done}\n"), 900);
         write(&folder.join("agent-told.jsonl"), &format!("{shell}\n{told}\n{done}\n"), 30);
         write(&folder.join("agent-gone.jsonl"), &format!("{shell}\n{done}\n"), 4000);
@@ -172,13 +191,26 @@ mod tests {
         assert_eq!(
             running_subagents(&folder, since),
             [
-                Subagent { id: "wait".into(), description: "wait".into(), kind: String::new(), latest: None },
-                Subagent { id: "old".into(), description: "old".into(), kind: String::new(), latest: None },
+                Subagent {
+                    id: "wait".into(),
+                    description: "wait".into(),
+                    kind: String::new(),
+                    latest: None,
+                    path: folder.join("agent-wait.jsonl"),
+                },
+                Subagent {
+                    id: "old".into(),
+                    description: "old".into(),
+                    kind: String::new(),
+                    latest: None,
+                    path: folder.join("agent-old.jsonl"),
+                },
                 Subagent {
                     id: "new".into(),
                     description: "Search code".into(),
                     kind: "Explore".into(),
                     latest: Some("Grep(fn main)".into()),
+                    path: folder.join("agent-new.jsonl"),
                 },
             ]
         );

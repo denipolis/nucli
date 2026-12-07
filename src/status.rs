@@ -23,6 +23,8 @@ struct Job {
     conversation: Option<String>,
     chat: Option<Option<u64>>,
     outputs: Vec<PathBuf>,
+    nested: bool,
+    viewing: Option<PathBuf>,
 }
 
 pub struct Probe {
@@ -33,6 +35,8 @@ pub struct Probe {
     pub info: Option<AgentInfo>,
     pub messages: Option<(u64, Vec<crate::messages::Message>)>,
     pub outputs: Vec<(PathBuf, String)>,
+    pub nested: Vec<crate::messages::Task>,
+    pub viewed: Option<Vec<crate::messages::Message>>,
 }
 
 fn config_dirs(agent: &str, own: Option<&AgentProfile>, profiles: &[AgentProfile]) -> Vec<PathBuf> {
@@ -57,14 +61,16 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     let kind = AgentKind::from_executable(&name);
     let claude =
         process.as_ref().filter(|_| kind == Some(AgentKind::Claude)).and_then(|info| claude::process(info.pid, &dirs));
-    let subagents = claude
+    let folder = claude.as_ref().and_then(|status| {
+        let cwd = status.cwd.clone()?;
+        dirs.iter().map(|dir| claude::subagents_dir(dir, &cwd, &status.session_id)).find(|folder| folder.is_dir())
+    });
+    let subagents = folder
         .as_ref()
-        .and_then(|status| {
-            let cwd = status.cwd.clone()?;
-            dirs.iter().map(|dir| claude::subagents_dir(dir, &cwd, &status.session_id)).find(|folder| folder.is_dir())
-        })
-        .map(|folder| claude::running_subagents(&folder, process.as_ref().and_then(|info| info.started)))
+        .map(|folder| claude::running_subagents(folder, process.as_ref().and_then(|info| info.started)))
         .unwrap_or_default();
+    let nested = if job.nested { claude::subagent_tasks(&subagents) } else { Vec::new() };
+    let viewed = job.viewing.as_ref().map(|path| crate::messages::read(path, crate::transcript::Format::Claude));
     let branch = process.as_ref().and_then(|info| info.cwd.as_deref()).and_then(crate::git::current_branch);
     let info = process.as_ref().filter(|_| agents.contains(&name)).map(|info| {
         let own_kind = job.own.as_ref().and_then(AgentProfile::kind);
@@ -94,7 +100,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         (Some(length) != known).then(|| (length, crate::messages::read(path, format)))
     });
     let outputs = job.outputs.iter().map(|path| (path.clone(), claude::output(path))).collect();
-    Probe { process, claude, subagents, branch, info, messages, outputs }
+    Probe { process, claude, subagents, branch, info, messages, outputs, nested, viewed }
 }
 
 fn capitalized(name: &str) -> String {
@@ -260,7 +266,15 @@ impl Store {
                     conversation: session.conversation.clone(),
                     chat: (session.kind == Kind::Agent || session.running_agent.is_some())
                         .then_some(session.chat.length),
-                    outputs: session.chat.shells().into_iter().map(|task| task.output).collect(),
+                    outputs: session
+                        .chat
+                        .background()
+                        .into_iter()
+                        .filter(|task| task.kind == crate::messages::TaskKind::Shell)
+                        .map(|task| task.output)
+                        .collect(),
+                    nested: session.chat.needs_nested(),
+                    viewing: session.chat.agent.as_ref().map(|agent| agent.path.clone()),
                 })
             })
             .collect();
@@ -409,7 +423,11 @@ impl Session {
         if !crate::terminal::LIFTS_PROMPT {
             self.terminal.anchor_prompt(self.kind != Kind::Agent && !agent_running);
         }
-        let compacting = agent_running && self.terminal.screen_lines().iter().any(|line| compacting(line));
+        let lines = if agent_running { self.terminal.screen_lines() } else { Vec::new() };
+        let compacting = lines.iter().any(|line| compacting(line));
+        self.chat.tasks.note_stopped(&probe.subagents, &lines);
+        let subagents: Vec<Subagent> =
+            probe.subagents.into_iter().filter(|subagent| !self.chat.tasks.stopped.contains(&subagent.id)).collect();
         if self.nucleus
             && agent_running
             && !self.trusted
@@ -424,15 +442,22 @@ impl Session {
         }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
         let changed = self.foreground != name
-            || self.subagents != probe.subagents
+            || self.subagents != subagents
             || self.agent_info != info
-            || self.outputs != probe.outputs;
+            || self.outputs != probe.outputs
+            || self.chat.tasks.nested != probe.nested
+            || probe.viewed.is_some();
         self.foreground = name.clone();
         self.running_agent = agent_running.then(|| name.clone().unwrap_or_default());
         self.cwd = probe.process.as_ref().and_then(|info| info.cwd.clone()).or(self.cwd.take());
         self.branch = probe.branch;
-        self.subagents = probe.subagents;
+        self.subagents = subagents;
         self.outputs = probe.outputs;
+        self.chat.tasks.nested = probe.nested;
+        self.chat.tasks.live = self.subagents.iter().map(|subagent| subagent.id.clone()).collect();
+        if let Some(messages) = probe.viewed {
+            self.chat.show_agent(messages);
+        }
         self.agent_info = info;
         if let Some((length, messages)) = probe.messages {
             self.chat.update(length, messages);

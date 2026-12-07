@@ -224,7 +224,55 @@ pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
         let words = noun.chars().all(|character| character.is_alphabetic() || character == ' ');
         (count.parse::<usize>().is_ok() && words).then(|| (key.unwrap_or('↓'), text.to_string()))
     };
-    Some(lines[bottom + 1..].iter().take(3).flat_map(|line| line.split(" · ")).filter_map(task).collect())
+    Some(
+        lines[bottom + 1..]
+            .iter()
+            .take(3)
+            .flat_map(|line| line.split(" · "))
+            .flat_map(|part| part.split(", "))
+            .filter_map(task)
+            .collect(),
+    )
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TaskDialog {
+    List { current: Option<usize>, rows: Vec<(usize, String)>, stops: bool },
+    Detail { title: String },
+}
+
+pub fn task_dialog(lines: &[String]) -> Option<TaskDialog> {
+    let footer = lines.iter().rposition(|line| !blank(line))?;
+    let hint = &lines[footer];
+    let list = ["to navigate", "to go back", "Enter to show"];
+    if !hint.contains("Esc to close") || !list.iter().any(|words| hint.contains(words)) {
+        return None;
+    }
+    let top = lines[..footer].iter().rposition(|line| line.starts_with('─') && is_rule(line)).map_or(0, |row| row + 1);
+    if hint.contains("to go back") {
+        let title = lines[top..footer].iter().find(|line| !blank(line))?.trim().to_string();
+        return Some(TaskDialog::Detail { title });
+    }
+    let rows = (top..footer)
+        .filter_map(|row| {
+            let text = lines[row].trim_start().trim_start_matches(MARKERS).trim_start();
+            let label = text.strip_prefix('⏺')?.trim();
+            Some((row, label.split("  ").next().unwrap_or(label).trim().to_string()))
+        })
+        .collect();
+    let current = (top..footer).find(|&row| lines[row].trim_start().starts_with(MENU_MARKERS));
+    Some(TaskDialog::List { current, rows, stops: hint.contains("to stop") })
+}
+
+pub fn agent_list(lines: &[String]) -> Option<(Option<usize>, Vec<String>)> {
+    let bottom = lines.iter().rposition(|line| line.starts_with('─') && is_rule(line))?;
+    let rows: Vec<&String> = lines.get(bottom + 2..)?.iter().filter(|line| !blank(line)).collect();
+    let text = |line: &str| line.trim_start().trim_start_matches(MENU_MARKERS).trim().to_string();
+    if !rows.first().is_some_and(|line| text(line).ends_with(" main")) {
+        return None;
+    }
+    let current = rows.iter().position(|line| line.trim_start().starts_with(MENU_MARKERS));
+    Some((current, rows.iter().map(|line| text(line)).collect()))
 }
 
 pub fn arrow(key: char, application: bool) -> Vec<u8> {
@@ -437,10 +485,56 @@ mod tests {
             "⏺ 2 shells started\n{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage\n"
         );
         assert_eq!(tasks(&screen(&text, 20)), Some(vec![('↓', "1 shell".to_string()), ('←', "1 agent".to_string())]));
+        let mixed = format!("{RULE_LINE}\n❯ \n{RULE_LINE}\n  ⏵⏵ auto mode on · 2 shells, 1 monitor · ↓ to manage\n");
+        assert_eq!(
+            tasks(&screen(&mixed, 20)),
+            Some(vec![('↓', "2 shells".to_string()), ('↓', "1 monitor".to_string())])
+        );
         let idle = format!("{RULE_LINE}\n❯ \n{RULE_LINE}\n  ? for shortcuts\n");
         assert_eq!(tasks(&screen(&idle, 20)), Some(Vec::new()));
         assert_eq!(tasks(&screen("Do you want to proceed?\n❯ 1. Yes\n  2. No\n", 20)), None);
         assert_eq!(arrow('←', false), b"\x1b[D".to_vec());
+        let list = format!(
+            "⏺ done\n{RULE_LINE}\n  Background\n  3 background tasks\n\n    Shells\n  ❯ ⏺ for i in $(seq 1 600); do echo tick $i; sleep 1; …   running\n    ⏺ npm run dev   running\n\n    Background agents\n    ⏺ Tick loop agent      running · Opus 5.5\n\n      Earlier in this session (1)\n\n  ↑/↓ to navigate · x to stop · Enter to view · Esc to close\n"
+        );
+        assert_eq!(
+            task_dialog(&screen(&list, 20)),
+            Some(TaskDialog::List {
+                current: Some(6),
+                rows: vec![
+                    (6, "for i in $(seq 1 600); do echo tick $i; sleep 1; …".into()),
+                    (7, "npm run dev".into()),
+                    (10, "Tick loop agent".into())
+                ],
+                stops: true
+            })
+        );
+        let detail = format!(
+            "{RULE_LINE}\n  npm run dev\n  shell\n\n  Status:   running\n  Output\n  ╭{RULE_LINE}╮\n  │ ready │\n  ╰{RULE_LINE}╯\n\n  ← to go back · x to stop · Enter/Space to close · Esc to close\n"
+        );
+        assert_eq!(task_dialog(&screen(&detail, 20)), Some(TaskDialog::Detail { title: "npm run dev".into() }));
+        assert_eq!(task_dialog(&screen(&text, 20)), None);
+        let empty = format!(
+            "{RULE_LINE}\n  Background\n\n  No tasks currently running\n\n  ❯ Earlier in this session (7)\n\n  Enter to show · Esc to close\n"
+        );
+        assert_eq!(
+            task_dialog(&screen(&empty, 20)),
+            Some(TaskDialog::List { current: Some(5), rows: vec![], stops: false })
+        );
         assert_eq!(arrow('↓', true), b"\x1bOB".to_vec());
+        let agents = format!(
+            "{RULE_LINE}\n❯ \n{RULE_LINE}\n  enter to view · x to stop\n\n  ⏺ main\n❯ ◯ general-purpose  waiting on 1 shell · Tick loop agent · since 1:19 AM\n"
+        );
+        assert_eq!(
+            agent_list(&screen(&agents, 20)),
+            Some((
+                Some(1),
+                vec![
+                    "⏺ main".to_string(),
+                    "◯ general-purpose  waiting on 1 shell · Tick loop agent · since 1:19 AM".to_string()
+                ]
+            ))
+        );
+        assert_eq!(agent_list(&screen(&text, 20)), None);
     }
 }

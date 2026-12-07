@@ -100,7 +100,7 @@ pub struct Chat {
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
-    links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
+    pub links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
     checked: HashSet<String>,
     scanned: usize,
     pub roots: Vec<PathBuf>,
@@ -109,14 +109,13 @@ pub struct Chat {
     drawn: Option<gpui::ListOffset>,
     hooked: bool,
     files_open: bool,
-    tasks_open: bool,
-    task_open: Option<String>,
+    pub tasks: crate::chat_tasks::Tasks,
     pub completion: Option<crate::chat_complete::Completion>,
     pub found: Vec<crate::chat_text::Spot>,
     pub draft: String,
-    code: std::rc::Rc<crate::chat_text::Code>,
+    pub code: std::rc::Rc<crate::chat_text::Code>,
+    pub agent: Option<crate::chat_agent::AgentView>,
     mode: Option<String>,
-    tasks: Vec<(char, String)>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
@@ -131,13 +130,13 @@ pub struct Chat {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Row {
+pub enum Row {
     Message(usize),
     Tools(usize, usize),
 }
 
 impl Row {
-    fn end(self) -> usize {
+    pub fn end(self) -> usize {
         match self {
             Row::Message(index) => index + 1,
             Row::Tools(_, end) => end,
@@ -145,7 +144,7 @@ impl Row {
     }
 }
 
-fn rows(messages: &[Message]) -> Vec<Row> {
+pub fn rows(messages: &[Message]) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut index = 0;
     while index < messages.len() {
@@ -233,7 +232,7 @@ fn behind(list: &ListState) -> bool {
     list.bounds_for_item(count - 1).is_none_or(|bounds| bounds.bottom() > list.viewport_bounds().bottom() + px(2.0))
 }
 
-type Edits = Vec<(String, usize, usize)>;
+pub type Edits = Vec<(String, usize, usize)>;
 
 fn in_git(session: &Session, cx: &App) -> impl Fn(&str) -> bool + use<> {
     let changed = crate::store::store(cx).read(cx).changed.get(&session.project).cloned();
@@ -262,23 +261,6 @@ fn marker(text: &str) -> bool {
 }
 
 impl Chat {
-    pub fn shells(&self) -> Vec<crate::messages::Task> {
-        let count = self
-            .tasks
-            .iter()
-            .filter_map(|(_, task)| task.split_once(' '))
-            .filter(|(_, noun)| noun.starts_with("shell") || noun.ends_with("task") || noun.ends_with("tasks"))
-            .filter_map(|(count, _)| count.parse::<usize>().ok())
-            .sum();
-        let running: Vec<crate::messages::Task> = self
-            .messages
-            .iter()
-            .filter_map(|message| message.call.as_ref()?.task.clone())
-            .filter(|task| task.status.is_none())
-            .collect();
-        running[running.len().saturating_sub(count)..].to_vec()
-    }
-
     pub fn markdown(&self, agent: &str) -> String {
         let mut parts = Vec::new();
         let mut speaker = None;
@@ -333,6 +315,13 @@ impl Chat {
     }
 
     fn toggle(&mut self, start: usize, row: usize) {
+        if let Some(agent) = self.agent.as_mut() {
+            if !agent.expanded.remove(&start) {
+                agent.expanded.insert(start);
+            }
+            agent.remeasure(row);
+            return;
+        }
         if !self.expanded.remove(&start) {
             self.expanded.insert(start);
         }
@@ -342,6 +331,13 @@ impl Chat {
     }
 
     fn toggle_call(&mut self, index: usize, row: usize) {
+        if let Some(agent) = self.agent.as_mut() {
+            if !agent.opened.remove(&index) {
+                agent.opened.insert(index);
+            }
+            agent.remeasure(row);
+            return;
+        }
         if !self.opened.remove(&index) {
             self.opened.insert(index);
         }
@@ -351,7 +347,11 @@ impl Chat {
     }
 
     fn toggle_message(&mut self, index: usize) {
-        let Some(row) = self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index)) else {
+        let row = match &self.agent {
+            Some(agent) => agent.row_of(index),
+            None => self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index)),
+        };
+        let Some(row) = row else {
             return;
         };
         self.toggle_call(index, row);
@@ -531,7 +531,7 @@ impl Session {
             (true, false) => paths.join(" "),
             (false, false) => format!("{text}\n\n{}", paths.join(" ")),
         };
-        if !(self.is_running() || self.nucleus && self.exit.is_some()) {
+        if !(self.is_running() || self.nucleus && self.exit.is_some()) || self.chat.tasks.busy() {
             return;
         }
         let stale = self.activity != Activity::Working
@@ -566,7 +566,12 @@ impl Session {
     pub fn return_unsent(&mut self, cx: &mut Context<Self>) {
         let now = crate::terminal::now_ms();
         let quiet = now.saturating_sub(self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire));
-        if self.activity != Activity::Idle || self.chat.asking || quiet < 2000 || !self.is_running() {
+        if self.activity != Activity::Idle
+            || self.chat.asking
+            || self.chat.tasks.busy()
+            || quiet < 2000
+            || !self.is_running()
+        {
             return;
         }
         let stuck = |sent: &Sent| now.saturating_sub(sent.at) >= 4000 && !sent.text.starts_with(['/', '!']);
@@ -589,10 +594,10 @@ impl Session {
     }
 
     fn edit_queued(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.dequeue_key().filter(|_| self.queue_editable()) else { return };
-        if self.chat.mirror.take().is_some() {
-            self.terminal.write(&[5, 21]);
-        }
+        let Some(key) = self.dequeue_key().filter(|_| self.queue_editable() && !self.chat.tasks.busy()) else {
+            return;
+        };
+        self.stop_mirroring();
         self.terminal.write(key);
         let queued: Vec<Sent> = std::mem::take(&mut self.chat.outgoing);
         let clear = clear_input(&queued);
@@ -896,8 +901,14 @@ impl Session {
         self.set_completion(completion, cx);
     }
 
+    pub fn stop_mirroring(&mut self) {
+        if self.chat.mirror.take().is_some() {
+            self.terminal.write(&[5, 21]);
+        }
+    }
+
     fn mirror_query(&mut self, query: Option<String>) {
-        if self.chat.mirror == query {
+        if self.chat.mirror == query || self.chat.tasks.busy() {
             return;
         }
         let mut bytes = vec![5, 21];
@@ -1276,17 +1287,17 @@ fn quote_line(content: AnyElement, theme: &crate::theme::Theme) -> gpui::Div {
         .child(content)
 }
 
-struct Look<'a> {
-    theme: &'a crate::theme::Theme,
-    project: String,
-    live: usize,
-    queue: bool,
-    last: usize,
-    spinner: &'static str,
-    opened: &'a HashSet<usize>,
-    edits: &'a std::collections::HashMap<usize, Edits>,
-    subagents: &'a [crate::claude::Subagent],
-    paint: Paint<'a>,
+pub struct Look<'a> {
+    pub theme: &'a crate::theme::Theme,
+    pub project: String,
+    pub live: usize,
+    pub queue: bool,
+    pub last: usize,
+    pub spinner: &'static str,
+    pub opened: &'a HashSet<usize>,
+    pub edits: &'a std::collections::HashMap<usize, Edits>,
+    pub subagents: &'a [crate::claude::Subagent],
+    pub paint: Paint<'a>,
 }
 
 fn outcome(text: String, color: gpui::Hsla) -> gpui::Div {
@@ -1855,140 +1866,6 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
     )
 }
 
-fn tasks_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
-    let tasks: Vec<&str> = session
-        .chat
-        .tasks
-        .iter()
-        .map(|(_, task)| task.as_str())
-        .filter(|task| !task.ends_with(" agent") && !task.ends_with(" agents"))
-        .collect();
-    if tasks.is_empty() {
-        return None;
-    }
-    let open = session.chat.tasks_open;
-    let id = session.id.clone();
-    let tick = crate::store::store(cx).read(cx).tick_fast;
-    let summary = tasks.join(" · ");
-    let header = div()
-        .id(SharedString::from(format!("chat-tasks-{id}")))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .px(px(8.0))
-        .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(theme.cyan).child(icons::SPINNER[tick % icons::SPINNER.len()]))
-        .child(div().text_color(theme.muted).child(summary))
-        .child(div().flex_none().text_color(theme.faint).child(if open {
-            icons::CHEVRON_DOWN
-        } else {
-            icons::CHEVRON_RIGHT
-        }))
-        .child(div().flex_1())
-        .child(
-            div()
-                .id(SharedString::from(format!("chat-tasks-manage-{id}")))
-                .flex_none()
-                .text_color(theme.faint)
-                .hover(|style| style.text_color(theme.accent))
-                .child(format!("{} manage", icons::SETTINGS))
-                .tooltip(ui::tooltip("Open the agent's task manager in the terminal"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|session, _, window, cx| {
-                    let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
-                    session.terminal.write(&crate::strip::arrow('↓', application));
-                    session.toggle_chat(window, cx);
-                })),
-        )
-        .on_click(cx.listener(|session, _, _, cx| {
-            session.chat.tasks_open = !session.chat.tasks_open;
-            cx.notify();
-        }));
-    let row = |key: String| {
-        div()
-            .id(SharedString::from(key))
-            .flex()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .pl(px(24.0))
-            .hover(|style| style.bg(theme.hover))
-    };
-    let shells = session.chat.shells().into_iter().enumerate().map(|(index, task)| {
-        let label = session
-            .chat
-            .messages
-            .iter()
-            .filter_map(|message| message.call.as_ref())
-            .find(|call| call.task.as_ref().is_some_and(|known| known.id == task.id))
-            .map(|call| call.detail.clone())
-            .unwrap_or_else(|| task.id.clone());
-        let output = session.outputs.iter().find(|(path, _)| *path == task.output).map(|(_, text)| text.as_str());
-        let lines: Vec<&str> = output.unwrap_or_default().lines().filter(|line| !line.trim().is_empty()).collect();
-        let shown = session.chat.task_open.as_ref() == Some(&task.id);
-        let last = (!shown).then(|| lines.last().map(|line| line.to_string())).flatten();
-        let path = task.output.clone();
-        let key = task.id.clone();
-        let head = row(format!("chat-shell-{id}-{index}"))
-            .child(div().flex_none().text_color(theme.cyan).child(icons::TERMINAL))
-            .child(div().flex_none().max_w(px(320.0)).truncate().child(label))
-            .children(last.map(|line| div().min_w_0().truncate().text_color(theme.faint).child(line)))
-            .child(div().flex_1())
-            .child(div().flex_none().text_color(theme.faint).child(if shown {
-                icons::CHEVRON_DOWN
-            } else {
-                icons::CHEVRON_RIGHT
-            }))
-            .tooltip(ui::tooltip(format!("Show the output, {} open the whole file", icons::secondary_click())))
-            .on_click(cx.listener(move |session, event: &gpui::ClickEvent, _, cx| {
-                if event.modifiers().secondary(cx) {
-                    cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None));
-                    return;
-                }
-                session.chat.task_open = (session.chat.task_open.as_ref() != Some(&key)).then(|| key.clone());
-                cx.notify();
-            }));
-        let tail = shown.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .mx(px(8.0))
-                .ml(px(24.0))
-                .mb(px(4.0))
-                .px(px(8.0))
-                .border_l_1()
-                .border_color(theme.border)
-                .text_color(theme.muted)
-                .when(lines.is_empty(), |this| this.child(div().text_color(theme.faint).child("no output yet")))
-                .children(
-                    lines[lines.len().saturating_sub(12)..]
-                        .iter()
-                        .map(|line| div().min_w_0().truncate().child(line.to_string())),
-                )
-        });
-        div().child(head).children(tail)
-    });
-    let rows = open.then(|| {
-        div()
-            .id(SharedString::from(format!("chat-tasks-list-{id}")))
-            .max_h(px(240.0))
-            .overflow_y_scroll()
-            .children(shells.collect::<Vec<_>>())
-    });
-    Some(
-        div()
-            .flex_none()
-            .mx(px(10.0))
-            .mt(px(4.0))
-            .mb(px(4.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .child(header)
-            .children(rows)
-            .into_any_element(),
-    )
-}
-
 fn tally(call: &Call) -> Tally {
     if let Some(server) = &call.server {
         return Tally::Named("called", server.clone());
@@ -2045,7 +1922,7 @@ fn summary(calls: &[&Call]) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-fn tools(
+pub fn tools(
     messages: &[Message],
     start: usize,
     row: usize,
@@ -2124,7 +2001,7 @@ fn tools(
         .into_any_element()
 }
 
-fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
+pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
     let row = div().w_full().px(px(14.0)).flex();
     match message.role {
@@ -2946,9 +2823,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         None => {}
     }
     if let Some(tasks) = crate::strip::tasks(&lines) {
-        session.chat.tasks = tasks;
+        session.chat.tasks.footer = tasks;
     }
-    let asked = session.asked(&lines);
+    let asked = if session.chat.tasks.busy() { None } else { session.asked(&lines) };
     session.chat.asking = asked.is_some();
     let input = composer.read(cx).focus_handle(cx);
     let target = match asked {
@@ -3074,8 +2951,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .flex_1()
     .min_h_0();
     let status = status(session, &lines, &theme, cx);
-    let fresh = session.chat.messages.is_empty() && session.chat.outgoing.is_empty();
-    let body = if fresh {
+    let agent = crate::chat_agent::body(session, &theme, cx);
+    let fresh = session.chat.messages.is_empty() && session.chat.outgoing.is_empty() && agent.is_none();
+    let body = if let Some(agent) = agent {
+        agent
+    } else if fresh {
         empty(session, &theme, cx)
     } else {
         div()
@@ -3155,7 +3035,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             )
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
-    let tasks = asked.is_none().then(|| tasks_strip(session, &theme, cx)).flatten();
+    let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),

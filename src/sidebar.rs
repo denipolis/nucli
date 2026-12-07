@@ -511,6 +511,9 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             let through = link.filter(|link| !link.last);
             for subagent in subagents {
                 let parent = (*id).clone();
+                let tab = session.downgrade();
+                let open =
+                    (subagent.id.clone(), subagent.description.clone(), subagent.kind.clone(), subagent.path.clone());
                 rows.push(
                     div()
                         .id(SharedString::from(format!("subagent-{}", subagent.id)))
@@ -530,7 +533,11 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                                 .child(div().flex_1().truncate().child(subagent.description.clone()))
                                 .child(div().text_color(theme.faint).child(subagent.kind.clone())),
                         )
-                        .on_click(cx.listener(move |view, _, window, cx| view.select_tab(&parent, window, cx)))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_tab(&parent, window, cx);
+                            let (id, label, kind, path) = open.clone();
+                            let _ = tab.update(cx, |session, cx| session.view_agent(id, label, kind, path, window, cx));
+                        }))
                         .into_any_element(),
                 );
             }

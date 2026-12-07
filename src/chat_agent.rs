@@ -1,0 +1,220 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+};
+
+use crate::chat::{Chat, Look, Row};
+use crate::chat_text::Paint;
+use crate::messages::{Message, Role};
+use crate::session::Session;
+use crate::{icons, ui};
+
+pub struct AgentView {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub path: PathBuf,
+    messages: Rc<Vec<Message>>,
+    rows: Vec<Row>,
+    list: ListState,
+    pub expanded: HashSet<usize>,
+    pub opened: HashSet<usize>,
+    loaded: bool,
+}
+
+impl AgentView {
+    pub fn remeasure(&self, row: usize) {
+        self.list.remeasure_items(row..row + 1);
+    }
+
+    pub fn row_of(&self, index: usize) -> Option<usize> {
+        self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index))
+    }
+}
+
+impl Chat {
+    pub fn show_agent(&mut self, messages: Vec<Message>) -> bool {
+        let Some(agent) = self.agent.as_mut() else { return false };
+        if agent.loaded && *agent.messages == messages {
+            return false;
+        }
+        agent.loaded = true;
+        let first = agent
+            .messages
+            .iter()
+            .zip(&messages)
+            .position(|(old, new)| old != new)
+            .unwrap_or(agent.messages.len().min(messages.len()));
+        agent.messages = Rc::new(messages);
+        let rows = crate::chat::rows(&agent.messages);
+        let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
+        let old = agent.list.item_count();
+        let row = row.min(old);
+        agent.list.splice(row..old, rows.len() - row);
+        agent.rows = rows;
+        true
+    }
+}
+
+impl Session {
+    pub fn view_agent(
+        &mut self,
+        id: String,
+        label: String,
+        kind: String,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat.capable {
+            return;
+        }
+        if !self.chat.shown {
+            self.toggle_chat(window, cx);
+        }
+        self.chat.selection.clear();
+        self.chat.agent = Some(AgentView {
+            id,
+            label,
+            kind,
+            path: path.clone(),
+            messages: Rc::new(Vec::new()),
+            rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Bottom, px(400.0)),
+            expanded: HashSet::new(),
+            opened: HashSet::new(),
+            loaded: false,
+        });
+        cx.notify();
+        cx.spawn(async move |session, cx| {
+            let target = path.clone();
+            let messages = cx
+                .background_executor()
+                .spawn(async move { crate::messages::read(&target, crate::transcript::Format::Claude) })
+                .await;
+            let _ = session.update(cx, |session, cx| {
+                if session.chat.agent.as_ref().is_some_and(|agent| agent.path == path) {
+                    session.chat.show_agent(messages);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_agent(&mut self, cx: &mut Context<Self>) {
+        self.chat.agent = None;
+        cx.notify();
+    }
+}
+
+pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
+    let agent = session.chat.agent.as_ref()?;
+    let id = session.id.clone();
+    let tick = crate::store::store(cx).read(cx).tick_fast;
+    let running = session.subagents.iter().any(|subagent| subagent.id == agent.id);
+    let messages = agent.messages.clone();
+    let rows = agent.rows.clone();
+    let expanded = agent.expanded.clone();
+    let opened = agent.opened.clone();
+    let subagents = session.subagents.clone();
+    let links = session.chat.links.clone();
+    let code = session.chat.code.clone();
+    let project = format!("{}/", session.project.display());
+    let size = crate::settings::get(cx).ui_font_size();
+    let entity = cx.entity().downgrade();
+    let item_theme = ui::theme(cx);
+    let live = match running {
+        true => messages.iter().rposition(|message| message.role != Role::Tool).map_or(0, |index| index + 1),
+        false => usize::MAX,
+    };
+    let items = list(agent.list.clone(), move |index, _, _| {
+        let runs = crate::chat_text::Runs::default();
+        let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
+        let look = Look {
+            theme: &item_theme,
+            project: project.clone(),
+            live,
+            queue: false,
+            last: messages.len().saturating_sub(1),
+            spinner: icons::SPINNER[tick % icons::SPINNER.len()],
+            opened: &opened,
+            edits: &edits,
+            subagents: &subagents,
+            paint: Paint {
+                theme: &item_theme,
+                range: None,
+                runs: &runs,
+                links: &links,
+                tabs: &tabs,
+                size,
+                session: entity.clone(),
+                query: "",
+                current: None,
+                code: &code,
+            },
+        };
+        match rows.get(index) {
+            Some(Row::Message(at)) => crate::chat::bubble(&messages[*at], *at, false, &look),
+            Some(Row::Tools(start, end)) => crate::chat::tools(
+                &messages[*start..*end],
+                *start,
+                index,
+                expanded.contains(start),
+                &look,
+                entity.clone(),
+            ),
+            None => div().into_any_element(),
+        }
+    })
+    .flex_1()
+    .min_h_0();
+    let header = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(14.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-agent-back-{id}")))
+                .flex_none()
+                .px(px(4.0))
+                .text_color(theme.muted)
+                .hover(|style| style.bg(theme.hover).text_color(theme.accent))
+                .child(format!("{} main", icons::CHEVRON_LEFT))
+                .tooltip(ui::tooltip("Back to the main conversation"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|session, _, _, cx| session.close_agent(cx))),
+        )
+        .child(div().flex_none().text_color(theme.cyan).child(icons::AGENT))
+        .child(div().min_w_0().truncate().child(agent.label.clone()))
+        .child(div().flex_none().text_color(theme.faint).child(agent.kind.clone()))
+        .child(div().flex_1())
+        .child(div().flex_none().text_color(if running { theme.accent } else { theme.faint }).child(if running {
+            format!("{} running", icons::SPINNER[tick % icons::SPINNER.len()])
+        } else {
+            "finished".to_string()
+        }));
+    let empty = agent.loaded && agent.rows.is_empty();
+    Some(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .pb(px(8.0))
+            .child(header)
+            .child(items)
+            .when(empty, |this| this.child(div().px(px(14.0)).text_color(theme.faint).child("no messages yet")))
+            .into_any_element(),
+    )
+}

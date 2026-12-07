@@ -28,14 +28,25 @@ pub struct Call {
     pub diff: Vec<String>,
     pub input: Arc<str>,
     pub output: Arc<str>,
-    pub task: Option<Task>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TaskKind {
+    Shell,
+    Agent,
+    Monitor,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Task {
     pub id: String,
+    pub kind: TaskKind,
+    pub label: String,
+    pub detail: String,
     pub output: PathBuf,
     pub status: Option<String>,
+    pub at: Option<std::time::SystemTime>,
+    pub owner: Option<String>,
 }
 
 const DIFF_LINES: usize = 400;
@@ -98,11 +109,21 @@ pub struct Message {
     pub took: Option<u64>,
     pub images: Vec<Picture>,
     pub error: bool,
+    pub task: Option<Task>,
 }
 
 impl Message {
     pub fn new(role: Role, text: impl Into<String>) -> Self {
-        Message { role, text: text.into(), call: None, at: None, took: None, images: Vec::new(), error: false }
+        Message {
+            role,
+            text: text.into(),
+            call: None,
+            at: None,
+            took: None,
+            images: Vec::new(),
+            error: false,
+            task: None,
+        }
     }
 }
 
@@ -123,8 +144,10 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
         tails.clear();
     }
     let tail = tails.entry(path.to_path_buf()).or_default();
-    if len < tail.offset {
+    if len < tail.offset || tail.offset == 0 {
         *tail = Tail::default();
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        tail.log.sidechain = real.parent().is_some_and(|folder| folder.ends_with("subagents"));
     }
     let mut bytes = Vec::new();
     if len > tail.offset
@@ -147,7 +170,8 @@ fn wanted(format: Format, line: &str) -> bool {
                 || line.contains("\"type\":\"assistant\"")
                 || line.contains("\"subtype\":\"compact_boundary\"")
                 || line.contains("\"subtype\":\"turn_duration\"")
-                || line.contains("\"queued_command\""))
+                || line.contains("\"queued_command\"")
+                || (line.contains("\"type\":\"queue-operation\"") && line.contains("<task-notification>")))
                 && !line.contains("\"type\":\"api-request")
         }
         Format::Codex => line.contains("\"response_item\""),
@@ -157,6 +181,7 @@ fn wanted(format: Format, line: &str) -> bool {
 
 #[derive(Default)]
 struct Log {
+    sidechain: bool,
     messages: Vec<Message>,
     time: Option<std::time::SystemTime>,
     calls: HashMap<String, usize>,
@@ -391,16 +416,46 @@ fn notified(log: &mut Log, text: &str) -> bool {
         let (_, rest) = text.split_once(&format!("<{name}>"))?;
         Some(rest.split_once(&format!("</{name}>"))?.0.trim().to_string())
     };
-    if !text.trim_start().starts_with("<task-notification>") {
+    let text = text.trim_start();
+    if !text.starts_with("<task-notification>")
+        && !(text.starts_with("[SYSTEM NOTIFICATION") && text.contains("<task-notification>"))
+    {
         return false;
     }
     if let (Some(id), Some(status)) = (tag("task-id"), tag("status")) {
-        let mut tasks = log.messages.iter_mut().rev().filter_map(|message| message.call.as_mut()?.task.as_mut());
+        let mut tasks = log.messages.iter_mut().rev().filter_map(|message| message.task.as_mut());
         if let Some(task) = tasks.find(|task| task.id == id) {
             task.status = Some(status);
         }
     }
     true
+}
+
+fn backgrounded(text: &str) -> Option<(String, PathBuf)> {
+    let (_, rest) = text.split_once("backgrounded by user with ID: ")?;
+    let (id, rest) = rest.split_once('.')?;
+    let (_, path) = rest.split_once("Output is being written to: ")?;
+    Some((id.trim().to_string(), PathBuf::from(path.trim().trim_end_matches('.'))))
+}
+
+fn background(name: &str, result: &Value, output: &str) -> Option<(String, PathBuf)> {
+    if name == "Monitor" {
+        return result["taskId"].as_str().map(|id| (id.to_string(), PathBuf::new()));
+    }
+    let id = result["backgroundTaskId"].as_str().or(result["agentId"].as_str().filter(|_| result["isAsync"] == true));
+    let path = result["backgroundOutputPath"].as_str().or(result["outputFile"].as_str());
+    match (id, path) {
+        (Some(id), Some(path)) => Some((id.to_string(), PathBuf::from(path))),
+        _ => backgrounded(output),
+    }
+}
+
+fn task_kind(name: &str) -> TaskKind {
+    match name {
+        "Agent" | "Task" => TaskKind::Agent,
+        "Monitor" => TaskKind::Monitor,
+        _ => TaskKind::Shell,
+    }
 }
 
 fn claude_command(log: &mut Log, text: &str) -> bool {
@@ -411,10 +466,30 @@ fn claude_command(log: &mut Log, text: &str) -> bool {
     } else if let Some(output) = tag(text, "local-command-stdout") {
         log.say(Role::Assistant, &plain(output));
     } else if let Some(output) = tag(text, "bash-stdout") {
+        let task = backgrounded(output);
         let output = [output, tag(text, "bash-stderr").unwrap_or_default()].join("\n");
         let output = plain(output.trim());
         if !output.is_empty() {
             log.say(Role::Assistant, &format!("```\n{output}\n```"));
+        }
+        let command = log.messages.iter().rev().find(|message| message.role == Role::User).map(|message| {
+            let command = message.text.strip_prefix('!').unwrap_or(&message.text);
+            command.lines().next().unwrap_or_default().to_string()
+        });
+        if let (Some((id, path)), Some(command)) = (task, command) {
+            let at = log.time;
+            if let Some(last) = log.messages.last_mut() {
+                last.task = Some(Task {
+                    id,
+                    kind: TaskKind::Shell,
+                    label: command.clone(),
+                    detail: command,
+                    output: path,
+                    status: None,
+                    at,
+                    owner: None,
+                });
+            }
         }
     } else {
         return false;
@@ -446,6 +521,7 @@ fn claude_result(name: &str, block: &Value, result: &Value) -> String {
         }
         "Edit" | "MultiEdit" | "Write" if result["structuredPatch"].is_array() => patch(),
         "Skill" => "Loaded skill".to_string(),
+        "Agent" | "Task" if result["isAsync"] == true => "Backgrounded agent".to_string(),
         "Agent" | "Task" => "Done".to_string(),
         _ => summary(&text_of(&block["content"])),
     }
@@ -474,7 +550,7 @@ fn picture(format: gpui::ImageFormat, bytes: Vec<u8>) -> Picture {
 }
 
 fn claude(json: &Value, log: &mut Log) {
-    if json["isSidechain"] == true || json["isMeta"] == true || json["isCompactSummary"] == true {
+    if (json["isSidechain"] == true && !log.sidechain) || json["isMeta"] == true || json["isCompactSummary"] == true {
         return;
     }
     let content = &json["message"]["content"];
@@ -530,12 +606,32 @@ fn claude(json: &Value, log: &mut Log) {
                         {
                             log.picture(index, pictures);
                         }
+                        let index = log.calls.get(id).copied();
+                        let at = log.time;
                         if let Some(call) = log.result(id, text, &output, block["is_error"] == true) {
-                            if let (Some(id), Some(output)) =
-                                (result["backgroundTaskId"].as_str(), result["backgroundOutputPath"].as_str())
-                            {
-                                call.task = Some(Task { id: id.into(), output: output.into(), status: None });
-                            }
+                            let task = background(&name, result, &output).map(|(task, path)| {
+                                let kind = task_kind(&name);
+                                let input = serde_json::from_str::<Value>(&call.input).unwrap_or_default();
+                                let field = |key: &str| input[key].as_str().map(String::from);
+                                Task {
+                                    id: task,
+                                    kind,
+                                    label: match kind {
+                                        TaskKind::Monitor => {
+                                            field("description").unwrap_or_else(|| call.detail.clone())
+                                        }
+                                        _ => call.detail.clone(),
+                                    },
+                                    detail: match kind {
+                                        TaskKind::Agent => result["prompt"].as_str().unwrap_or_default().to_string(),
+                                        _ => field("command").unwrap_or_else(|| call.input.to_string()),
+                                    },
+                                    output: path,
+                                    status: None,
+                                    at,
+                                    owner: None,
+                                }
+                            });
                             let hunks = result["structuredPatch"].as_array().into_iter().flatten();
                             call.patch(
                                 hunks
@@ -553,6 +649,9 @@ fn claude(json: &Value, log: &mut Log) {
                                         .map(String::as_str),
                                 );
                             }
+                            if let (Some(task), Some(message)) = (task, index.and_then(|at| log.messages.get_mut(at))) {
+                                message.task = Some(task);
+                            }
                         }
                     }
                     _ => {}
@@ -566,6 +665,9 @@ fn claude(json: &Value, log: &mut Log) {
                 && json["attachment"]["commandMode"] == "task-notification" =>
         {
             notified(log, &text_of(&json["attachment"]["prompt"]));
+        }
+        Some("queue-operation") if json["operation"] == "enqueue" => {
+            notified(log, json["content"].as_str().unwrap_or_default());
         }
         Some("attachment")
             if json["attachment"]["type"] == "queued_command" && json["attachment"]["commandMode"] == "prompt" =>
@@ -593,6 +695,9 @@ fn claude(json: &Value, log: &mut Log) {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
                     Some("tool_use") if block["name"] == "ToolSearch" => {}
+                    Some("tool_use") if block["name"] == "SubagentHandback" => {
+                        log.say(Role::Assistant, block["input"]["message"].as_str().unwrap_or_default());
+                    }
                     Some("tool_use")
                         if block["name"] == "AskUserQuestion" && block["input"]["questions"].is_array() =>
                     {
@@ -881,36 +986,88 @@ mod tests {
     }
 
     #[test]
-    fn follows_background_shells_until_they_finish() {
-        let notice = |id: &str| {
-            format!("<task-notification>\\n<task-id>{id}</task-id>\\n<status>completed</status>\\n</task-notification>")
+    fn shows_a_subagent_handback_as_its_reply() {
+        let lines = [
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"h","name":"SubagentHandback","input":{"message":"waiting"}}]}}"#,
+            r#"{"type":"user","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"h","content":"ok"}]}}"#,
+        ];
+        let wrapped = "[SYSTEM NOTIFICATION - NOT USER INPUT]\\nAn automated event.\\n\\n<task-notification>\\n<task-id>b9</task-id>\\n<status>stopped</status>\\n</task-notification>";
+        let lines = [
+            lines[0].to_string(),
+            lines[1].to_string(),
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"s","name":"Bash","input":{"command":"loop"}}]}}"#.to_string(),
+            r#"{"type":"user","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"s","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b9","backgroundOutputPath":"/tmp/b9"}}"#.to_string(),
+            format!(r#"{{"type":"user","isSidechain":true,"message":{{"content":"{wrapped}"}}}}"#),
+        ];
+        let mut log = Log { sidechain: true, ..Log::default() };
+        for line in &lines {
+            log.line(Format::Claude, line);
+        }
+        assert_eq!((log.messages[0].role, log.messages[0].text.as_str()), (Role::Assistant, "waiting"));
+        let task = log.messages.iter().find_map(|message| message.task.as_ref()).unwrap();
+        assert_eq!((task.id.as_str(), task.status.as_deref()), ("b9", Some("stopped")));
+        assert!(!log.messages.iter().any(|message| message.text.contains("SYSTEM NOTIFICATION")));
+        assert!(parse(Format::Claude, lines.iter().map(String::as_str)).is_empty());
+    }
+
+    #[test]
+    fn follows_background_tasks_until_they_finish() {
+        let notice = |id: &str, status: &str| {
+            format!("<task-notification>\\n<task-id>{id}</task-id>\\n<status>{status}</status>\\n</task-notification>")
         };
         let lines = [
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"npm run dev","description":"dev","run_in_background":true}}]}}"#.to_string(),
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b1","backgroundOutputPath":"/tmp/b1.output"}}"#.to_string(),
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"sleep 9","run_in_background":true}}]}}"#.to_string(),
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"started"}]},"toolUseResult":{"backgroundTaskId":"b2","backgroundOutputPath":"/tmp/b2.output"}}"#.to_string(),
-            format!(r#"{{"type":"attachment","attachment":{{"type":"queued_command","prompt":"{}","commandMode":"task-notification"}}}}"#, notice("b2")),
-            format!(r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#, notice("b1")),
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g","name":"Agent","input":{"description":"Tick loop","prompt":"loop","run_in_background":true}}]}}"#.to_string(),
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g","content":"Async agent launched"}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a7","description":"Tick loop","prompt":"loop","outputFile":"/tmp/a7.output"}}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":"<bash-input>tail -f log</bash-input>"}}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":"<bash-stdout>Command was manually backgrounded by user with ID: b3. Output is being written to: /tmp/x.y/b3.output.</bash-stdout><bash-stderr></bash-stderr>"}}"#.to_string(),
+            format!(r#"{{"type":"attachment","attachment":{{"type":"queued_command","prompt":"{}","commandMode":"task-notification"}}}}"#, notice("b2", "completed")),
+            format!(r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#, notice("b1", "completed")),
+            format!(r#"{{"type":"queue-operation","operation":"enqueue","content":"{}"}}"#, notice("a7", "killed")),
+            format!(r#"{{"type":"queue-operation","operation":"enqueue","content":"{}"}}"#, notice("b3", "killed")),
         ];
         let tasks = |count: usize| {
             parse(Format::Claude, lines.iter().take(count).map(String::as_str))
                 .into_iter()
-                .filter_map(|message| message.call?.task)
-                .map(|task| (task.id, task.output, task.status))
+                .filter_map(|message| message.task)
+                .map(|task| (task.id, task.kind, task.label, task.detail, task.output, task.status))
                 .collect::<Vec<_>>()
         };
+        let running = tasks(8);
         assert_eq!(
-            tasks(4),
+            running,
             vec![
-                ("b1".into(), PathBuf::from("/tmp/b1.output"), None),
-                ("b2".into(), PathBuf::from("/tmp/b2.output"), None)
+                (
+                    "b1".into(),
+                    TaskKind::Shell,
+                    "npm run dev".into(),
+                    "npm run dev".into(),
+                    "/tmp/b1.output".into(),
+                    None
+                ),
+                ("b2".into(), TaskKind::Shell, "sleep 9".into(), "sleep 9".into(), "/tmp/b2.output".into(), None),
+                ("a7".into(), TaskKind::Agent, "Tick loop".into(), "loop".into(), "/tmp/a7.output".into(), None),
+                (
+                    "b3".into(),
+                    TaskKind::Shell,
+                    "tail -f log".into(),
+                    "tail -f log".into(),
+                    "/tmp/x.y/b3.output".into(),
+                    None
+                ),
             ]
         );
-        let done = tasks(6);
-        assert_eq!(done[0].2.as_deref(), Some("completed"));
-        assert_eq!(done[1].2.as_deref(), Some("completed"));
-        assert_eq!(parse(Format::Claude, lines.iter().map(String::as_str)).len(), 2);
+        let messages = parse(Format::Claude, lines.iter().take(6).map(String::as_str));
+        assert_eq!(messages[2].call.as_ref().and_then(|call| call.result.as_deref()), Some("Backgrounded agent"));
+        let done: Vec<Option<String>> = tasks(lines.len()).into_iter().map(|task| task.5).collect();
+        assert_eq!(
+            done,
+            ["completed", "completed", "killed", "killed"].map(|status| Some(status.to_string())).to_vec()
+        );
+        assert_eq!(parse(Format::Claude, lines.iter().map(String::as_str)).len(), 5);
     }
 
     #[test]
