@@ -190,7 +190,7 @@ The Nucleus is one agent per workspace that runs the others: the user tells it w
 
 Every tab can run `nucli` to control Nucli from the command line, so an agent can start, read and drive other agents.
 
-- Nucli puts the folder of its own executable first in every tab's `PATH` (for agents also after the login shell's startup files ran), and sets `NUCLI_ADDRESS`, `NUCLI_TOKEN` and `NUCLI_TAB` (the tab's id). Outside Nucli's tabs `nucli` reads the address and token from `control.json` in the data folder.
+- Nucli puts the folder of its own executable first in every tab's `PATH` (for agents also after the login shell's startup files ran), and sets `NUCLI_ADDRESS`, `NUCLI_TOKEN` and `NUCLI_TAB` (the tab's id). Outside Nucli's tabs `nucli` reads the address and token from `control.json` in the data folder. The Windows installer adds Nucli's folder to the user's `PATH`, so other terminals find `nucli` too.
 - Nucli listens on a random port of `127.0.0.1`; every request carries the token, which is new at each launch and stored readable by the user only.
 - A tab reaches the tabs of its own project (tabs without a project reach each other), the Nucleus every tab of its workspace. `nucli` run outside Nucli reaches every open workspace. The Nucleus itself is not a tab: `nucli tabs` does not list it.
 - Tabs are named by the first 8 characters of their id; any unique prefix works.

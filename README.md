@@ -23,7 +23,7 @@ Download the build for your system from [Releases](https://github.com/denipolis/
 
 - **macOS**: open `Nucli-*.dmg` and drag `Nucli.app` to `Applications`. Builds are not notarized, so run `xattr -dr com.apple.quarantine /Applications/Nucli.app` once.
 - **Linux**: unpack `nucli-*.tar.gz` and run `nucli`. It needs Vulkan drivers and `libxkbcommon-x11`.
-- **Windows**: unpack `Nucli-*.zip` and run `nucli.exe`.
+- **Windows**: run `Nucli-*-setup.exe`. It installs Nucli for your user, without admin rights, into `%LOCALAPPDATA%\Programs\Nucli`, adds it to the Start menu and its folder to your `PATH` for the `nucli` command, and uninstalls from Apps & features. Or unpack `Nucli-*.zip` anywhere and run `nucli.exe`. Builds are not signed, so SmartScreen shows "Windows protected your PC" for a new release: click More info, then Run anyway.
 - **iPhone and iPad**: Nucli Uplink has no App Store build. [Build it on a Mac](mobile/README.md) and install it on your phone.
 
 On macOS and Linux, `./scripts/install_latest_github.sh` (needs `gh`) installs the latest release.

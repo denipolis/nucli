@@ -76,6 +76,8 @@ PLIST
       cp "$BUILD/nucli_grammars.dll" "dist/stage/grammars/$grammar.dll"
     done
     (cd dist/stage && 7z a "../Nucli-$TARGET.zip" . >/dev/null)
+    (cd scripts && NUCLI_VERSION="$VERSION" NUCLI_TARGET="$TARGET" \
+      "${ISCC:-$(command -v iscc || echo "/c/Program Files (x86)/Inno Setup 6/ISCC.exe")}" nucli.iss)
     ;;
   *)
     cp "$BUILD/nucli" assets/icon/nucli.png assets/icon/nucli.desktop dist/stage/

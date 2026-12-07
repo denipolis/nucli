@@ -6,7 +6,7 @@ Everything with legal impact in Nucli is tracked here. Update this file **before
 
 MIT (`LICENSE`). Anyone may use, change and redistribute the code as long as the copyright and license notice stay with it. Every bundled dependency and asset below is compatible with it.
 
-Builds are not code signed for distribution (macOS builds are ad-hoc signed, not notarized; Windows builds are unsigned).
+Builds are not code signed for distribution (macOS builds are ad-hoc signed, not notarized; Windows builds and the Windows installer are unsigned).
 
 ## Rust dependencies
 
@@ -52,6 +52,8 @@ Direct dependencies, declared in the workspace's `Cargo.toml` files (`Cargo.toml
 | [chrono](https://github.com/chronotope/chrono), [iana-time-zone](https://github.com/strawlab/iana-time-zone) | MIT OR Apache-2.0 | Auto-ping: reading the reset time of an agent's usage limit in its time zone, and showing it in local time |
 | [getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 | Uplink: random pairing codes from the operating system's secure random source |
 | [if-addrs](https://github.com/messense/if-addrs) | MIT OR BSD-3-Clause | Uplink: listing this device's network addresses on the settings page and in the pairing link |
+
+The Windows installer (`Nucli-*-setup.exe`) is made in CI with [Inno Setup](https://jrsoftware.org/isinfo.php) 6, Copyright (C) Jordan Russell and Martijn Laan, under the [Inno Setup License](https://github.com/jrsoftware/issrc/blob/main/license.txt), a permissive zlib-style license. The installer and its uninstaller contain Inno Setup's own code, distributed unmodified with its copyright notice and web site addresses in place, as the license requires. Since Inno Setup 6.5 its authors ask commercial users to buy a commercial license; the license text itself does not require it.
 
 Build-time only, not bundled: [create-dmg](https://github.com/create-dmg/create-dmg) (MIT) makes the macOS disk image in CI. [fontTools](https://github.com/fonttools/fonttools) (MIT) and [skia-pathops](https://github.com/fonttools/skia-pathops) (BSD-3-Clause) add the agent logos to the bundled font with `scripts/agent_icons.py`.
 
