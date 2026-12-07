@@ -23,9 +23,23 @@ pub fn slug(text: &str) -> String {
     slug
 }
 
+pub const FOLDER: &str = ".worktrees";
+
 fn folder(project: &Path, branch: &str) -> PathBuf {
-    let name = project.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    project.with_file_name(format!("{name}-{branch}"))
+    project.join(FOLDER).join(branch)
+}
+
+fn exclude(project: &Path) -> Result<(), String> {
+    let file = project.join(git::run_checked(project, &["rev-parse", "--git-path", "info/exclude"])?.trim());
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let line = format!("/{FOLDER}/");
+    if text.lines().any(|known| known.trim() == line) {
+        return Ok(());
+    }
+    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    file.parent().map(std::fs::create_dir_all).transpose().map_err(|error| error.to_string())?;
+    std::fs::write(&file, format!("{text}{separator}{line}\n"))
+        .map_err(|error| format!("Could not hide {FOLDER} from git in {}: {error}", file.display()))
 }
 
 fn has_branch(project: &Path, branch: &str) -> bool {
@@ -43,6 +57,7 @@ pub fn add(project: &Path, name: &str, fallback: &str) -> Result<Worktree, Strin
             top.display()
         ));
     }
+    exclude(project)?;
     let taken = |branch: &str| has_branch(project, branch) || folder(project, branch).exists();
     let branch = if taken(name) { format!("{name}-{fallback}") } else { name.to_string() };
     let path = folder(project, &branch);
@@ -166,13 +181,19 @@ mod tests {
     }
 
     #[test]
-    fn makes_a_worktree_next_to_the_project() {
+    fn makes_a_worktree_inside_the_project_hidden_from_git() {
         let dir = repo();
         let worktree = add(&dir, "fees", "3f2a9c1d").unwrap();
-        assert_eq!(worktree, Worktree { path: dir.with_file_name("app-fees"), branch: "fees".into() });
+        assert_eq!(worktree, Worktree { path: dir.join(".worktrees/fees"), branch: "fees".into() });
         assert!(worktree.path.join("a.txt").is_file());
         let again = add(&dir, "fees", "3f2a9c1d").unwrap();
         assert_eq!(again.branch, "fees-3f2a9c1d");
+        let excluded = std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap();
+        assert_eq!(excluded.matches("/.worktrees/").count(), 1);
+        assert_eq!(git::run_checked(&dir, &["status", "--porcelain"]).unwrap(), "");
+        let nested = add(&worktree.path, "tests", "x").unwrap();
+        assert_eq!(nested.path, worktree.path.join(".worktrees/tests"));
+        assert!(std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap().contains("/.worktrees/"));
         assert!(add(&dir.join("sub"), "x", "y").is_err());
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         assert!(add(&dir.join("sub"), "x", "y").unwrap_err().contains("top of its git repository"));

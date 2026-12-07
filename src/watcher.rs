@@ -54,10 +54,13 @@ fn in_git_dir(path: &Path) -> bool {
 fn watch(project: &Path, sender: UnboundedSender<(PathBuf, bool)>) -> Option<RecommendedWatcher> {
     let root = project.to_path_buf();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let own = |path: &PathBuf| {
+            relevant(path) && !path.strip_prefix(&root).is_ok_and(|rest| rest.starts_with(crate::worktree::FOLDER))
+        };
         if let Ok(event) = event
-            && event.paths.iter().any(|path| relevant(path))
+            && event.paths.iter().any(own)
         {
-            let git = event.paths.iter().any(|path| relevant(path) && in_git_dir(path));
+            let git = event.paths.iter().any(|path| own(path) && in_git_dir(path));
             let _ = sender.unbounded_send((root.clone(), git));
         }
     })

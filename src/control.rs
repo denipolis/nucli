@@ -192,7 +192,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           start an agent tab, with a first prompt if given
                                           (- reads the prompt from stdin); --title titles its
                                           task note (the Nucleus only); --worktree starts it in a
-                                          new git worktree next to the project, on a new branch
+                                          new git worktree in <project>/.worktrees, on a new branch
                                           named after the title (or the tab id)
   nucli land <tab>                        rebase the branch of a --worktree tab onto the project's
                                           current branch, fast-forward that branch to it, then
