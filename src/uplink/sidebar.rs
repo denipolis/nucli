@@ -201,6 +201,7 @@ pub fn palette_items(theme: &Theme, cx: &App) -> Vec<crate::palette::Item> {
                 .map(|project| project.name.clone())
                 .filter(|name| !name.is_empty());
             let (glyph, color) = tab_glyph(tab);
+            let pick = format!("tab:{}", mirror_id(key, &tab.id));
             let (key, id) = (*key, tab.id.clone());
             items.push(
                 crate::palette::Item::new(tab.title.clone(), move |view, _, cx| {
@@ -214,7 +215,7 @@ pub fn palette_items(theme: &Theme, cx: &App) -> Vec<crate::palette::Item> {
                     None => device.clone(),
                 })
                 .glyph(glyph, color.map(|color| color.color(theme.dark)))
-                .kind(crate::palette::Kind::Tab, "")
+                .kind(crate::palette::Kind::Tab, pick)
                 .rank(7),
             );
         }
@@ -232,6 +233,7 @@ pub fn workspace_items(cx: &App) -> Vec<crate::palette::Item> {
         let device = uplink.device_name(key);
         for workspace in &catalog.workspaces {
             let tabs = catalog.tabs.iter().filter(|tab| tab.workspace == workspace.name).count();
+            let pick = format!("workspace:{}", mirror_id(key, &workspace.name));
             let (key, name) = (*key, workspace.name.clone());
             items.push(
                 crate::palette::Item::new(format!("{device} › {}", workspace.name), move |_, _, cx| {
@@ -243,7 +245,7 @@ pub fn workspace_items(cx: &App) -> Vec<crate::palette::Item> {
                     if workspace.open { "" } else { ", closed there" }
                 ))
                 .glyph(icons::UPLINK, None)
-                .kind(crate::palette::Kind::Workspace, "")
+                .kind(crate::palette::Kind::Workspace, pick)
                 .rank(6),
             );
         }
