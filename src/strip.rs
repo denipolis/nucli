@@ -1,9 +1,9 @@
 const RULE: &str = "─━═╌╍┄┅┈┉-";
 const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤'];
 const MARKERS: &[char] = &['❯', '›', '▶', '→'];
-const MENU_MARKERS: &[char] = &['❯', '▶'];
+const MENU_MARKERS: &[char] = &['❯', '▶', '→'];
 const ARROWS: &[char] = &['←', '→', '↑', '↓'];
-const PROMPTS: [&str; 9] = [
+const PROMPTS: [&str; 11] = [
     "enter to confirm",
     "esc to cancel",
     "esc to close",
@@ -13,6 +13,8 @@ const PROMPTS: [&str; 9] = [
     "(y/n)",
     "[y/n]",
     "enter to select",
+    "ctrl+c cancel",
+    "ctrl+c to cancel",
 ];
 
 pub fn is_rule(line: &str) -> bool {
@@ -32,6 +34,17 @@ pub fn input_rows(lines: &[String]) -> Option<(usize, usize)> {
         .rev()
         .find(|pair| pair[1] - pair[0] <= 12 && lines[pair[0] + 1].trim_start().starts_with(['>', '❯', '›']))
         .map(|pair| (pair[0], pair[1]))
+}
+
+fn border(line: &str) -> bool {
+    let text = line.trim();
+    is_rule(line) || (text.starts_with("──") && text.ends_with("──"))
+}
+
+pub fn frame(lines: &[String]) -> Option<(usize, usize)> {
+    let mut rules = (0..lines.len()).rev().filter(|&row| border(&lines[row]));
+    let bottom = rules.next()?;
+    Some((rules.next()?, bottom))
 }
 
 fn blank(line: &str) -> bool {
@@ -188,16 +201,30 @@ pub fn activity(lines: &[String]) -> Option<String> {
     let line = recent
         .iter()
         .find(|line| retrying(line))
-        .or_else(|| recent.iter().find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt")))?;
-    let text = line.trim_start_matches(|character: char| !character.is_alphanumeric()).trim();
-    let text = ["esc to interrupt · ", " · esc to interrupt", " • esc to interrupt", "esc to interrupt"]
-        .iter()
-        .fold(text.to_string(), |text, hint| text.replace(hint, ""));
+        .or_else(|| recent.iter().find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt")))
+        .or_else(|| recent.iter().find(|line| border(line) && line.chars().any(spinner)))?;
+    let text = line
+        .trim_start_matches(|character: char| !character.is_alphanumeric())
+        .trim_end_matches(|character: char| RULE.contains(character) || character == ' ');
+    let text = [
+        "escape to interrupt",
+        "esc to interrupt · ",
+        " · esc to interrupt",
+        " • esc to interrupt",
+        "esc to interrupt",
+    ]
+    .iter()
+    .fold(text.to_string(), |text, hint| text.replace(hint, ""));
     Some(text.replace("()", "").trim().to_string())
 }
 
+fn spinner(character: char) -> bool {
+    ('\u{2801}'..='\u{28ff}').contains(&character)
+}
+
 pub fn retrying(line: &str) -> bool {
-    line.contains("retrying in")
+    let text = line.to_lowercase();
+    text.contains("retrying in") || text.contains("retrying (")
 }
 
 pub fn mode(lines: &[String]) -> Option<String> {
@@ -477,6 +504,58 @@ mod tests {
         assert_eq!(input_rows(&lines), Some((5, 7)));
         let (top, last) = strip(&lines, Some(6)).unwrap();
         assert!(!dialog(&lines, top, last));
+    }
+
+    #[test]
+    fn reads_the_pi_frame() {
+        let footer = "/work/app\n0.0%/1.0M (auto)            qwen • medium";
+        let editor = screen(
+            &format!(
+                "  Ponytail loaded: full\n\n{RULE_LINE}\n/co\n{RULE_LINE}\n→ copy     Copy last agent message\n  compact  Manually compact the session context\n{footer}"
+            ),
+            20,
+        );
+        let (top, bottom) = frame(&editor).unwrap();
+        assert_eq!((top, bottom), (2, 4));
+        assert!(!dialog(&editor, top, bottom));
+        let select = screen(
+            &format!(
+                "  Ponytail loaded: full\n\n{RULE_LINE}\n\n Which database should we use?\n\n → Postgres\n   SQLite\n   MySQL\n\n ↑↓ navigate  enter select  escape/ctrl+c cancel\n\n{RULE_LINE}\n{footer}"
+            ),
+            20,
+        );
+        let (top, bottom) = frame(&select).unwrap();
+        assert!(dialog(&select, top, bottom));
+        assert_eq!(options(&select, top, bottom), Some((6, vec![6, 7, 8])));
+        assert_eq!(choose(&select, top, bottom, 7, false), Some(b"\x1b[B\r".to_vec()));
+        let thinking = screen(
+            &format!(
+                "{RULE_LINE}\nThinking Level\n\n>\n\n    off       No reasoning\n→ ✓ medium    Moderate reasoning · default\n    high      Deep reasoning\n\n  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel\n{RULE_LINE}\n{footer}"
+            ),
+            20,
+        );
+        let (top, bottom) = frame(&thinking).unwrap();
+        assert_eq!(options(&thinking, top, bottom), Some((6, vec![5, 6, 7])));
+        let input = screen(
+            &format!(
+                "{RULE_LINE}\n Branch name\n\n feature\n\n enter submit  escape/ctrl+c cancel\n{RULE_LINE}\n{footer}"
+            ),
+            20,
+        );
+        assert!(dialog(&input, 0, 6));
+        assert_eq!(frame(&screen("one rule\n─────────────────────", 5)), None);
+        let working = screen(&format!("read README.md\n── ⠧ Working ───────\n/co\n{RULE_LINE}\n{footer}"), 10);
+        assert_eq!(frame(&working), Some((1, 3)));
+    }
+
+    #[test]
+    fn reads_pi_activity() {
+        let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(activity(&lines("⠋ Working... (escape to interrupt)")).as_deref(), Some("Working..."));
+        let framed = format!("read README.md\n── ⠧ Working ───────\n\n{RULE_LINE}\n/work/app");
+        assert_eq!(activity(&lines(&framed)).as_deref(), Some("Working"));
+        assert_eq!(activity(&lines(&format!("{RULE_LINE}\n\n{RULE_LINE}"))), None);
+        assert!(retrying("Retrying (1/3) in 5s... (escape to cancel)"));
     }
 
     #[test]

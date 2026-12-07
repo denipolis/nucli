@@ -795,7 +795,18 @@ impl Session {
         cx.notify();
     }
 
+    fn input_box(&self, lines: &[String]) -> Option<(usize, usize)> {
+        if !self.agent().is_some_and(|agent| agent.input_frame) {
+            return crate::strip::input_rows(lines);
+        }
+        crate::strip::frame(lines).filter(|(top, bottom)| !crate::strip::dialog(lines, *top, *bottom))
+    }
+
     fn asked(&self, lines: &[String]) -> Option<(usize, usize)> {
+        if self.agent().is_some_and(|agent| agent.input_frame) {
+            return crate::strip::frame(lines)
+                .filter(|(top, bottom)| self.is_running() && crate::strip::dialog(lines, *top, *bottom));
+        }
         let cursor = self
             .terminal
             .mode()
@@ -819,7 +830,7 @@ impl Session {
         }
         let lines = self.terminal.screen_lines();
         let peek = self.chat.peek;
-        if crate::strip::input_rows(&lines).is_some() {
+        if self.input_box(&lines).is_some() {
             if peek == Peek::Off {
                 return;
             }
@@ -882,7 +893,7 @@ impl Session {
                 .collect();
             let typed = self.agent().is_some_and(|agent| agent.screen_menu)
                 && self.is_running()
-                && crate::strip::input_rows(&self.terminal.screen_lines()).is_some();
+                && self.input_box(&self.terminal.screen_lines()).is_some();
             self.mirror_query(typed.then(|| query.clone()));
             let shown = self.chat.menu.as_ref().filter(|(known, _)| *known == query).map(|(_, items)| items.clone());
             crate::chat_complete::commands(&query, self.agent(), &skills, shown.unwrap_or_default())
@@ -2327,7 +2338,9 @@ fn question(
     let end = rows.last().copied().unwrap_or(usize::MAX);
     let footer = |line: &str| {
         let text = line.to_lowercase();
-        ["to confirm", "to cancel", "to close", "to select", "to navigate"].iter().any(|hint| text.contains(hint))
+        ["to confirm", "to cancel", "to close", "to select", "to navigate", "ctrl+c cancel"]
+            .iter()
+            .any(|hint| text.contains(hint))
     };
     let indent = (top..=last)
         .filter(|&row| !lines[row].trim().is_empty() && !crate::strip::is_rule(&lines[row]))
@@ -2530,7 +2543,7 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
             let (name, used) = (model.detail.clone(), info.tokens.filter(|used| *used > 0 && !current));
             crate::menu::Item::Action {
                 label: format!("{} {}", if current { "✓" } else { " " }, model.detail).into(),
-                key: model.name.clone(),
+                key: if model.detail == model.name { String::new() } else { model.name.clone() },
                 run: std::rc::Rc::new(move |_, window, cx| {
                     let (session, command) = (session.clone(), command.clone());
                     let Some(used) = used else {
@@ -2827,7 +2840,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let composer = session.composer(cx);
     let lines = session.terminal.screen_lines();
     if let Some(query) = session.chat.mirror.clone() {
-        let items = crate::chat_complete::menu(&lines, &query);
+        let items = match (session.agent(), session.input_box(&lines)) {
+            (Some(agent), Some(input)) => crate::chat_complete::menu(&lines, input, agent, &query),
+            _ => Vec::new(),
+        };
         let known = session.chat.menu.as_ref().is_some_and(|(seen, shown)| *seen == query && *shown == items);
         if !items.is_empty() && !known {
             session.chat.menu = Some((query, items));

@@ -1,3 +1,5 @@
+use crate::agent_kind::{Agent, AgentKind};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub text: String,
@@ -15,7 +17,7 @@ pub struct Completion {
 
 const SHOWN: usize = 8;
 
-static LEARNED: std::sync::Mutex<Vec<Item>> = std::sync::Mutex::new(Vec::new());
+static LEARNED: std::sync::Mutex<Vec<(AgentKind, Item)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn token(text: &str, cursor: usize) -> Option<(usize, bool, &str)> {
     let before = text.get(..cursor)?;
@@ -47,21 +49,21 @@ pub fn files(query: &str, files: &[String]) -> Vec<Item> {
     ranked(query, files.iter().map(|file| Item { text: file.clone(), detail: String::new() }), true)
 }
 
-pub fn commands(
-    query: &str,
-    agent: Option<&crate::agent_kind::Agent>,
-    skills: &[(String, String)],
-    shown: Vec<Item>,
-) -> Vec<Item> {
+pub fn commands(query: &str, agent: Option<&Agent>, skills: &[(String, String)], shown: Vec<Item>) -> Vec<Item> {
     let builtin = agent.map_or(&[][..], |agent| agent.commands);
-    let learned = if agent.is_some_and(|agent| agent.screen_menu) {
-        LEARNED.lock().map(|learned| learned.clone()).unwrap_or_default()
-    } else {
-        Vec::new()
+    let prefix = agent.map_or("", |agent| agent.skill_command);
+    let learned: Vec<Item> = match agent.filter(|agent| agent.screen_menu) {
+        Some(agent) => LEARNED
+            .lock()
+            .map(|learned| {
+                learned.iter().filter(|(kind, _)| *kind == agent.kind).map(|(_, item)| item.clone()).collect()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
     };
     let others = skills
         .iter()
-        .map(|(name, detail)| Item { text: name.clone(), detail: detail.clone() })
+        .map(|(name, detail)| Item { text: format!("{prefix}{name}"), detail: detail.clone() })
         .chain(learned)
         .chain(builtin.iter().map(|(name, detail)| Item { text: name.to_string(), detail: detail.to_string() }));
     let mut items = shown;
@@ -73,21 +75,38 @@ pub fn commands(
     items
 }
 
-pub fn menu(lines: &[String], query: &str) -> Vec<Item> {
-    let Some((top, bottom)) = crate::strip::input_rows(lines) else { return Vec::new() };
+pub fn menu(lines: &[String], input: (usize, usize), agent: &Agent, query: &str) -> Vec<Item> {
+    let (top, bottom) = input;
     let typed = lines[top + 1].trim_start().trim_start_matches(['>', '❯', '›']).trim();
     if typed != format!("/{query}") {
         return Vec::new();
     }
-    let above = (0..top).rev().take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(top);
-    let below = (bottom + 1..lines.len()).take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(bottom);
-    let mut items = parse(&lines[above..top]);
-    items.extend(parse(&lines[bottom + 1..=below]));
+    let items = if agent.input_frame {
+        listed(&lines[bottom + 1..])
+    } else {
+        let above = (0..top).rev().take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(top);
+        let below = (bottom + 1..lines.len()).take_while(|&row| !lines[row].trim().is_empty()).last().unwrap_or(bottom);
+        let mut items = parse(&lines[above..top]);
+        items.extend(parse(&lines[bottom + 1..=below]));
+        items
+    };
     if let Ok(mut learned) = LEARNED.lock() {
-        learned.retain(|known| !items.iter().any(|item| item.text == known.text));
-        learned.extend(items.iter().cloned());
+        learned.retain(|(kind, known)| *kind != agent.kind || !items.iter().any(|item| item.text == known.text));
+        learned.extend(items.iter().map(|item| (agent.kind, item.clone())));
     }
     items
+}
+
+fn listed(lines: &[String]) -> Vec<Item> {
+    lines
+        .iter()
+        .map_while(|line| {
+            let text = line.trim_start().trim_start_matches('→').trim();
+            let (name, detail) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            let command = name.chars().all(|character| character.is_alphanumeric() || "-_:.".contains(character));
+            (!name.is_empty() && command).then(|| Item { text: name.to_string(), detail: detail.trim().to_string() })
+        })
+        .collect()
 }
 
 fn parse(lines: &[String]) -> Vec<Item> {
@@ -107,7 +126,6 @@ fn parse(lines: &[String]) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::AgentKind;
 
     #[test]
     fn finds_the_word_being_completed() {
@@ -141,15 +159,43 @@ mod tests {
         let above = screen(&format!(
             "earlier output\n\n ❯ /advisor          Let Claude consult a stronger model\n   /deep-research    [dynamic workflow] Deep research harness, fan-out\n                     searches and a cited report.\n{rule}\n❯ /adv\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)"
         ));
-        let items = menu(&above, "adv");
+        let claude = AgentKind::Claude.agent();
+        let input = crate::strip::input_rows(&above).unwrap();
+        let items = menu(&above, input, claude, "adv");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0], Item { text: "advisor".into(), detail: "Let Claude consult a stronger model".into() });
         assert_eq!(items[1].detail, "[dynamic workflow] Deep research harness, fan-out searches and a cited report.");
-        assert!(menu(&above, "advi").is_empty());
+        assert!(menu(&above, input, claude, "advi").is_empty());
         let below =
             screen(&format!("{rule}\n> /mo\n{rule}\n  /model    Set the AI model\n  /mobile   Show a QR code\n"));
-        let items = menu(&below, "mo");
+        let items = menu(&below, (0, 2), claude, "mo");
         assert_eq!(items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["model", "mobile"]);
-        assert_eq!(commands("mob", Some(AgentKind::Claude.agent()), &[], Vec::new())[0].text, "mobile");
+        assert_eq!(commands("mob", Some(claude), &[], Vec::new())[0].text, "mobile");
+    }
+
+    #[test]
+    fn reads_the_menu_under_the_pi_editor() {
+        let rule = "─".repeat(60);
+        let lines: Vec<String> = format!(
+            "  Ponytail loaded: full\n\n{rule}\n/co\n{rule}\n→ copy           Copy last agent message to clipboard\n  compact        Manually compact the session context\n  scoped-models  Enable/disable models for Ctrl+P cycling\n  (1/39)\n/work/app\n0.0%/1.0M (auto)            qwen • medium"
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let pi = AgentKind::Pi.agent();
+        let input = crate::strip::frame(&lines).unwrap();
+        let items = menu(&lines, input, pi, "co");
+        assert_eq!(
+            items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(),
+            ["copy", "compact", "scoped-models"]
+        );
+        assert_eq!(items[1].detail, "Manually compact the session context");
+        assert!(menu(&lines, input, pi, "c").is_empty());
+        assert_eq!(commands("scoped", Some(pi), &[], Vec::new())[0].text, "scoped-models");
+        assert!(
+            commands("cop", Some(AgentKind::Claude.agent()), &[], Vec::new()).iter().all(|item| item.text != "copy")
+        );
+        let skills = vec![("ponytail".to_string(), "be lazy".to_string())];
+        assert_eq!(commands("pony", Some(pi), &skills, Vec::new())[0].text, "skill:ponytail");
     }
 }

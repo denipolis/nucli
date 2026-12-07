@@ -299,22 +299,28 @@ fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
 
 fn pi_meta(path: &Path, modified: SystemTime) -> Meta {
     let mut meta = Meta { modified, id: None, cwd: None, title: None };
-    for line in read_prefix(path, 1048576).lines() {
+    let mut name = None;
+    for line in read_prefix(path, 33554432).lines() {
+        let wanted = (meta.id.is_none() && line.starts_with("{\"type\":\"session\""))
+            || line.starts_with("{\"type\":\"session_info\"")
+            || (meta.title.is_none() && line.contains("\"role\":\"user\""));
+        if !wanted {
+            continue;
+        }
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
         match json["type"].as_str() {
             Some("session") => {
                 meta.id = json["id"].as_str().map(String::from);
                 meta.cwd = json["cwd"].as_str().map(PathBuf::from);
             }
+            Some("session_info") => name = json["name"].as_str().filter(|name| !name.is_empty()).map(String::from),
             Some("message") if meta.title.is_none() && json["message"]["role"] == "user" => {
                 meta.title = prompt_text(&json["message"]["content"]);
             }
             _ => {}
         }
-        if meta.id.is_some() && meta.title.is_some() {
-            break;
-        }
     }
+    meta.title = name.or(meta.title);
     meta
 }
 
@@ -411,6 +417,7 @@ mod tests {
             &[
                 r#"{"type":"session","id":"pi-1","cwd":"/work/app"}"#,
                 r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"Hello pi"}]}}"#,
+                r#"{"type":"session_info","id":"n1","name":"Pi talk"}"#,
             ],
             5,
         );
@@ -422,7 +429,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("pi-1".into(), "Hello pi".into()),
+                ("pi-1".into(), "Pi talk".into()),
                 ("prompt".into(), "é".repeat(12)),
                 ("named".into(), "Renamed".into()),
                 ("codex-a".into(), "Add tests".into()),

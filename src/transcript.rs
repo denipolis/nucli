@@ -400,6 +400,17 @@ fn pi(json: &Value, parsed: &mut Parsed) {
             match message["role"].as_str().unwrap_or_default() {
                 "system" => {
                     let sections = &message["sections"];
+                    let listed = sections["mcp_servers"].as_str().unwrap_or_default().lines().filter_map(|line| {
+                        line.strip_prefix("- mcp__")?.split([' ', ':']).next().filter(|name| !name.is_empty())
+                    });
+                    let declared = message["toolsAdded"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|tool| tool["name"].as_str().and_then(mcp_server));
+                    for name in listed.chain(declared) {
+                        parsed.server(name);
+                    }
                     let context = sections["project_context"].as_str().unwrap_or_default();
                     let paths = between(context, "<project_instructions path=\"", "\"");
                     if !paths.is_empty() {
@@ -448,6 +459,11 @@ fn pi(json: &Value, parsed: &mut Parsed) {
                         parsed.set_tokens(tokens);
                     }
                     for block in message["content"].as_array().into_iter().flatten() {
+                        if block["type"] == "toolCall"
+                            && let Some(server) = block["name"].as_str().and_then(mcp_server)
+                        {
+                            parsed.call(server);
+                        }
                         let path = block["arguments"]["path"].as_str().unwrap_or_default();
                         if block["type"] == "toolCall" && path.ends_with("SKILL.md") {
                             let path = PathBuf::from(path);
@@ -599,7 +615,8 @@ mod tests {
                 r#"{"type":"model_change","provider":"local","modelId":"qwen"}"#,
                 r#"{"type":"thinking_level_change","thinkingLevel":"medium"}"#,
                 r#"{"type":"message","message":{"role":"system","sections":{"project_context":"<project_instructions path=\"/home/u/AGENTS.md\">\nx\n</project_instructions>","skills":"<skill>\n<name>brainstorming</name>\n<description>Use &quot;this&quot;</description>\n<location>/s/brainstorming/SKILL.md</location>\n</skill>"}}}"#,
-                r#"{"type":"message","message":{"role":"assistant","model":"qwen","provider":"local","usage":{"input":10,"output":5,"cacheRead":100,"cacheWrite":0,"totalTokens":115},"content":[{"type":"toolCall","name":"read","arguments":{"path":"/s/brainstorming/SKILL.md"}}]}}"#,
+                r#"{"type":"message","message":{"role":"system","sections":{"mcp_servers":"MCP servers whose tools are not declared to you.\n- mcp__linear (codemode): Issues"},"toolsAdded":[{"name":"mcp__github__get_issue"},{"name":"read"}]}}"#,
+                r#"{"type":"message","message":{"role":"assistant","model":"qwen","provider":"local","usage":{"input":10,"output":5,"cacheRead":100,"cacheWrite":0,"totalTokens":115},"content":[{"type":"toolCall","name":"read","arguments":{"path":"/s/brainstorming/SKILL.md"}},{"type":"toolCall","name":"mcp__github__get_issue","arguments":{}}]}}"#,
                 r#"{"type":"message","message":{"role":"toolResult","content":"huge"}}"#,
             ],
         );
@@ -610,6 +627,8 @@ mod tests {
         assert_eq!(parsed.memory[0].path.as_deref(), Some(Path::new("/home/u/AGENTS.md")));
         assert_eq!(parsed.skills[0].description, "Use \"this\"");
         assert_eq!(parsed.used_skills[0].name, "brainstorming");
+        assert_eq!(parsed.servers.keys().collect::<Vec<_>>(), ["github", "linear"]);
+        assert_eq!(parsed.calls.get("github"), Some(&1));
     }
 
     #[test]

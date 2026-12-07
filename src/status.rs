@@ -110,9 +110,14 @@ fn capitalized(name: &str) -> String {
 
 fn asks_trust(line: &str) -> bool {
     let text = line.to_lowercase();
-    ["trust this folder", "trust the contents of this directory", "allow codex to work in this folder"]
-        .iter()
-        .any(|question| text.contains(question))
+    [
+        "trust this folder",
+        "trust the contents of this directory",
+        "allow codex to work in this folder",
+        "trust project folder?",
+    ]
+    .iter()
+    .any(|question| text.contains(question))
 }
 
 fn trust_keys(lines: &[String], application: bool) -> Option<Vec<u8>> {
@@ -552,5 +557,8 @@ mod tests {
         assert_eq!(trust_keys(&yes_first, false), Some(b"\r".to_vec()));
         assert_eq!(trust_keys(&screen(" > Do you trust the contents of this directory?"), false), Some(b"\r".to_vec()));
         assert_eq!(trust_keys(&screen(" ❯ hello"), false), None);
+        let pi =
+            screen(" Trust project folder?\n /work/app\n\n → Trust\n   Trust parent folder (/work)\n   Do not trust");
+        assert_eq!(trust_keys(&pi, false), Some(b"\r".to_vec()));
     }
 }

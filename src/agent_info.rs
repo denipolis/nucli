@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -41,6 +42,10 @@ static DISCOVERED: Mutex<Option<Discovered>> = Mutex::new(None);
 type Located = HashMap<(u32, Option<String>), PathBuf>;
 
 static LOCATED: Mutex<Option<Located>> = Mutex::new(None);
+
+type Listed = Vec<(Entry, Option<u64>)>;
+
+static PI_MODELS: Mutex<Option<crate::usage::Cache<Listed>>> = Mutex::new(None);
 
 const ONE_MILLION: u64 = 1000000;
 
@@ -296,7 +301,10 @@ fn scan(agent: &Agent, config: &Path, cwd: &Path) -> Found {
             claude_servers(config, cwd, &root, &mut found.servers);
             claude_windows(config, &mut found);
         }
-        AgentKind::Pi => pi_windows(config, &mut found),
+        AgentKind::Pi => {
+            pi_windows(config, &mut found);
+            pi_models(config, &mut found);
+        }
         AgentKind::Agy => found.models = crate::antigravity::models(),
         _ => {}
     }
@@ -483,6 +491,46 @@ fn pi_thinking(model: &Value) -> Vec<String> {
         .filter(|level| !map[level].is_null() || (!matches!(*level, "xhigh" | "max") && map.get(level).is_none()))
         .map(String::from)
         .collect()
+}
+
+fn pi_models(config: &Path, found: &mut Found) {
+    let dir = config.to_path_buf();
+    let key = dir.display().to_string();
+    let listed = crate::usage::fetched(&PI_MODELS, key, Duration::from_secs(3600), move || {
+        let output = Command::new(crate::agents::executable("pi")?)
+            .args(["--offline", "--list-models"])
+            .env("PI_CODING_AGENT_DIR", &dir)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let listed = pi_listed(&String::from_utf8_lossy(&output.stdout));
+        (!listed.is_empty()).then_some(listed)
+    });
+    for (entry, window) in listed {
+        if let Some(window) = window {
+            found.windows.entry(entry.name.clone()).or_insert(window);
+        }
+        found.models.push(entry);
+    }
+}
+
+fn pi_listed(text: &str) -> Listed {
+    let rows = text.lines().skip_while(|line| !line.starts_with("provider")).skip(1);
+    let mut listed: Listed = Vec::new();
+    for row in rows {
+        let columns: Vec<&str> = row.split_whitespace().collect();
+        let [_, id, context, ..] = columns[..] else { continue };
+        let (number, scale) = match context.strip_suffix(['K', 'k']) {
+            Some(number) => (number, 1000.0),
+            None => context.strip_suffix('M').map_or((context, 1.0), |number| (number, 1000000.0)),
+        };
+        let window = number.parse::<f64>().ok().map(|value| (value * scale) as u64);
+        if !listed.iter().any(|(known, _)| known.name == id) {
+            listed.push((Entry { name: id.to_string(), detail: id.to_string(), ..Default::default() }, window));
+        }
+    }
+    listed
 }
 
 fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -761,6 +809,16 @@ mod tests {
         fs::write(&log, text).unwrap();
         assert_eq!(probe(&request).model.as_deref(), Some("gemini-b"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lists_pi_models() {
+        let text = "provider  model                                 context  max-out  thinking  images\nsplash    unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M  1.0M     32.8K    yes       yes\nanthropic claude-sonnet-4-5  200K  64K  yes  yes\nopenrouter claude-sonnet-4-5  200K  64K  yes  yes\n";
+        let listed = pi_listed(text);
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[0].0.name.as_str(), listed[0].1), ("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", Some(1000000)));
+        assert_eq!(listed[1].1, Some(200000));
+        assert!(pi_listed("No models available. Use /login.").is_empty());
     }
 
     #[test]
