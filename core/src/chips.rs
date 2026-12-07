@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::Hsla;
 use serde::{Deserialize, Serialize, Serializer};
@@ -44,6 +44,8 @@ pub struct Entry {
 fn lossy<S: Serializer>(path: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error> {
     path.as_ref().map(|path| path.to_string_lossy()).serialize(serializer)
 }
+
+pub const LIMIT_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

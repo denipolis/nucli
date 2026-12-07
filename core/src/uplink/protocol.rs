@@ -1,6 +1,8 @@
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 
-use crate::chips::{AgentInfo, DiffStat};
+use crate::chips::{AgentInfo, DiffStat, LIMIT_GRACE};
 use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
@@ -39,9 +41,14 @@ pub struct RemoteTab {
     pub changes: Option<DiffStat>,
     pub info: Option<AgentInfo>,
     pub panel: bool,
+    pub limited: Option<SystemTime>,
 }
 
 impl RemoteTab {
+    pub fn limited_until(&self) -> Option<SystemTime> {
+        self.limited.filter(|reset| SystemTime::now() < *reset + LIMIT_GRACE)
+    }
+
     pub fn alert(&self, before: &RemoteTab) -> Option<String> {
         if self.muted {
             None
@@ -77,6 +84,7 @@ impl Default for RemoteTab {
             changes: None,
             info: None,
             panel: false,
+            limited: None,
         }
     }
 }
@@ -496,6 +504,20 @@ mod tests {
         let message =
             Message::Request { id: 1, request: Request::MuteWorkspace { workspace: "w".into(), muted: true } };
         assert!(matches!(decode(&self::message(&message)), Some(Frame::Message(decoded)) if decoded == message));
+    }
+
+    #[test]
+    fn limited_tabs_stay_limited_until_a_minute_after_the_reset() {
+        use std::time::Duration;
+        let now = SystemTime::now();
+        let tab = RemoteTab { limited: Some(now + Duration::from_secs(600)), ..Default::default() };
+        assert_eq!(tab.limited_until(), tab.limited);
+        let past = RemoteTab { limited: Some(now - Duration::from_secs(120)), ..Default::default() };
+        assert_eq!(past.limited_until(), None);
+        let older: RemoteTab = serde_json::from_str(r#"{"id":"t"}"#).unwrap();
+        assert_eq!(older.limited, None);
+        let catalog = Message::Catalog(Catalog { tabs: vec![tab], ..Default::default() });
+        assert!(matches!(decode(&message(&catalog)), Some(Frame::Message(decoded)) if decoded == catalog));
     }
 
     #[test]

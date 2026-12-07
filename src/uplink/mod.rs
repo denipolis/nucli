@@ -1336,6 +1336,7 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     info: session.agent_info.clone(),
                     panel: project.terminals.contains(id),
+                    limited: session.limited_until(),
                 });
             }
             if project_on || any {

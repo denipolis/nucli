@@ -55,6 +55,7 @@ pub fn status(tab: &RemoteTab, time: u128, theme: &Theme) -> (SharedString, Hsla
         match group(tab) {
             Group::Waiting => ("waiting".into(), theme.yellow),
             Group::Working => (ui::spinner(time).into(), theme.accent),
+            _ if tab.limited_until().is_some() => ("limited".into(), theme.orange),
             Group::Done => ("done".into(), theme.green),
             Group::Idle => ("".into(), theme.faint),
         }

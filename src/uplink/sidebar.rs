@@ -23,6 +23,7 @@ pub fn status_glyph(tab: &RemoteTab, theme: &Theme, tick: usize) -> Option<(Shar
     match tab.activity {
         Activity::Waiting => Some((icons::QUESTION.into(), theme.orange)),
         Activity::Working => Some((icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent)),
+        Activity::Idle if tab.limited_until().is_some() => Some((icons::LIMITS.into(), theme.orange)),
         Activity::Idle => tab.attention.then(|| (icons::CHECK.into(), theme.green)),
     }
 }
@@ -70,10 +71,11 @@ pub fn tab_row(
     };
     let subtitle = match place {
         Some(place) => place,
-        None if tab.running => {
-            tab.program.clone().filter(|program| !tab.title.contains(program.as_str())).unwrap_or_default()
-        }
-        None => "exited".into(),
+        None if !tab.running => "exited".into(),
+        None => match tab.limited_until() {
+            Some(at) => crate::limit::status(at),
+            None => tab.program.clone().filter(|program| !tab.title.contains(program.as_str())).unwrap_or_default(),
+        },
     };
     let (open_id, menu_id) = (tab.id.clone(), tab.id.clone());
     let title = tab.title.clone();

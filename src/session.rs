@@ -275,6 +275,7 @@ impl Session {
             self.exit,
             self.remote.clone(),
             self.agent_info.clone(),
+            self.limit,
         );
         self.name = Some(tab.title.clone()).filter(|title| !title.is_empty());
         self.color = tab.color;
@@ -284,6 +285,7 @@ impl Session {
         self.running_agent = tab.agent.clone();
         self.exit = (!tab.running).then_some(Some(u32::from(tab.failed)));
         self.agent_info = tab.info.clone();
+        self.limit = tab.limited.map(|reset| crate::limit::Limited { reset, at: None });
         if let Some(remote) = &mut self.remote {
             remote.root = tab.project.clone();
             remote.cwd = tab.cwd.clone();
@@ -300,6 +302,7 @@ impl Session {
             self.exit,
             self.remote.clone(),
             self.agent_info.clone(),
+            self.limit,
         );
         before != after
     }

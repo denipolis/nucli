@@ -10,7 +10,7 @@ use crate::store::Store;
 use crate::terminal::now_ms;
 
 pub const PING: &str = "Your usage limit has reset. Continue where you stopped.";
-const GRACE: Duration = Duration::from_secs(60);
+const GRACE: Duration = nucli_core::chips::LIMIT_GRACE;
 const RETRY: Duration = Duration::from_secs(30);
 const TRIES: u8 = 3;
 
