@@ -254,7 +254,13 @@ impl Log {
 
     fn say(&mut self, role: Role, text: &str) {
         let text = text.trim();
-        if text.is_empty() || (role == Role::User && text.starts_with('<')) {
+        let user = role == Role::User;
+        if user && text.starts_with('<') && !text.starts_with("<pasted_content id=\"") {
+            return;
+        }
+        let text = if user { unpasted(text) } else { text.to_string() };
+        let text = text.trim();
+        if text.is_empty() {
             return;
         }
         match self.messages.last_mut() {
@@ -395,6 +401,22 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let start = text.find(&format!("<{name}>"))? + name.len() + 2;
     let end = text[start..].find(&format!("</{name}>"))? + start;
     Some(text[start..end].trim())
+}
+
+fn unpasted(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<pasted_content id=\"") {
+        let after = &rest[start..];
+        let Some(open) = after.find("\">").map(|end| &after[..end + 2]) else { break };
+        let close = format!("\n</{}", &open[1..]);
+        let body = &after[open.len()..];
+        let Some(end) = body.find(&close) else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(body[..end].strip_prefix('\n').unwrap_or(&body[..end]));
+        rest = &body[end + close.len()..];
+    }
+    out + rest
 }
 
 fn plain(text: &str) -> String {
@@ -1116,6 +1138,37 @@ mod tests {
             ["completed", "completed", "killed", "killed"].map(|status| Some(status.to_string())).to_vec()
         );
         assert_eq!(parse(Format::Claude, lines.iter().map(String::as_str)).len(), 5);
+    }
+
+    #[test]
+    fn unwraps_pasted_text() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"hi"}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"First."}]}}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":"\n\n<pasted_content id=\"3fa1\">\n<b>long</b> paste\nnext line\n</pasted_content id=\"3fa1\">\n"}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Second."}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"[Image #1] see\n\n<pasted_content id=\"3fa1\">\nfirst\n</pasted_content id=\"3fa1\">\n\nthen\n\n<pasted_content id=\"9b0c\">\nsecond\n</pasted_content id=\"9b0c\">\n"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{png}"}}}}]}}}}"#
+            ),
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"\n\n<pasted_content id=\"c2d4\">\nqueued paste\n</pasted_content id=\"c2d4\">\n","commandMode":"prompt"}}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":"<pasted_content id=\"5e6f\">\n</pasted_content id=\"5e6f\">"}}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":"keep <pasted_content> as typed"}}"#.to_string(),
+        ];
+        let messages = parse(Format::Claude, lines.iter().map(String::as_str));
+        assert_eq!(
+            roles(&messages),
+            vec![
+                (Role::User, "hi"),
+                (Role::Assistant, "First."),
+                (Role::User, "<b>long</b> paste\nnext line"),
+                (Role::Assistant, "Second."),
+                (Role::User, "[Image #1] see\n\nfirst\n\nthen\n\nsecond"),
+                (Role::User, "queued paste"),
+                (Role::User, "keep <pasted_content> as typed"),
+            ]
+        );
+        assert_eq!(messages[4].images.len(), 1);
     }
 
     #[test]
