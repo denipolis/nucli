@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile};
 use crate::messages::{self, Message, Role};
+use crate::note_text::Edit;
 use crate::persist::{Note, Side};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Launcher, Store};
@@ -199,6 +200,14 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
              [--color <color>] [text]     show a note to the user beside the Nucleus chat, or update it
                                           (\\n starts a new line, - reads the text from stdin;
                                           the Nucleus only)
+  nucli note <name> --done <item>         check an item, named by its text or a unique prefix of it
+  nucli note <name> --add <item> [--group <group>]
+                                          add an item at the end of the note, or of its ## <group>
+                                          (made when missing; --group Done adds it checked)
+  nucli note <name> --move <item> --group <group>
+                                          move an item and the lines under it to the end of a group
+                                          (unchecked; --group Done checks it in place)
+  nucli note <name> --remove <item>       remove an item and the lines under it
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text
 
@@ -722,10 +731,19 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     let fresh = known.is_none();
     let mut note = known.unwrap_or_else(|| Note { name: name.clone(), ..Default::default() });
     let mut side = None;
-    let mut words = Vec::new();
+    let (mut words, mut edits) = (Vec::new(), Vec::new());
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value."));
         match arg.as_str() {
+            "--done" => edits.push(Edit::Done(value()?)),
+            "--add" => edits.push(Edit::Add(value()?, None)),
+            "--move" => edits.push(Edit::Move(value()?, String::new())),
+            "--remove" => edits.push(Edit::Remove(value()?)),
+            "--group" => match edits.last_mut() {
+                Some(Edit::Add(_, group)) => *group = Some(value()?),
+                Some(Edit::Move(_, group)) => *group = value()?,
+                _ => return Err("--group follows --add or --move.".into()),
+            },
             "--title" => note.title = value()?,
             "--tab" => note.tab = Some(find(caller, Some(&value()?), cx)?.read(cx).id.clone()),
             "--changes" => note.changes = Some(target_project(caller, Some(&value()?), cx)?.1),
@@ -735,8 +753,17 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
             _ => words.push(arg.clone()),
         }
     }
+    if !words.is_empty() && !edits.is_empty() {
+        return Err("Give the note's whole text or line edits, not both.".into());
+    }
+    if fresh && !edits.is_empty() {
+        return Err(format!("No note {name} to edit. Run `nucli notes`."));
+    }
     if !words.is_empty() {
         note.text = note_text(&words);
+    }
+    for change in &edits {
+        note.text = crate::note_text::edit(&note.text, change)?;
     }
     if side.is_some() {
         note.position = None;
