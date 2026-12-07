@@ -1785,9 +1785,11 @@ impl gpui::Render for DiffPreview {
                     .border_color(theme.border)
                     .child(div().min_w_0().truncate().text_color(theme.muted).child(self.title.clone()))
                     .child(div().flex_1())
-                    .child(
-                        div().flex_none().text_color(theme.faint).child(format!("{} open", icons::secondary_click())),
-                    ),
+                    .child(div().flex_none().text_color(theme.faint).child(format!(
+                        "{} open {}",
+                        icons::OPEN,
+                        icons::secondary_click()
+                    ))),
             )
             .child(
                 div()
@@ -1893,9 +1895,11 @@ impl gpui::Render for ChatPreview {
                     .child(div().min_w_0().truncate().child(session.display_title()))
                     .child(div().flex_none().text_color(theme.muted).child(crate::control::status(session)))
                     .child(div().flex_1())
-                    .child(
-                        div().flex_none().text_color(theme.faint).child(format!("{} open", icons::secondary_click())),
-                    ),
+                    .child(div().flex_none().text_color(theme.faint).child(format!(
+                        "{} open {}",
+                        icons::OPEN,
+                        icons::secondary_click()
+                    ))),
             )
             .child(
                 div()
@@ -2656,10 +2660,12 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
             .py(px(4.0))
             .children(rows)
             .child(div().px(px(8.0)).pt(px(2.0)).text_color(theme.faint).child(format!(
-                "{hint}  {} move  {} or {} insert  {} close",
+                "{hint}  {} move  {} insert {} or {}  {} close {}",
                 icons::KEY_UP_DOWN,
+                icons::CHECK,
                 icons::KEY_TAB,
                 icons::KEY_ENTER,
+                icons::CLOSE,
                 icons::KEY_ESC
             )))
             .into_any_element(),

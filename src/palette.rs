@@ -403,11 +403,11 @@ impl Render for Palette {
         if count > 0 {
             body = body.child(list);
         }
-        let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
+        let (enter, esc, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CLOSE);
         let hints = if self.prompt {
-            format!("{enter} ok  {esc} cancel")
+            format!("{} ok {enter}  {close} cancel {esc}", icons::CHECK)
         } else {
-            format!("{} move  {enter} open  {esc} close", icons::KEY_UP_DOWN)
+            format!("{} move  {} open {enter}  {close} close {esc}", icons::KEY_UP_DOWN, icons::OPEN)
         };
         body.child(
             div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.faint).child(hints),

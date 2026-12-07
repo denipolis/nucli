@@ -108,7 +108,7 @@ fn header(path: &Path, line: Option<usize>, cx: &App) -> gpui::Div {
         .children(line.map(|line| div().flex_none().text_color(theme.faint).child(format!(":{line}"))))
         .child(div().min_w_0().truncate().text_color(theme.faint).child(folder))
         .child(div().flex_1())
-        .child(div().flex_none().text_color(theme.faint).child(format!("{} open", icons::CLICK)))
+        .child(div().flex_none().text_color(theme.faint).child(format!("{} open {}", icons::OPEN, icons::CLICK)))
 }
 
 pub struct FilePreview {
@@ -209,7 +209,7 @@ impl Render for ImagePreview {
                     .text_color(theme.faint)
                     .child(format!("{width}×{height}"))
                     .child(div().flex_1())
-                    .when(self.path.is_none(), |this| this.child(format!("{} open", icons::CLICK)))
+                    .when(self.path.is_none(), |this| this.child(format!("{} open {}", icons::OPEN, icons::CLICK)))
             }))
     }
 }
