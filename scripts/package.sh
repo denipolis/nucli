@@ -9,7 +9,7 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 rm -rf dist
 mkdir -p dist/stage
 "$PYTHON" scripts/notices.py "$TARGET" > dist/stage/THIRD_PARTY_NOTICES.txt
-cp LICENSE LEGAL.md assets/fonts/OFL.txt assets/notices/Vitesse-LICENSE.txt dist/stage/
+cp LICENSE LEGAL.md assets/fonts/OFL.txt assets/notices/Vitesse-LICENSE.txt assets/notices/lobe-icons-LICENSE.txt dist/stage/
 case "$TARGET" in
   *apple-darwin)
     APP="dist/Nucli.app"

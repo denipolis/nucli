@@ -89,8 +89,8 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `settings_view.rs` | Settings page in the viewport. |
 | `core/src/theme.rs` | Palettes, custom themes (`load` reads a `themes` folder), derived UI colors, `ItemColor`. |
 | `theme.rs`, `ui.rs` | Re-export `core::theme`, reload custom themes from the config folder, active theme. |
-| `core/src/icons.rs` | Nerd Font codepoints, file type glyphs. |
-| `core/src/fonts.rs` | The bundled Maple Mono NF files. |
+| `core/src/icons.rs` | Nerd Font codepoints, file type glyphs, agent logos (U+100000 and up, in the order of `scripts/agent_icons.py`). |
+| `core/src/fonts.rs` | The bundled Maple Mono NF files. `scripts/agent_icons.py` adds the agent logos of `assets/agents/` to them (fontTools and skia-pathops); GPUI looks fallback fonts up among installed fonts only on macOS and Windows, so the logos live in the UI font itself. |
 | `core/src/logo.rs` | The Nucli logo as text and as the animated pixel logo of onboarding. |
 | `settings.rs`, `paths.rs` | `settings.json`, platform folders, atomic writes. |
 | `devtools.rs` | Debug builds only: control file. |
