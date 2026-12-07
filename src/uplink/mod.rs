@@ -961,6 +961,7 @@ impl Uplink {
                 term.scroll_display(alacritty_terminal::grid::Scroll::Bottom);
                 term.selection = None;
             }
+            session.typed = Some(Instant::now());
             session.terminal.write_remote(data);
             cx.notify();
         });
