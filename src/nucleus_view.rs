@@ -306,64 +306,6 @@ pub fn hover_action(
         .child(label)
 }
 
-fn text_lines(text: &str, theme: &crate::theme::Theme) -> Vec<AnyElement> {
-    use crate::chat_text::Block;
-    let mut code = false;
-    text.lines()
-        .filter_map(|line| {
-            if line.trim_start().starts_with("```") {
-                code = !code;
-                return None;
-            }
-            if code {
-                return Some(div().text_color(theme.muted).child(line.to_string()).into_any_element());
-            }
-            if line.trim().is_empty() {
-                return Some(div().h(px(6.0)).into_any_element());
-            }
-            let row = match crate::chat_text::block(line) {
-                Block::Heading(heading) => {
-                    div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, theme))
-                }
-                Block::Item(depth, marker, item) => {
-                    let done = marker == "✓";
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .pl(px(depth as f32 * 8.0))
-                        .child(
-                            div()
-                                .flex_none()
-                                .min_w(px(10.0))
-                                .text_color(match marker {
-                                    "✓" => theme.green,
-                                    "○" => theme.muted,
-                                    _ => theme.faint,
-                                })
-                                .child(marker.to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(done, |this| this.text_color(theme.faint))
-                                .child(crate::chat::inline(item, theme)),
-                        )
-                }
-                Block::Quote(quote) => div()
-                    .pl(px(8.0))
-                    .border_l_2()
-                    .border_color(theme.accent.opacity(0.5))
-                    .text_color(theme.muted)
-                    .child(crate::chat::inline(quote, theme)),
-                Block::Rule => div().py(px(4.0)).child(div().h(px(1.0)).bg(theme.border)),
-                Block::Text(text) => div().child(crate::chat::inline(text, theme)),
-            };
-            Some(row.into_any_element())
-        })
-        .collect()
-}
-
 #[derive(Clone)]
 pub struct DraggedNote {
     pub name: String,
@@ -475,7 +417,12 @@ fn progress(text: &str) -> (usize, usize) {
     })
 }
 
-fn change_note(view: &mut WorkspaceView, name: &str, cx: &mut Context<WorkspaceView>, change: impl FnOnce(&mut Note)) {
+pub fn change_note(
+    view: &mut WorkspaceView,
+    name: &str,
+    cx: &mut Context<WorkspaceView>,
+    change: impl FnOnce(&mut Note),
+) {
     let workspace = view.workspace.clone();
     let Some(mut note) =
         view.state(cx).and_then(|state| state.nucleus.notes.iter().find(|note| note.name == name).cloned())
@@ -608,6 +555,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let (done, total) = progress(&note.text);
     let stop = session.clone();
     let (fold, remove) = (name.clone(), name.clone());
+    let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .when(total > 0, |this| {
@@ -631,6 +579,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             action("remove", icons::CLOSE, "Remove the note")
                 .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
         )
+        .child(div().flex_none().text_color(if watched { theme.on_accent } else { theme.faint }).child(chevron))
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             change_note(view, &fold, cx, |note| note.folded = !note.folded)
@@ -643,7 +592,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, cx));
         }
-        lines.extend(text_lines(&note.text, &theme));
+        lines.extend(crate::note_text::rows(note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
     let items = note_menu(note);

@@ -39,6 +39,7 @@ mod import;
 mod menu;
 mod messages;
 mod navigate;
+mod note_text;
 mod notify;
 mod nucleus;
 mod nucleus_view;
