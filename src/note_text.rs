@@ -10,8 +10,9 @@ use crate::store::Workspace;
 use crate::uplink::protocol::{NotePick, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus_view, ui};
+use nucli_core::notes::count;
+pub use nucli_core::notes::{DONE, closed, linked, outline, plain, status};
 
-pub const DONE: &str = "Done";
 const GROUPS: [&str; 3] = ["Working", "Has Blockers", "To Do"];
 pub const REJECTED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -77,14 +78,6 @@ fn move_to(lines: &mut Vec<String>, at: usize, group: &str) -> Result<(), String
     moved[0] = check(&strike(&moved[0], false), false)?;
     place(lines, moved, Some(group));
     Ok(())
-}
-
-pub fn plain(text: &str) -> &str {
-    text.strip_prefix("~~").and_then(|text| text.strip_suffix("~~")).unwrap_or(text)
-}
-
-pub fn closed(item: &str) -> bool {
-    plain(linked(item).0) != linked(item).0
 }
 
 fn strike(line: &str, on: bool) -> String {
@@ -248,67 +241,6 @@ fn place(lines: &mut Vec<String>, block: Vec<String>, group: Option<&str>) {
     lines.splice(at..at, block);
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Group<'a> {
-    pub title: Option<&'a str>,
-    pub lines: Vec<&'a str>,
-}
-
-pub fn outline(text: &str) -> Vec<Group<'_>> {
-    let mut groups = vec![Group::default()];
-    let mut done = Group { title: Some(DONE), lines: Vec::new() };
-    let (mut code, mut checked) = (false, None);
-    for line in text.lines() {
-        let depth = line.len() - line.trim_start().len();
-        if checked.is_some_and(|at| depth > at && !line.trim().is_empty()) {
-            done.lines.push(line);
-            continue;
-        }
-        checked = None;
-        let fence = line.trim_start().starts_with("```");
-        if !code && !fence {
-            match crate::chat_text::block(line) {
-                Block::Heading(title) => {
-                    groups.push(Group { title: Some(title.trim()), lines: Vec::new() });
-                    continue;
-                }
-                Block::Item(depth, "✓", _) => {
-                    checked = Some(depth);
-                    done.lines.push(line);
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        code ^= fence;
-        if let Some(group) = groups.last_mut() {
-            group.lines.push(line);
-        }
-    }
-    groups.push(done);
-    for group in &mut groups {
-        while group.lines.last().is_some_and(|line| line.trim().is_empty()) {
-            group.lines.pop();
-        }
-    }
-    groups.retain(|group| !group.lines.is_empty());
-    groups
-}
-
-pub fn linked(item: &str) -> (&str, Option<&str>) {
-    let item = item.trim_end();
-    let (text, last) = item.rsplit_once(' ').unwrap_or(("", item));
-    match last.strip_prefix('@') {
-        Some(name)
-            if !name.is_empty()
-                && name.chars().all(|character| character.is_alphanumeric() || matches!(character, '-' | '_')) =>
-        {
-            (text.trim_end(), Some(name))
-        }
-        _ => (item, None),
-    }
-}
-
 pub fn target<'a>(notes: &'a [Note], name: &str) -> Option<&'a Note> {
     notes.iter().find(|note| note.name == name).or_else(|| {
         notes.iter().find(|note| {
@@ -332,28 +264,6 @@ pub fn color(notes: &[Note], note: &Note) -> Option<crate::theme::ItemColor> {
 
 pub fn folded(note: &Note, title: &str) -> bool {
     note.groups.get(title).copied().unwrap_or(title == DONE)
-}
-
-pub fn status(title: &str, theme: &crate::theme::Theme) -> Option<Hsla> {
-    match title.to_lowercase().as_str() {
-        "working" => Some(theme.blue),
-        "has blockers" => Some(theme.orange),
-        "to do" => Some(theme.muted),
-        "done" => Some(theme.green.opacity(0.7)),
-        _ => None,
-    }
-}
-
-fn count(lines: &[&str]) -> usize {
-    let depths: Vec<usize> = lines
-        .iter()
-        .filter_map(|line| match crate::chat_text::block(line) {
-            Block::Item(depth, ..) => Some(depth),
-            _ => None,
-        })
-        .collect();
-    let top = depths.iter().min().copied().unwrap_or(0);
-    depths.into_iter().filter(|depth| *depth == top).count()
 }
 
 pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
@@ -607,26 +517,10 @@ pub fn pick_item(workspace: &str, name: &str, item: &str, choice: Pick, cx: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucli_core::notes::Group;
 
     fn group<'a>(title: Option<&'a str>, lines: &[&'a str]) -> Group<'a> {
         Group { title, lines: lines.to_vec() }
-    }
-
-    #[test]
-    fn folds_checked_items_into_done() {
-        let text = "intro\n## Working\n- [ ] a · app @feature-a\n- [x] b\n  - detail of b\n- [ ] c\n\n## To Do\n- [x] d\n\n## Has Blockers\n- [ ] e\n```\n- [x] code\n```";
-        assert_eq!(
-            outline(text),
-            vec![
-                group(None, &["intro"]),
-                group(Some("Working"), &["- [ ] a · app @feature-a", "- [ ] c"]),
-                group(Some("Has Blockers"), &["- [ ] e", "```", "- [x] code", "```"]),
-                group(Some(DONE), &["- [x] b", "  - detail of b", "- [x] d"]),
-            ]
-        );
-        assert_eq!(outline("## Done\n- [x] a\n- [X] b").len(), 1);
-        assert_eq!(outline("## Notes\nprose").len(), 1);
-        assert!(outline("").is_empty());
     }
 
     const PLAN: &str = "## Working\n- [ ] Fees · app @fees\n  - tests pass\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs\n```\n- [ ] Fake in code\n```\n\n## Notes\nprose";
@@ -776,23 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_items_of_a_group() {
-        assert_eq!(count(&["- [ ] a", "  - [ ] a1", "- [ ] b", "text"]), 2);
-        assert_eq!(count(&["text"]), 0);
-    }
-
-    #[test]
-    fn reads_the_link_at_the_end_of_an_item() {
-        assert_eq!(linked("Build feature A · app @feature-a"), ("Build feature A · app", Some("feature-a")));
-        assert_eq!(linked("Test it @3f2a9c1d "), ("Test it", Some("3f2a9c1d")));
-        assert_eq!(linked("@plan"), ("", Some("plan")));
-        assert_eq!(linked("mail me@host.dev"), ("mail me@host.dev", None));
-        assert_eq!(linked("see @plan."), ("see @plan.", None));
-        assert_eq!(linked("a @ b"), ("a @ b", None));
-        assert_eq!(linked("plain"), ("plain", None));
-    }
-
-    #[test]
     fn finds_the_linked_note() {
         let notes = vec![
             Note { name: "feature-a".into(), ..Default::default() },
@@ -821,15 +698,6 @@ mod tests {
         assert_eq!(color(&notes, &notes[1]), Some(ItemColor::Teal));
         assert_eq!(color(&notes, &notes[3]), Some(ItemColor::Pink));
         assert_eq!(color(&notes, &notes[0]), None);
-    }
-
-    #[test]
-    fn colors_the_status_groups() {
-        let theme = crate::theme::resolve("nucli", true, &[]);
-        assert_eq!(status("Working", &theme), Some(theme.blue));
-        assert_eq!(status("has blockers", &theme), Some(theme.orange));
-        assert_eq!(status("To Do", &theme), Some(theme.muted));
-        assert!(status(DONE, &theme).is_some() && status("Notes", &theme).is_none());
     }
 
     #[test]

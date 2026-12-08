@@ -2,6 +2,8 @@ pub mod chips;
 pub mod fonts;
 pub mod icons;
 pub mod logo;
+pub mod markdown;
+pub mod notes;
 pub mod session;
 pub mod strip;
 pub mod terminal;
