@@ -1128,7 +1128,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
     let root = leave::<ToggleRightDock>(root, cx);
     let root = leave::<ToggleTopDock>(root, cx);
     let root = leave::<ToggleBottomDock>(root, cx);
-    let root = leave::<OpenSettings>(root, cx);
     let root = leave::<OpenSettingsFile>(root, cx);
     let root = leave::<OpenKeybindings>(root, cx);
     let root = leave::<OpenKeybindingsFile>(root, cx);

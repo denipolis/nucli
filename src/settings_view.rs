@@ -1259,7 +1259,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .bg(theme.background)
         .border_1()
         .border_color(theme.border)
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .occlude()
         .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 close(view, window, cx);
@@ -1302,7 +1302,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .justify_center()
         .occlude()
         .bg(gpui::black().opacity(0.2))
-        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, _, window, cx| close(view, window, cx)))
+        .on_click(cx.listener(|view, _, window, cx| close(view, window, cx)))
         .child(panel)
         .into_any_element()
 }

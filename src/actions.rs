@@ -1380,6 +1380,7 @@ pub fn register(root: Stateful<gpui::Div>, nucleus: bool, cx: &mut Context<Works
 
 fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
     root.on_action(cx.listener(|view, _: &NewWorkspace, window, cx| new_workspace(view, window, cx)))
+        .on_action(cx.listener(|view, _: &OpenSettings, window, cx| crate::settings_view::toggle(view, window, cx)))
         .on_action(cx.listener(|view, _: &RenameWorkspace, window, cx| rename_workspace(view, window, cx)))
         .on_action(cx.listener(|view, _: &DeleteWorkspace, window, cx| delete_workspace(view, window, cx)))
         .on_action(
@@ -1551,7 +1552,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|view, _: &ReplaceInFiles, window, cx| crate::search_view::open(view, true, window, cx)))
         .on_action(cx.listener(|view, _: &NextSearchResult, _, cx| crate::search_view::step(view, 1, cx)))
         .on_action(cx.listener(|view, _: &PreviousSearchResult, _, cx| crate::search_view::step(view, -1, cx)))
-        .on_action(cx.listener(|view, _: &OpenSettings, window, cx| crate::settings_view::toggle(view, window, cx)))
         .on_action(cx.listener(|view, _: &OpenSettingsFile, window, cx| {
             crate::file_view::open_config(view, crate::paths::settings_file(), window, cx)
         }))
