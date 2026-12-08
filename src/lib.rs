@@ -68,7 +68,7 @@ mod splits_view;
 mod status;
 mod statusbar;
 mod store;
-mod strip;
+use nucli_core::strip;
 mod switcher;
 mod terminal;
 mod text_input;
