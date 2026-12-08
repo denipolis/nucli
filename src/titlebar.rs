@@ -224,7 +224,7 @@ fn dropdown(
 
 fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = ui::theme(cx);
-    let line = div().flex().flex_1().h_full().justify_end().min_w_0();
+    let line = div().flex().flex_1().w_0().h_full().justify_end().min_w_0();
     let messages = messages(view, cx);
     let agents = agents(view, cx);
     if messages.is_empty() && agents.is_empty() && !view.status_open {
@@ -470,6 +470,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .flex()
         .flex_none()
         .items_center()
+        .justify_end()
         .h(height)
         .pl(px(if cfg!(target_os = "macos") { 78.0 } else { 8.0 }))
         .pr(px(if cfg!(windows) { 0.0 } else { 8.0 }))
@@ -495,7 +496,6 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
             div()
                 .flex()
                 .flex_1()
-                .min_w_0()
                 .gap(px(10.0))
                 .children(menus)
                 .child(
@@ -516,14 +516,13 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                         })),
                 )
                 .children(mode_switch(view, height, cx).map(|switch| div().flex().items_center().child(switch)))
-                .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center().overflow_hidden()),
+                .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center()),
         )
         .child(location)
         .child(
             div()
                 .flex()
                 .flex_1()
-                .min_w_0()
                 .h_full()
                 .items_center()
                 .child(status)
