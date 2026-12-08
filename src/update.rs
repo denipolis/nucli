@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use gpui::{App, AsyncApp, Global, PromptLevel, Window};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -14,6 +16,7 @@ const INTERVAL: Duration = Duration::from_secs(14400);
 const TICK: Duration = Duration::from_secs(60);
 const STAGING: &str = ".nucli-update";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const KEY: &str = "/poyCVVPeSoHbF6FwTEhAdpOkIOuvP4nXEz6IfLWHfs=";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -26,6 +29,7 @@ pub struct Release {
 pub struct Download {
     pub url: String,
     pub sha256: String,
+    pub signature: Option<String>,
 }
 
 #[derive(Clone)]
@@ -86,13 +90,17 @@ fn newer(latest: &str, current: &str) -> bool {
 }
 
 fn parse(json: &Value, asset: &str) -> Option<Release> {
-    let download =
-        json["assets"].as_array().into_iter().flatten().find(|item| item["name"] == asset).and_then(|item| {
-            Some(Download {
-                url: item["browser_download_url"].as_str()?.to_string(),
-                sha256: item["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase(),
-            })
-        });
+    let find = |name: &str| {
+        let item = json["assets"].as_array().into_iter().flatten().find(|item| item["name"] == name)?;
+        Some((item, item["browser_download_url"].as_str()?.to_string()))
+    };
+    let download = find(asset).and_then(|(item, url)| {
+        Some(Download {
+            url,
+            sha256: item["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase(),
+            signature: find(&format!("{asset}.sig")).map(|(_, url)| url),
+        })
+    });
     Some(Release {
         version: json["tag_name"].as_str()?.trim_start_matches('v').to_string(),
         page: json["html_url"].as_str()?.to_string(),
@@ -108,6 +116,13 @@ fn sha256(path: &Path) -> std::io::Result<String> {
 
 fn verified(path: &Path, expected: &str) -> bool {
     sha256(path).is_ok_and(|hash| hash == expected)
+}
+
+fn signed(version: &str, sha256: &str, signature: &Path, key: &[u8]) -> Result<(), String> {
+    let signature = std::fs::read(signature).map_err(|_| "the download has no signature")?;
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(format!("{version} {sha256}").as_bytes(), &signature)
+        .map_err(|_| format!("the download is not signed as version {version}"))
 }
 
 fn install() -> Option<Install> {
@@ -224,14 +239,31 @@ fn stage(release: &Release, install: &Install) -> Result<(), String> {
     let folder = paths::cache_dir().join("update");
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let archive = folder.join(asset());
-    run(hidden("curl").args(["-fsSL", "--retry", "2", "-m", "1800", "-o"]).arg(&archive).arg(&download.url))?;
-    let staging = install.root.join(STAGING);
-    let result = if verified(&archive, &download.sha256) {
-        unpack(&archive, &staging, install, &release.version)
-    } else {
-        Err("the download does not match its SHA-256 digest".into())
+    let signature = folder.join(format!("{}.sig", asset()));
+    let get = |url: &str, path: &Path| {
+        run(hidden("curl").args(["-fsSL", "--retry", "2", "-m", "1800", "-o"]).arg(path).arg(url))
     };
+    let staging = install.root.join(STAGING);
+    let result = download
+        .signature
+        .as_ref()
+        .ok_or_else(|| "the release has no signature for this computer".to_string())
+        .and_then(|url| get(url, &signature))
+        .and_then(|()| get(&download.url, &archive))
+        .and_then(|()| {
+            if verified(&archive, &download.sha256) {
+                Ok(())
+            } else {
+                Err("the download does not match its SHA-256 digest".into())
+            }
+        })
+        .and_then(|()| {
+            let key = base64::engine::general_purpose::STANDARD.decode(KEY).map_err(|error| error.to_string())?;
+            signed(&release.version, &download.sha256, &signature, &key)
+        })
+        .and_then(|()| unpack(&archive, &staging, install, &release.version));
     let _ = std::fs::remove_file(&archive);
+    let _ = std::fs::remove_file(&signature);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
@@ -469,15 +501,24 @@ mod tests {
             "html_url": "https://github.com/o/r/releases/tag/v2.22.0",
             "assets": [
                 {"name": "Nucli-aarch64-apple-darwin.dmg", "browser_download_url": "https://x/a.dmg", "digest": "sha256:ABC1"},
+                {"name": "Nucli-aarch64-apple-darwin.dmg.sig", "browser_download_url": "https://x/a.dmg.sig", "digest": "sha256:DEF2"},
+                {"name": "Nucli-x86_64-pc-windows-msvc.zip", "browser_download_url": "https://x/c.zip", "digest": "sha256:0123"},
                 {"name": "nucli-x86_64-unknown-linux-gnu.tar.gz", "browser_download_url": "https://x/b", "digest": null}
             ]
         });
         let release = parse(&json, "Nucli-aarch64-apple-darwin.dmg").unwrap();
         assert_eq!(release.version, "2.22.0");
         assert_eq!(release.page, "https://github.com/o/r/releases/tag/v2.22.0");
-        assert_eq!(release.download, Some(Download { url: "https://x/a.dmg".into(), sha256: "abc1".into() }));
+        let download = Download {
+            url: "https://x/a.dmg".into(),
+            sha256: "abc1".into(),
+            signature: Some("https://x/a.dmg.sig".into()),
+        };
+        assert_eq!(release.download, Some(download));
+        let unsigned = Download { url: "https://x/c.zip".into(), sha256: "0123".into(), signature: None };
+        assert_eq!(parse(&json, "Nucli-x86_64-pc-windows-msvc.zip").unwrap().download, Some(unsigned));
         assert_eq!(parse(&json, "nucli-x86_64-unknown-linux-gnu.tar.gz").unwrap().download, None);
-        assert_eq!(parse(&json, "Nucli-x86_64-pc-windows-msvc.zip").unwrap().download, None);
+        assert_eq!(parse(&json, "nucli-aarch64-unknown-linux-gnu.tar.gz").unwrap().download, None);
         assert!(parse(&serde_json::json!({"message": "API rate limit exceeded"}), "x").is_none());
         assert!(asset().contains(std::env::consts::ARCH));
     }
@@ -492,6 +533,35 @@ mod tests {
         assert!(verified(&file, digest));
         assert!(!verified(&file, &digest.replace('b', "c")));
         assert!(!verified(&dir.join("missing"), digest));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn verifies_signatures() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let pair = || {
+            Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap()
+        };
+        let (pair, other) = (pair(), pair());
+        let key = pair.public_key().as_ref();
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let dir = scratch("sign");
+        let sig = dir.join("archive.sig");
+        std::fs::write(&sig, pair.sign(format!("2.22.0 {sha}").as_bytes())).unwrap();
+        assert_eq!(signed("2.22.0", sha, &sig, key), Ok(()));
+        assert_eq!(signed("2.23.0", sha, &sig, key), Err("the download is not signed as version 2.23.0".into()));
+        assert!(signed("2.22.0", &sha.replace('b', "c"), &sig, key).is_err());
+        assert!(signed("2.22.0", sha, &sig, other.public_key().as_ref()).is_err());
+        let mut bad = std::fs::read(&sig).unwrap();
+        bad[0] ^= 1;
+        std::fs::write(&sig, &bad).unwrap();
+        assert!(signed("2.22.0", sha, &sig, key).is_err());
+        std::fs::write(&sig, other.sign(format!("2.22.0 {sha}").as_bytes())).unwrap();
+        assert!(signed("2.22.0", sha, &sig, key).is_err());
+        std::fs::remove_file(&sig).unwrap();
+        assert_eq!(signed("2.22.0", sha, &sig, key), Err("the download has no signature".into()));
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(KEY).unwrap().len(), 32);
         let _ = std::fs::remove_dir_all(dir);
     }
 

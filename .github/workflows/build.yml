@@ -71,10 +71,38 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: src/update.rs
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The UPDATE_SIGNING_KEY secret is missing. Nucli installs only signed updates, so this release is not published."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/update-signing.pem"
+          message="$RUNNER_TEMP/update-signing.txt"
+          trap 'rm -f "$key" "$message"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          expected="$(sed -n 's/^const KEY: &str = "\(.*\)";$/\1/p' src/update.rs)"
+          actual="$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64)"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The UPDATE_SIGNING_KEY secret does not match the public key in src/update.rs (KEY: '$expected', secret: '$actual'). Nucli would refuse every file signed with it, so this release is not published."
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          for asset in dist/*; do
+            printf '%s %s' "$version" "$(sha256sum "$asset" | cut -d ' ' -f 1)" > "$message"
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$message" -out "$asset.sig"
+          done
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
