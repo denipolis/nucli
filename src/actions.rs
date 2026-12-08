@@ -381,7 +381,7 @@ pub fn resume_anywhere(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let path = conversation.cwd.clone();
+    let path = crate::worktree::project_of(&conversation.cwd).unwrap_or(&conversation.cwd).to_path_buf();
     let workspace = view.workspace.clone();
     let (owner, path) = store::store(cx).update(cx, |store, cx| store.add_project(&workspace, path, cx));
     if owner == view.workspace {

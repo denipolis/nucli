@@ -138,6 +138,30 @@ pub fn land(project: &Path, worktree: &Worktree) -> Result<Landed, String> {
     Ok(Landed { target, commits })
 }
 
+pub fn project_of(folder: &Path) -> Option<&Path> {
+    let parent = folder.parent()?;
+    if parent.file_name()? != FOLDER {
+        return None;
+    }
+    parent.parent()
+}
+
+pub fn of(project: &Path, folder: &Path) -> Option<Worktree> {
+    if project_of(folder)? != project {
+        return None;
+    }
+    Some(Worktree { path: folder.to_path_buf(), branch: folder.file_name()?.to_string_lossy().into_owned() })
+}
+
+pub fn repair(project: &Path, worktree: &Worktree) -> Result<(), String> {
+    if worktree.path.is_dir() || !has_branch(project, &worktree.branch) {
+        return Ok(());
+    }
+    git::run_checked(project, &["worktree", "prune"])?;
+    git::run_checked(project, &["worktree", "add", &worktree.path.to_string_lossy(), &worktree.branch])?;
+    Ok(())
+}
+
 pub fn remove(project: &Path, worktree: &Worktree) -> Result<(), String> {
     git::run_checked(project, &["worktree", "remove", &worktree.path.to_string_lossy()])?;
     git::run_checked(project, &["branch", "-d", &worktree.branch])?;
@@ -197,6 +221,26 @@ mod tests {
         assert!(add(&dir.join("sub"), "x", "y").is_err());
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         assert!(add(&dir.join("sub"), "x", "y").unwrap_err().contains("top of its git repository"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn brings_back_a_missing_worktree_on_its_branch() {
+        let dir = repo();
+        let worktree = add(&dir, "fees", "id").unwrap();
+        commit(&worktree.path, "b.txt", "b\n");
+        assert_eq!(project_of(&worktree.path), Some(dir.as_path()));
+        assert_eq!(of(&dir, &worktree.path), Some(worktree.clone()));
+        assert_eq!(of(&dir, &dir), None);
+        assert_eq!(of(&dir.join("other"), &worktree.path), None);
+        std::fs::remove_dir_all(&worktree.path).unwrap();
+        repair(&dir, &worktree).unwrap();
+        assert!(worktree.path.join("b.txt").is_file());
+        assert_eq!(head(&worktree.path, "HEAD"), head(&dir, "fees"));
+        repair(&dir, &worktree).unwrap();
+        let gone = Worktree { path: dir.join(".worktrees/gone"), branch: "gone".into() };
+        repair(&dir, &gone).unwrap();
+        assert!(!gone.path.exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

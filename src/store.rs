@@ -675,6 +675,12 @@ impl Store {
     ) -> Option<String> {
         let cwd = self.workspace(workspace).filter(|state| state.host.is_none())?.project(project)?.cwd();
         let profiles = settings::get(cx).agents.clone();
+        let worktree = match &launcher {
+            Launcher::Resume(conversation) => {
+                crate::worktree::of(project, &conversation.cwd).filter(|worktree| worktree.path.is_dir())
+            }
+            _ => None,
+        };
         let (spec, panel) = match &launcher {
             Launcher::Agent(profile) | Launcher::Task { profile, .. } => {
                 let conversation = profile
@@ -692,6 +698,7 @@ impl Store {
             }
             Launcher::Resume(conversation) => {
                 let profile = profiles.iter().find(|profile| profile.name == conversation.profile).cloned()?;
+                let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
                 (spec(Kind::Agent, Some(profile), None, Some(conversation.id.clone()), true, cwd), false)
             }
             Launcher::Shell(shell) => {
@@ -701,6 +708,9 @@ impl Store {
             Launcher::Terminal => (spec(Kind::Terminal, None, Some(self.terminal_shell(cx)), None, false, cwd), true),
         };
         let id = self.spawn(spec, cx)?;
+        if let Some(session) = self.sessions.get(&id).filter(|_| worktree.is_some()) {
+            session.update(cx, |session, _| session.worktree = worktree);
+        }
         let name = Self::launcher_name(&launcher);
         if name.is_some() {
             self.last_launcher = name.clone();
@@ -1096,6 +1106,33 @@ impl Store {
     }
 
     pub fn restore(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace(workspace) else { return };
+        let missing: Vec<(PathBuf, crate::persist::Worktree)> = target
+            .all_projects()
+            .flat_map(|project| project.saved.iter().map(move |tab| (project.path.clone(), tab)))
+            .filter_map(|(path, tab)| Some((path, tab.worktree.clone()?)))
+            .filter(|(_, worktree)| !worktree.path.is_dir())
+            .collect();
+        if missing.is_empty() {
+            return self.restore_tabs(workspace, cx);
+        }
+        let workspace = workspace.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    for (project, worktree) in &missing {
+                        if let Err(error) = crate::worktree::repair(project, worktree) {
+                            eprintln!("worktree {} not restored: {error}", worktree.path.display());
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| store.restore_tabs(&workspace, cx));
+        })
+        .detach();
+    }
+
+    fn restore_tabs(&mut self, workspace: &str, cx: &mut Context<Self>) {
         let Some(target) = self.workspace(workspace) else { return };
         let mut jobs: Vec<(PathBuf, SavedTab, bool)> = Vec::new();
         for project in target.all_projects() {
