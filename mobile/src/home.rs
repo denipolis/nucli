@@ -754,6 +754,10 @@ impl Home {
                 }
                 _ => {}
             },
+            "say" if matches!(self.sheet, Some(Sheet::Ask { .. })) => {
+                self.input.update(cx, |field, cx| field.set(rest, cx));
+                self.answer(window, cx);
+            }
             "say" => {
                 self.talk.update(cx, |field, cx| field.set(rest, cx));
                 self.send_chat(window, cx);

@@ -325,7 +325,10 @@ impl Home {
         let since = self.link.read(cx).online.get(&key).map_or_else(std::time::Instant::now, |online| online.since);
         let card = Card { key, workspace, catalog, nucleus, control, open, since };
         let mut list = div().flex().flex_col().gap(px(10.0)).px(px(10.0)).py(px(10.0));
-        if nucleus.notes.is_empty() {
+        for review in &nucleus.reviews {
+            list = list.child(self.review_card(key, workspace, catalog, review, control, theme, cx));
+        }
+        if nucleus.notes.is_empty() && nucleus.reviews.is_empty() {
             list = list.child(ui::hint("The Nucleus shows no notes yet.", theme));
         }
         let ordered =

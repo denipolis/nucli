@@ -20,6 +20,7 @@ mod pair;
 mod picker;
 mod prefs;
 mod project;
+mod review;
 mod scanner;
 mod settings;
 mod sheet;
