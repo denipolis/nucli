@@ -13,7 +13,7 @@ use crate::messages::{Command, Message, Picture, Role, bare, command};
 use crate::session::{Session, SessionEvent};
 use crate::terminal::links::{Target, tokens};
 use crate::theme::Theme;
-pub use nucli_core::markdown::{Block, Inline, block, dedent, marked, marks, quoted};
+pub use nucli_core::markdown::{Block, Inline, block, dedent, image_label, image_tags, marked, marks, quoted};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Spot {
@@ -153,21 +153,6 @@ fn target(url: &str) -> Target {
     let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
     let line = fragment.strip_prefix('L').and_then(|lines| lines.split('-').next()?.parse().ok());
     crate::folder_from_url(path).map_or_else(|| Target::Url(url.to_string()), |path| Target::File(path, line))
-}
-
-pub fn image_tags(text: &str) -> Vec<(Range<usize>, usize)> {
-    text.match_indices("[Image #")
-        .filter_map(|(start, tag)| {
-            let tail = &text[start + tag.len()..];
-            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            let number = tail[..digits].parse().ok()?;
-            tail[digits..].starts_with(']').then_some((start..start + tag.len() + digits + 1, number))
-        })
-        .collect()
-}
-
-pub fn image_label(number: usize) -> String {
-    format!("{} Image #{number}", crate::icons::file("image.png").0)
 }
 
 pub fn file_label(token: &str, path: &std::path::Path) -> String {

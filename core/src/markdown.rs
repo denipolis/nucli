@@ -190,6 +190,21 @@ pub fn dedent(line: &str, indent: usize) -> &str {
     &line[spaces.min(indent)..]
 }
 
+pub fn image_tags(text: &str) -> Vec<(Range<usize>, usize)> {
+    text.match_indices("[Image #")
+        .filter_map(|(start, tag)| {
+            let tail = &text[start + tag.len()..];
+            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let number = tail[..digits].parse().ok()?;
+            tail[digits..].starts_with(']').then_some((start..start + tag.len() + digits + 1, number))
+        })
+        .collect()
+}
+
+pub fn image_label(number: usize) -> String {
+    format!("{} Image #{number}", crate::icons::file("image.png").0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
