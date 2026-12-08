@@ -286,7 +286,7 @@ pub fn workspace_menu_items(view: &WorkspaceView, cx: &App) -> Vec<Item> {
     items
 }
 
-fn open_workspace(key: Key, name: String, cx: &mut App) {
+pub fn open_workspace(key: Key, name: String, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(uplink) = super::uplink(cx) else { return };
         let id = uplink.update(cx, |uplink, cx| uplink.open_remote(key, &name, cx));

@@ -39,13 +39,22 @@ fn uplink(line: &str, cx: &mut App) {
         "deny" => uplink.deny(cx),
         "close" => uplink.close_dialog(cx),
         "access" => {
-            let key = uplink.devices.iter().find(|device| device.name == rest.split(' ').nth(1).unwrap_or_default());
-            let access = match rest.split(' ').next() {
-                Some("control") => crate::uplink::devices::Access::Control,
+            let (level, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            let key = uplink.devices.iter().find(|device| device.name == name);
+            let access = match level {
+                "control" => crate::uplink::devices::Access::Control,
                 _ => crate::uplink::devices::Access::View,
             };
             if let Some(key) = key.and_then(|device| device.public()) {
                 uplink.set_access(&key, access, cx);
+            }
+        }
+        "workspace" => {
+            let hosts = |link: &crate::uplink::Link| {
+                link.catalog.as_ref().is_some_and(|catalog| catalog.workspaces.iter().any(|item| item.name == rest))
+            };
+            if let Some(key) = uplink.links.iter().find(|(_, link)| hosts(link)).map(|(key, _)| *key) {
+                crate::uplink::sidebar::open_workspace(key, rest.to_string(), cx);
             }
         }
         "open" => {
