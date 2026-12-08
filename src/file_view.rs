@@ -80,7 +80,7 @@ pub fn editor_for(
         .and_then(|state| state.project(project))
         .and_then(|project| project.languages.get(file))
         .and_then(|name| crate::highlight::known_language(name));
-    let backend = match Path::new(&path).is_absolute() {
+    let backend = match Path::new(&path).starts_with(crate::paths::config_dir()) {
         true => crate::backend::Backend::Local(root.clone()),
         false => crate::backend::Backend::of(&view.workspace, &root, cx),
     };
@@ -584,7 +584,16 @@ pub fn open_path(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let project = view.current_project_path(cx).unwrap_or_default();
+    let hosted = view.state(cx).filter(|state| state.host.is_some()).and_then(|state| {
+        state
+            .projects
+            .iter()
+            .map(|project| &project.path)
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+            .cloned()
+    });
+    let project = hosted.or_else(|| view.current_project_path(cx)).unwrap_or_default();
     let relative = if project.as_os_str().is_empty() { None } else { path.strip_prefix(&project).ok() };
     match relative {
         Some(relative) => {
