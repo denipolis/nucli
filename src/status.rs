@@ -435,11 +435,13 @@ impl Session {
             self.terminal.anchor_prompt(self.kind != Kind::Agent && !agent_running);
         }
         let lines = if agent_running { self.terminal.screen_lines() } else { Vec::new() };
-        self.background = agent_running && crate::strip::background(&lines).unwrap_or(self.background);
         let compacting = lines.iter().any(|line| compacting(line));
         self.chat.tasks.note_stopped(&probe.subagents, &lines);
         let subagents: Vec<Subagent> =
             probe.subagents.into_iter().filter(|subagent| !self.chat.tasks.stopped.contains(&subagent.id)).collect();
+        let before = self.background;
+        self.background =
+            agent_running && crate::strip::background(&lines, !subagents.is_empty()).unwrap_or(self.background);
         if self.nucleus
             && agent_running
             && !self.trusted
@@ -527,7 +529,7 @@ impl Session {
             cx.notify();
         }
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
-        let (event, held) = change(previous, self.activity, self.held, self.background);
+        let (event, held) = change(previous, self.activity, self.held, before || self.background);
         self.held = held;
         match (event?, self.limited_until()) {
             (Activity::Waiting, _) => Some(format!("{agent} is waiting for input")),
@@ -559,26 +561,53 @@ mod tests {
         let screen = |footer: &str| -> Vec<String> {
             format!("⏺ Started the job\n{rule}\n❯ \n{rule}\n{footer}\n").lines().map(str::to_string).collect()
         };
-        let polls = [
-            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"),
-            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"),
-            (Activity::Working, "  1 shell, 1 monitor still running"),
-            (Activity::Idle, "  1 shell, 1 monitor still running"),
-            (Activity::Idle, "  1 shell, 1 monitor still running"),
-            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell"),
-            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell"),
-            (Activity::Idle, "  ? for shortcuts"),
-            (Activity::Idle, "  ? for shortcuts"),
+        let events = |polls: &[(Activity, &str, bool)]| {
+            let (mut previous, mut held, mut before, mut events) = (Activity::Idle, false, false, Vec::new());
+            for (activity, footer, agents) in polls {
+                let background = crate::strip::background(&screen(footer), *agents).unwrap();
+                let (event, next) = change(previous, *activity, held, before || background);
+                events.extend(event);
+                (previous, held, before) = (*activity, next, background);
+            }
+            events
+        };
+        let shells = [
+            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage", false),
+            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell · ↓ to manage", false),
+            (Activity::Working, "  1 shell, 1 monitor still running", false),
+            (Activity::Idle, "  1 shell, 1 monitor still running", false),
+            (Activity::Idle, "  1 shell, 1 monitor still running", false),
+            (Activity::Working, "  ⏵⏵ auto mode on · 1 shell", false),
+            (Activity::Idle, "  ⏵⏵ auto mode on · 1 shell", false),
+            (Activity::Idle, "  ? for shortcuts", false),
+            (Activity::Idle, "  ? for shortcuts", false),
+            (Activity::Idle, "  ? for shortcuts", false),
         ];
-        let (mut previous, mut held, mut events) = (Activity::Idle, false, Vec::new());
-        for (activity, footer) in polls {
-            let background = crate::strip::background(&screen(footer)).unwrap();
-            let (event, next) = change(previous, activity, held, background);
-            events.extend(event);
-            (previous, held) = (activity, next);
-        }
-        assert_eq!(events, vec![Activity::Idle]);
-        assert!(!crate::strip::background(&screen("  1 MCP server failed · /mcp")).unwrap());
+        assert_eq!(events(&shells), vec![Activity::Idle]);
+        let listed = "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent";
+        assert_eq!(
+            events(&[(Activity::Working, listed, false), (Activity::Idle, listed, false)]),
+            vec![Activity::Idle]
+        );
+        let helper = [
+            (Activity::Working, listed, true),
+            (Activity::Idle, listed, true),
+            (Activity::Idle, listed, true),
+            (Activity::Idle, listed, false),
+            (Activity::Idle, listed, false),
+            (Activity::Idle, listed, false),
+        ];
+        assert_eq!(events(&helper), vec![Activity::Idle]);
+        let next_turn = [
+            (Activity::Working, listed, true),
+            (Activity::Idle, listed, true),
+            (Activity::Idle, "  esc to interrupt", true),
+            (Activity::Working, "  esc to interrupt", true),
+            (Activity::Working, listed, false),
+        ];
+        assert_eq!(events(&next_turn), Vec::new());
+        assert_eq!(events(&[next_turn.as_slice(), &[(Activity::Idle, listed, false)]].concat()), vec![Activity::Idle]);
+        assert!(!crate::strip::background(&screen("  1 MCP server failed · /mcp"), true).unwrap());
         assert_eq!(change(Activity::Working, Activity::Idle, false, false), (Some(Activity::Idle), false));
         assert_eq!(change(Activity::Idle, Activity::Waiting, true, true), (Some(Activity::Waiting), false));
         assert_eq!(change(Activity::Idle, Activity::Working, true, true), (None, false));

@@ -262,11 +262,14 @@ pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
     )
 }
 
-pub fn background(lines: &[String]) -> Option<bool> {
+pub fn background(lines: &[String], agents: bool) -> Option<bool> {
     let tasks = tasks(lines)?;
-    Some(tasks.iter().any(|(_, task)| {
+    Some(tasks.iter().any(|(key, task)| {
         let noun = task.split_once(' ').map_or("", |(_, noun)| noun);
-        ["shell", "monitor", "agent", "background task"].iter().any(|kind| noun.starts_with(kind))
+        match key {
+            '←' => agents,
+            _ => ["shell", "monitor", "agent", "background task"].iter().any(|kind| noun.starts_with(kind)),
+        }
     }))
 }
 
