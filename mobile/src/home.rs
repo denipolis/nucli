@@ -36,6 +36,7 @@ pub enum Screen {
     Device(Key),
     Settings,
     Terminal,
+    Nucleus { key: Key, workspace: String },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +67,7 @@ pub struct Home {
     history: Vec<Screen>,
     pub section: Section,
     pub mirror: Option<Entity<Mirror>>,
+    pub notes: bool,
     pub address: Entity<Field>,
     pub name: Entity<Field>,
     pub reach: Entity<Field>,
@@ -109,6 +111,7 @@ impl Home {
             if let Some((key, tab)) = opened {
                 home.open(key, tab, window, cx);
             }
+            home.follow_nucleus(cx);
             cx.notify();
         })
         .detach();
@@ -151,6 +154,7 @@ impl Home {
             history: Vec::new(),
             section: Section::Projects,
             mirror: None,
+            notes: false,
             address,
             name,
             reach,
@@ -318,6 +322,9 @@ impl Home {
         if matches!(screen, Screen::Workspace { .. }) {
             self.section = Section::Projects;
         }
+        if matches!(screen, Screen::Nucleus { .. }) {
+            self.notes = false;
+        }
         if !matches!(screen, Screen::File { .. } | Screen::Diff { .. } | Screen::Commit { .. }) {
             self.drawer = None;
         } else if let Some(drawer) = &mut self.drawer {
@@ -331,6 +338,7 @@ impl Home {
         self.moved(true);
         self.shown = Instant::now();
         self.load(cx);
+        self.follow_nucleus(cx);
         cx.notify();
     }
 
@@ -352,14 +360,8 @@ impl Home {
             });
             return;
         }
-        if self.screen == Screen::Terminal
-            && let Some(mirror) = self.mirror.take()
-        {
-            let (key, tab) = {
-                let mirror = mirror.read(cx);
-                (mirror.key, mirror.tab.clone())
-            };
-            self.link.update(cx, |link, _| link.unwatch(key, &tab));
+        if matches!(self.screen, Screen::Terminal | Screen::Nucleus { .. }) {
+            self.mirror_tab(None, cx);
         }
         if self.screen == Screen::Pair {
             self.link.update(cx, |link, cx| link.cancel(cx));
@@ -371,12 +373,14 @@ impl Home {
         if self.screen == Screen::Terminal && self.mirror.is_none() {
             self.screen = self.history.pop().unwrap_or(Screen::Computers);
         }
+        self.follow_nucleus(cx);
         self.moved(false);
         cx.notify();
     }
 
     fn subagent_shown(&self, cx: &Context<Self>) -> Option<(Key, String)> {
-        let mirror = self.mirror.as_ref().filter(|_| self.screen == Screen::Terminal)?.read(cx);
+        let shown = matches!(self.screen, Screen::Terminal | Screen::Nucleus { .. });
+        let mirror = self.mirror.as_ref().filter(|_| shown)?.read(cx);
         let chat = self.link.read(cx).chats.get(&(mirror.key, mirror.tab.clone()))?;
         chat.agent.as_ref().map(|_| (mirror.key, mirror.tab.clone()))
     }
@@ -399,23 +403,35 @@ impl Home {
         self.go(Screen::Pair, window, cx);
     }
 
+    pub fn mirror_tab(&mut self, target: Option<(Key, String)>, cx: &mut Context<Self>) {
+        let current = self.mirror.as_ref().map(|mirror| {
+            let mirror = mirror.read(cx);
+            (mirror.key, mirror.tab.clone())
+        });
+        if current == target {
+            return;
+        }
+        if let Some((key, tab)) = current {
+            self.mirror = None;
+            self.link.update(cx, |link, _| link.unwatch(key, &tab));
+        }
+        if let Some((key, tab)) = target {
+            let link = self.link.clone();
+            let mirror = cx.new(|cx| Mirror::new(link, key, tab, cx));
+            cx.observe(&mirror, |_, _, cx| cx.notify()).detach();
+            self.mirror = Some(mirror);
+        }
+    }
+
     pub fn open(&mut self, key: Key, tab: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(previous) = self.mirror.take() {
-            let (old_key, old_tab) = {
-                let previous = previous.read(cx);
-                (previous.key, previous.tab.clone())
-            };
-            self.link.update(cx, |link, _| link.unwatch(old_key, &old_tab));
+        self.mirror_tab(Some((key, tab)), cx);
+        if let Some(mirror) = self.mirror.clone() {
+            if window.last_input_was_keyboard() {
+                mirror.update(cx, |mirror, cx| mirror.focus(window, cx));
+            } else {
+                window.blur(cx);
+            }
         }
-        let link = self.link.clone();
-        let mirror = cx.new(|cx| Mirror::new(link, key, tab, cx));
-        cx.observe(&mirror, |_, _, cx| cx.notify()).detach();
-        if window.last_input_was_keyboard() {
-            mirror.update(cx, |mirror, cx| mirror.focus(window, cx));
-        } else {
-            window.blur(cx);
-        }
-        self.mirror = Some(mirror);
         if self.screen != Screen::Terminal {
             self.history.push(std::mem::replace(&mut self.screen, Screen::Terminal));
             self.moved(true);
@@ -730,6 +746,14 @@ impl Home {
                 Screen::Workspace { key, workspace } => self.new_tab(key, "", &workspace, rest != "shell", cx),
                 _ => {}
             },
+            "nucleus" => match self.screen.clone() {
+                Screen::Workspace { key, workspace } => self.go(Screen::Nucleus { key, workspace }, window, cx),
+                Screen::Nucleus { .. } => {
+                    self.notes = rest == "notes";
+                    cx.notify();
+                }
+                _ => {}
+            },
             "say" => {
                 self.talk.update(cx, |field, cx| field.set(rest, cx));
                 self.send_chat(window, cx);
@@ -780,6 +804,7 @@ impl Render for Home {
                     || self.drawer.as_ref().is_some_and(|drawer| drawer.data.is_none())
             }
             Screen::Terminal => self.any_working(cx) || self.sending(cx),
+            Screen::Nucleus { .. } => self.any_working(cx) || self.sending(cx) || self.nucleus_live(cx),
             _ => self.any_working(cx),
         };
         let moving = self.link.read(cx).transfers.values().next().map(|transfer| {
@@ -817,6 +842,7 @@ impl Render for Home {
                 Some(mirror) => self.terminal(mirror, &theme, window, cx),
                 None => self.computers(&theme, cx),
             },
+            Screen::Nucleus { key, workspace } => self.nucleus_screen(key, &workspace, &theme, window, cx),
         };
         div()
             .size_full()

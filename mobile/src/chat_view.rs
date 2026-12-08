@@ -10,7 +10,7 @@ use nucli_core::icons;
 use nucli_core::session::Activity;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{ChatLink, RemoteProject, RemoteTab, Response};
+use nucli_core::uplink::protocol::{ChatLink, NucleusAction, RemoteProject, RemoteTab, Response};
 use nucli_core::uplink::wire::Key;
 
 use crate::bubbles::{self, Look};
@@ -389,6 +389,12 @@ impl Home {
         }
         let running =
             self.link.read(cx).online.get(&key).and_then(|online| online.catalog.tab(&tab)).map(|tab| tab.running);
+        if let (Screen::Nucleus { workspace, .. }, Some(false)) = (self.screen.clone(), running) {
+            let action = NucleusAction::Restart { fresh: false, prompt: Some(text) };
+            self.nucleus_act(key, &workspace, action, cx);
+            self.talk.update(cx, |field, cx| field.set("", cx));
+            return;
+        }
         match running {
             Some(true) => {}
             Some(false) => return self.say("The tab has exited."),
@@ -407,9 +413,16 @@ impl Home {
             cx.open_url(&url);
             return;
         }
-        let Some(path) = target.path else { return };
         let link = self.link.read(cx);
         let Some(online) = link.online.get(&key) else { return };
+        let Some(path) = target.path else {
+            let found =
+                online.catalog.tabs.iter().find(|item| item.id.starts_with(&target.token)).map(|item| item.id.clone());
+            if let Some(found) = found.filter(|_| !target.token.is_empty()) {
+                self.open(key, found, window, cx);
+            }
+            return;
+        };
         let found = place(&online.catalog.projects, &path).or_else(|| {
             let project = online.catalog.tab(tab).map(|tab| tab.project.clone()).unwrap_or_default();
             let project = RemoteProject { path: project, ..Default::default() };

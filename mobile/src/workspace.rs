@@ -174,12 +174,14 @@ impl Home {
             Section::Agents => self.agents_of(key, name, theme, cx),
             Section::History => self.history_of(key, name, theme, cx),
         };
+        let nucleus = self.nucleus_row(key, name, theme, cx);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(header)
+            .children(nucleus)
             .child(tabs)
             .child(ui::scroll("workspace", &self.scroll).child(body.with_animation(
                 ("section", section_index(self.section)),

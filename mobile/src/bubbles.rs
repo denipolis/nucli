@@ -62,7 +62,13 @@ fn images(line: &str) -> String {
     shown
 }
 
-fn inline(id: SharedString, line: &str, links: &HashMap<String, ChatLink>, theme: &Theme, open: &Open) -> AnyElement {
+pub fn inline(
+    id: SharedString,
+    line: &str,
+    links: &HashMap<String, ChatLink>,
+    theme: &Theme,
+    open: &Open,
+) -> AnyElement {
     let line = &images(line);
     let found = tokens(line, links);
     let mut raw = String::new();

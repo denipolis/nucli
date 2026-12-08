@@ -15,6 +15,7 @@ mod link;
 mod menus;
 mod mirror;
 mod nearby;
+mod nucleus;
 mod pair;
 mod picker;
 mod prefs;
