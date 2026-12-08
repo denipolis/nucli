@@ -7,7 +7,7 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
@@ -190,6 +190,7 @@ pub struct ChatMessage {
     pub error: bool,
     pub task: Option<ChatTask>,
     pub resets: Option<u64>,
+    pub output: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -961,8 +962,9 @@ mod tests {
     #[test]
     fn chats_round_trip_and_fall_back() {
         let message = ChatMessage {
-            role: ChatRole::Tool,
-            text: "hi".into(),
+            role: ChatRole::User,
+            text: "!ls".into(),
+            output: "a.rs\nb.rs".into(),
             call: Some(ChatCall { name: "Edit".into(), diff: vec!["+a".into()], ..Default::default() }),
             at: Some(1700000000000),
             images: vec![ChatPicture { format: "png".into(), data: "AAAA".into(), width: 2, height: 3 }],

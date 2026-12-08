@@ -78,7 +78,7 @@ fn weight(message: &Message) -> usize {
             + call.diff.iter().map(String::len).sum::<usize>()
     });
     let pictures: usize = message.images.iter().map(|picture| picture.image.bytes.len() * 4 / 3).sum();
-    256 + message.text.len() + call + pictures
+    256 + message.text.len() + message.output.len() + call + pictures
 }
 
 pub fn outgoing(message: &Message) -> ChatMessage {
@@ -120,6 +120,7 @@ pub fn outgoing(message: &Message) -> ChatMessage {
         error: message.error,
         task: message.task.as_ref().map(task_out),
         resets: message.resets.map(millis),
+        output: message.output.to_string(),
     }
 }
 
@@ -160,7 +161,7 @@ pub fn incoming(message: ChatMessage) -> Message {
         error: message.error,
         task: message.task.map(task_in),
         resets: message.resets.and_then(time),
-        output: Arc::from(""),
+        output: Arc::from(message.output),
     }
 }
 
@@ -458,6 +459,8 @@ mod tests {
             height: 5,
         }];
         assert_eq!(incoming(outgoing(&message)), message);
+        let command = Message { output: Arc::from("a.rs\nb.rs"), ..said("!ls") };
+        assert_eq!(incoming(outgoing(&command)), command);
         let far = ChatMessage { at: Some(u64::MAX), resets: Some(u64::MAX), ..Default::default() };
         let far = incoming(far);
         assert_eq!((far.at, far.resets), (None, None));
