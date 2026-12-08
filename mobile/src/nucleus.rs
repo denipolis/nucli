@@ -402,7 +402,7 @@ impl Home {
                 lines.extend(self.task_lines(card, note, tab, time, theme, cx));
             }
             if note.changes.is_some() {
-                lines.extend(change_lines(note, theme));
+                lines.extend(self.change_lines(card.key, note, theme, cx));
             }
             lines.extend(self.note_rows(card, note, theme, cx));
         }
@@ -426,6 +426,36 @@ impl Home {
                 )
             })
             .into_any_element()
+    }
+
+    fn change_lines(&self, key: Key, note: &RemoteNote, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if note.files.is_empty() {
+            return vec![small_line("no uncommitted changes", theme.faint)];
+        }
+        let total = div()
+            .flex()
+            .gap(px(6.0))
+            .text_size(px(ui::SMALL))
+            .text_color(theme.faint)
+            .child(ui::count(note.files.len(), "file"))
+            .child(div().text_color(theme.green).child(format!("+{}", note.added)))
+            .child(div().text_color(theme.red).child(format!("-{}", note.removed)));
+        let project = note.changes.clone().unwrap_or_default();
+        let rows = note.files.iter().enumerate().map(|(index, file)| {
+            let (glyph, color) = icons::file(file);
+            let screen = Screen::Diff { key, project: project.clone(), path: file.clone(), commit: None };
+            div()
+                .id(SharedString::from(format!("note-{}-file-{index}", note.name)))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .min_h(px(32.0))
+                .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+                .child(div().flex_1().min_w_0().truncate().child(file.clone()))
+                .on_click(cx.listener(move |home, _, window, cx| home.go(screen.clone(), window, cx)))
+                .into_any_element()
+        });
+        std::iter::once(total.into_any_element()).chain(rows).collect()
     }
 
     fn task_lines(
@@ -712,32 +742,6 @@ impl Home {
         let title = if note.title.is_empty() { note.name.clone() } else { note.title.clone() };
         Sheet::Menu { title, items }
     }
-}
-
-fn change_lines(note: &RemoteNote, theme: &Theme) -> Vec<AnyElement> {
-    if note.files.is_empty() {
-        return vec![small_line("no uncommitted changes", theme.faint)];
-    }
-    let total = div()
-        .flex()
-        .gap(px(6.0))
-        .text_size(px(ui::SMALL))
-        .text_color(theme.faint)
-        .child(ui::count(note.files.len(), "file"))
-        .child(div().text_color(theme.green).child(format!("+{}", note.added)))
-        .child(div().text_color(theme.red).child(format!("-{}", note.removed)));
-    let rows = note.files.iter().map(|file| {
-        let (glyph, color) = icons::file(file);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .min_h(px(32.0))
-            .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
-            .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-            .into_any_element()
-    });
-    std::iter::once(total.into_any_element()).chain(rows).collect()
 }
 
 fn check(note: &RemoteNote, item: &str) -> Option<Option<String>> {

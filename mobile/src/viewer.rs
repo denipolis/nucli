@@ -119,6 +119,9 @@ impl Home {
     }
 
     pub fn diff(&mut self, path: &str, commit: Option<String>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(self.view, Some(Response::File { .. })) {
+            return self.file(path, theme, cx);
+        }
         let body = match &self.view {
             None => self.loading(theme).into_any_element(),
             Some(Response::Failed { reason }) => notice(reason.clone(), theme).into_any_element(),

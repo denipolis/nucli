@@ -244,16 +244,26 @@ impl Home {
             }
             Screen::Diff { key, project, path, commit } => {
                 self.view = None;
-                self.fetch(
-                    key,
-                    Request::Diff { project, path, commit },
-                    move |home, response| {
+                let whole = commit.is_none().then(|| Request::File { project: project.clone(), path: path.clone() });
+                let diff = self.link.update(cx, |link, cx| link.ask(key, Request::Diff { project, path, commit }, cx));
+                cx.spawn(async move |this, cx| {
+                    let failed = || Response::Failed { reason: "No answer.".into() };
+                    let mut response = diff.await.unwrap_or_else(|_| failed());
+                    if let (Response::Failed { .. }, Some(request)) = (&response, whole) {
+                        let file =
+                            this.update(cx, |home, cx| home.link.update(cx, |link, cx| link.ask(key, request, cx)));
+                        if let Ok(file) = file {
+                            response = file.await.unwrap_or(response);
+                        }
+                    }
+                    let _ = this.update(cx, |home, cx| {
                         if current(home) {
                             home.view = Some(response);
+                            cx.notify();
                         }
-                    },
-                    cx,
-                );
+                    });
+                })
+                .detach();
             }
             Screen::Commit { key, project, hash } => {
                 self.view = None;

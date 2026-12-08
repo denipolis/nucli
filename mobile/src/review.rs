@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
@@ -11,7 +11,7 @@ use nucli_core::uplink::protocol::{Catalog, NucleusAction, RemoteReview};
 use nucli_core::uplink::wire::Key;
 
 use crate::board;
-use crate::home::Home;
+use crate::home::{Home, Screen};
 use crate::sheet::{Sheet, action, ask};
 use crate::ui;
 
@@ -37,8 +37,12 @@ impl Home {
             }
             Some(files) => files
                 .iter()
-                .map(|change| {
+                .enumerate()
+                .map(|(index, change)| {
+                    let screen =
+                        Screen::Diff { key, project: review.project.clone(), path: change.path.clone(), commit: None };
                     div()
+                        .id(SharedString::from(format!("review-{id}-file-{index}")))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -47,6 +51,7 @@ impl Home {
                         .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                         .child(div().flex_none().text_color(theme.green).child(format!("+{}", change.added)))
                         .child(div().flex_none().text_color(theme.red).child(format!("-{}", change.removed)))
+                        .on_click(cx.listener(move |home, _, window, cx| home.go(screen.clone(), window, cx)))
                         .into_any_element()
                 })
                 .collect(),
