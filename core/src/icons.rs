@@ -28,6 +28,7 @@ pub const CONNECT: &str = "\u{f0318}";
 pub const DISCONNECT: &str = "\u{f0319}";
 pub const PASTE: &str = "\u{f0192}";
 pub const SEND: &str = "\u{f048a}";
+pub const SEND_NOW: &str = "\u{f140b}";
 pub const REPLACE: &str = "\u{eb3d}";
 pub const REPLACE_ALL: &str = "\u{eb3c}";
 pub const FOLDER: &str = "\u{e5ff}";

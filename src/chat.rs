@@ -32,6 +32,7 @@ pub struct Sent {
     pub images: Vec<PathBuf>,
     pictures: Vec<crate::messages::Picture>,
     after: Option<usize>,
+    now: bool,
 }
 
 impl Sent {
@@ -42,6 +43,7 @@ impl Sent {
             images: Vec::new(),
             pictures: Vec::new(),
             after: None,
+            now: false,
         }
     }
 
@@ -237,7 +239,7 @@ fn clip(line: &str) -> String {
     }
 }
 
-gpui::actions!(chat, [PageUp, PageDown, PreviousPrompt, NextPrompt]);
+gpui::actions!(chat, [PageUp, PageDown, PreviousPrompt, NextPrompt, SendNow]);
 
 pub fn bindings() -> Vec<gpui::KeyBinding> {
     vec![
@@ -245,6 +247,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("pagedown", PageDown, Some("Chat")),
         gpui::KeyBinding::new(crate::commands::primary!("up"), PreviousPrompt, Some("Chat")),
         gpui::KeyBinding::new(crate::commands::primary!("down"), NextPrompt, Some("Chat")),
+        gpui::KeyBinding::new(crate::commands::primary!("enter"), SendNow, Some("Chat")),
     ]
 }
 
@@ -739,7 +742,7 @@ impl Session {
             composer.clear(cx);
             composer.insert(&draft, cx);
         });
-        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new(), after: None };
+        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new(), after: None, now: false };
         if self.remote.is_some() && self.is_running() {
             self.send_remote(sent, uploads, cx);
             return;
@@ -788,7 +791,9 @@ impl Session {
     }
 
     fn queue_editable(&self) -> bool {
-        self.activity == Activity::Working && !self.chat.outgoing.is_empty() && self.dequeue_key().is_some()
+        self.activity == Activity::Working
+            && self.chat.outgoing.iter().any(|sent| !sent.now)
+            && self.dequeue_key().is_some()
     }
 
     fn edit_queued(&mut self, cx: &mut Context<Self>) {
@@ -797,7 +802,7 @@ impl Session {
         };
         self.stop_mirroring();
         self.terminal.write(key);
-        let queued: Vec<Sent> = std::mem::take(&mut self.chat.outgoing);
+        let queued = self.take_queued();
         let clear = clear_input(&queued);
         cx.spawn(async move |session, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
@@ -805,6 +810,69 @@ impl Session {
         })
         .detach();
         self.take_back(queued, cx);
+    }
+
+    fn take_queued(&mut self) -> Vec<Sent> {
+        let (queued, now) = std::mem::take(&mut self.chat.outgoing).into_iter().partition(|sent| !sent.now);
+        self.chat.outgoing = now;
+        queued
+    }
+
+    pub fn can_send_now(&self, cx: &App) -> bool {
+        let typed = self.chat.composer.as_ref().is_some_and(|composer| !composer.read(cx).text.trim().is_empty());
+        self.activity == Activity::Working
+            && self.agent().is_some_and(|agent| agent.send_now.is_some())
+            && (typed
+                || !self.chat.attachments.is_empty()
+                || self.chat.reply.is_some()
+                || self.chat.outgoing.iter().any(|sent| !sent.now))
+    }
+
+    fn send_now(&mut self, cx: &mut Context<Self>) {
+        let blocked = self.chat.tasks.busy() || self.remote.as_ref().is_some_and(|remote| !remote.control);
+        let how = self.agent().and_then(|agent| agent.send_now);
+        let Some(how) = how.filter(|_| self.can_send_now(cx) && self.is_running() && !blocked) else {
+            return self.send_chat(cx);
+        };
+        match how {
+            crate::agent_kind::SendNow::Key(key) => {
+                let before = self.chat.outgoing.len();
+                self.send_chat(cx);
+                let wait = if self.chat.outgoing.len() > before { 400 } else { 0 };
+                for sent in &mut self.chat.outgoing {
+                    sent.now = true;
+                }
+                cx.spawn(async move |session, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                    let _ = session.update(cx, |session, _| session.terminal.write(key));
+                })
+                .detach();
+            }
+            crate::agent_kind::SendNow::Interrupt => {
+                self.stop_mirroring();
+                let queued = self.take_queued();
+                let clear = clear_input(&queued);
+                self.take_back(queued, cx);
+                self.terminal.write(b"\x1b");
+                cx.spawn(async move |session, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                    let _ = session.update(cx, |session, cx| {
+                        session.terminal.write(&clear);
+                        let before = session.chat.outgoing.len();
+                        session.send_chat(cx);
+                        if session.chat.outgoing.len() > before
+                            && let Some(sent) = session.chat.outgoing.last_mut()
+                        {
+                            sent.now = true;
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        let count = self.chat.rows.len() + self.chat.outgoing.len();
+        self.chat.relist(self.chat.rows.len().min(count));
+        cx.notify();
     }
 
     fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
@@ -3108,6 +3176,8 @@ fn composer_box(
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
         || session.chat.reply.is_some();
+    let now = session.can_send_now(cx);
+    let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
     div()
         .flex_none()
         .flex()
@@ -3118,6 +3188,7 @@ fn composer_box(
         .border_color(theme.border)
         .bg(theme.surface)
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
+        .on_action(cx.listener(|session, _: &SendNow, _, cx| session.send_now(cx)))
         .when_some(session.chat.reply.clone(), |this, reply| {
             let first = reply.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().to_string();
             let more = reply.lines().count().saturating_sub(1);
@@ -3219,6 +3290,21 @@ fn composer_box(
                             .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b"))),
                     )
                 })
+                .when(now, |this| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("chat-send-now-{id}")))
+                            .px(px(6.0))
+                            .text_color(theme.accent)
+                            .hover(|style| style.bg(theme.hover))
+                            .child(format!("{} send now", icons::SEND_NOW))
+                            .tooltip(ui::tooltip(format!(
+                                "Send now instead of after the agent's turn {primary}{}",
+                                icons::KEY_ENTER
+                            )))
+                            .on_click(cx.listener(|session, _, _, cx| session.send_now(cx))),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("chat-send-{id}")))
@@ -3234,6 +3320,10 @@ fn composer_box(
                                 (false, false) => "send",
                             }
                         ))
+                        .tooltip(ui::tooltip(match working {
+                            true => format!("Queue the message for after the agent's turn {}", icons::KEY_ENTER),
+                            false => format!("Send the message {}", icons::KEY_ENTER),
+                        }))
                         .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
                 ),
         )
@@ -3350,11 +3440,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
     let items = list(list_state, move |index, _, _| {
+        let sending = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at)).is_some_and(|sent| sent.now);
         let look = Look {
             theme: &item_theme,
             project: project.clone(),
-            live,
-            queue,
+            live: if sending { usize::MAX } else { live },
+            queue: queue && !sending,
             last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
@@ -3651,6 +3742,7 @@ mod tests {
             images: vec![image.clone()],
             pictures: Vec::new(),
             after: None,
+            now: false,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
         assert_eq!(sent("look").typed(), "look\n\n/tmp/nucli-paste/a/image.png");
