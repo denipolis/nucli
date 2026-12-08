@@ -548,6 +548,11 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 })
                 .when(cfg!(windows), |this| {
                     let control = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+                        let (hover, hover_text) = if area == WindowControlArea::Close {
+                            (theme.red, theme.on_accent)
+                        } else {
+                            (theme.hover, theme.text)
+                        };
                         div()
                             .id(id)
                             .occlude()
@@ -559,16 +564,13 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                             .w(px(CAPTION_BUTTON_WIDTH))
                             .h_full()
                             .text_color(theme.muted)
-                            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                            .hover(|style| style.bg(hover).text_color(hover_text))
                             .child(glyph)
                     };
                     let zoom = if window.is_maximized() { icons::CAPTION_RESTORE } else { icons::CAPTION_MAXIMIZE };
                     this.child(control("caption-minimize", icons::CAPTION_MINIMIZE, WindowControlArea::Min))
                         .child(control("caption-zoom", zoom, WindowControlArea::Max))
-                        .child(
-                            control("caption-close", icons::CAPTION_CLOSE, WindowControlArea::Close)
-                                .hover(|style| style.bg(theme.red).text_color(theme.on_accent)),
-                        )
+                        .child(control("caption-close", icons::CAPTION_CLOSE, WindowControlArea::Close))
                 }),
         )
         .into_any_element()
