@@ -286,7 +286,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
 it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
-still run; it reports finished once they end), idle, done (finished and not seen yet), exited.
+still run; it reported finished, and reports again if one wakes it), idle, done (finished and not seen yet), exited.
 ";
 
 pub fn short(id: &str) -> &str {
