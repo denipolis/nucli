@@ -7,6 +7,7 @@ use crate::agents::{self, AgentProfile};
 use crate::palette::{self, Palette};
 use crate::persist::{Note, NucleusFile, SavedTab, Side};
 use crate::session::{Activity, Kind, Session};
+use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Store, Workspace};
 use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
@@ -94,9 +95,66 @@ pub fn agents_of(workspace: &str, cx: &App) -> Option<Agents> {
     Some(Agents::of(state, settings::of(cx, workspace)))
 }
 
-pub fn guide(agents: &Agents) -> String {
-    format!("{BEFORE}\n{}\n{AFTER}", agents.rule())
+pub fn guide(agents: &Agents, nucleus: &NucleusSettings) -> String {
+    let mut text = format!("{BEFORE}\n{}\n{AFTER}", agents.rule());
+    for (feature, from, to) in EDITS {
+        if !nucleus.on(feature) {
+            text = text.replace(from, to);
+        }
+    }
+    text.lines()
+        .filter_map(|line| {
+            match LINES.iter().find(|(feature, start, _)| !nucleus.on(*feature) && line.starts_with(start)) {
+                Some((_, _, "")) => None,
+                Some((_, _, other)) => Some(*other),
+                None => Some(line),
+            }
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
+
+const EDITS: [(Feature, &str, &str); 5] = [
+    (Feature::Land, "nucli land closes a worktree agent's tab itself; ", ""),
+    (
+        Feature::OpenProjects,
+        " When a task needs a folder that is not a project yet, add it with nucli open <folder>.",
+        " When a task needs a folder that is not a project yet, ask the user to add it.",
+    ),
+    (Feature::Plan, "check its step, and its plan line once every step is done, ", ""),
+    (Feature::TaskNotes, "put the result in a line in its task note, and tell", "tell"),
+    (
+        Feature::TaskNotes,
+        "the user answers those from the task note, which turns orange",
+        "the user answers those in the agent's tab",
+    ),
+];
+
+const LINES: [(Feature, &str, &str); 11] = [
+    (Feature::Worktrees, "- Agents that work in parallel", ""),
+    (Feature::Land, "- Land a worktree agent's branch", ""),
+    (
+        Feature::AnswerQuestions,
+        "- On [nucli] ... waiting:",
+        "- On [nucli] ... waiting: nucli screen <tab>, tell the user what the agent asks and its options, and answer it with nucli keys as the user says. Tell the user about a question once; when a [nucli] line only repeats what you already said, end your turn without a reply.",
+    ),
+    (Feature::DecideUnanswered, "- On [nucli] ... the user did not answer:", ""),
+    (
+        Feature::Reviews,
+        "- When work is ready for the user, ask for a review",
+        "- When work is ready for the user, tell them in a line or two what changed and where.",
+    ),
+    (
+        Feature::CloseFinished,
+        "- Close agents whose work is done",
+        "- Leave an agent's tab open when its work is done; close it with nucli close <tab> only when the user asks.",
+    ),
+    (Feature::Plan, "  - groups:", ""),
+    (Feature::Plan, "  - plan:", ""),
+    (Feature::Plan, "  - sub-plans:", ""),
+    (Feature::TaskNotes, "  - tasks:", ""),
+    (Feature::VerifyChecks, "  - the user's checks:", ""),
+];
 
 const BEFORE: &str = "
 How you work:
@@ -165,18 +223,18 @@ pub fn brief(workspace: &Workspace, settings: &settings::Settings) -> String {
     let agents = Agents::of(workspace, settings);
     let prompt = settings.nucleus.prompt.trim();
     let own = if prompt.is_empty() { String::new() } else { format!("\n## The user's instructions\n\n{prompt}\n") };
-    format!("{}{own}", generated(workspace, &agents))
+    format!("{}{own}", generated(workspace, &agents, &settings.nucleus))
 }
 
-fn generated(workspace: &Workspace, agents: &Agents) -> String {
+fn generated(workspace: &Workspace, agents: &Agents, nucleus: &NucleusSettings) -> String {
     let path = crate::session::nucli_path()
         .map(|path| format!(" If your shell does not find `nucli`, run it by its full path: `{path}`."))
         .unwrap_or_default();
     format!(
         "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done, questions as well as changes, through agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.{path}\n\n```\n{}```\n{}",
         workspace.name,
-        crate::control::HELP.trim_start(),
-        guide(agents)
+        crate::control::reference(Some(nucleus)),
+        guide(agents, nucleus)
     )
 }
 
@@ -355,15 +413,22 @@ impl Store {
             );
             let boss = nucleus.read(cx);
             let prefix = format!("[nucli] tab {short} ");
-            let next = timer(
-                asked,
-                now,
-                session.activity == Activity::Waiting && session.exit.is_none(),
-                session.asks_trust(),
-                boss.inbox.iter().any(|line| line.starts_with(&prefix)),
-                boss.is_running() && boss.activity == Activity::Idle,
-                session.typed.max(boss.typed),
-            );
+            let decides = self
+                .workspace_of(&session.id)
+                .is_none_or(|workspace| settings::of(cx, &workspace.id).nucleus.on(Feature::DecideUnanswered));
+            let next = if !decides {
+                Timer::Off
+            } else {
+                timer(
+                    asked,
+                    now,
+                    session.activity == Activity::Waiting && session.exit.is_none(),
+                    session.asks_trust(),
+                    boss.inbox.iter().any(|line| line.starts_with(&prefix)),
+                    boss.is_running() && boss.activity == Activity::Idle,
+                    session.typed.max(boss.typed),
+                )
+            };
             let asked = match next {
                 Timer::Off => None,
                 Timer::From(at) => Some(at),
@@ -729,6 +794,38 @@ mod tests {
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
         assert!(text.contains("--worktree") && text.contains("nucli land <tab>") && text.contains("--done"));
         assert!(text.contains("--reject '<item>' '<short reason>'"));
+    }
+
+    #[test]
+    fn leaves_out_what_the_settings_turn_off() {
+        let agents = Agents { own: None, allowed: Vec::new(), default: None };
+        let mut nucleus = NucleusSettings::default();
+        let full = guide(&agents, &nucleus);
+        assert!(full.ends_with('\n') && full.contains("nucli open <folder>") && full.contains("  - plan:"));
+        for (_, start, _) in LINES {
+            assert!(full.lines().any(|line| line.starts_with(start)), "{start}");
+        }
+        for (_, from, _) in EDITS {
+            assert!(full.contains(from), "{from}");
+        }
+        for feature in Feature::ALL {
+            nucleus.features.insert(feature, false);
+        }
+        let lean = guide(&agents, &nucleus);
+        assert!(!lean.contains("nucli open") && !lean.contains("nucli land") && !lean.contains("nucli review"));
+        let mut landless = NucleusSettings::default();
+        landless.features.insert(Feature::Land, false);
+        let text = guide(&agents, &landless);
+        assert!(!text.contains("nucli land") && text.contains("(nucli close leaves its worktree and branch)"));
+        assert!(!lean.contains("--worktree") && !lean.contains("  - plan:") && !lean.contains("  - tasks:"));
+        assert!(!lean.contains("the user did not answer") && !lean.contains("the user's checks"));
+        assert!(lean.contains("ask the user to add it") && lean.contains("Leave an agent's tab open"));
+        assert!(lean.contains("answer it with nucli keys as the user says"));
+        let mut work = Workspace::new("Work");
+        work.nucleus.profile = None;
+        let settings = settings::Settings { nucleus: nucleus.clone(), ..Default::default() };
+        let text = brief(&work, &settings);
+        assert!(!text.contains("nucli land <tab>") && text.contains("nucli close"));
     }
 
     #[test]

@@ -70,6 +70,58 @@ impl Default for UplinkSettings {
 #[serde(default)]
 pub struct NucleusSettings {
     pub prompt: String,
+    pub features: BTreeMap<Feature, bool>,
+}
+
+impl NucleusSettings {
+    pub fn on(&self, feature: Feature) -> bool {
+        self.features.get(&feature).copied().unwrap_or(true)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    OpenProjects,
+    Worktrees,
+    Land,
+    AnswerQuestions,
+    DecideUnanswered,
+    Reviews,
+    CloseFinished,
+    Plan,
+    TaskNotes,
+    VerifyChecks,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 10] = [
+        Feature::AnswerQuestions,
+        Feature::DecideUnanswered,
+        Feature::OpenProjects,
+        Feature::Worktrees,
+        Feature::Land,
+        Feature::Reviews,
+        Feature::CloseFinished,
+        Feature::Plan,
+        Feature::TaskNotes,
+        Feature::VerifyChecks,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Feature::OpenProjects => "open_projects",
+            Feature::Worktrees => "worktrees",
+            Feature::Land => "land",
+            Feature::AnswerQuestions => "answer_questions",
+            Feature::DecideUnanswered => "decide_unanswered",
+            Feature::Reviews => "reviews",
+            Feature::CloseFinished => "close_finished",
+            Feature::Plan => "plan",
+            Feature::TaskNotes => "task_notes",
+            Feature::VerifyChecks => "verify_checks",
+        }
+    }
 }
 
 impl UplinkSettings {
@@ -399,6 +451,12 @@ mod tests {
         settings.workspaces.insert("n".into(), layer(serde_json::json!({"nucleus": {"prompt": "Work only"}})));
         assert_eq!(settings.resolve("n").unwrap().nucleus.prompt, "Work only");
         assert_eq!(settings.resolve("w").unwrap().nucleus.prompt, "global");
+        settings.workspaces.insert("f".into(), layer(serde_json::json!({"nucleus": {"features": {"land": false}}})));
+        let features = settings.resolve("f").unwrap().nucleus;
+        assert!(!features.on(Feature::Land) && features.on(Feature::Worktrees));
+        for feature in Feature::ALL {
+            assert_eq!(serde_json::to_value(feature).unwrap(), feature.key());
+        }
     }
 
     #[test]

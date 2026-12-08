@@ -12,6 +12,7 @@ use crate::messages::{self, Message, Role};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
 use crate::session::{Activity, Kind, Session};
+use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
 use crate::{paths, settings};
@@ -147,6 +148,9 @@ fn handle(request: Request, cx: &mut App) -> Answer {
     let args: Vec<String> = args.collect();
     let caller = caller.as_deref();
     seen(caller, &command, &args, cx);
+    if let Some(reason) = nucleus_settings(caller, cx).and_then(|nucleus| switched_off(&command, &nucleus)) {
+        return done(Err(reason.into()));
+    }
     match command.as_str() {
         "help" => done(Ok(help(caller, cx))),
         "tabs" => done(Ok(tabs(caller, cx))),
@@ -168,11 +172,57 @@ fn handle(request: Request, cx: &mut App) -> Answer {
 }
 
 fn help(caller: Option<&str>, cx: &App) -> String {
-    let mut text = HELP.trim_start().to_string();
-    if let Some(agents) = nucleus_agents(caller, cx) {
-        text.push_str(&crate::nucleus::guide(&agents));
+    let nucleus = nucleus_settings(caller, cx);
+    let mut text = reference(nucleus.as_ref());
+    if let (Some(agents), Some(nucleus)) = (nucleus_agents(caller, cx), &nucleus) {
+        text.push_str(&crate::nucleus::guide(&agents, nucleus));
     }
     text
+}
+
+fn nucleus_settings(caller: Option<&str>, cx: &App) -> Option<NucleusSettings> {
+    let workspace = store::store(cx).read(cx).nucleus_of(caller?)?.id.clone();
+    Some(settings::of(cx, &workspace).nucleus.clone())
+}
+
+fn switched_off(command: &str, nucleus: &NucleusSettings) -> Option<&'static str> {
+    let off = |feature| !nucleus.on(feature);
+    match command {
+        "open" if off(Feature::OpenProjects) => {
+            Some("Adding projects is off for the Nucleus (Settings › Nucleus): ask the user to add the folder.")
+        }
+        "land" if off(Feature::Land) => {
+            Some("Landing is off for the Nucleus (Settings › Nucleus): tell the user the branch is ready to land.")
+        }
+        "review" if off(Feature::Reviews) => {
+            Some("Reviews are off for the Nucleus (Settings › Nucleus): tell the user in the chat what is ready.")
+        }
+        _ => None,
+    }
+}
+
+const SWITCHED_COMMANDS: [(Feature, &str); 3] =
+    [(Feature::OpenProjects, "  nucli open "), (Feature::Land, "  nucli land "), (Feature::Reviews, "  nucli review ")];
+
+pub fn reference(nucleus: Option<&NucleusSettings>) -> String {
+    let off: Vec<&str> = SWITCHED_COMMANDS
+        .iter()
+        .filter(|(feature, _)| nucleus.is_some_and(|nucleus| !nucleus.on(*feature)))
+        .map(|(_, start)| *start)
+        .collect();
+    let mut skip = false;
+    HELP.trim_start()
+        .lines()
+        .filter(|line| {
+            if line.starts_with("  nucli ") {
+                skip = off.iter().any(|start| line.starts_with(start));
+            } else if !line.starts_with("    ") {
+                skip = false;
+            }
+            !skip
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 pub const HELP: &str = "
@@ -690,6 +740,13 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if title.is_some() && !supervised {
         return Err("--title titles the task note, which only the Nucleus gets.".into());
     }
+    let switches = nucleus_settings(caller, cx);
+    if worktree && switches.as_ref().is_some_and(|nucleus| !nucleus.on(Feature::Worktrees)) {
+        return Err(
+            "Worktrees are off for the Nucleus (Settings › Nucleus): start the agent without --worktree.".into()
+        );
+    }
+    let notes = supervised && switches.as_ref().is_none_or(|nucleus| nucleus.on(Feature::TaskNotes));
     let nucleus = nucleus_agents(caller, cx);
     let profile = match (profile, &nucleus) {
         (Some(name), _) => profile_named(&name, cx)?,
@@ -733,7 +790,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
                 session.worktree = worktree;
             });
         }
-        if supervised {
+        if notes {
             let title = title.unwrap_or_default();
             let note = Note { name: short(&id).to_string(), title, tab: Some(id.clone()), ..Default::default() };
             store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
@@ -745,7 +802,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .filter(|project| !project.is_scratch())
             .map(|project| format!(" in {}", project.display_name()))
             .unwrap_or_default();
-        let note = if supervised { format!(", with the task note {}", short(&id)) } else { String::new() };
+        let note = if notes { format!(", with the task note {}", short(&id)) } else { String::new() };
         Ok(format!("Started {} ({}{other}){place}{branch}{note}.", short(&id), profile.name))
     };
     if !worktree {
@@ -1129,6 +1186,23 @@ mod tests {
         assert_eq!(default.profile, None);
         assert_eq!((default.project.as_deref(), default.prompt.as_deref()), (Some("app"), Some("fix the search")));
         assert_eq!(new_tab(&args("--worktree -p app fix")).unwrap().profile, None);
+    }
+
+    #[test]
+    fn switches_off_what_the_settings_turn_off() {
+        let mut nucleus = NucleusSettings::default();
+        assert_eq!(reference(Some(&nucleus)), reference(None));
+        assert_eq!(reference(None), HELP.trim_start());
+        assert!(["open", "land", "review", "new"].iter().all(|command| switched_off(command, &nucleus).is_none()));
+        for feature in [Feature::OpenProjects, Feature::Land, Feature::Reviews] {
+            nucleus.features.insert(feature, false);
+        }
+        assert!(["open", "land", "review"].iter().all(|command| switched_off(command, &nucleus).is_some()));
+        assert!(switched_off("new", &nucleus).is_none());
+        let text = reference(Some(&nucleus));
+        assert!(!text.contains("nucli land") && !text.contains("nucli open") && !text.contains("nucli review"));
+        assert!(!text.contains("rebase the branch of a --worktree tab"));
+        assert!(text.contains("  nucli close") && text.contains("  nucli note"));
     }
 
     #[test]

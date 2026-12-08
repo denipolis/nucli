@@ -1,9 +1,11 @@
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
-use crate::settings::{self, NucleusSettings};
-use crate::settings_view::{Scope, group, origin, scoped_row};
+use crate::icons;
+use crate::settings::{self, Feature, NucleusSettings};
+use crate::settings_view::{Scope, auto_ping_row, group, on_off, origin, scoped_row};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
@@ -81,5 +83,58 @@ pub fn render(view: &WorkspaceView, scope: &Scope, theme: &Theme) -> Vec<AnyElem
                 ),
             )
             .into_any_element(),
+        heading("What it does", theme),
+        group(theme)
+            .children(Feature::ALL.into_iter().map(|feature| switch(feature, scope, theme)))
+            .child(auto_ping_row(scope, theme))
+            .into_any_element(),
     ]
+}
+
+fn heading(text: &'static str, theme: &Theme) -> AnyElement {
+    div().pt(px(4.0)).text_color(theme.muted).child(text).into_any_element()
+}
+
+fn text(feature: Feature) -> (&'static str, &'static str) {
+    match feature {
+        Feature::AnswerQuestions => (
+            "Answer routine questions",
+            "Decide an agent's routine questions itself (approach, commits, one-time permissions) instead of asking you",
+        ),
+        Feature::DecideUnanswered => (
+            "Decide when you do not answer",
+            "When an agent's question waits on you for 2 minutes, Nucli tells the Nucleus to pick the safest option",
+        ),
+        Feature::OpenProjects => ("Add projects", "Add a folder as a project (nucli open) when a task needs one"),
+        Feature::Worktrees => ("Worktrees", "Give agents that work in one repository at the same time a worktree each"),
+        Feature::Land => (
+            "Land branches",
+            "Rebase a worktree agent's branch onto the project's branch and fast-forward it, never push",
+        ),
+        Feature::Reviews => ("Ask for reviews", "Show a review card with the changes when work is ready"),
+        Feature::CloseFinished => ("Close finished agents", "Close an agent's tab once its work is done and reported"),
+        Feature::Plan => ("Plan notes", "Keep the plan and a note per piece of work beside the chat"),
+        Feature::TaskNotes => ("Task notes", "Add a note with the live status of every agent it starts"),
+        Feature::VerifyChecks => {
+            ("Verify your checks", "Check an item you tick in a note before it counts; off, a tick counts at once")
+        }
+    }
+}
+
+fn switch(feature: Feature, scope: &Scope, theme: &Theme) -> Div {
+    let (label, hint) = text(feature);
+    let on = scope.current.nucleus.on(feature);
+    let workspace = scope.workspace.clone();
+    let checkbox = div()
+        .id(SharedString::from(format!("nucleus-{}", feature.key())))
+        .text_color(if on { theme.accent } else { theme.muted })
+        .hover(|style| style.text_color(theme.text))
+        .child(icons::checkbox(on))
+        .on_click(move |_, _, cx| {
+            settings::update_in(workspace.as_deref(), cx, |settings| {
+                settings.nucleus.features.insert(feature, !on);
+            })
+        });
+    let global = on_off(scope.global.nucleus.on(feature));
+    scoped_row(label, hint, origin(scope, &["nucleus", "features", feature.key()], global, theme), checkbox, theme)
 }

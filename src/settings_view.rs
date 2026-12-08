@@ -377,7 +377,7 @@ pub fn origin(scope: &Scope, path: &[&str], global: String, theme: &Theme) -> Op
     )
 }
 
-fn on_off(on: bool) -> String {
+pub fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
 }
 
@@ -574,7 +574,7 @@ fn reopen_row(scope: &Scope, theme: &Theme) -> Div {
     )
 }
 
-fn auto_ping_row(scope: &Scope, theme: &Theme) -> Div {
+pub fn auto_ping_row(scope: &Scope, theme: &Theme) -> Div {
     switch_row(
         ("Auto-ping", "Tell an agent to continue once its usage limit resets"),
         &["auto_ping"],

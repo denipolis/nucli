@@ -103,6 +103,8 @@ pub enum Pick {
     Reopen,
 }
 
+const VERIFY: &str = ": verify it, then confirm or reject it.";
+
 pub fn pick(note: &mut Note, item: &str, pick: Pick) -> Result<String, String> {
     match pick {
         Pick::Check => _ = note.checks.insert(item.to_string(), Check::Pending),
@@ -115,7 +117,7 @@ pub fn pick(note: &mut Note, item: &str, pick: Pick) -> Result<String, String> {
     let link = link.map(|link| format!(" (linked to @{link})")).unwrap_or_default();
     let about = format!("\"{}\"{link} in the note {}", plain(text), note.name);
     Ok(match pick {
-        Pick::Check => format!("[nucli] the user checked {about}: verify it, then confirm or reject it."),
+        Pick::Check => format!("[nucli] the user checked {about}{VERIFY}"),
         Pick::Withdraw => format!("[nucli] the user unchecked {about} before you confirmed it: leave it open."),
         Pick::Close => format!("[nucli] the user closed {about} as not needed: stop the work on it."),
         Pick::Reopen => format!("[nucli] the user reopened {about}."),
@@ -587,11 +589,13 @@ fn picked(view: &mut WorkspaceView, name: &str, item: &str, choice: Pick, cx: &m
 }
 
 pub fn pick_item(workspace: &str, name: &str, item: &str, choice: Pick, cx: &mut App) {
+    let verify = crate::settings::of(cx, workspace).nucleus.on(crate::settings::Feature::VerifyChecks);
     let mut told = None;
     nucleus_view::edit_note(workspace, name, cx, |note| told = pick(note, item, choice).ok());
     let Some(line) = told else { return };
+    let line = if verify { line } else { line.replace(VERIFY, "; it counts as done.") };
     let heard = crate::store::store(cx).update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
-    if !heard && choice == Pick::Check {
+    if (!heard || !verify) && choice == Pick::Check {
         nucleus_view::edit_note(workspace, name, cx, |note| {
             if let Ok(text) = edit(&note.text, &Edit::Done(item.to_string())) {
                 note.text = text;
