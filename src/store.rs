@@ -836,9 +836,13 @@ impl Store {
             SessionEvent::ModelMenu(position) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
                     let (position, session) = (*position, entity.downgrade());
+                    let picker = {
+                        let session = entity.read(cx);
+                        session.remote.is_none() || session.agent().is_some_and(|agent| agent.screen_menu)
+                    };
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |view, _, cx| {
-                            view.open_menu(position, crate::chat::model_menu(&info, session), cx)
+                            view.open_menu(position, crate::chat::model_menu(&info, session, picker), cx)
                         });
                     });
                 }

@@ -7,7 +7,7 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
@@ -53,6 +53,8 @@ pub struct RemoteTab {
     pub info: Option<AgentInfo>,
     pub panel: bool,
     pub limited: Option<SystemTime>,
+    pub chat: bool,
+    pub profile: Option<String>,
 }
 
 impl RemoteTab {
@@ -98,8 +100,121 @@ impl Default for RemoteTab {
             info: None,
             panel: false,
             limited: None,
+            chat: false,
+            profile: None,
         }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRole {
+    User,
+    Tool,
+    #[default]
+    #[serde(other)]
+    Assistant,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTaskKind {
+    Agent,
+    Monitor,
+    #[default]
+    #[serde(other)]
+    Shell,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ChatCall {
+    pub name: String,
+    pub detail: String,
+    pub server: Option<String>,
+    pub count: usize,
+    pub done: usize,
+    pub result: Option<String>,
+    pub failed: bool,
+    pub added: usize,
+    pub removed: usize,
+    pub diff: Vec<String>,
+    pub input: String,
+    pub output: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ChatTask {
+    pub id: String,
+    pub kind: ChatTaskKind,
+    pub label: String,
+    pub detail: String,
+    pub output: String,
+    pub status: Option<String>,
+    pub at: Option<u64>,
+    pub owner: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ChatPicture {
+    pub format: String,
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub text: String,
+    pub call: Option<ChatCall>,
+    pub at: Option<u64>,
+    pub took: Option<u64>,
+    pub images: Vec<ChatPicture>,
+    pub error: bool,
+    pub task: Option<ChatTask>,
+    pub resets: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ChatLink {
+    pub token: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub line: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteSubagent {
+    pub id: String,
+    pub description: String,
+    pub kind: String,
+    pub latest: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct AgentChat {
+    pub id: String,
+    pub start: usize,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteChat {
+    pub start: usize,
+    pub messages: Option<Vec<ChatMessage>>,
+    pub links: Option<Vec<ChatLink>>,
+    pub changed: Option<Vec<String>>,
+    pub subagents: Option<Vec<RemoteSubagent>>,
+    pub nested: Option<Vec<ChatTask>>,
+    pub agent: Option<AgentChat>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -197,6 +312,15 @@ pub enum Message {
     Unpair,
     Approved,
     Ping,
+    ChatWatch {
+        tab: String,
+        #[serde(default)]
+        agent: Option<String>,
+    },
+    Chat {
+        tab: String,
+        chat: RemoteChat,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -688,6 +812,46 @@ mod tests {
         assert!(matches!(decode(&bytes), Some(Frame::Feed(_, Feed::Bytes { local: true, data })) if data == b"hi"));
         assert!(matches!(decode(&input("t", b"ls\r")), Some(Frame::Input(tab, data)) if tab == "t" && data == b"ls\r"));
         assert!(matches!(decode(&chunk(42, b"\x00\xff")), Some(Frame::Chunk(42, data)) if data == b"\x00\xff"));
+    }
+
+    #[test]
+    fn chats_round_trip_and_fall_back() {
+        let message = ChatMessage {
+            role: ChatRole::Tool,
+            text: "hi".into(),
+            call: Some(ChatCall { name: "Edit".into(), diff: vec!["+a".into()], ..Default::default() }),
+            at: Some(1700000000000),
+            images: vec![ChatPicture { format: "png".into(), data: "AAAA".into(), width: 2, height: 3 }],
+            task: Some(ChatTask { kind: ChatTaskKind::Monitor, ..Default::default() }),
+            ..Default::default()
+        };
+        let chat = Message::Chat {
+            tab: "t".into(),
+            chat: RemoteChat {
+                start: 4,
+                messages: Some(vec![message]),
+                links: Some(vec![ChatLink {
+                    token: "a.rs:3".into(),
+                    path: Some("/p/a.rs".into()),
+                    line: Some(3),
+                    url: None,
+                }]),
+                agent: Some(AgentChat { id: "a1".into(), ..Default::default() }),
+                ..Default::default()
+            },
+        };
+        assert!(matches!(decode(&self::message(&chat)), Some(Frame::Message(decoded)) if decoded == chat));
+        let watch = Message::ChatWatch { tab: "t".into(), agent: None };
+        assert!(matches!(decode(&self::message(&watch)), Some(Frame::Message(decoded)) if decoded == watch));
+        let newer = br#"{"type":"chat","tab":"t","chat":{"messages":[{"role":"narrator","task":{"kind":"robot"}}]}}"#;
+        let Some(Frame::Message(Message::Chat { chat, .. })) = decode(&[b"\x00".as_slice(), newer].concat()) else {
+            panic!("dropped a newer chat")
+        };
+        let messages = chat.messages.unwrap_or_default();
+        assert_eq!(messages[0].role, ChatRole::Assistant);
+        assert_eq!(messages[0].task.as_ref().map(|task| task.kind), Some(ChatTaskKind::Shell));
+        let older: RemoteTab = serde_json::from_str(r#"{"id":"t","kind":"agent"}"#).unwrap();
+        assert!(!older.chat);
     }
 
     #[test]

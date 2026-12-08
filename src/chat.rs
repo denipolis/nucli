@@ -31,11 +31,18 @@ pub struct Sent {
     pub at: u64,
     pub images: Vec<PathBuf>,
     pictures: Vec<crate::messages::Picture>,
+    after: Option<usize>,
 }
 
 impl Sent {
     pub fn new(text: &str) -> Sent {
-        Sent { text: text.to_string(), at: crate::terminal::now_ms(), images: Vec::new(), pictures: Vec::new() }
+        Sent {
+            text: text.to_string(),
+            at: crate::terminal::now_ms(),
+            images: Vec::new(),
+            pictures: Vec::new(),
+            after: None,
+        }
     }
 
     fn typed(&self) -> String {
@@ -48,9 +55,10 @@ impl Sent {
     }
 
     pub fn taken_by(&self, message: &Message) -> bool {
-        let after = message.at.is_none_or(|at| {
-            at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
-        });
+        let after = self.after.is_some()
+            || message.at.is_none_or(|at| {
+                at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
+            });
         let mut text = untag(&message.text);
         for path in &self.images {
             text = text.replace(&shell_word(path), " ");
@@ -60,6 +68,13 @@ impl Sent {
             true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
             false => after && theirs.ends_with(&mine),
         }
+    }
+}
+
+fn unquote(word: &str) -> String {
+    match word.strip_prefix('\'').and_then(|word| word.strip_suffix('\'')) {
+        Some(inner) => inner.replace("'\\''", "'"),
+        None => word.to_string(),
     }
 }
 
@@ -156,6 +171,7 @@ pub struct Chat {
     checked: HashSet<String>,
     scanned: usize,
     pub roots: Vec<PathBuf>,
+    pub changed: Option<std::rc::Rc<HashSet<String>>>,
     unseen: usize,
     stepped: Option<usize>,
     drawn: Option<gpui::ListOffset>,
@@ -313,7 +329,16 @@ pub type Edits = Vec<(String, usize, usize)>;
 fn in_git(session: &Session, cx: &App) -> impl Fn(&str) -> bool + use<> {
     let changed = crate::store::store(cx).read(cx).changed.get(&session.project).cloned();
     let project = session.project.clone();
-    move |file| changed.as_ref().is_some_and(|changed| changed.contains(&project.join(file)))
+    let remote = session.chat.changed.clone().filter(|_| session.remote.is_some());
+    move |file| match &remote {
+        Some(remote) => remote.contains(file),
+        None => changed.as_ref().is_some_and(|changed| changed.contains(&project.join(file))),
+    }
+}
+
+pub fn kept_edits(session: &Session, cx: &App) -> Vec<String> {
+    let keep = in_git(session, cx);
+    edited(&session.chat.messages).into_iter().map(|(file, _, _)| file).filter(|file| keep(file)).collect()
 }
 
 fn turn_edits(messages: &[Message], keep: impl Fn(&str) -> bool) -> std::collections::HashMap<usize, Edits> {
@@ -370,8 +395,11 @@ impl Chat {
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
         let before = self.outgoing.len();
-        let users: Vec<&Message> = messages.iter().filter(|message| message.role == Role::User).collect();
-        self.outgoing.retain(|sent| !users.iter().any(|user| sent.taken_by(user)));
+        let users: Vec<(usize, &Message)> =
+            messages.iter().enumerate().filter(|(_, message)| message.role == Role::User).collect();
+        self.outgoing.retain(|sent| {
+            !users.iter().any(|(at, user)| sent.after.is_none_or(|after| *at >= after) && sent.taken_by(user))
+        });
         if *self.messages != messages || before != self.outgoing.len() {
             let first = self
                 .messages
@@ -486,7 +514,7 @@ impl Session {
     }
 
     pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chat.capable {
+        if !self.chat.capable || self.remote.is_some() {
             return;
         }
         self.chat.shown = !self.chat.shown;
@@ -558,6 +586,13 @@ impl Session {
             }
         });
         cx.notify();
+    }
+
+    fn attach_project_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match self.remote {
+            Some(_) => self.mention(&shell_word(&path), window, cx),
+            None => self.attach(vec![path], cx),
+        }
     }
 
     fn detach(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
@@ -659,18 +694,25 @@ impl Session {
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
+        if self.remote.as_ref().is_some_and(|remote| !remote.control) {
+            return;
+        }
         let typed = composer.read(cx).text.clone();
         let found = image_words(&typed);
         let text = without_images(&typed, &found).trim().to_string();
         let images: Vec<PathBuf> = found.into_iter().map(|(_, path)| path).collect();
-        let paths: Vec<String> = self.chat.attachments.iter().map(|path| shell_word(path)).collect();
+        let uploads: Vec<PathBuf> = if self.remote.is_some() { self.chat.attachments.clone() } else { Vec::new() };
+        let paths: Vec<String> = match self.remote {
+            Some(_) => Vec::new(),
+            None => self.chat.attachments.iter().map(|path| shell_word(path)).collect(),
+        };
         let quote = self
             .chat
             .reply
             .as_ref()
             .map(|reply| reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n");
         let text = match (text.is_empty(), paths.is_empty()) {
-            (true, true) if quote.is_none() && images.is_empty() => return,
+            (true, true) if quote.is_none() && images.is_empty() && uploads.is_empty() => return,
             (_, true) => text,
             (true, false) => paths.join(" "),
             (false, false) => format!("{text}\n\n{}", paths.join(" ")),
@@ -697,7 +739,11 @@ impl Session {
             composer.clear(cx);
             composer.insert(&draft, cx);
         });
-        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new() };
+        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new(), after: None };
+        if self.remote.is_some() && self.is_running() {
+            self.send_remote(sent, uploads, cx);
+            return;
+        }
         if self.is_running() {
             self.send(sent, cx);
             return;
@@ -904,6 +950,27 @@ impl Session {
         if wanted.is_empty() {
             return;
         }
+        if let Some(remote) = self.remote.clone() {
+            let root = std::path::Path::new(&remote.root);
+            let Some(files) = crate::uplink::remote_actions::project_files(remote.key, root, cx) else {
+                for token in &wanted {
+                    self.chat.checked.remove(token);
+                }
+                return;
+            };
+            let found: Vec<(String, crate::terminal::links::Target)> = wanted
+                .into_iter()
+                .filter_map(|token| self.file_target(&token, Some(&files)).map(|target| (token, target)))
+                .collect();
+            if !found.is_empty() {
+                let mut links = (*self.chat.links).clone();
+                links.extend(found);
+                self.chat.links = std::rc::Rc::new(links);
+                self.composer_changed(cx);
+                cx.notify();
+            }
+            return;
+        }
         let (cwd, root, roots) = (self.working_dir().to_path_buf(), self.project.clone(), self.chat.roots.clone());
         cx.spawn(async move |session, cx| {
             let found: Vec<(String, crate::terminal::links::Target)> = cx
@@ -974,7 +1041,8 @@ impl Session {
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
         let waiting = self.activity == Activity::Waiting;
         let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting));
-        if !watch || !self.is_running() || !self.agent().is_some_and(|agent| agent.screen_menu) {
+        let screen = self.agent().is_some_and(|agent| agent.screen_menu) && self.remote.is_none();
+        if !watch || !self.is_running() || !screen {
             return;
         }
         let lines = self.terminal.screen_lines();
@@ -1002,7 +1070,7 @@ impl Session {
         cx.notify();
     }
 
-    fn agent(&self) -> Option<&'static crate::agent_kind::Agent> {
+    pub fn agent(&self) -> Option<&'static crate::agent_kind::Agent> {
         let running = self.running_agent.as_deref().and_then(crate::agents::AgentKind::from_executable);
         running.or(self.agent).map(crate::agents::AgentKind::agent)
     }
@@ -1083,6 +1151,16 @@ impl Session {
         if self.chat.loading_files {
             return;
         }
+        if let Some(remote) = self.remote.clone() {
+            let root = std::path::Path::new(&remote.root);
+            if let Some(files) = crate::uplink::remote_actions::project_files(remote.key, root, cx) {
+                let mut files: Vec<String> = files.iter().cloned().collect();
+                files.sort();
+                self.chat.files = Some(std::rc::Rc::new(files));
+                self.complete(cx);
+            }
+            return;
+        }
         self.chat.loading_files = true;
         let root = self.project.clone();
         cx.spawn(async move |session, cx| {
@@ -1108,13 +1186,53 @@ impl Session {
     }
 
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.send(Sent::new(text), cx);
+        let sent = Sent::new(text);
+        match self.remote {
+            Some(_) => self.send_remote(sent, Vec::new(), cx),
+            None => self.send(sent, cx),
+        }
+    }
+
+    fn send_remote(&mut self, mut sent: Sent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        sent.after = Some(self.chat.messages.len());
+        if sent.images.is_empty() && files.is_empty() {
+            self.send(sent, cx);
+            return;
+        }
+        let images = std::mem::take(&mut sent.images);
+        let count = images.len();
+        let uploads: Vec<PathBuf> = images.iter().chain(&files).cloned().collect();
+        let entity = cx.entity();
+        cx.spawn(async move |session, cx| {
+            let texts = cx.update(|cx| crate::uplink::files::deliver(entity, uploads, cx)).await;
+            let pictures = cx
+                .background_executor()
+                .spawn(async move {
+                    images.iter().filter_map(|path| crate::messages::picture_file(path)).collect::<Vec<_>>()
+                })
+                .await;
+            let _ = session.update(cx, |session, cx| {
+                let (shots, files) = texts.split_at(count.min(texts.len()));
+                sent.images = shots.iter().flatten().map(|text| PathBuf::from(unquote(text))).collect();
+                let files: Vec<&str> = files.iter().flatten().map(String::as_str).collect();
+                if !files.is_empty() {
+                    let files = files.join(" ");
+                    sent.text = if sent.text.is_empty() { files } else { format!("{}\n\n{files}", sent.text) };
+                }
+                if sent.text.is_empty() && sent.images.is_empty() {
+                    return;
+                }
+                sent.pictures = pictures;
+                session.send(sent, cx);
+            });
+        })
+        .detach();
     }
 
     fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
         self.typed = Some(std::time::Instant::now());
         self.type_message(&sent.typed(), cx);
-        if !sent.images.is_empty() {
+        if !sent.images.is_empty() && sent.pictures.is_empty() {
             let (at, paths) = (sent.at, sent.images.clone());
             cx.spawn(async move |session, cx| {
                 let pictures = cx
@@ -2545,6 +2663,9 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
     match (session.exit, session.activity) {
         _ if stale.is_some() => stale.map(|expired| (crate::cache::warning(&expired), theme.orange)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
+        _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
+            Some(("view only: this device cannot type here".into(), theme.faint))
+        }
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
@@ -2562,6 +2683,7 @@ fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::It
     let executable = session.profile.as_ref().and_then(|name| {
         crate::settings::get(cx).agents.iter().find(|agent| &agent.name == name).map(|agent| agent.executable.clone())
     });
+    let executable = executable.filter(|_| session.remote.is_none()).or_else(|| session.running_agent.clone());
     icons::agent(&crate::agents::command_name(&executable.unwrap_or_default()))
 }
 
@@ -2806,7 +2928,11 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
     )
 }
 
-pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity<Session>) -> Vec<crate::menu::Item> {
+pub fn model_menu(
+    info: &crate::agent_info::AgentInfo,
+    session: gpui::WeakEntity<Session>,
+    picker: bool,
+) -> Vec<crate::menu::Item> {
     let mut items: Vec<crate::menu::Item> = info
         .models
         .iter()
@@ -2862,6 +2988,10 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
             ));
         }
         items.push(crate::menu::Item::Separator);
+    }
+    if !picker {
+        items.pop_if(|item| matches!(item, crate::menu::Item::Separator));
+        return items;
     }
     items.push(crate::menu::action("All Models…", move |_, window, cx| {
         let _ = session.update(cx, |session, cx| {
@@ -3384,12 +3514,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         session.attach(paths.paths().to_vec(), cx)
                     }),
                 )
-                .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
-                    session.attach(vec![drag.path.clone()], cx)
+                .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, window, cx| {
+                    session.attach_project_file(drag.path.clone(), window, cx)
                 }))
-                .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
+                .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, window, cx| {
                     let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-                    session.attach(vec![path], cx)
+                    session.attach_project_file(path, window, cx)
                 }))
                 .absolute()
                 .top_0()
@@ -3512,6 +3642,7 @@ mod tests {
             at: crate::terminal::now_ms(),
             images: vec![image.clone()],
             pictures: Vec::new(),
+            after: None,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
         assert_eq!(sent("look").typed(), "look\n\n/tmp/nucli-paste/a/image.png");
@@ -3557,6 +3688,27 @@ mod tests {
         assert_eq!(command("/"), None);
         assert_eq!(command("look at /model"), None);
         assert!(Sent::new("!! pwd").taken_by(&Message::new(Role::User, "!!pwd")));
+    }
+
+    #[test]
+    fn delivers_to_another_computer_whatever_its_clock() {
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let behind = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let said = |text: &str, at| Message { at: Some(at), ..Message::new(Role::User, text) };
+        let mut chat = Chat::default();
+        chat.update(0, vec![said("hi", behind)]);
+        chat.outgoing = vec![Sent { after: Some(1), ..Sent::new("hi") }];
+        chat.update(0, vec![said("hi", behind), Message::new(Role::Assistant, "hello")]);
+        assert_eq!(chat.outgoing.len(), 1);
+        chat.update(0, vec![said("hi", behind), Message::new(Role::Assistant, "hello"), said("hi", behind)]);
+        assert!(chat.outgoing.is_empty());
+        chat.outgoing = vec![Sent { after: Some(3), ..Sent::new("again") }];
+        let mut messages = (*chat.messages).clone();
+        messages.push(said("again", ahead));
+        chat.update(0, messages);
+        assert!(chat.outgoing.is_empty());
+        assert_eq!(unquote("'/tmp/a b/it'\\''s.png'"), "/tmp/a b/it's.png");
+        assert_eq!(unquote("/tmp/x.png"), "/tmp/x.png");
     }
 
     #[test]

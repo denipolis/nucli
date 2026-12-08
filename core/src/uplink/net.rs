@@ -130,6 +130,10 @@ impl Outbox {
         self.queued.load(Ordering::Acquire) >= BACKLOG
     }
 
+    pub fn roomy(&self) -> bool {
+        self.queued.load(Ordering::Acquire) < BACKLOG / 4
+    }
+
     pub fn input(&self, tab: &str, data: &[u8]) -> bool {
         data.chunks(PIECE).all(|piece| self.push(protocol::input(tab, piece)))
     }

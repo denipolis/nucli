@@ -359,7 +359,7 @@ impl Session {
         crate::uplink::remote_actions::project_files(remote.key, std::path::Path::new(&remote.root), cx)
     }
 
-    fn file_target(&self, token: &str, files: Option<&std::collections::HashSet<String>>) -> Option<Target> {
+    pub fn file_target(&self, token: &str, files: Option<&std::collections::HashSet<String>>) -> Option<Target> {
         let Some(remote) = &self.remote else { return links::classify(token, self.working_dir(), &self.project) };
         let root = std::path::Path::new(&remote.root);
         let cwd = remote.cwd.as_deref().map(std::path::Path::new).unwrap_or(root);

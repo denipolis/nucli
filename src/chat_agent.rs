@@ -32,6 +32,10 @@ impl AgentView {
         self.list.remeasure_items(row..row + 1);
     }
 
+    pub fn messages(&self) -> Rc<Vec<Message>> {
+        self.messages.clone()
+    }
+
     pub fn row_of(&self, index: usize) -> Option<usize> {
         self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index))
     }
@@ -91,6 +95,11 @@ impl Session {
             loaded: false,
         });
         cx.notify();
+        if self.remote.is_some() {
+            let agent = self.chat.agent.as_ref().map(|agent| agent.id.clone());
+            crate::uplink::chat::watch_agent(self, agent, cx);
+            return;
+        }
         cx.spawn(async move |session, cx| {
             let target = path.clone();
             let messages = cx
@@ -108,7 +117,9 @@ impl Session {
     }
 
     pub fn close_agent(&mut self, cx: &mut Context<Self>) {
-        self.chat.agent = None;
+        if self.chat.agent.take().is_some() && self.remote.is_some() {
+            crate::uplink::chat::watch_agent(self, None, cx);
+        }
         cx.notify();
     }
 }

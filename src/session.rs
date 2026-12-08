@@ -286,6 +286,11 @@ impl Session {
         self.exit = (!tab.running).then_some(Some(u32::from(tab.failed)));
         self.agent_info = tab.info.clone();
         self.limit = tab.limited_until().map(|reset| crate::limit::Limited { reset, at: None });
+        self.project = PathBuf::from(&tab.project);
+        self.profile = tab.profile.clone();
+        let chat = self.chat.capable;
+        self.chat.capable = tab.chat;
+        self.chat.shown = tab.chat;
         if let Some(remote) = &mut self.remote {
             remote.root = tab.project.clone();
             remote.cwd = tab.cwd.clone();
@@ -304,7 +309,7 @@ impl Session {
             self.agent_info.clone(),
             self.limit,
         );
-        before != after
+        before != after || chat != self.chat.capable
     }
 
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {

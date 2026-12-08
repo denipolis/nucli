@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{App, AppContext, Context, Entity, Image, PathPromptOptions, Window};
+use gpui::{App, AppContext, Context, Entity, Image, PathPromptOptions, Task, Window};
 
 use super::protocol::{Request, Response};
 use super::wire::Key;
@@ -34,14 +34,28 @@ pub fn upload(key: Key, project: &str, folder: &str, files: Vec<PathBuf>, worksp
 }
 
 pub fn attach(session: Entity<Session>, files: Vec<PathBuf>, cx: &mut App) {
-    let Some(remote) = session.read(cx).remote.clone().filter(|remote| remote.control) else { return };
-    let Some(uplink) = super::uplink(cx) else { return };
+    let delivered = deliver(session.clone(), files, cx);
+    cx.spawn(async move |cx| {
+        let paths: Vec<String> = delivered.await.into_iter().flatten().collect();
+        if !paths.is_empty() {
+            session.update(cx, |session, cx| session.paste_text(&format!("{} ", paths.join(" ")), cx));
+        }
+    })
+    .detach();
+}
+
+pub fn deliver(session: Entity<Session>, files: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Option<String>>> {
+    let count = files.len();
+    let Some(remote) = session.read(cx).remote.clone().filter(|remote| remote.control) else {
+        return Task::ready(vec![None; count]);
+    };
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(vec![None; count]) };
     let id = session.read(cx).id.clone();
     let workspace = store::store(cx).read(cx).shower_of(&id).map(|workspace| workspace.id.clone()).unwrap_or_default();
     if uplink.read(cx).protocol(&remote.key) < 1 {
         let reason = format!("Update Nucli on {} to send files to its tabs.", remote.device);
         actions::alert(&workspace, "Files were not sent", reason, cx);
-        return;
+        return Task::ready(vec![None; count]);
     }
     let sending: Vec<_> = files
         .into_iter()
@@ -59,17 +73,17 @@ pub fn attach(session: Entity<Session>, files: Vec<PathBuf>, cx: &mut App) {
             cx.update(|cx| {
                 store::finish_progress(progress, cx);
                 match outcome {
-                    Ok(Response::Attached { text }) => paths.push(text),
-                    Ok(_) => {}
-                    Err(reason) => actions::alert(&workspace, &format!("{name} was not sent"), reason, cx),
+                    Ok(Response::Attached { text }) => paths.push(Some(text)),
+                    Ok(_) => paths.push(None),
+                    Err(reason) => {
+                        paths.push(None);
+                        actions::alert(&workspace, &format!("{name} was not sent"), reason, cx)
+                    }
                 }
             });
         }
-        if !paths.is_empty() {
-            session.update(cx, |session, cx| session.paste_text(&format!("{} ", paths.join(" ")), cx));
-        }
+        paths
     })
-    .detach();
 }
 
 pub fn attach_image(session: Entity<Session>, image: Image, cx: &mut App) {

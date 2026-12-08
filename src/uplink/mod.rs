@@ -1,4 +1,5 @@
 mod act;
+pub mod chat;
 pub mod files;
 pub(crate) mod host;
 pub mod page;
@@ -118,6 +119,7 @@ pub struct Uplink {
     pub files: HashMap<PathBuf, (u64, Option<FileList>)>,
     transfers: transfers::Transfers,
     pub histories: HashMap<Key, (Instant, Option<Vec<protocol::RemoteConversation>>)>,
+    chats: HashMap<(u64, String), chat::Synced>,
 }
 
 pub fn init(cx: &mut App) {
@@ -148,6 +150,7 @@ pub fn init(cx: &mut App) {
             files: HashMap::new(),
             transfers: Default::default(),
             histories: HashMap::new(),
+            chats: HashMap::new(),
         };
         uplink.trust();
         uplink
@@ -348,6 +351,7 @@ impl Uplink {
         self.announce();
         self.dial(cx);
         self.watchers.retain(|watcher| watcher.alive.load(Ordering::Acquire));
+        chat::tick(cx);
     }
 
     fn dial(&mut self, cx: &mut Context<Self>) {
@@ -536,6 +540,7 @@ impl Uplink {
     }
 
     fn drop_watchers(&mut self, conn: u64, cx: &mut Context<Self>) {
+        self.chats.retain(|(owner, _), _| *owner != conn);
         let mut released = Vec::new();
         self.watchers.retain(|watcher| {
             if watcher.conn != conn {
@@ -770,6 +775,7 @@ impl Uplink {
                 Some(_) => None,
             };
             if let Some(reason) = reason {
+                self.chats.remove(&(watcher.conn, watcher.tab.clone()));
                 watcher.alive.store(false, Ordering::Release);
                 if let Some(link) = self.links.get(&watcher.key) {
                     link.outbox.send(&Message::Stop { tab: watcher.tab.clone(), reason });
@@ -783,6 +789,7 @@ impl Uplink {
         }
         self.hide_unseen(cx);
         self.push_catalogs(cx);
+        self.push_chats(cx);
     }
 
     fn push_catalogs(&mut self, cx: &mut Context<Self>) {
@@ -823,6 +830,7 @@ impl Uplink {
             Message::Catalog(catalog) => self.receive_catalog(key, catalog, cx),
             Message::Watch { tab } => self.host_watch(conn, key, tab, cx),
             Message::Unwatch { tab } => {
+                self.chats.remove(&(conn, tab.clone()));
                 self.watchers.retain(|watcher| {
                     let gone = watcher.conn == conn && watcher.tab == tab;
                     if gone {
@@ -891,6 +899,8 @@ impl Uplink {
                 }
             }
             Message::Request { id, request } => self.host_request(key, id, request, cx),
+            Message::ChatWatch { tab, agent } => self.chat_watch(conn, &tab, agent, cx),
+            Message::Chat { tab, chat } => self.receive_chat(key, &tab, chat, cx),
             Message::Response { id, response } => self.answered(key, id, response),
             Message::Sent { id } => self.sent(key, id),
             Message::Sending { .. } | Message::Approved | Message::Ping | Message::Unknown => {}
@@ -1195,8 +1205,10 @@ impl Uplink {
             routes.insert(target.tab.clone(), target.feeds.clone());
         }
         link.outbox.send(&Message::Watch { tab: target.tab.clone() });
-        let key = target.key;
+        let (key, tab) = (target.key, target.tab.clone());
         if let Some(session) = store::store(cx).read(cx).session(id).cloned() {
+            let agent = session.read(cx).chat.agent.as_ref().map(|agent| agent.id.clone());
+            self.send_chat_watch(&key, &tab, agent);
             session.update(cx, |session, cx| {
                 session.terminal.revote();
                 cx.notify();
@@ -1343,6 +1355,8 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
                     info: session.agent_info.clone(),
                     panel: project.terminals.contains(id),
                     limited: session.limited_until(),
+                    chat: session.chat.capable,
+                    profile: session.profile.clone(),
                 });
             }
             if project_on || any {
