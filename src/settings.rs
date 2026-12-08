@@ -71,6 +71,10 @@ impl Default for UplinkSettings {
 pub struct NucleusSettings {
     pub prompt: String,
     pub features: BTreeMap<Feature, bool>,
+    pub agents: Option<Vec<String>>,
+    pub default_agent: Option<String>,
+    pub models: BTreeMap<String, Vec<String>>,
+    pub model: String,
 }
 
 impl NucleusSettings {

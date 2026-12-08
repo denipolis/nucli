@@ -238,13 +238,14 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli agents                            agent profiles that `nucli new` can start, with the usage
                                           limits a running tab of the profile reports (for the
                                           Nucleus also its default agent and the one it runs on)
-  nucli new [<agent>] [-p <project>] [--title <title>] [--worktree] [prompt]
+  nucli new [<agent>] [-p <project>] [--title <title>] [--worktree] [--model <model>] [prompt]
                                           start an agent tab, with a first prompt if given; without
                                           <agent> the Nucleus starts its default agent
                                           (- reads the prompt from stdin); --title titles its
                                           task note (the Nucleus only); --worktree starts it in a
                                           new git worktree in <project>/.worktrees, on a new branch
-                                          named after the title (or the tab id)
+                                          named after the title (or the tab id); --model picks the
+                                          agent's model where its CLI takes one
   nucli land <tab>                        rebase the branch of a --worktree tab onto the project's
                                           current branch, fast-forward that branch to it, then
                                           close the tab and remove its worktree and branch;
@@ -450,7 +451,7 @@ fn nucleus_agents(caller: Option<&str>, cx: &App) -> Option<crate::nucleus::Agen
     crate::nucleus::agents_of(&workspace, cx)
 }
 
-fn agent_line(profile: &AgentProfile, tags: &[&str], limits: &str) -> String {
+fn agent_line(profile: &AgentProfile, tags: &[String], limits: &str) -> String {
     let tags = if tags.is_empty() { String::new() } else { format!(" · {}", tags.join(", ")) };
     format!("{:<16} {}{tags}{limits}", profile.name, profile.summary())
 }
@@ -714,12 +715,13 @@ struct NewTab {
     title: Option<String>,
     prompt: Option<String>,
     worktree: bool,
+    model: Option<String>,
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let mut rest = args.iter().peekable();
     let profile = rest.next_if(|first| !first.starts_with('-')).cloned();
-    let (mut project, mut title, mut worktree, mut words) = (None, None, false, Vec::new());
+    let (mut project, mut title, mut worktree, mut model, mut words) = (None, None, false, None, Vec::new());
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
@@ -727,15 +729,40 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
                 title = Some(rest.next().cloned().ok_or("--title needs a value.")?)
             }
             "--worktree" if !worktree && words.is_empty() => worktree = true,
+            "--model" if model.is_none() && words.is_empty() => {
+                model = Some(rest.next().cloned().ok_or("--model needs a value.")?)
+            }
             _ => words.push(arg.clone()),
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt, worktree })
+    Ok(NewTab { profile, project, title, prompt, worktree, model })
+}
+
+fn pick_model(
+    profile: &AgentProfile,
+    model: Option<String>,
+    allowed: Option<&Vec<String>>,
+) -> Result<Option<String>, String> {
+    let model = match (model, allowed) {
+        (Some(model), Some(allowed)) if !allowed.contains(&model) => {
+            return Err(format!(
+                "{model} is not a model the Nucleus may use with {} (Settings › Nucleus): {}.",
+                profile.name,
+                allowed.join(", ")
+            ));
+        }
+        (Some(model), _) => Some(model),
+        (None, allowed) => allowed.and_then(|allowed| allowed.first().cloned()),
+    };
+    if model.is_some() && profile.kind().and_then(|kind| kind.model_flag()).is_none() {
+        return Err(format!("{} does not let Nucli choose its model: start it without --model.", profile.name));
+    }
+    Ok(model)
 }
 
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let NewTab { profile, project, title, prompt, worktree } = new_tab(args)?;
+    let NewTab { profile, project, title, prompt, worktree, model } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
     if title.is_some() && !supervised {
         return Err("--title titles the task note, which only the Nucleus gets.".into());
@@ -753,9 +780,18 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         (None, Some(agents)) => agents
             .default_profile()
             .cloned()
-            .ok_or("There is no agent profile to start: the user adds one in Settings › Agents.")?,
+            .ok_or("There is no agent profile to start: the user adds one in Settings › Agents or allows one in Settings › Nucleus.")?,
         (None, None) => return Err("Name an agent profile: run `nucli agents`.".into()),
     };
+    if let Some(agents) = nucleus.as_ref().filter(|agents| !agents.allows(&profile.name)) {
+        return Err(format!(
+            "{} is not an agent the Nucleus may start (Settings › Nucleus). Allowed: {}; the default is {}.",
+            profile.name,
+            agents.names(),
+            agents.default.as_deref().unwrap_or("none")
+        ));
+    }
+    let model = pick_model(&profile, model, nucleus.as_ref().and_then(|agents| agents.models_of(&profile.name)))?;
     let other = nucleus
         .as_ref()
         .and_then(|agents| agents.default.clone())
@@ -768,7 +804,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let (fallback, project) = (short(&id).to_string(), path.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
-        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd };
+        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model.clone() };
         let store = store::store(cx);
         let Some(id) = store.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx)) else {
             return Err(match worktree {
@@ -803,7 +839,8 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .map(|project| format!(" in {}", project.display_name()))
             .unwrap_or_default();
         let note = if notes { format!(", with the task note {}", short(&id)) } else { String::new() };
-        Ok(format!("Started {} ({}{other}){place}{branch}{note}.", short(&id), profile.name))
+        let model = model.as_ref().map(|model| format!(", model {model}")).unwrap_or_default();
+        Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.", short(&id), profile.name))
     };
     if !worktree {
         return Ok(done(start(None, cx)));
@@ -1171,6 +1208,7 @@ mod tests {
                 title: Some("Faster_search".into()),
                 prompt: Some("fix the search".into()),
                 worktree: false,
+                model: None,
             }
         );
         let isolated = new_tab(&args("claude --worktree -p app fix --worktree")).unwrap();
@@ -1186,6 +1224,9 @@ mod tests {
         assert_eq!(default.profile, None);
         assert_eq!((default.project.as_deref(), default.prompt.as_deref()), (Some("app"), Some("fix the search")));
         assert_eq!(new_tab(&args("--worktree -p app fix")).unwrap().profile, None);
+        let model = new_tab(&args("codex --model gpt-5 -p app go")).unwrap();
+        assert_eq!((model.model.as_deref(), model.prompt.as_deref()), (Some("gpt-5"), Some("go")));
+        assert!(new_tab(&args("codex --model")).is_err());
     }
 
     #[test]
@@ -1206,11 +1247,25 @@ mod tests {
     }
 
     #[test]
+    fn picks_an_allowed_model() {
+        let claude = AgentProfile { name: "claude-work".into(), executable: "claude".into(), ..Default::default() };
+        let goose = AgentProfile { name: "goose".into(), executable: "goose".into(), ..Default::default() };
+        let allowed = vec!["opus".to_string(), "sonnet".to_string()];
+        assert_eq!(pick_model(&claude, None, Some(&allowed)).unwrap().as_deref(), Some("opus"));
+        assert_eq!(pick_model(&claude, Some("sonnet".into()), Some(&allowed)).unwrap().as_deref(), Some("sonnet"));
+        assert!(pick_model(&claude, Some("haiku".into()), Some(&allowed)).unwrap_err().contains("opus, sonnet"));
+        assert_eq!(pick_model(&claude, Some("haiku".into()), None).unwrap().as_deref(), Some("haiku"));
+        assert_eq!(pick_model(&claude, None, None).unwrap(), None);
+        assert!(pick_model(&goose, Some("x".into()), None).is_err());
+        assert_eq!(pick_model(&goose, None, None).unwrap(), None);
+    }
+
+    #[test]
     fn marks_the_default_agent() {
         let profile =
             AgentProfile { name: "claude-personal".into(), executable: "claude".into(), ..Default::default() };
         assert_eq!(
-            agent_line(&profile, &["default", "runs the Nucleus"], " · 5h 10%"),
+            agent_line(&profile, &["default".into(), "runs the Nucleus".into()], " · 5h 10%"),
             "claude-personal  claude · default, runs the Nucleus · 5h 10%"
         );
         assert_eq!(agent_line(&profile, &[], ""), "claude-personal  claude");

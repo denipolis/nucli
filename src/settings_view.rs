@@ -298,7 +298,7 @@ pub fn row(label: &'static str, hint: impl Into<SharedString>, control: impl Int
 }
 
 pub fn scoped_row(
-    label: &'static str,
+    label: impl Into<SharedString>,
     hint: impl Into<SharedString>,
     origin: Option<AnyElement>,
     control: impl IntoElement,
@@ -319,7 +319,7 @@ pub fn scoped_row(
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(label)
+                .child(label.into())
                 .when(!hint.is_empty(), |this| this.child(div().text_color(theme.faint).child(hint)))
                 .children(origin),
         )

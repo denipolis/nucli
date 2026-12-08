@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -40,28 +41,59 @@ pub struct Agents {
     pub own: Option<String>,
     pub allowed: Vec<AgentProfile>,
     pub default: Option<String>,
+    pub models: BTreeMap<String, Vec<String>>,
 }
 
 impl Agents {
     pub fn of(workspace: &Workspace, settings: &settings::Settings) -> Agents {
-        let allowed: Vec<AgentProfile> =
-            settings.agents.iter().filter(|profile| profile.is_launchable()).cloned().collect();
+        let nucleus = &settings.nucleus;
+        let allowed: Vec<AgentProfile> = settings
+            .agents
+            .iter()
+            .filter(|profile| profile.is_launchable())
+            .filter(|profile| nucleus.agents.as_ref().is_none_or(|names| names.contains(&profile.name)))
+            .cloned()
+            .collect();
         let own = workspace.nucleus.profile.clone();
-        let default = pick_default(own.as_deref(), &allowed);
-        Agents { own, allowed, default }
+        let default = pick_default([nucleus.default_agent.as_deref(), own.as_deref()], &allowed);
+        let models = nucleus
+            .models
+            .iter()
+            .filter(|(_, models)| !models.is_empty())
+            .map(|(name, models)| (name.clone(), models.clone()))
+            .collect();
+        Agents { own, allowed, default, models }
     }
 
     pub fn default_profile(&self) -> Option<&AgentProfile> {
         self.allowed.iter().find(|profile| Some(&profile.name) == self.default.as_ref())
     }
 
-    pub fn tags(&self, name: &str) -> Vec<&'static str> {
+    pub fn allows(&self, name: &str) -> bool {
+        self.allowed.iter().any(|profile| profile.name == name)
+    }
+
+    pub fn names(&self) -> String {
+        self.allowed.iter().map(|profile| profile.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    pub fn models_of(&self, name: &str) -> Option<&Vec<String>> {
+        self.models.get(name)
+    }
+
+    pub fn tags(&self, name: &str) -> Vec<String> {
         let mut tags = Vec::new();
+        if !self.allows(name) {
+            tags.push("not allowed".to_string());
+        }
         if self.default.as_deref() == Some(name) {
-            tags.push("default");
+            tags.push("default".to_string());
         }
         if self.own.as_deref() == Some(name) {
-            tags.push("runs the Nucleus");
+            tags.push("runs the Nucleus".to_string());
+        }
+        if let Some(models) = self.models_of(name).filter(|_| self.allows(name)) {
+            tags.push(format!("models {}", models.join(", ")));
         }
         tags
     }
@@ -70,22 +102,37 @@ impl Agents {
         let task = "Start it in the project the task is about, where its code or data lives. When a task spans projects, start it in the main one and name the others in the task. Use a folder that holds other projects only when the user asks. Write each task so it stands on its own: the goal, where to look, the constraints and how to check the result.";
         let Some(default) = &self.default else {
             return format!(
-                "- There is no agent profile you may start: tell the user to add one in Settings › Agents. {task}"
+                "- There is no agent profile you may start: tell the user to add one in Settings › Agents or allow one in Settings › Nucleus. {task}"
             );
         };
         let own = if self.own.as_ref() == Some(default) { ", the profile you run on" } else { "" };
-        let names: Vec<&str> = self.allowed.iter().map(|profile| profile.name.as_str()).collect();
+        let models: Vec<String> = self
+            .allowed
+            .iter()
+            .filter_map(|profile| {
+                self.models_of(&profile.name).map(|models| format!("{}: {}", profile.name, models.join(", ")))
+            })
+            .collect();
+        let models = if models.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " The models you may use, the first one unless the user names another, which you pass as --model <model>: {}.",
+                models.join("; ")
+            )
+        };
         format!(
-            "- Start one agent per task on the default agent: nucli new -p <project> --title '<idea>' \"<task>\". The default is {default}{own}. Start another agent only when the user names it, with nucli new <agent> -p <project> ..., and say in your reply that it is not the default. The agents you may start: {}; `nucli agents` lists them with the default marked. {task}",
-            names.join(", ")
+            "- Start one agent per task on the default agent: nucli new -p <project> --title '<idea>' \"<task>\". The default is {default}{own}. Start another agent only when the user names it, with nucli new <agent> -p <project> ..., and say in your reply that it is not the default. The agents you may start: {}; `nucli agents` lists them with the default marked; Nucli refuses the others.{models} {task}",
+            self.names()
         )
     }
 }
 
-fn pick_default(own: Option<&str>, allowed: &[AgentProfile]) -> Option<String> {
-    allowed
-        .iter()
-        .find(|profile| Some(profile.name.as_str()) == own)
+fn pick_default(preferred: [Option<&str>; 2], allowed: &[AgentProfile]) -> Option<String> {
+    preferred
+        .into_iter()
+        .flatten()
+        .find_map(|name| allowed.iter().find(|profile| profile.name == name))
         .or(allowed.first())
         .map(|profile| profile.name.clone())
 }
@@ -278,6 +325,8 @@ impl Store {
         target.nucleus.starting = true;
         let dir = folder(workspace);
         let text = brief(target, settings::of(cx, workspace));
+        let model =
+            Some(settings::of(cx, workspace).nucleus.model.trim().to_string()).filter(|model| !model.is_empty());
         let workspace = workspace.to_string();
         self.changed(cx);
         cx.spawn(async move |this, cx| {
@@ -291,6 +340,7 @@ impl Store {
                     store::resume_target(&profile, &dir, saved.as_ref().and_then(|tab| tab.conversation.clone()));
                 let mut spec = store::spec(Kind::Agent, Some(profile), None, conversation, resume, dir);
                 spec.nucleus = true;
+                spec.model = model;
                 spec.id = saved.as_ref().map(|tab| tab.id.clone());
                 spec.prompt = prompt;
                 let id = store.spawn(spec, cx);
@@ -788,6 +838,23 @@ mod tests {
         assert_eq!(agents.allowed.len(), 2);
         assert_eq!(agents.tags("claude-work"), ["default", "runs the Nucleus"]);
         assert!(agents.tags("claude-personal").is_empty());
+        let mut limited = settings.clone();
+        limited.nucleus.agents = Some(vec!["claude-personal".into()]);
+        limited.nucleus.models.insert("claude-personal".into(), vec!["opus".into(), "sonnet".into()]);
+        let agents = Agents::of(&work, &limited);
+        assert_eq!(agents.default.as_deref(), Some("claude-personal"));
+        assert_eq!(agents.tags("claude-work"), ["not allowed", "runs the Nucleus"]);
+        assert_eq!(agents.tags("claude-personal"), ["default", "models opus, sonnet"]);
+        let text = brief(&work, &limited);
+        assert!(
+            text.contains("The agents you may start: claude-personal;")
+                && text.contains("claude-personal: opus, sonnet.")
+        );
+        limited.nucleus.default_agent = Some("claude-work".into());
+        assert_eq!(Agents::of(&work, &limited).default.as_deref(), Some("claude-personal"));
+        let mut chosen = settings.clone();
+        chosen.nucleus.default_agent = Some("claude-personal".into());
+        assert_eq!(Agents::of(&work, &chosen).default.as_deref(), Some("claude-personal"));
         let text = brief(&work, &settings);
         assert!(text.contains("The default is claude-work, the profile you run on."));
         assert!(text.contains("nucli new -p <project> --title") && !text.contains("Pick the agent"));
@@ -798,7 +865,7 @@ mod tests {
 
     #[test]
     fn leaves_out_what_the_settings_turn_off() {
-        let agents = Agents { own: None, allowed: Vec::new(), default: None };
+        let agents = Agents { own: None, allowed: Vec::new(), default: None, models: BTreeMap::new() };
         let mut nucleus = NucleusSettings::default();
         let full = guide(&agents, &nucleus);
         assert!(full.ends_with('\n') && full.contains("nucli open <folder>") && full.contains("  - plan:"));
@@ -833,11 +900,16 @@ mod tests {
         let profile =
             |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
         let allowed = [profile("claude-work"), profile("claude-personal")];
-        assert_eq!(pick_default(Some("claude-personal"), &allowed).as_deref(), Some("claude-personal"));
-        assert_eq!(pick_default(Some("gone"), &allowed).as_deref(), Some("claude-work"));
-        assert_eq!(pick_default(None, &allowed).as_deref(), Some("claude-work"));
-        assert_eq!(pick_default(None, &[]), None);
-        let none = Agents { own: None, allowed: Vec::new(), default: None };
+        assert_eq!(pick_default([None, Some("claude-personal")], &allowed).as_deref(), Some("claude-personal"));
+        assert_eq!(pick_default([None, Some("gone")], &allowed).as_deref(), Some("claude-work"));
+        assert_eq!(
+            pick_default([Some("claude-personal"), Some("claude-work")], &allowed).as_deref(),
+            Some("claude-personal")
+        );
+        assert_eq!(pick_default([Some("gone"), Some("claude-work")], &allowed).as_deref(), Some("claude-work"));
+        assert_eq!(pick_default([None, None], &allowed).as_deref(), Some("claude-work"));
+        assert_eq!(pick_default([None, None], &[]), None);
+        let none = Agents { own: None, allowed: Vec::new(), default: None, models: BTreeMap::new() };
         assert!(none.rule().contains("no agent profile"));
     }
 

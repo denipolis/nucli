@@ -60,6 +60,7 @@ pub struct Agent {
     pub queue_key: Option<fn(bool) -> &'static [u8]>,
     pub compact: Option<&'static str>,
     pub effort: Option<Effort>,
+    pub model_flag: Option<&'static str>,
 }
 
 pub struct Effort {
@@ -134,6 +135,7 @@ const CLAUDE: Agent = Agent {
     queue_key: Some(claude_queue),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/effort", levels: &["low", "medium", "high", "xhigh", "max"] }),
+    model_flag: Some("--model"),
 };
 
 const CODEX: Agent = Agent {
@@ -176,6 +178,7 @@ const CODEX: Agent = Agent {
     queue_key: None,
     compact: Some("/compact"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const GEMINI: Agent = Agent {
@@ -216,6 +219,7 @@ const GEMINI: Agent = Agent {
     queue_key: None,
     compact: Some("/compress"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const AGY: Agent = Agent {
@@ -268,6 +272,7 @@ const AGY: Agent = Agent {
     queue_key: None,
     compact: Some("/compact"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const OPENCODE: Agent = Agent {
@@ -298,6 +303,7 @@ const OPENCODE: Agent = Agent {
     queue_key: None,
     compact: Some("/compact"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const PI: Agent = Agent {
@@ -351,6 +357,7 @@ const PI: Agent = Agent {
     queue_key: Some(pi_queue),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/thinking", levels: &["off", "minimal", "low", "medium", "high"] }),
+    model_flag: Some("--model"),
 };
 
 const AMP: Agent = Agent {
@@ -381,6 +388,7 @@ const AMP: Agent = Agent {
     queue_key: None,
     compact: None,
     effort: None,
+    model_flag: None,
 };
 
 const AIDER: Agent = Agent {
@@ -411,6 +419,7 @@ const AIDER: Agent = Agent {
     queue_key: None,
     compact: None,
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const CURSOR_AGENT: Agent = Agent {
@@ -441,6 +450,7 @@ const CURSOR_AGENT: Agent = Agent {
     queue_key: None,
     compact: Some("/compress"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const GOOSE: Agent = Agent {
@@ -471,6 +481,7 @@ const GOOSE: Agent = Agent {
     queue_key: None,
     compact: Some("/summarize"),
     effort: None,
+    model_flag: None,
 };
 
 const CRUSH: Agent = Agent {
@@ -501,6 +512,7 @@ const CRUSH: Agent = Agent {
     queue_key: None,
     compact: None,
     effort: None,
+    model_flag: None,
 };
 
 const QWEN: Agent = Agent {
@@ -531,6 +543,7 @@ const QWEN: Agent = Agent {
     queue_key: None,
     compact: Some("/compress"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const COPILOT: Agent = Agent {
@@ -561,6 +574,7 @@ const COPILOT: Agent = Agent {
     queue_key: None,
     compact: Some("/compact"),
     effort: None,
+    model_flag: Some("--model"),
 };
 
 const DROID: Agent = Agent {
@@ -591,6 +605,7 @@ const DROID: Agent = Agent {
     queue_key: None,
     compact: Some("/compress"),
     effort: None,
+    model_flag: None,
 };
 
 impl AgentKind {
@@ -631,6 +646,10 @@ impl AgentKind {
 
     pub fn assigns_conversation_id(self) -> bool {
         matches!(self.agent().conversation, ConversationId::Assigned(_))
+    }
+
+    pub fn model_flag(self) -> Option<&'static str> {
+        self.agent().model_flag
     }
 
     pub fn new_arguments(self, id: &str) -> Vec<String> {

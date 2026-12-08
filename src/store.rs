@@ -492,7 +492,13 @@ impl Workspace {
 #[derive(Clone)]
 pub enum Launcher {
     Agent(AgentProfile),
-    Task { profile: AgentProfile, prompt: Option<String>, id: Option<String>, cwd: Option<PathBuf> },
+    Task {
+        profile: AgentProfile,
+        prompt: Option<String>,
+        id: Option<String>,
+        cwd: Option<PathBuf>,
+        model: Option<String>,
+    },
     Shell(ShellProfile),
     Resume(Conversation),
     Terminal,
@@ -676,10 +682,11 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, id, cwd, .. } = &launcher {
+                if let Launcher::Task { prompt, id, cwd, model, .. } = &launcher {
                     spec.prompt = prompt.clone();
                     spec.id = id.clone();
                     spec.cwd = cwd.clone().unwrap_or(spec.cwd);
+                    spec.model = model.clone();
                 }
                 (spec, false)
             }
@@ -1117,6 +1124,7 @@ impl Store {
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
                     let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
                     spec.prompt = tab.task.clone().filter(|_| tab.supervised && !resume);
+                    spec.model = tab.model.clone();
                     spec
                 }
                 _ => {
@@ -1287,7 +1295,19 @@ pub fn spec(
     resume: bool,
     cwd: PathBuf,
 ) -> Spec {
-    Spec { id: None, kind, profile, shell, conversation, resume, cwd, restored: None, prompt: None, nucleus: false }
+    Spec {
+        id: None,
+        kind,
+        profile,
+        shell,
+        conversation,
+        resume,
+        cwd,
+        restored: None,
+        prompt: None,
+        nucleus: false,
+        model: None,
+    }
 }
 
 fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {

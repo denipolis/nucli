@@ -37,6 +37,7 @@ pub struct Spec {
     pub restored: Option<String>,
     pub prompt: Option<String>,
     pub nucleus: bool,
+    pub model: Option<String>,
 }
 
 pub struct Session {
@@ -74,6 +75,7 @@ pub struct Session {
     pub trusted: bool,
     pub task: Option<String>,
     pub worktree: Option<crate::persist::Worktree>,
+    pub model: Option<String>,
     pub argument: Option<String>,
     pub inbox: Vec<String>,
     pub typed: Option<std::time::Instant>,
@@ -156,6 +158,7 @@ impl Session {
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
             session.argument = spec.prompt.clone().filter(|_| prompt_argument(&spec));
             session.nucleus = spec.nucleus;
+            session.model = spec.model.clone();
             session.task = spec.prompt.clone();
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
                 crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some()
@@ -247,6 +250,7 @@ impl Session {
                 trusted: false,
                 task: None,
                 worktree: None,
+                model: None,
                 argument: None,
                 inbox: Vec::new(),
                 typed: None,
@@ -423,6 +427,7 @@ impl Session {
             task: self.task.clone(),
             draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
             worktree: self.worktree.clone(),
+            model: self.model.clone(),
         }
     }
 
@@ -505,11 +510,18 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         },
         _ => Vec::new(),
     };
-    let roles = spec.profile.as_ref().and_then(AgentProfile::kind).filter(|_| spec.nucleus);
-    let extra: Vec<String> = roles
+    let kind = spec.profile.as_ref().and_then(AgentProfile::kind);
+    let model = kind
+        .and_then(|kind| kind.model_flag())
+        .zip(spec.model.clone())
+        .map(|(flag, model)| vec![flag.to_string(), model])
+        .unwrap_or_default();
+    let extra: Vec<String> = kind
+        .filter(|_| spec.nucleus)
         .map(|kind| kind.nucleus_arguments(nucli_path().as_deref()))
         .unwrap_or_default()
         .into_iter()
+        .chain(model)
         .chain(extra)
         .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))
         .collect();
@@ -608,6 +620,7 @@ mod tests {
             restored: None,
             prompt: Some("go".into()),
             nucleus: true,
+            model: Some("opus".into()),
         };
         let (_, args, _) = command(&spec);
         let line = args.last().unwrap();
@@ -615,13 +628,13 @@ mod tests {
             assert!(
                 args[..3] == ["/C", "claude", "--allowedTools"]
                     && args[3].starts_with("Bash(nucli:*),Bash(")
-                    && args[4..] == ["--session-id", "id"],
+                    && args[4..] == ["--model", "opus", "--session-id", "id"],
                 "{args:?}"
             );
         } else {
             assert!(
                 line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*),Bash(/")
-                    && line.ends_with(":*)' '--session-id' 'id' 'go'"),
+                    && line.ends_with(":*)' '--model' 'opus' '--session-id' 'id' 'go'"),
                 "{line}"
             );
         }
