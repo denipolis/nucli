@@ -60,6 +60,7 @@ mod search;
 mod search_view;
 mod session;
 mod settings;
+mod settings_nucleus;
 mod settings_view;
 mod sidebar;
 mod splits;

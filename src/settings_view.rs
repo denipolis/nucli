@@ -17,7 +17,7 @@ use crate::window::WorkspaceView;
 
 type Rows = Vec<Vec<Entity<TextInput>>>;
 
-const SECTIONS: [(SettingsSection, &str, &str, &str); 9] = [
+const SECTIONS: [(SettingsSection, &str, &str, &str); 10] = [
     (
         SettingsSection::General,
         icons::SETTINGS,
@@ -28,6 +28,12 @@ const SECTIONS: [(SettingsSection, &str, &str, &str); 9] = [
     (SettingsSection::Terminal, icons::TERMINAL, "Terminal", "Font and cursor of terminals and the file view."),
     (SettingsSection::FileView, icons::FILE, "File View", "Breadcrumbs above files and code navigation."),
     (SettingsSection::Agents, icons::AGENT, "Agents", "The agent CLIs you can start in a tab."),
+    (
+        SettingsSection::Nucleus,
+        icons::NUCLEUS,
+        "Nucleus",
+        "What the Nucleus of a workspace may do, the agents and models it may use, and your own instructions.",
+    ),
     (SettingsSection::Shells, icons::COMMAND, "Shells", "The shells you can start in a tab."),
     (
         SettingsSection::StatusChips,
@@ -44,7 +50,7 @@ const SECTIONS: [(SettingsSection, &str, &str, &str); 9] = [
     (SettingsSection::Keybindings, icons::KEYBOARD, "Keybindings", "Click a key, then press the new one."),
 ];
 
-const WORKSPACE_SECTIONS: [SettingsSection; 1] = [SettingsSection::General];
+const WORKSPACE_SECTIONS: [SettingsSection; 2] = [SettingsSection::General, SettingsSection::Nucleus];
 
 const RADIUS: gpui::Pixels = px(8.0);
 
@@ -57,6 +63,9 @@ fn keywords(section: SettingsSection) -> &'static str {
         SettingsSection::Terminal => "font size line height ligatures cursor block bar underline blinks",
         SettingsSection::FileView => "breadcrumb icons symbols path",
         SettingsSection::Agents => "profiles name executable arguments config folder add detect claude codex",
+        SettingsSection::Nucleus => {
+            "prompt instructions features worktrees land reviews plan notes agents default models"
+        }
         SettingsSection::Shells => "name path add detect",
         SettingsSection::StatusChips => "placement focused every pane chips hide usage limits model context branch",
         SettingsSection::Uplink => "pair devices phone share port network name remote",
@@ -90,6 +99,7 @@ pub struct SettingsPage {
     shells: Rows,
     subscriptions: Vec<Subscription>,
     pub uplink: Option<crate::uplink::page::Inputs>,
+    pub nucleus: Option<crate::settings_nucleus::Inputs>,
     _filter_subscription: Subscription,
 }
 
@@ -141,6 +151,7 @@ pub fn show(
             shells: Vec::new(),
             subscriptions: Vec::new(),
             uplink: None,
+            nucleus: None,
             _filter_subscription: filter_subscription,
         });
     }
@@ -286,7 +297,7 @@ pub fn row(label: &'static str, hint: impl Into<SharedString>, control: impl Int
     scoped_row(label, hint, None, control, theme)
 }
 
-fn scoped_row(
+pub fn scoped_row(
     label: &'static str,
     hint: impl Into<SharedString>,
     origin: Option<AnyElement>,
@@ -329,7 +340,7 @@ impl Scope {
     }
 }
 
-fn origin(scope: &Scope, path: &'static [&'static str], global: String, theme: &Theme) -> Option<AnyElement> {
+pub fn origin(scope: &Scope, path: &[&str], global: String, theme: &Theme) -> Option<AnyElement> {
     let Some(workspace) = scope.workspace.clone() else {
         let names: Vec<&str> = scope.global.overridden_in(path).iter().filter_map(|id| scope.name(id)).collect();
         let text = match names.as_slice() {
@@ -355,7 +366,12 @@ fn origin(scope: &Scope, path: &'static [&'static str], global: String, theme: &
                     .hover(|style| style.text_color(theme.accent))
                     .child(icons::DISCARD)
                     .tooltip(ui::tooltip("Use the value of All Workspaces"))
-                    .on_click(move |_, _, cx| settings::inherit(&workspace, path, cx)),
+                    .on_click({
+                        let path: Vec<String> = path.iter().map(|key| key.to_string()).collect();
+                        move |_, _, cx| {
+                            settings::inherit(&workspace, &path.iter().map(String::as_str).collect::<Vec<_>>(), cx)
+                        }
+                    }),
             )
             .into_any_element(),
     )
@@ -1064,6 +1080,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         current: current.clone(),
         names: names.clone(),
     };
+    crate::settings_nucleus::sync(view, workspace.clone(), window, cx);
     let system_dark = ui::system_dark(cx);
     let custom = crate::theme::custom(cx).to_vec();
     let query = view.settings.as_ref().map(|page| page.filter.read(cx).text.trim().to_lowercase()).unwrap_or_default();
@@ -1165,6 +1182,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             terminal(&current, page.font_picker.clone().into_any_element(), &theme)
         }
         (SettingsSection::FileView, _) => file_view(&current, &theme),
+        (SettingsSection::Nucleus, _) => crate::settings_nucleus::render(view, &scope, &theme),
         (SettingsSection::Agents, Some(page)) => agents_page(page, &current, &theme),
         (SettingsSection::Shells, Some(page)) => shells_page(page, &current, &theme),
         (SettingsSection::StatusChips, _) => chips_page(&current, &theme, cx),

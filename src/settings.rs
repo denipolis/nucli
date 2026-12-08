@@ -66,6 +66,12 @@ impl Default for UplinkSettings {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct NucleusSettings {
+    pub prompt: String,
+}
+
 impl UplinkSettings {
     pub fn device_name(&self) -> String {
         let name = self.name.trim();
@@ -106,11 +112,12 @@ pub struct Settings {
     pub agents: Vec<AgentProfile>,
     pub shells: Vec<ShellProfile>,
     pub uplink: UplinkSettings,
+    pub nucleus: NucleusSettings,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, Map<String, Value>>,
 }
 
-pub const OVERRIDABLE: [&str; 2] = ["restore_tabs", "auto_ping"];
+pub const OVERRIDABLE: [&str; 3] = ["restore_tabs", "auto_ping", "nucleus"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -138,6 +145,7 @@ impl Default for Settings {
             agents: Vec::new(),
             shells: Vec::new(),
             uplink: UplinkSettings::default(),
+            nucleus: NucleusSettings::default(),
             workspaces: BTreeMap::new(),
         }
     }
@@ -387,6 +395,10 @@ mod tests {
         assert_eq!(settings.overridden_in(&["auto_ping"]), ["w"]);
         settings.workspaces.insert("bad".into(), layer(serde_json::json!({"auto_ping": "yes"})));
         assert!(settings.resolve("bad").unwrap_err().contains("workspaces.bad"));
+        settings.nucleus.prompt = "global".into();
+        settings.workspaces.insert("n".into(), layer(serde_json::json!({"nucleus": {"prompt": "Work only"}})));
+        assert_eq!(settings.resolve("n").unwrap().nucleus.prompt, "Work only");
+        assert_eq!(settings.resolve("w").unwrap().nucleus.prompt, "global");
     }
 
     #[test]

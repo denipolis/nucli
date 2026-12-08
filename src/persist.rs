@@ -16,6 +16,7 @@ pub enum SettingsSection {
     Terminal,
     FileView,
     Agents,
+    Nucleus,
     Shells,
     StatusChips,
     Uplink,

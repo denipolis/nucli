@@ -161,7 +161,14 @@ pub fn decides_in(session: &Session) -> Option<Duration> {
     session.asked.map(|asked| DECIDE_AFTER.saturating_sub(asked.elapsed()))
 }
 
-pub fn brief(workspace: &Workspace, agents: &Agents) -> String {
+pub fn brief(workspace: &Workspace, settings: &settings::Settings) -> String {
+    let agents = Agents::of(workspace, settings);
+    let prompt = settings.nucleus.prompt.trim();
+    let own = if prompt.is_empty() { String::new() } else { format!("\n## The user's instructions\n\n{prompt}\n") };
+    format!("{}{own}", generated(workspace, &agents))
+}
+
+fn generated(workspace: &Workspace, agents: &Agents) -> String {
     let path = crate::session::nucli_path()
         .map(|path| format!(" If your shell does not find `nucli`, run it by its full path: `{path}`."))
         .unwrap_or_default();
@@ -212,8 +219,7 @@ impl Store {
         target.nucleus.profile = Some(profile.name.clone());
         target.nucleus.starting = true;
         let dir = folder(workspace);
-        let agents = Agents::of(target, settings::of(cx, workspace));
-        let text = brief(target, &agents);
+        let text = brief(target, settings::of(cx, workspace));
         let workspace = workspace.to_string();
         self.changed(cx);
         cx.spawn(async move |this, cx| {
@@ -709,11 +715,15 @@ mod tests {
             ..Default::default()
         };
         let agents = Agents::of(&work, &settings);
+        assert!(!brief(&work, &settings).contains("## The user's instructions"));
+        let mut own = settings.clone();
+        own.nucleus.prompt = "  Answer in German.\n".into();
+        assert!(brief(&work, &own).ends_with("\n## The user's instructions\n\nAnswer in German.\n"));
         assert_eq!(agents.default.as_deref(), Some("claude-work"));
         assert_eq!(agents.allowed.len(), 2);
         assert_eq!(agents.tags("claude-work"), ["default", "runs the Nucleus"]);
         assert!(agents.tags("claude-personal").is_empty());
-        let text = brief(&work, &agents);
+        let text = brief(&work, &settings);
         assert!(text.contains("The default is claude-work, the profile you run on."));
         assert!(text.contains("nucli new -p <project> --title") && !text.contains("Pick the agent"));
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
