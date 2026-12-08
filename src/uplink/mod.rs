@@ -1203,6 +1203,12 @@ impl Uplink {
         }
     }
 
+    pub fn watch_unseen(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.mirrors.get(id).is_some_and(|target| !target.watched) {
+            self.watch(id, cx);
+        }
+    }
+
     fn watch(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(target) = self.mirrors.get_mut(id) else { return };
         target.watched = true;

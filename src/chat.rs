@@ -2124,6 +2124,10 @@ struct ChatPreview {
 }
 
 pub fn preview(tab: &Entity<Session>, cx: &mut App) -> gpui::AnyView {
+    let id = tab.read(cx).id.clone();
+    if let Some(uplink) = crate::uplink::uplink(cx) {
+        uplink.update(cx, |uplink, cx| uplink.watch_unseen(&id, cx));
+    }
     let session = tab.clone();
     cx.new(|_| ChatPreview { session }).into()
 }
