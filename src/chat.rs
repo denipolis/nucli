@@ -55,7 +55,7 @@ impl Sent {
         for path in &self.images {
             text = text.replace(&shell_word(path), " ");
         }
-        let (theirs, mine) = (words(&text), words(&self.text));
+        let (theirs, mine) = (said(&text), said(&self.text));
         match mine.is_empty() {
             true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
             false => after && theirs.ends_with(&mine),
@@ -70,6 +70,14 @@ fn shell_word(path: &std::path::Path) -> String {
 
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn said(text: &str) -> String {
+    let text = words(text);
+    match text.strip_prefix('!') {
+        Some(command) => format!("!{}", command.trim_start()),
+        None => text,
+    }
 }
 
 fn image_words(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
@@ -3411,6 +3419,25 @@ mod tests {
         let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "[Image #1]") };
         assert!(!sent("").taken_by(&old));
         assert_eq!(untag("a [Image #12] b [Image #x]"), "a   b [Image #x]");
+    }
+
+    #[test]
+    fn matches_sent_commands_as_claude_code_records_them() {
+        let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
+        for typed in ["!gh status", "! gh status", "!   gh status", "  !  gh   status  ", "!\tgh status\n"] {
+            assert!(Sent::new(typed).taken_by(&now("!gh status")), "{typed:?}");
+            assert!(Sent::new(typed).taken_by(&now("! gh status")), "{typed:?}");
+        }
+        assert!(Sent::new("! echo a\n  echo b").taken_by(&now("!echo a\necho b")));
+        assert!(Sent::new("!echo a\necho b").taken_by(&now("!echo a\n  echo b")));
+        assert!(Sent::new("/model opus").taken_by(&now("/model opus")));
+        assert!(Sent::new("/model   opus ").taken_by(&now("/model opus")));
+        assert!(Sent::new("/clear").taken_by(&now("/clear ")));
+        assert!(Sent::new("  look here  ").taken_by(&now("look here")));
+        assert!(!Sent::new("! gh status").taken_by(&now("!gh statuses")));
+        assert!(!Sent::new("! gh status").taken_by(&now("gh status")));
+        let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "!gh status") };
+        assert!(!Sent::new("! gh status").taken_by(&old));
     }
 
     #[test]
