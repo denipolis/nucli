@@ -496,6 +496,8 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .flex()
                 .flex_1()
                 .min_w_0()
+                .gap(px(10.0))
+                .children(menus)
                 .child(
                     div()
                         .id("workspace-name")
@@ -513,10 +515,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                             view.open_menu(position, items, cx);
                         })),
                 )
-                .children(
-                    mode_switch(view, height, cx).map(|switch| div().flex().items_center().pl(px(10.0)).child(switch)),
-                )
-                .children(menus.map(|menus| div().flex().h_full().pl(px(8.0)).child(menus)))
+                .children(mode_switch(view, height, cx).map(|switch| div().flex().items_center().child(switch)))
                 .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center().overflow_hidden()),
         )
         .child(location)
