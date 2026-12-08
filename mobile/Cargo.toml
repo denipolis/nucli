@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 alacritty_terminal = "0.26.0"
+base64 = "0.22"
 dirs = "7"
 futures = "0.3"
 gpui.workspace = true

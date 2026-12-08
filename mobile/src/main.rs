@@ -1,5 +1,8 @@
 mod alerts;
 mod board;
+mod bubbles;
+mod chat;
+mod chat_view;
 mod chips;
 mod computer;
 mod computers;

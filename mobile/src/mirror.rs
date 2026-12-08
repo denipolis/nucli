@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -22,6 +23,12 @@ use crate::link::Link;
 use crate::ui;
 
 const LINE_HEIGHT: f32 = 1.3;
+
+pub struct Grid {
+    pub lines: Vec<String>,
+    pub cursor: Option<usize>,
+    pub application: bool,
+}
 
 pub struct Mirror {
     pub key: Key,
@@ -129,6 +136,36 @@ impl Mirror {
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        let mode = *self.term.lock().mode();
+        self.send(&keys::paste(text, mode), cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = this.update(cx, |mirror, cx| mirror.send(b"\r", cx));
+        })
+        .detach();
+    }
+
+    pub fn write(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.send(bytes, cx);
+    }
+
+    pub fn screen(&self) -> Grid {
+        let term = self.term.lock();
+        let lines = (0..term.screen_lines() as i32)
+            .map(|line| {
+                let row = &term.grid()[Line(line)];
+                (0..term.columns()).map(|column| row[Column(column)].c).collect::<String>().trim_end().to_string()
+            })
+            .collect();
+        let mode = *term.mode();
+        let cursor = mode
+            .contains(TermMode::SHOW_CURSOR)
+            .then(|| usize::try_from(term.grid().cursor.point.line.0).ok())
+            .flatten();
+        Grid { lines, cursor, application: mode.contains(TermMode::APP_CURSOR) }
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {

@@ -231,7 +231,7 @@ impl Home {
                         let outcome = done.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
                         let _ = this.update(cx, |home, cx| {
                             match outcome {
-                                Ok(()) => home.say(format!("uploaded {name}")),
+                                Ok(_) => home.say(format!("uploaded {name}")),
                                 Err(reason) => home.say(reason),
                             }
                             home.refresh_drawer(cx);

@@ -1,10 +1,11 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
+use nucli_core::uplink::wire::Key;
 
 use crate::board::{glyph, project_name, status};
 use crate::home::Home;
@@ -28,27 +29,17 @@ const KEYS: [(&str, &str); 11] = [
 const SYMBOLS: [&str; 6] = ["/", "|", "~", "-", "`", "\\"];
 
 impl Home {
-    pub fn terminal(
-        &mut self,
-        mirror: Entity<Mirror>,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub fn tab_header(&self, key: Key, tab: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let time = self.shown.elapsed().as_millis();
-        let (key, tab, ctrl, focused) = {
-            let mirror = mirror.read(cx);
-            (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window))
-        };
         let link = self.link.read(cx);
         let device = link.device(&key).map(|device| device.name.clone()).unwrap_or_default();
         let online = link.online.get(&key);
-        let remote = online.and_then(|online| online.catalog.tabs.iter().find(|item| item.id == tab)).cloned();
+        let remote = online.and_then(|online| online.catalog.tab(tab)).cloned();
         let project = online.zip(remote.as_ref()).map(|(online, tab)| project_name(&online.catalog, &tab.project));
         let control = online.is_some_and(|online| online.catalog.control);
         let (state, color) = if online.is_none() {
             (SharedString::from("offline"), theme.yellow)
-        } else if !link.is_watched(key, &tab) {
+        } else if !link.is_watched(key, tab) {
             ("closed".into(), theme.yellow)
         } else if !control {
             ("view only".into(), theme.faint)
@@ -56,11 +47,12 @@ impl Home {
             remote.as_ref().map_or(("".into(), theme.faint), |remote| status(remote, time, theme))
         };
         let (glyph, glyph_color) = remote.as_ref().map_or((icons::TERMINAL, None), glyph);
-        let detail = match project.filter(|project| !project.is_empty()) {
-            Some(project) => format!("{device} · {project}"),
-            None => device,
-        };
-        let header = ui::bar(theme)
+        let detail =
+            match project.filter(|project| !project.is_empty() && remote.as_ref().is_some_and(|tab| !tab.nucleus)) {
+                Some(project) => format!("{device} · {project}"),
+                None => device,
+            };
+        ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
@@ -83,7 +75,26 @@ impl Home {
                     )
                     .child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(detail)),
             )
-            .child(div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(state));
+            .child(div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(state))
+    }
+
+    pub fn terminal(
+        &mut self,
+        mirror: Entity<Mirror>,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let time = self.shown.elapsed().as_millis();
+        let (key, tab, ctrl, focused) = {
+            let mirror = mirror.read(cx);
+            (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window))
+        };
+        let header = self.tab_header(key, &tab, theme, cx);
+        let online = self.link.read(cx).online.get(&key);
+        let remote = online.and_then(|online| online.catalog.tab(&tab)).cloned();
+        let control = online.is_some_and(|online| online.catalog.control);
+        let online = online.is_some();
         let mut keys = div().id("keys").flex().flex_1().min_w_0().items_center().overflow_x_scroll();
         let on_mirror = |action: fn(&mut Mirror, &mut Window, &mut Context<Mirror>)| {
             cx.listener(move |home: &mut Home, _, window, cx| {
@@ -146,10 +157,8 @@ impl Home {
             .flex_col()
             .child(header)
             .child(div().flex_1().min_h_0().child(mirror))
-            .children(
-                remote.as_ref().filter(|_| online.is_some()).and_then(|remote| crate::chips::row(remote, time, theme)),
-            )
-            .when(control && online.is_some(), |this| this.child(footer))
+            .children(remote.as_ref().filter(|_| online).and_then(|remote| crate::chips::row(remote, time, theme)))
+            .when(control && online, |this| this.child(footer))
             .into_any_element()
     }
 }

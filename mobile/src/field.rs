@@ -20,6 +20,7 @@ pub struct Field {
     action: TextInputAction,
     focus: FocusHandle,
     marked: Option<String>,
+    pub wrap: bool,
 }
 
 impl EventEmitter<FieldEvent> for Field {}
@@ -38,6 +39,7 @@ impl Field {
             action,
             focus: cx.focus_handle().tab_stop(true),
             marked: None,
+            wrap: false,
         }
     }
 
@@ -90,7 +92,8 @@ impl Render for Field {
             .relative()
             .flex()
             .items_center()
-            .h(px(ui::ROW))
+            .when(!self.wrap, |this| this.h(px(ui::ROW)))
+            .when(self.wrap, |this| this.items_end().min_h(px(ui::ROW)).py(px(12.0)))
             .px(px(12.0))
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
@@ -101,7 +104,10 @@ impl Render for Field {
             .when(shown.is_empty() && !focused, |this| {
                 this.child(div().text_color(theme.faint).child(self.placeholder))
             })
-            .when(!shown.is_empty() || focused, |this| this.child(div().truncate().child(shown)))
+            .when(!shown.is_empty() || focused, |this| match self.wrap {
+                true => this.child(div().flex_1().min_w_0().child(shown)),
+                false => this.child(div().truncate().child(shown)),
+            })
             .when(focused, |this| this.child(div().w(px(8.0)).h(px(18.0)).bg(theme.accent)))
             .child(
                 canvas(

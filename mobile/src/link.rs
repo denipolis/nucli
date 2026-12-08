@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -14,7 +14,10 @@ use nucli_core::uplink::protocol::{Catalog, Hello, Message, Request, Response, S
 use nucli_core::uplink::transfer::Piece;
 use nucli_core::uplink::wire::{self, Key};
 
+use crate::chat::Chat;
+
 const PORT: u16 = 47100;
+const CHAT_PROTOCOL: u32 = 5;
 
 pub struct Online {
     conn: u64,
@@ -23,6 +26,7 @@ pub struct Online {
     routes: Routes,
     pub catalog: Catalog,
     pub hello: Hello,
+    pub since: Instant,
 }
 
 struct Dialing {
@@ -39,6 +43,8 @@ pub struct Link {
     pub online: HashMap<Key, Online>,
     dialing: HashMap<Key, Dialing>,
     watched: HashMap<(Key, String), Sender<Feed>>,
+    pub chats: HashMap<(Key, String), Chat>,
+    chatting: HashSet<(Key, String)>,
     pub joining: bool,
     pub note: Option<String>,
     pub check: Option<(String, String)>,
@@ -74,6 +80,8 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         online: HashMap::new(),
         dialing: HashMap::new(),
         watched: HashMap::new(),
+        chats: HashMap::new(),
+        chatting: HashSet::new(),
         joining: false,
         note: None,
         check: None,
@@ -280,6 +288,8 @@ impl Link {
         self.devices.retain(|device| device.public().as_ref() != Some(key));
         self.dialing.remove(key);
         self.watched.retain(|(watched, _), _| watched != key);
+        self.chats.retain(|(watched, _), _| watched != key);
+        self.chatting.retain(|(watched, _)| watched != key);
         self.save();
         cx.notify();
     }
@@ -312,10 +322,45 @@ impl Link {
         if let Some(online) = self.online.get(&key) {
             send_watch(online, tab, feeds);
         }
+        self.chat_watch(key);
+    }
+
+    pub fn chat_capable(&self, key: &Key, tab: &str) -> bool {
+        self.online.get(key).is_some_and(|online| {
+            online.hello.protocol >= CHAT_PROTOCOL && online.catalog.tab(tab).is_some_and(|tab| tab.chat)
+        })
+    }
+
+    fn chat_watch(&mut self, key: Key) {
+        let tabs: Vec<String> = self
+            .watched
+            .keys()
+            .filter(|(watched, tab)| {
+                *watched == key && !self.chatting.contains(&(key, tab.clone())) && self.chat_capable(&key, tab)
+            })
+            .map(|(_, tab)| tab.clone())
+            .collect();
+        let Some(online) = self.online.get(&key) else { return };
+        for tab in tabs {
+            let agent = self.chats.get(&(key, tab.clone())).and_then(|chat| chat.agent.clone());
+            online.outbox.send(&Message::ChatWatch { tab: tab.clone(), agent });
+            self.chatting.insert((key, tab));
+        }
+    }
+
+    pub fn show_agent(&mut self, key: Key, tab: &str, agent: Option<String>) {
+        self.chats.entry((key, tab.to_string())).or_default().show_agent(agent.clone());
+        if self.chatting.contains(&(key, tab.to_string()))
+            && let Some(online) = self.online.get(&key)
+        {
+            online.outbox.send(&Message::ChatWatch { tab: tab.to_string(), agent });
+        }
     }
 
     pub fn unwatch(&mut self, key: Key, tab: &str) {
         self.watched.remove(&(key, tab.to_string()));
+        self.chats.remove(&(key, tab.to_string()));
+        self.chatting.remove(&(key, tab.to_string()));
         if let Some(online) = self.online.get(&key) {
             if let Ok(mut routes) = online.routes.lock() {
                 routes.remove(tab);
@@ -389,6 +434,7 @@ impl Link {
                 self.online.retain(|_, online| online.conn != conn);
                 for key in closed {
                     self.drop_asks(key);
+                    self.chatting.retain(|(watched, _)| *watched != key);
                 }
             }
             NetEvent::DialFailed(key, error) => {
@@ -469,7 +515,9 @@ impl Link {
             routes: connection.routes,
             catalog: Catalog::default(),
             hello: connection.hello,
+            since: Instant::now(),
         };
+        self.chatting.retain(|(watched, _)| *watched != key);
         for ((watched_key, tab), feeds) in &self.watched {
             if *watched_key == key {
                 send_watch(&online, tab, feeds.clone());
@@ -488,19 +536,29 @@ impl Link {
         match message {
             Message::Catalog(catalog) => {
                 if let Some(online) = self.online.get_mut(&key) {
+                    online.since = Instant::now();
                     let previous = std::mem::replace(&mut online.catalog, catalog);
                     if crate::prefs::get(cx).notifications {
                         self.alert(key, &previous);
                     }
                 }
+                self.chat_watch(key);
             }
             Message::Stop { tab, reason: Stop::Behind } => {
                 if let (Some(online), Some(feeds)) = (self.online.get(&key), self.watched.get(&(key, tab.clone()))) {
                     send_watch(online, &tab, feeds.clone());
                 }
+                self.chatting.remove(&(key, tab));
+                self.chat_watch(key);
             }
             Message::Stop { tab, .. } => {
+                self.chatting.remove(&(key, tab.clone()));
                 self.watched.remove(&(key, tab));
+            }
+            Message::Chat { tab, chat } => {
+                if self.chatting.contains(&(key, tab.clone())) {
+                    self.chats.entry((key, tab)).or_default().apply(chat);
+                }
             }
             Message::Response { id, response } => {
                 if !self.asked(key, id) {

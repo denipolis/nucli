@@ -84,6 +84,7 @@ pub struct Home {
     pub sheet_focus: FocusHandle,
     pub input: Entity<Field>,
     pub message: Entity<Field>,
+    pub talk: Entity<Field>,
     pub clip: Option<Clip>,
     pub toast: Option<(String, Instant)>,
     focus: FocusHandle,
@@ -120,6 +121,9 @@ impl Home {
         let reach = field("names or addresses, comma separated", Autocapitalize::None, TextInputAction::Done, cx);
         let input = field("", Autocapitalize::None, TextInputAction::Done, cx);
         let message = field("commit message", Autocapitalize::Sentences, TextInputAction::Done, cx);
+        let talk = field("message", Autocapitalize::Sentences, TextInputAction::Send, cx);
+        talk.update(cx, |field, _| field.wrap = true);
+        cx.subscribe_in(&talk, window, |home, _, _: &FieldEvent, window, cx| home.send_chat(window, cx)).detach();
         cx.subscribe_in(&input, window, |home, _, _: &FieldEvent, window, cx| home.answer(window, cx)).detach();
         cx.subscribe(&message, |home, _, _: &FieldEvent, cx| home.commit_staged(cx)).detach();
         cx.subscribe(&address, |home, _, _: &FieldEvent, cx| home.connect_address(cx)).detach();
@@ -165,6 +169,7 @@ impl Home {
             sheet_focus: cx.focus_handle(),
             input,
             message,
+            talk,
             clip: None,
             toast: None,
             focus: cx.focus_handle(),
@@ -340,6 +345,13 @@ impl Home {
             cx.notify();
             return;
         }
+        if let Some((key, tab)) = self.subagent_shown(cx) {
+            self.link.update(cx, |link, cx| {
+                link.show_agent(key, &tab, None);
+                cx.notify();
+            });
+            return;
+        }
         if self.screen == Screen::Terminal
             && let Some(mirror) = self.mirror.take()
         {
@@ -361,6 +373,23 @@ impl Home {
         }
         self.moved(false);
         cx.notify();
+    }
+
+    fn subagent_shown(&self, cx: &Context<Self>) -> Option<(Key, String)> {
+        let mirror = self.mirror.as_ref().filter(|_| self.screen == Screen::Terminal)?.read(cx);
+        let chat = self.link.read(cx).chats.get(&(mirror.key, mirror.tab.clone()))?;
+        chat.agent.as_ref().map(|_| (mirror.key, mirror.tab.clone()))
+    }
+
+    fn chatting(&self, cx: &Context<Self>) -> bool {
+        self.mirror.as_ref().is_some_and(|mirror| {
+            let mirror = mirror.read(cx);
+            self.link.read(cx).chat_capable(&mirror.key, &mirror.tab)
+        })
+    }
+
+    fn sending(&self, cx: &Context<Self>) -> bool {
+        self.link.read(cx).chats.values().any(|chat| !chat.sent.is_empty())
     }
 
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -689,7 +718,7 @@ impl Home {
                     cx.spawn(async move |this, cx| {
                         let outcome = done.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
                         let _ = this.update(cx, |home, cx| {
-                            home.say(outcome.map_or_else(|reason| reason, |()| "uploaded".into()));
+                            home.say(outcome.map_or_else(|reason| reason, |_| "uploaded".into()));
                             cx.notify();
                         });
                     })
@@ -701,6 +730,10 @@ impl Home {
                 Screen::Workspace { key, workspace } => self.new_tab(key, "", &workspace, rest != "shell", cx),
                 _ => {}
             },
+            "say" => {
+                self.talk.update(cx, |field, cx| field.set(rest, cx));
+                self.send_chat(window, cx);
+            }
             "focus" => {
                 if let Some(mirror) = mirror {
                     mirror.update(cx, |mirror, cx| mirror.focus(window, cx));
@@ -746,6 +779,7 @@ impl Render for Home {
                     || self.notice.is_some()
                     || self.drawer.as_ref().is_some_and(|drawer| drawer.data.is_none())
             }
+            Screen::Terminal => self.any_working(cx) || self.sending(cx),
             _ => self.any_working(cx),
         };
         let moving = self.link.read(cx).transfers.values().next().map(|transfer| {
@@ -779,6 +813,7 @@ impl Render for Home {
             Screen::Device(key) => self.device(key, &theme, cx),
             Screen::Settings => self.settings(&theme, cx),
             Screen::Terminal => match self.mirror.clone() {
+                Some(mirror) if self.chatting(cx) => self.chat_screen(mirror, &theme, window, cx),
                 Some(mirror) => self.terminal(mirror, &theme, window, cx),
                 None => self.computers(&theme, cx),
             },

@@ -103,7 +103,29 @@ impl Link {
         folder: &str,
         file: PathBuf,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<(), String>> {
+    ) -> oneshot::Receiver<Result<Response, String>> {
+        let (project, folder) = (project.to_string(), folder.to_string());
+        self.send_file(key, file, move |name, size| Request::Upload { project, folder, name, size }, cx)
+    }
+
+    pub fn attach(
+        &mut self,
+        key: Key,
+        tab: &str,
+        file: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<Response, String>> {
+        let tab = tab.to_string();
+        self.send_file(key, file, move |name, size| Request::Attach { tab, name, size }, cx)
+    }
+
+    fn send_file(
+        &mut self,
+        key: Key,
+        file: PathBuf,
+        request: impl FnOnce(String, u64) -> Request,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<Response, String>> {
         let (result, received) = oneshot::channel();
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(size) = file.metadata().ok().filter(|metadata| metadata.is_file()).map(|metadata| metadata.len())
@@ -111,9 +133,7 @@ impl Link {
             let _ = result.send(Err(format!("{name} cannot be read.")));
             return received;
         };
-        let request =
-            Request::Upload { project: project.to_string(), folder: folder.to_string(), name: name.clone(), size };
-        match self.raw(key, request) {
+        match self.raw(key, request(name.clone(), size)) {
             Ok((id, outbox, answered)) => {
                 let stop = transfer::stopper();
                 self.stops.insert(id, stop.clone());
@@ -127,9 +147,9 @@ impl Link {
                 cx.spawn(async move |this, cx| {
                     sending.await;
                     let outcome = match answered.await {
-                        Ok(Response::Done) => Ok(()),
                         Ok(Response::Failed { reason }) => Err(reason),
-                        _ => Err("The transfer stopped.".into()),
+                        Ok(response) => Ok(response),
+                        Err(_) => Err("The transfer stopped.".into()),
                     };
                     let _ = this.update(cx, |link, cx| {
                         link.transfers.remove(&id);
