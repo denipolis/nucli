@@ -2751,7 +2751,7 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
         }
         items.push(crate::menu::Item::Separator);
     }
-    items.push(crate::menu::action("Choose in the Terminal", move |_, window, cx| {
+    items.push(crate::menu::action("All Models…", move |_, window, cx| {
         let _ = session.update(cx, |session, cx| {
             session.say("/model", cx);
             if !session.agent().is_some_and(|agent| agent.screen_menu) {
