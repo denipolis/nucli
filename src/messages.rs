@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -156,12 +156,143 @@ impl Message {
 struct Tail {
     offset: u64,
     log: Log,
+    tree: Tree,
+}
+
+#[derive(Default)]
+struct Tree {
+    nodes: HashMap<String, Node>,
+    tip: Option<String>,
+    lines: Vec<Line>,
+}
+
+struct Node {
+    parent: Option<String>,
+    depth: usize,
+    message: bool,
+    prompt: bool,
+}
+
+struct Line {
+    range: std::ops::Range<u64>,
+    id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    #[serde(rename = "type")]
+    kind: Option<Value>,
+    uuid: Option<Value>,
+    parent_uuid: Option<Value>,
+    logical_parent_uuid: Option<Value>,
+    is_sidechain: Option<Value>,
+    id: Option<Value>,
+    parent_id: Option<Value>,
+}
+
+fn link(format: Format, line: &str) -> Option<(String, Node)> {
+    let link: Link = serde_json::from_str(line).ok()?;
+    let text = |value: &Option<Value>| value.as_ref().and_then(Value::as_str).map(String::from);
+    let kind = link.kind.as_ref().and_then(Value::as_str);
+    let node = |parent, message, prompt| Node { parent, depth: 0, message, prompt };
+    match format {
+        Format::Claude if link.is_sidechain != Some(Value::Bool(true)) => Some((
+            text(&link.uuid)?,
+            node(
+                text(&link.parent_uuid).or_else(|| text(&link.logical_parent_uuid)),
+                matches!(kind, Some("user" | "assistant")),
+                kind == Some("user") && !line.contains(r#""type":"tool_result""#),
+            ),
+        )),
+        Format::Pi if kind != Some("session") => Some((text(&link.id)?, node(text(&link.parent_id), true, true))),
+        _ => None,
+    }
+}
+
+impl Tree {
+    fn add(&mut self, format: Format, line: &str, range: std::ops::Range<u64>) -> bool {
+        if !matches!(format, Format::Claude | Format::Pi) {
+            return false;
+        }
+        let link = link(format, line);
+        if wanted(format, line) {
+            self.lines.push(Line { range, id: link.as_ref().map(|(id, _)| id.clone()) });
+        }
+        let Some((id, mut node)) = link.filter(|(id, _)| !self.nodes.contains_key(id)) else { return false };
+        node.parent = match node.parent {
+            Some(parent) if self.nodes.contains_key(&parent) => Some(parent),
+            Some(_) => self.tip.clone(),
+            None => None,
+        };
+        let parent = node.parent.clone();
+        node.depth = parent.as_ref().and_then(|parent| self.nodes.get(parent)).map_or(0, |node| node.depth + 1);
+        let message = node.message;
+        self.nodes.insert(id.clone(), node);
+        if !message {
+            return false;
+        }
+        match self.tip.replace(id.clone()) {
+            Some(old) if parent.as_ref() != Some(&old) => self.abandons(&old, &id),
+            _ => false,
+        }
+    }
+
+    fn parent(&self, id: &str) -> Option<&str> {
+        self.nodes.get(id).and_then(|node| node.parent.as_deref())
+    }
+
+    fn abandons(&self, from: &str, to: &str) -> bool {
+        let depth = |id: &str| self.nodes.get(id).map_or(0, |node| node.depth);
+        let (mut from, mut to) = (Some(from), Some(to));
+        while let Some(old) = from {
+            if Some(old) == to {
+                return false;
+            }
+            match to {
+                Some(new) if depth(new) > depth(old) => to = self.parent(new),
+                _ if self.nodes.get(old).is_some_and(|node| node.prompt) => return true,
+                _ => from = self.parent(old),
+            }
+        }
+        false
+    }
+
+    fn path(&self) -> HashSet<&str> {
+        std::iter::successors(self.tip.as_deref(), |id| self.parent(id)).collect()
+    }
+
+    fn keeps(&self, path: &HashSet<&str>, id: &str) -> bool {
+        path.contains(id)
+            || self
+                .nodes
+                .get(id)
+                .is_some_and(|node| !node.prompt && node.parent.as_deref().is_none_or(|parent| path.contains(parent)))
+    }
+
+    fn replay(&self, mut file: &std::fs::File, format: Format, sidechain: bool) -> Log {
+        let path = self.path();
+        let mut log = Log { sidechain, ..Log::default() };
+        let mut bytes = Vec::new();
+        for line in &self.lines {
+            if line.id.as_deref().is_some_and(|id| !self.keeps(&path, id)) {
+                continue;
+            }
+            bytes.clear();
+            if file.seek(SeekFrom::Start(line.range.start)).is_ok()
+                && file.take(line.range.end - line.range.start).read_to_end(&mut bytes).is_ok()
+            {
+                log.line(format, String::from_utf8_lossy(&bytes).trim_end_matches('\r'));
+            }
+        }
+        log
+    }
 }
 
 static TAILS: Mutex<Option<HashMap<PathBuf, Tail>>> = Mutex::new(None);
 
 pub fn read(path: &Path, format: Format) -> Vec<Message> {
-    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
     let tails = guard.get_or_insert_with(HashMap::new);
@@ -176,14 +307,24 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
     }
     let mut bytes = Vec::new();
     if len > tail.offset
-        && file.seek(SeekFrom::Start(tail.offset)).is_ok()
-        && file.take(len - tail.offset).read_to_end(&mut bytes).is_ok()
+        && (&file).seek(SeekFrom::Start(tail.offset)).is_ok()
+        && (&file).take(len - tail.offset).read_to_end(&mut bytes).is_ok()
         && let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n')
     {
-        for line in String::from_utf8_lossy(&bytes[..end]).lines() {
+        let mut forked = false;
+        let mut at = tail.offset;
+        for raw in bytes[..end].split(|byte| *byte == b'\n') {
+            let range = at..at + raw.len() as u64;
+            at = range.end + 1;
+            let line = String::from_utf8_lossy(raw);
+            let line = line.strip_suffix('\r').unwrap_or(&line);
+            forked |= tail.tree.add(format, line, range);
             tail.log.line(format, line);
         }
         tail.offset += end as u64 + 1;
+        if forked {
+            tail.log = tail.tree.replay(&file, format, tail.log.sidechain);
+        }
     }
     tail.log.messages.clone()
 }
@@ -199,7 +340,7 @@ fn wanted(format: Format, line: &str) -> bool {
                 || (line.contains("\"type\":\"queue-operation\"") && line.contains("<task-notification>")))
                 && !line.contains("\"type\":\"api-request")
         }
-        Format::Codex => line.contains("\"response_item\""),
+        Format::Codex => line.contains("\"response_item\"") || line.contains("\"thread_rolled_back\""),
         Format::Pi | Format::Gemini | Format::Antigravity => true,
     }
 }
@@ -353,6 +494,15 @@ impl Log {
                 old.images.clear();
             }
         }
+    }
+
+    fn roll_back(&mut self, turns: usize) {
+        let Some(back) = turns.checked_sub(1) else { return };
+        let users = self.messages.iter().enumerate().filter(|(_, message)| message.role == Role::User);
+        let cut = users.map(|(index, _)| index).rev().nth(back).unwrap_or(0);
+        self.messages.truncate(cut);
+        self.calls.retain(|_, index| *index < cut);
+        self.pictures.retain(|index| *index < cut);
     }
 
     fn result(&mut self, id: &str, text: String, output: &str, failed: bool) -> Option<&mut Call> {
@@ -817,6 +967,10 @@ fn claude(json: &Value, log: &mut Log) {
 
 fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
+    if json["type"] == "event_msg" && payload["type"] == "thread_rolled_back" {
+        log.roll_back(payload["num_turns"].as_u64().unwrap_or_default() as usize);
+        return;
+    }
     if json["type"] != "response_item" {
         return;
     }
@@ -1317,6 +1471,129 @@ mod tests {
         std::fs::write(&path, format!("{}\n", user("again"))).unwrap();
         assert_eq!(roles(&read(&path, Format::Claude)), vec![(Role::User, "again")]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shows_the_branch_a_rewind_continues() {
+        let path = std::env::temp_dir().join(format!("nucli-messages-rewind-{}.jsonl", std::process::id()));
+        let entry = |id: &str, parent: &str, kind: &str, text: &str| {
+            let parent = if parent.is_empty() { "null".to_string() } else { format!("\"{parent}\"") };
+            let content = match kind {
+                "user" => format!("\"{text}\""),
+                _ => format!(r#"[{{"type":"text","text":"{text}"}}]"#),
+            };
+            format!(
+                r#"{{"parentUuid":{parent},"type":"{kind}","uuid":"{id}","message":{{"role":"{kind}","content":{content}}}}}"#
+            )
+        };
+        let took = |id: &str, parent: &str| {
+            format!(
+                r#"{{"parentUuid":"{parent}","type":"system","subtype":"turn_duration","durationMs":42000,"uuid":"{id}"}}"#
+            )
+        };
+        let call = |id: &str, parent: &str, tool: &str| {
+            format!(
+                r#"{{"parentUuid":"{parent}","type":"assistant","uuid":"{id}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{tool}","name":"Bash","input":{{"command":"ls {tool}"}}}}]}}}}"#
+            )
+        };
+        let result = |id: &str, parent: &str, tool: &str| {
+            format!(
+                r#"{{"parentUuid":"{parent}","type":"user","uuid":"{id}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{tool}","content":"done"}}]}}}}"#
+            )
+        };
+        let compacted =
+            r#"{"parentUuid":null,"logicalParentUuid":"a1","type":"system","subtype":"compact_boundary","uuid":"c1"}"#;
+        let mut lines = vec![
+            entry("u1", "", "user", "first"),
+            call("ka", "u1", "tool-a"),
+            call("kb", "ka", "tool-b"),
+            result("ra", "ka", "tool-a"),
+            result("rb", "kb", "tool-b"),
+            entry("a1", "rb", "assistant", "one"),
+            took("t1", "a1"),
+            compacted.to_string(),
+            entry("u2", "c1", "user", "second"),
+            entry("a2", "u2", "assistant", "two"),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let before = read(&path, Format::Claude);
+        assert_eq!(roles(&before)[before.len() - 2..], [(Role::User, "second"), (Role::Assistant, "two")]);
+        lines.extend([entry("u3", "c1", "user", "instead"), entry("a3", "u3", "assistant", "three")]);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let shown = read(&path, Format::Claude);
+        let text: Vec<(Role, &str)> = roles(&shown).into_iter().filter(|(role, _)| *role != Role::Tool).collect();
+        assert_eq!(
+            text,
+            vec![
+                (Role::User, "first"),
+                (Role::Assistant, "one"),
+                (Role::User, "[context compacted]"),
+                (Role::User, "instead"),
+                (Role::Assistant, "three")
+            ]
+        );
+        let calls = |messages: &[Message]| -> Vec<Option<String>> {
+            messages.iter().filter_map(|message| message.call.as_ref().map(|call| call.result.clone())).collect()
+        };
+        assert_eq!(calls(&shown), calls(&before[..before.len() - 2]));
+        assert!(calls(&shown).iter().all(Option::is_some));
+        assert_eq!(shown.iter().find(|message| message.text == "one").and_then(|message| message.took), Some(42000));
+        lines.extend([entry("u4", "", "user", "from the start"), entry("a4", "u4", "assistant", "four")]);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            roles(&read(&path, Format::Claude)),
+            vec![(Role::User, "from the start"), (Role::Assistant, "four")]
+        );
+        let pi = |id: &str, parent: &str, role: &str, text: &str| {
+            let content =
+                if role == "user" { format!("\"{text}\"") } else { format!(r#"[{{"type":"text","text":"{text}"}}]"#) };
+            format!(
+                r#"{{"type":"message","id":"{id}","parentId":{parent},"message":{{"role":"{role}","content":{content}}}}}"#,
+                parent = if parent.is_empty() { "null".to_string() } else { format!("\"{parent}\"") }
+            )
+        };
+        let mut lines = vec![
+            r#"{"type":"session","version":3,"id":"s1","cwd":"/tmp"}"#.to_string(),
+            pi("e1", "", "user", "first"),
+            pi("e2", "e1", "assistant", "one"),
+            pi("e3", "e2", "user", "second"),
+            pi("e4", "e3", "assistant", "two"),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(read(&path, Format::Pi).len(), 4);
+        lines.extend([pi("e5", "e2", "user", "other way"), pi("e6", "e5", "assistant", "three")]);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            roles(&read(&path, Format::Pi)),
+            vec![
+                (Role::User, "first"),
+                (Role::Assistant, "one"),
+                (Role::User, "other way"),
+                (Role::Assistant, "three")
+            ]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn drops_the_turns_a_codex_rollback_removed() {
+        let item = |role: &str, text: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"message","role":"{role}","content":[{{"type":"input_text","text":"{text}"}}]}}}}"#
+            )
+        };
+        let lines = [
+            item("user", "first"),
+            item("assistant", "one"),
+            item("user", "second"),
+            item("assistant", "two"),
+            r#"{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}"#.to_string(),
+            item("user", "instead"),
+        ];
+        assert_eq!(
+            roles(&parse(Format::Codex, lines.iter().map(String::as_str))),
+            vec![(Role::User, "first"), (Role::Assistant, "one"), (Role::User, "instead")]
+        );
     }
 
     #[test]
