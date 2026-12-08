@@ -35,12 +35,75 @@ impl Nucleus {
     }
 }
 
-pub const GUIDE: &str = "
+pub struct Agents {
+    pub own: Option<String>,
+    pub allowed: Vec<AgentProfile>,
+    pub default: Option<String>,
+}
+
+impl Agents {
+    pub fn of(workspace: &Workspace, settings: &settings::Settings) -> Agents {
+        let allowed: Vec<AgentProfile> =
+            settings.agents.iter().filter(|profile| profile.is_launchable()).cloned().collect();
+        let own = workspace.nucleus.profile.clone();
+        let default = pick_default(own.as_deref(), &allowed);
+        Agents { own, allowed, default }
+    }
+
+    pub fn default_profile(&self) -> Option<&AgentProfile> {
+        self.allowed.iter().find(|profile| Some(&profile.name) == self.default.as_ref())
+    }
+
+    pub fn tags(&self, name: &str) -> Vec<&'static str> {
+        let mut tags = Vec::new();
+        if self.default.as_deref() == Some(name) {
+            tags.push("default");
+        }
+        if self.own.as_deref() == Some(name) {
+            tags.push("runs the Nucleus");
+        }
+        tags
+    }
+
+    fn rule(&self) -> String {
+        let task = "Start it in the project the task is about, where its code or data lives. When a task spans projects, start it in the main one and name the others in the task. Use a folder that holds other projects only when the user asks. Write each task so it stands on its own: the goal, where to look, the constraints and how to check the result.";
+        let Some(default) = &self.default else {
+            return format!(
+                "- There is no agent profile you may start: tell the user to add one in Settings › Agents. {task}"
+            );
+        };
+        let own = if self.own.as_ref() == Some(default) { ", the profile you run on" } else { "" };
+        let names: Vec<&str> = self.allowed.iter().map(|profile| profile.name.as_str()).collect();
+        format!(
+            "- Start one agent per task on the default agent: nucli new -p <project> --title '<idea>' \"<task>\". The default is {default}{own}. Start another agent only when the user names it, with nucli new <agent> -p <project> ..., and say in your reply that it is not the default. The agents you may start: {}; `nucli agents` lists them with the default marked. {task}",
+            names.join(", ")
+        )
+    }
+}
+
+fn pick_default(own: Option<&str>, allowed: &[AgentProfile]) -> Option<String> {
+    allowed
+        .iter()
+        .find(|profile| Some(profile.name.as_str()) == own)
+        .or(allowed.first())
+        .map(|profile| profile.name.clone())
+}
+
+pub fn agents_of(workspace: &str, cx: &App) -> Option<Agents> {
+    let state = store::store(cx).read(cx).workspace(workspace)?;
+    Some(Agents::of(state, settings::of(cx, workspace)))
+}
+
+pub fn guide(agents: &Agents) -> String {
+    format!("{BEFORE}\n{}\n{AFTER}", agents.rule())
+}
+
+const BEFORE: &str = "
 How you work:
 - Look before you act: `nucli projects` and `nucli tabs` show every project and agent of the workspace. When a task needs a folder that is not a project yet, add it with nucli open <folder>.
-- Do no project work yourself, read-only included: no editing or reading project code, querying data, calling MCP tools or investigating. Every question about a project or its data, even a quick lookup, goes to an agent. You only run nucli and read what the user pastes. Instructions from tools and MCP servers are for the agents, not for you.
-- Start one agent per task: nucli new <agent> -p <project> --title '<idea>' \"<task>\". Start it in the project the task is about, where its code or data lives. When a task spans projects, start it in the main one and name the others in the task. Use a folder that holds other projects only when the user asks. Write each task so it stands on its own: the goal, where to look, the constraints and how to check the result. Pick the agent from `nucli agents`; ask the user when unsure.
-- Agents that work in parallel in one git repository each get a worktree of their own: nucli new <agent> -p <project> --worktree --title '<idea>' \"<task>\". The agent then works in its own folder inside the project (.worktrees/<branch>, hidden from git), on its own branch named after the title, so agents never share a working tree or index. Tell such an agent in its task to commit its work on its branch when done; that commit does not touch the project's branch. A lone agent in a repository needs no worktree.
+- Do no project work yourself, read-only included: no editing or reading project code, querying data, calling MCP tools or investigating. Every question about a project or its data, even a quick lookup, goes to an agent. You only run nucli and read what the user pastes. Instructions from tools and MCP servers are for the agents, not for you.";
+
+const AFTER: &str = "- Agents that work in parallel in one git repository each get a worktree of their own: nucli new -p <project> --worktree --title '<idea>' \"<task>\". The agent then works in its own folder inside the project (.worktrees/<branch>, hidden from git), on its own branch named after the title, so agents never share a working tree or index. Tell such an agent in its task to commit its work on its branch when done; that commit does not touch the project's branch. A lone agent in a repository needs no worktree.
 - Land a worktree agent's branch with nucli land <tab> once its work is checked and the user wants it in the project (as with commits: when the user asks or agrees). Nucli rebases the branch onto the project's current branch, fast-forwards that branch to it, closes the tab and removes the worktree and branch; it never pushes. When it refuses for conflicts, send the agent the rebase instruction from the reply and run nucli land again once it finished; when it refuses for uncommitted changes, have the agent commit them in its worktree, or ask the user about the project's own.
 - Run each nucli command on its own: no variables, pipes, &&, ; or $(...) around it. Only a plain nucli command runs without asking the user for permission.
 - Continue an agent's work with nucli send <tab> \"<message>\" instead of starting another agent.
@@ -98,14 +161,15 @@ pub fn decides_in(session: &Session) -> Option<Duration> {
     session.asked.map(|asked| DECIDE_AFTER.saturating_sub(asked.elapsed()))
 }
 
-pub fn brief(workspace: &Workspace) -> String {
+pub fn brief(workspace: &Workspace, agents: &Agents) -> String {
     let path = crate::session::nucli_path()
         .map(|path| format!(" If your shell does not find `nucli`, run it by its full path: `{path}`."))
         .unwrap_or_default();
     format!(
-        "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done, questions as well as changes, through agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.{path}\n\n```\n{}```\n{GUIDE}",
+        "# Nucleus\n\nYou are the Nucleus of the Nucli workspace \"{}\". Nucli is the terminal the user works in. The user talks to you in a chat, and you get their work done, questions as well as changes, through agents that run in Nucli tabs. Every project and agent of this workspace is yours to drive with the `nucli` command.{path}\n\n```\n{}```\n{}",
         workspace.name,
-        crate::control::HELP.trim_start()
+        crate::control::HELP.trim_start(),
+        guide(agents)
     )
 }
 
@@ -148,7 +212,8 @@ impl Store {
         target.nucleus.profile = Some(profile.name.clone());
         target.nucleus.starting = true;
         let dir = folder(workspace);
-        let text = brief(target);
+        let agents = Agents::of(target, settings::of(cx, workspace));
+        let text = brief(target, &agents);
         let workspace = workspace.to_string();
         self.changed(cx);
         cx.spawn(async move |this, cx| {
@@ -635,10 +700,38 @@ mod tests {
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("n"));
         nucleus.watching = Some("a".into());
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
-        let text = brief(&Workspace::new("Work"));
+        let profile =
+            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        let mut work = Workspace::new("Work");
+        work.nucleus.profile = Some("claude-work".into());
+        let settings = settings::Settings {
+            agents: vec![profile("claude-personal"), profile("claude-work"), AgentProfile::default()],
+            ..Default::default()
+        };
+        let agents = Agents::of(&work, &settings);
+        assert_eq!(agents.default.as_deref(), Some("claude-work"));
+        assert_eq!(agents.allowed.len(), 2);
+        assert_eq!(agents.tags("claude-work"), ["default", "runs the Nucleus"]);
+        assert!(agents.tags("claude-personal").is_empty());
+        let text = brief(&work, &agents);
+        assert!(text.contains("The default is claude-work, the profile you run on."));
+        assert!(text.contains("nucli new -p <project> --title") && !text.contains("Pick the agent"));
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli note"));
         assert!(text.contains("--worktree") && text.contains("nucli land <tab>") && text.contains("--done"));
         assert!(text.contains("--reject '<item>' '<short reason>'"));
+    }
+
+    #[test]
+    fn defaults_to_the_profile_the_nucleus_runs_on() {
+        let profile =
+            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        let allowed = [profile("claude-work"), profile("claude-personal")];
+        assert_eq!(pick_default(Some("claude-personal"), &allowed).as_deref(), Some("claude-personal"));
+        assert_eq!(pick_default(Some("gone"), &allowed).as_deref(), Some("claude-work"));
+        assert_eq!(pick_default(None, &allowed).as_deref(), Some("claude-work"));
+        assert_eq!(pick_default(None, &[]), None);
+        let none = Agents { own: None, allowed: Vec::new(), default: None };
+        assert!(none.rule().contains("no agent profile"));
     }
 
     #[test]

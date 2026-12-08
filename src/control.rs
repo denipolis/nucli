@@ -151,7 +151,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "help" => done(Ok(help(caller, cx))),
         "tabs" => done(Ok(tabs(caller, cx))),
         "projects" => done(Ok(projects(caller, cx))),
-        "agents" => done(Ok(profiles(cx))),
+        "agents" => done(Ok(profiles(caller, cx))),
         "read" => read(caller, &args, cx),
         "screen" => done(screen(caller, &args, cx)),
         "send" => send(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
@@ -168,11 +168,9 @@ fn handle(request: Request, cx: &mut App) -> Answer {
 }
 
 fn help(caller: Option<&str>, cx: &App) -> String {
-    let store = store::store(cx).read(cx);
-    let session = caller.and_then(|caller| store.session(caller)).map(|session| session.read(cx));
     let mut text = HELP.trim_start().to_string();
-    if session.is_some_and(|session| session.nucleus) {
-        text.push_str(crate::nucleus::GUIDE);
+    if let Some(agents) = nucleus_agents(caller, cx) {
+        text.push_str(&crate::nucleus::guide(&agents));
     }
     text
 }
@@ -188,9 +186,11 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           messaged, which report to it
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start, with the usage
-                                          limits a running tab of the profile reports
-  nucli new <agent> [-p <project>] [--title <title>] [--worktree] [prompt]
-                                          start an agent tab, with a first prompt if given
+                                          limits a running tab of the profile reports (for the
+                                          Nucleus also its default agent and the one it runs on)
+  nucli new [<agent>] [-p <project>] [--title <title>] [--worktree] [prompt]
+                                          start an agent tab, with a first prompt if given; without
+                                          <agent> the Nucleus starts its default agent
                                           (- reads the prompt from stdin); --title titles its
                                           task note (the Nucleus only); --worktree starts it in a
                                           new git worktree in <project>/.worktrees, on a new branch
@@ -395,7 +395,18 @@ fn projects(caller: Option<&str>, cx: &App) -> String {
     if lines.is_empty() { "No projects.".into() } else { lines.join("\n") }
 }
 
-fn profiles(cx: &App) -> String {
+fn nucleus_agents(caller: Option<&str>, cx: &App) -> Option<crate::nucleus::Agents> {
+    let workspace = store::store(cx).read(cx).nucleus_of(caller?)?.id.clone();
+    crate::nucleus::agents_of(&workspace, cx)
+}
+
+fn agent_line(profile: &AgentProfile, tags: &[&str], limits: &str) -> String {
+    let tags = if tags.is_empty() { String::new() } else { format!(" · {}", tags.join(", ")) };
+    format!("{:<16} {}{tags}{limits}", profile.name, profile.summary())
+}
+
+fn profiles(caller: Option<&str>, cx: &App) -> String {
+    let nucleus = nucleus_agents(caller, cx);
     let store = store::store(cx).read(cx);
     let limits = |name: &str| {
         let session = store.sessions.values().map(|session| session.read(cx)).find(|session| {
@@ -406,15 +417,21 @@ fn profiles(cx: &App) -> String {
         let text: Vec<String> = limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
         Some(format!(" · {}", text.join(" ")))
     };
-    settings::get(cx)
+    let mut lines: Vec<String> = settings::get(cx)
         .agents
         .iter()
         .filter(|profile| profile.is_launchable())
         .map(|profile| {
-            format!("{:<16} {}{}", profile.name, profile.summary(), limits(&profile.name).unwrap_or_default())
+            let tags = nucleus.as_ref().map(|agents| agents.tags(&profile.name)).unwrap_or_default();
+            agent_line(profile, &tags, &limits(&profile.name).unwrap_or_default())
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if let Some(default) = nucleus.as_ref().and_then(|agents| agents.default.as_ref()) {
+        lines.push(format!(
+            "Start agents on {default}, the default, unless the user names another: nucli new -p <project> ... starts it."
+        ));
+    }
+    lines.join("\n")
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -609,7 +626,7 @@ fn profile_named(name: &str, cx: &App) -> Result<AgentProfile, String> {
 }
 
 fn profiles_list(cx: &App) -> String {
-    let text = profiles(cx);
+    let text = profiles(None, cx);
     if text.is_empty() { "(none)".into() } else { text }
 }
 
@@ -642,7 +659,7 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
 
 #[derive(Debug, PartialEq)]
 struct NewTab {
-    profile: String,
+    profile: Option<String>,
     project: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
@@ -650,8 +667,8 @@ struct NewTab {
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
-    let mut rest = args.iter();
-    let profile = rest.next().ok_or("Name an agent profile: run `nucli agents`.")?.clone();
+    let mut rest = args.iter().peekable();
+    let profile = rest.next_if(|first| !first.starts_with('-')).cloned();
     let (mut project, mut title, mut worktree, mut words) = (None, None, false, Vec::new());
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -673,7 +690,21 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if title.is_some() && !supervised {
         return Err("--title titles the task note, which only the Nucleus gets.".into());
     }
-    let profile = profile_named(&profile, cx)?;
+    let nucleus = nucleus_agents(caller, cx);
+    let profile = match (profile, &nucleus) {
+        (Some(name), _) => profile_named(&name, cx)?,
+        (None, Some(agents)) => agents
+            .default_profile()
+            .cloned()
+            .ok_or("There is no agent profile to start: the user adds one in Settings › Agents.")?,
+        (None, None) => return Err("Name an agent profile: run `nucli agents`.".into()),
+    };
+    let other = nucleus
+        .as_ref()
+        .and_then(|agents| agents.default.clone())
+        .filter(|default| *default != profile.name)
+        .map(|default| format!(", not the default {default}"))
+        .unwrap_or_default();
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
@@ -715,7 +746,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .map(|project| format!(" in {}", project.display_name()))
             .unwrap_or_default();
         let note = if supervised { format!(", with the task note {}", short(&id)) } else { String::new() };
-        Ok(format!("Started {} ({}){place}{branch}{note}.", short(&id), profile.name))
+        Ok(format!("Started {} ({}{other}){place}{branch}{note}.", short(&id), profile.name))
     };
     if !worktree {
         return Ok(done(start(None, cx)));
@@ -1078,7 +1109,7 @@ mod tests {
         assert_eq!(
             new_tab(&args("claude -p app --title Faster_search fix the search")).unwrap(),
             NewTab {
-                profile: "claude".into(),
+                profile: Some("claude".into()),
                 project: Some("app".into()),
                 title: Some("Faster_search".into()),
                 prompt: Some("fix the search".into()),
@@ -1093,7 +1124,22 @@ mod tests {
         assert_eq!((tab.project.as_deref(), tab.prompt.as_deref()), (Some("app"), Some("line one\nline two")));
         assert_eq!(new_tab(&args("claude fix --title x")).unwrap().title, None);
         assert!(new_tab(&args("claude --title")).is_err());
-        assert!(new_tab(&[]).is_err());
+        assert_eq!(new_tab(&[]).unwrap().profile, None);
+        let default = new_tab(&args("-p app --title Faster fix the search")).unwrap();
+        assert_eq!(default.profile, None);
+        assert_eq!((default.project.as_deref(), default.prompt.as_deref()), (Some("app"), Some("fix the search")));
+        assert_eq!(new_tab(&args("--worktree -p app fix")).unwrap().profile, None);
+    }
+
+    #[test]
+    fn marks_the_default_agent() {
+        let profile =
+            AgentProfile { name: "claude-personal".into(), executable: "claude".into(), ..Default::default() };
+        assert_eq!(
+            agent_line(&profile, &["default", "runs the Nucleus"], " · 5h 10%"),
+            "claude-personal  claude · default, runs the Nucleus · 5h 10%"
+        );
+        assert_eq!(agent_line(&profile, &[], ""), "claude-personal  claude");
     }
 
     #[test]
