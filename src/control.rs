@@ -1127,9 +1127,10 @@ fn review(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String,
         requester: caller.map(String::from),
         note,
         options,
+        wanted: files,
         files: None,
     };
-    let id = store::store(cx).update(cx, |store, cx| store.request_review(review, files, cx));
+    let id = store::store(cx).update(cx, |store, cx| store.request_review(review, cx));
     Ok(format!(
         "Review {id} is waiting for the user. Nucli types the decision into your prompt as a [nucli] line; until then, stop or talk to the user."
     ))

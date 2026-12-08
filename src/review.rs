@@ -20,6 +20,7 @@ pub struct Review {
     pub requester: Option<String>,
     pub note: String,
     pub options: Vec<String>,
+    pub wanted: Vec<String>,
     pub files: Option<Vec<Change>>,
 }
 
@@ -43,27 +44,34 @@ pub fn changes(dir: &Path, wanted: &[String]) -> Vec<Change> {
 }
 
 impl Store {
-    pub fn request_review(&mut self, mut review: Review, wanted: Vec<String>, cx: &mut Context<Self>) -> u64 {
+    pub fn request_review(&mut self, mut review: Review, cx: &mut Context<Self>) -> u64 {
         self.next_review += 1;
         let id = self.next_review;
         review.id = id;
-        let (dir, requester, note) = (review.project.clone(), review.requester.clone(), review.note.clone());
+        let (project, requester, note) = (review.project.clone(), review.requester.clone(), review.note.clone());
         self.reviews.push(review);
-        cx.spawn(async move |this, cx| {
-            let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
-            let _ = this.update(cx, |store, cx| {
-                if let Some(review) = store.reviews.iter_mut().find(|review| review.id == id) {
-                    review.files = Some(files);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.refresh_reviews(&[project], cx);
         if let Some(requester) = requester {
             self.mark_attention(&requester, Some(format!("Review: {note}")), cx);
         }
         self.changed(cx);
         id
+    }
+
+    pub fn refresh_reviews(&mut self, projects: &[PathBuf], cx: &mut Context<Self>) {
+        for review in self.reviews.iter().filter(|review| projects.contains(&review.project)) {
+            let (id, dir, wanted) = (review.id, review.project.clone(), review.wanted.clone());
+            cx.spawn(async move |this, cx| {
+                let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
+                let _ = this.update(cx, |store, cx| {
+                    if let Some(review) = store.reviews.iter_mut().find(|review| review.id == id) {
+                        review.files = Some(files);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn answer_review(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
@@ -400,6 +408,12 @@ mod tests {
         assert_eq!(all, vec![("a.txt".to_string(), 1), ("src/new.rs".to_string(), 2)]);
         let some: Vec<String> = changes(&dir, &["src".into()]).into_iter().map(|change| change.path).collect();
         assert_eq!(some, vec!["src/new.rs".to_string()]);
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        std::fs::remove_file(dir.join("src/new.rs")).unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let later: Vec<(String, char)> =
+            changes(&dir, &[]).into_iter().map(|change| (change.path, change.status)).collect();
+        assert_eq!(later, vec![("a.txt".to_string(), 'D'), ("b.txt".to_string(), 'U')]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -193,6 +193,15 @@ fn run(line: &str, cx: &mut App) {
             let state = crate::store::store(cx).read(cx).snapshot(false, cx);
             eprintln!("DUMP {}", serde_json::to_string(&state).unwrap_or_default());
             let store = crate::store::store(cx);
+            for review in &store.read(cx).reviews {
+                let files: Vec<String> = review
+                    .files
+                    .iter()
+                    .flatten()
+                    .map(|change| format!("{}{}+{}-{}", change.status, change.path, change.added, change.removed))
+                    .collect();
+                eprintln!("REVIEW {} files={files:?}", review.id);
+            }
             for (id, session) in store.read(cx).sessions.iter() {
                 let session = session.read(cx);
                 eprintln!(

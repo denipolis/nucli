@@ -96,8 +96,10 @@ impl Store {
                             *store.git_revisions.entry(path.clone()).or_insert(0) += 1;
                         }
                     }
-                    let changed: HashSet<PathBuf> = changed.into_iter().map(|(path, _)| path).collect();
-                    store.refresh_diffstats(changed.into_iter().collect(), cx);
+                    let changed: Vec<PathBuf> =
+                        changed.into_iter().map(|(path, _)| path).collect::<HashSet<_>>().into_iter().collect();
+                    store.refresh_reviews(&changed, cx);
+                    store.refresh_diffstats(changed, cx);
                     cx.notify();
                 });
                 if result.is_err() {
