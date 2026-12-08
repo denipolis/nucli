@@ -22,7 +22,7 @@ pub fn workspaces(catalog: &Catalog) -> Vec<RemoteWorkspace> {
     let mut found: Vec<RemoteWorkspace> = Vec::new();
     for project in &catalog.projects {
         if !found.iter().any(|workspace| workspace.name == project.workspace) {
-            found.push(RemoteWorkspace { name: project.workspace.clone(), open: true, muted: false });
+            found.push(RemoteWorkspace { name: project.workspace.clone(), open: true, ..Default::default() });
         }
     }
     found

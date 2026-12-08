@@ -2,6 +2,7 @@ mod act;
 pub mod chat;
 pub mod files;
 pub(crate) mod host;
+pub mod nucleus;
 pub mod page;
 pub mod pairing;
 mod remote;
@@ -47,6 +48,13 @@ pub fn is_mirror(id: &str) -> bool {
 
 pub fn mirror_id(key: &Key, tab: &str) -> String {
     format!("{MIRROR}{}:{tab}", &wire::encode_key(key)[..12])
+}
+
+pub fn plain_id(id: &str) -> &str {
+    match id.strip_prefix(MIRROR) {
+        Some(rest) => rest.split_once(':').map_or(rest, |(_, tab)| tab),
+        None => id,
+    }
 }
 
 fn valid_tab(id: &str) -> bool {
@@ -1032,6 +1040,9 @@ impl Uplink {
 
     fn receive_catalog(&mut self, key: Key, mut catalog: Catalog, cx: &mut Context<Self>) {
         catalog.tabs.retain(|tab| valid_tab(&tab.id));
+        for nucleus in catalog.workspaces.iter_mut().filter_map(|workspace| workspace.nucleus.as_mut()) {
+            nucleus.tab = nucleus.tab.take().filter(|tab| valid_tab(&tab.id));
+        }
         let previous = self.links.get(&key).and_then(|link| link.catalog.clone());
         if let Some(link) = self.links.get_mut(&key) {
             link.catalog = Some(catalog.clone());
@@ -1079,7 +1090,7 @@ impl Uplink {
             .collect();
         for (id, tab) in targets {
             let Some(session) = store::store(cx).read(cx).session(&id).cloned() else { continue };
-            let meta = catalog.as_ref().and_then(|catalog| catalog.tabs.iter().find(|item| item.id == tab).cloned());
+            let meta = catalog.as_ref().and_then(|catalog| catalog.tab(&tab).cloned());
             let project = meta.as_ref().and_then(|meta| {
                 catalog
                     .as_ref()?
@@ -1141,12 +1152,8 @@ impl Uplink {
         let store_entity = store::store(cx);
         if store_entity.read(cx).session(&id).is_none() {
             let catalog = self.links.get(&key).and_then(|link| link.catalog.clone()).unwrap_or_default();
-            let meta = catalog
-                .tabs
-                .iter()
-                .find(|item| item.id == tab)
-                .cloned()
-                .unwrap_or_else(|| RemoteTab { id: tab.to_string(), ..Default::default() });
+            let meta =
+                catalog.tab(tab).cloned().unwrap_or_else(|| RemoteTab { id: tab.to_string(), ..Default::default() });
             let project = catalog
                 .projects
                 .iter()
@@ -1270,6 +1277,9 @@ pub fn shared(tab: &str, cx: &App) -> bool {
     }
     let store = store::store(cx).read(cx);
     let Some(session) = store.session(tab) else { return false };
+    if let Some(workspace) = store.nucleus_of(tab) {
+        return !workspace.closed && workspace.host.is_none() && workspace_shared(workspace, cx);
+    }
     let found = store
         .workspaces
         .iter()
@@ -1303,6 +1313,32 @@ fn project_key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: &App) -> RemoteTab {
+    RemoteTab {
+        id: session.id.clone(),
+        title: session.display_title(),
+        kind: session.kind,
+        agent: session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string())),
+        program: session.program().map(String::from),
+        activity: session.activity,
+        attention: session.attention,
+        running: session.is_running(),
+        failed: matches!(session.exit, Some(code) if code != Some(0)),
+        color: session.color,
+        workspace: workspace.to_string(),
+        cwd: session.cwd.as_deref().map(crate::paths::display),
+        branch: session.branch.clone(),
+        notice: session.notice.as_ref().map(|(text, _)| text.clone()),
+        muted: !store.notifies(&session.id, cx),
+        info: session.agent_info.clone(),
+        limited: session.limited_until(),
+        chat: session.chat.capable,
+        profile: session.profile.clone(),
+        nucleus: session.nucleus,
+        ..Default::default()
+    }
+}
+
 fn catalog(device: &Device, cx: &App) -> Catalog {
     if device.blocked {
         return Catalog::default();
@@ -1318,6 +1354,8 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
             name: workspace.name.clone(),
             open: !workspace.closed,
             muted: !workspace.notifications.unwrap_or(true),
+            nucleus: (!workspace.closed && workspace_shared(workspace, cx))
+                .then(|| nucleus::share(workspace, store, cx)),
         })
         .collect();
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
@@ -1332,31 +1370,10 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
                 }
                 any = true;
                 catalog.tabs.push(RemoteTab {
-                    id: session.id.clone(),
-                    title: session.display_title(),
-                    kind: session.kind,
-                    agent: session
-                        .running_agent
-                        .clone()
-                        .or_else(|| session.agent.map(|kind| kind.command().to_string())),
-                    program: session.program().map(String::from),
-                    activity: session.activity,
-                    attention: session.attention,
-                    running: session.is_running(),
-                    failed: matches!(session.exit, Some(code) if code != Some(0)),
-                    color: session.color,
                     project: project_key(&project.path),
-                    workspace: workspace.name.clone(),
-                    cwd: session.cwd.as_deref().map(crate::paths::display),
-                    branch: session.branch.clone(),
-                    notice: session.notice.as_ref().map(|(text, _)| text.clone()),
-                    muted: !store.notifies(id, cx),
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
-                    info: session.agent_info.clone(),
                     panel: project.terminals.contains(id),
-                    limited: session.limited_until(),
-                    chat: session.chat.capable,
-                    profile: session.profile.clone(),
+                    ..remote_tab(store, session, &workspace.name, cx)
                 });
             }
             if project_on || any {

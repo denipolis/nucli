@@ -5,9 +5,10 @@ use gpui::{
 };
 
 use crate::commands::*;
-use crate::persist::{Note, Side};
+use crate::persist::{Hosted, Note, Side};
 use crate::session::{Activity, Session};
 use crate::store::Workspace;
+use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, nucleus, ui};
 
@@ -49,14 +50,20 @@ pub fn open_diff(
     let scroll = gpui::UniformListScrollHandle::new();
     view.diff = Some(Diff { project: project.clone(), file: file.clone(), lines: None, line, scroll });
     cx.notify();
+    let host = crate::uplink::remote_actions::host(&view.workspace, cx);
+    let remote = host.map(|key| crate::uplink::nucleus::diff(key, &project, &file, cx));
     cx.spawn(async move |view, cx| {
         let (dir, path) = (project.clone(), file.clone());
-        let lines = cx
-            .background_executor()
-            .spawn(async move {
-                crate::git::file_diff(&dir, &path, None).or_else(|| crate::git::plain_lines(&dir.join(&path)))
-            })
-            .await;
+        let lines = match remote {
+            Some(remote) => remote.await,
+            None => {
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::git::file_diff(&dir, &path, None).or_else(|| crate::git::plain_lines(&dir.join(&path)))
+                    })
+                    .await
+            }
+        };
         let _ = view.update(cx, |view, cx| {
             if let Some(diff) = view.diff.as_mut().filter(|diff| diff.project == project && diff.file == file) {
                 let lines = lines.unwrap_or_default();
@@ -358,19 +365,46 @@ pub fn canvas_menu(position: gpui::Point<gpui::Pixels>) -> Vec<menu::Item> {
     vec![menu::action("New Note Here…", move |view, window, cx| nucleus::new_note(view, Some(position), window, cx))]
 }
 
-fn place_note(view: &mut WorkspaceView, drag: &DraggedNote, window: &Window, cx: &mut App) {
+fn hosted(view: &WorkspaceView, cx: &App) -> bool {
+    view.state(cx).is_some_and(|state| state.host.is_some())
+}
+
+fn place_note(view: &mut WorkspaceView, drag: &DraggedNote, window: &Window, cx: &mut Context<WorkspaceView>) {
     view.moving_note = None;
     let (position, side) = anchor(view, window.mouse_position() - drag.grab.get(), window);
+    if hosted(view, cx) {
+        change_note(view, &drag.name, cx, |note| {
+            note.position = Some(position);
+            note.side = side;
+        });
+        return;
+    }
     let workspace = view.workspace.clone();
     crate::store::store(cx).update(cx, |store, cx| store.place_note(&workspace, &drag.name, position, side, cx));
 }
 
 fn remove_note(view: &WorkspaceView, name: &str, cx: &mut App) {
-    let workspace = view.workspace.clone();
-    crate::store::store(cx).update(cx, |store, cx| {
-        if store.remove_note(&workspace, name, cx) {
-            store.tell_nucleus(&workspace, format!("[nucli] the user removed the note {name}."), cx);
+    match hosted(view, cx) {
+        true => {
+            let action = NucleusAction::Remove { note: name.to_string() };
+            crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
         }
+        false => remove(&view.workspace, name, cx),
+    }
+}
+
+pub fn remove(workspace: &str, name: &str, cx: &mut App) {
+    crate::store::store(cx).update(cx, |store, cx| {
+        if store.remove_note(workspace, name, cx) {
+            store.tell_nucleus(workspace, format!("[nucli] the user removed the note {name}."), cx);
+        }
+    });
+}
+
+pub fn edit_text(workspace: &str, name: &str, text: String, cx: &mut App) {
+    edit_note(workspace, name, cx, |note| note.text = text.clone());
+    crate::store::store(cx).update(cx, |store, cx| {
+        store.tell_nucleus(workspace, format!("[nucli] the user edited the note {name}: {text}"), cx)
     });
 }
 
@@ -401,11 +435,10 @@ fn note_menu(note: &Note) -> Vec<menu::Item> {
             cx,
             move |text, view, _, cx| {
                 let text = crate::control::unescape(&text);
-                change_note(view, &name, cx, |note| note.text = text.clone());
-                let workspace = view.workspace.clone();
-                crate::store::store(cx).update(cx, |store, cx| {
-                    store.tell_nucleus(&workspace, format!("[nucli] the user edited the note {name}: {text}"), cx)
-                });
+                match hosted(view, cx) {
+                    true => change_note(view, &name, cx, |note| note.text = text),
+                    false => edit_text(&view.workspace, &name, text, cx),
+                }
             },
         );
     }));
@@ -450,17 +483,49 @@ pub fn change_note(
     cx: &mut Context<WorkspaceView>,
     change: impl FnOnce(&mut Note),
 ) {
+    if !hosted(view, cx) {
+        edit_note(&view.workspace, name, cx, change);
+        return;
+    }
+    if nucleus::watch_only(view, cx) {
+        return;
+    }
     let workspace = view.workspace.clone();
-    let Some(mut note) =
+    let Some(before) =
         view.state(cx).and_then(|state| state.nucleus.notes.iter().find(|note| note.name == name).cloned())
     else {
         return;
     };
-    change(&mut note);
-    crate::store::store(cx).update(cx, |store, cx| store.set_note(&workspace, note, cx));
+    let mut after = before.clone();
+    change(&mut after);
+    for action in crate::uplink::nucleus::note_changes(&before, &after) {
+        crate::uplink::remote_actions::nucleus_action(&workspace, action, cx);
+    }
+    crate::store::store(cx).update(cx, |store, cx| {
+        if let Some(known) = store
+            .workspace_mut(&workspace)
+            .and_then(|state| state.nucleus.notes.iter_mut().find(|note| note.name == after.name))
+        {
+            *known = after;
+        }
+        cx.notify();
+    });
 }
 
-fn task_lines(view: &WorkspaceView, session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
+pub fn edit_note(workspace: &str, name: &str, cx: &mut App, change: impl FnOnce(&mut Note)) {
+    let store = crate::store::store(cx);
+    let Some(mut note) = store
+        .read(cx)
+        .workspace(workspace)
+        .and_then(|state| state.nucleus.notes.iter().find(|note| note.name == name).cloned())
+    else {
+        return;
+    };
+    change(&mut note);
+    store.update(cx, |store, cx| store.set_note(workspace, note, cx));
+}
+
+fn task_lines(view: &WorkspaceView, session: &Entity<Session>, hosted: Option<&Hosted>, cx: &App) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let tick = view.store(cx).tick_fast;
     let data = session.read(cx);
@@ -484,31 +549,48 @@ fn task_lines(view: &WorkspaceView, session: &Entity<Session>, cx: &App) -> Vec<
                 .text_color(if waiting { theme.orange } else { theme.muted })
                 .child(short_status(data)),
         )
-        .children(nucleus::decides_in(data).filter(|_| waiting).map(|left| {
-            let left = left.as_secs();
-            div().flex_none().text_color(theme.orange).child(format!("decides in {}:{:02}", left / 60, left % 60))
-        }))
+        .children(hosted.map_or_else(|| nucleus::decides_in(data), |hosted| hosted.decides).filter(|_| waiting).map(
+            |left| {
+                let left = left.as_secs();
+                div().flex_none().text_color(theme.orange).child(format!("decides in {}:{:02}", left / 60, left % 60))
+            },
+        ))
         .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
         .children(data.worktree.as_ref().map(|worktree| {
             div().flex_none().text_color(theme.faint).child(format!("{} {}", icons::BRANCH, worktree.branch))
         }))
         .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)));
-    let latest = latest(data).map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
+    let latest = hosted
+        .map_or_else(|| latest(data), |hosted| hosted.latest.clone())
+        .map(|text| div().truncate().text_color(theme.faint).child(text).into_any_element());
     std::iter::once(line.into_any_element()).chain(latest).collect()
 }
 
-fn change_lines(view: &WorkspaceView, path: &std::path::Path, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+fn change_lines(
+    view: &WorkspaceView,
+    path: &std::path::Path,
+    hosted: Option<&Hosted>,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let store = view.store(cx);
-    let mut files: Vec<String> = store
-        .changed
-        .get(path)
-        .into_iter()
-        .flatten()
-        .map(|file| file.strip_prefix(path).unwrap_or(file).to_string_lossy().into_owned())
-        .collect();
-    files.sort();
-    let stat = store.diffstats.get(path).copied();
+    let (files, stat) = match hosted {
+        Some(hosted) => {
+            let stat = crate::git::DiffStat { added: hosted.added, removed: hosted.removed, files: hosted.files.len() };
+            (hosted.files.clone(), Some(stat))
+        }
+        None => {
+            let mut files: Vec<String> = store
+                .changed
+                .get(path)
+                .into_iter()
+                .flatten()
+                .map(|file| file.strip_prefix(path).unwrap_or(file).to_string_lossy().into_owned())
+                .collect();
+            files.sort();
+            (files, store.diffstats.get(path).copied())
+        }
+    };
     if files.is_empty() {
         return vec![div().text_color(theme.faint).child("no uncommitted changes").into_any_element()];
     }
@@ -618,10 +700,10 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let mut lines = Vec::new();
     if !note.folded {
         if let Some(session) = &session {
-            lines.extend(task_lines(view, session, cx));
+            lines.extend(task_lines(view, session, note.hosted.as_ref(), cx));
         }
         if let Some(path) = &note.changes {
-            lines.extend(change_lines(view, path, cx));
+            lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
         lines.extend(crate::note_text::rows(view, state, note, cx));
     }
@@ -851,18 +933,26 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                     .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
                     .child(text)
             };
-            let remembered = profile.filter(|name| nucleus::profiles(cx).iter().any(|item| &item.name == name));
+            let hosted = state.host.is_some();
+            let known: Vec<String> = match hosted {
+                true => crate::uplink::remote_actions::nucleus_agents(&view.workspace, cx)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect(),
+                false => nucleus::profiles(cx).into_iter().map(|item| item.name).collect(),
+            };
+            let remembered = profile.filter(|name| known.contains(name));
             match remembered {
+                _ if hosted && known.is_empty() => {
+                    line("its nucleus is not running there; this device can only watch", theme.faint).into_any_element()
+                }
                 Some(name) => div()
                     .flex()
                     .gap(px(12.0))
-                    .child(button("nucleus-start", format!("{} start with {name}", icons::RUN)).on_click(cx.listener(
-                        |view, _, window, cx| {
-                            let id = view.workspace.clone();
-                            crate::store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, true, None, cx));
-                            view.focus_current(window, cx);
-                        },
-                    )))
+                    .child(
+                        button("nucleus-start", format!("{} start with {name}", icons::RUN))
+                            .on_click(cx.listener(|view, _, window, cx| nucleus::restart(view, true, window, cx))),
+                    )
                     .child(
                         div()
                             .id("nucleus-choose")

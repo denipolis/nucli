@@ -1,0 +1,334 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{App, Task};
+
+use super::mirror_id;
+use super::protocol::{
+    NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteNote, RemoteNucleus, RemoteReview, Request, Response,
+};
+use super::wire::Key;
+use crate::git::{DiffLine, LineKind};
+use crate::note_text::Pick;
+use crate::persist::{Check, Hosted, Note, Side};
+use crate::store::{self, Store, Workspace};
+
+pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
+    let nucleus = &workspace.nucleus;
+    let tab = nucleus
+        .tab
+        .as_ref()
+        .and_then(|id| store.session(id))
+        .map(|session| super::remote_tab(store, session.read(cx), &workspace.name, cx));
+    RemoteNucleus {
+        tab,
+        profile: nucleus.profile.clone(),
+        starting: nucleus.starting || nucleus.saved.is_some(),
+        notes: nucleus.notes.iter().map(|note| note_out(note, store, cx)).collect(),
+        reviews: store
+            .reviews
+            .iter()
+            .filter(|review| review.workspace == workspace.id)
+            .map(|review| review_out(review, store, cx))
+            .collect(),
+    }
+}
+
+fn note_out(note: &Note, store: &Store, cx: &App) -> RemoteNote {
+    let session = note.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
+    let (files, added, removed) = match &note.changes {
+        Some(path) => {
+            let mut files: Vec<String> = store
+                .changed
+                .get(path)
+                .into_iter()
+                .flatten()
+                .map(|file| file.strip_prefix(path).unwrap_or(file).to_string_lossy().into_owned())
+                .collect();
+            files.sort();
+            let stat = store.diffstats.get(path).copied().unwrap_or_default();
+            (files, stat.added, stat.removed)
+        }
+        None => (Vec::new(), 0, 0),
+    };
+    let checks = note
+        .checks
+        .iter()
+        .filter_map(|(item, check)| match check {
+            Check::Pending => Some(RemoteCheck { item: item.clone(), reason: None }),
+            Check::Rejected(reason, at) if at.elapsed() < crate::note_text::REJECTED_FOR => {
+                Some(RemoteCheck { item: item.clone(), reason: Some(reason.clone()) })
+            }
+            Check::Rejected(..) => None,
+        })
+        .collect();
+    RemoteNote {
+        name: note.name.clone(),
+        title: note.title.clone(),
+        text: note.text.clone(),
+        tab: note.tab.clone(),
+        changes: note.changes.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        left: note.side == Side::Left,
+        color: note.color,
+        folded: note.folded,
+        groups: note.groups.clone(),
+        position: note.position,
+        checks,
+        latest: session.and_then(crate::nucleus_view::latest),
+        decides: session.and_then(crate::nucleus::decides_in).map(|left| left.as_secs()),
+        files,
+        added,
+        removed,
+    }
+}
+
+fn review_out(review: &crate::review::Review, store: &Store, cx: &App) -> RemoteReview {
+    let from = review
+        .requester
+        .as_ref()
+        .and_then(|tab| store.session(tab))
+        .map(|session| match session.read(cx).nucleus {
+            true => "the nucleus".to_string(),
+            false => session.read(cx).display_title(),
+        })
+        .unwrap_or_default();
+    RemoteReview {
+        id: review.id,
+        project: review.project.to_string_lossy().into_owned(),
+        from,
+        note: review.note.clone(),
+        options: review.options.clone(),
+        files: review.files.as_ref().map(|files| {
+            files
+                .iter()
+                .map(|change| RemoteChange {
+                    path: change.path.clone(),
+                    status: change.status.to_string(),
+                    staged: change.staged,
+                    added: change.added,
+                    removed: change.removed,
+                })
+                .collect()
+        }),
+    }
+}
+
+fn side(left: bool) -> Side {
+    if left { Side::Left } else { Side::Right }
+}
+
+pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), String> {
+    let id = {
+        let store = store::store(cx).read(cx);
+        store
+            .workspaces
+            .iter()
+            .find(|item| item.name == workspace && !item.closed && super::workspace_shared(item, cx))
+            .map(|item| item.id.clone())
+            .ok_or_else(|| "This workspace is not shared.".to_string())?
+    };
+    let edit =
+        |note: &str, cx: &mut App, change: &dyn Fn(&mut Note)| crate::nucleus_view::edit_note(&id, note, cx, change);
+    match action {
+        NucleusAction::Start { profile } => return crate::nucleus::switch(&id, &profile, cx),
+        NucleusAction::Restart { fresh, prompt } => {
+            store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, prompt, cx))
+        }
+        NucleusAction::Fold { note, folded } => edit(&note, cx, &|note| note.folded = folded),
+        NucleusAction::Group { note, group, folded } => edit(&note, cx, &|note| {
+            note.groups.insert(group.clone(), folded);
+        }),
+        NucleusAction::Color { note, color } => edit(&note, cx, &|note| note.color = color),
+        NucleusAction::Title { note, title } => edit(&note, cx, &|note| note.title = title.clone()),
+        NucleusAction::Text { note, text } => crate::nucleus_view::edit_text(&id, &note, text, cx),
+        NucleusAction::Place { note, position, left } => {
+            store::store(cx).update(cx, |store, cx| store.place_note(&id, &note, position, side(left), cx))
+        }
+        NucleusAction::Dock { note, left } => edit(&note, cx, &|note| {
+            note.side = side(left);
+            note.position = None;
+        }),
+        NucleusAction::Remove { note } => crate::nucleus_view::remove(&id, &note, cx),
+        NucleusAction::Pick { note, item, pick } => {
+            let pick = match pick {
+                NotePick::Check => Pick::Check,
+                NotePick::Withdraw => Pick::Withdraw,
+                NotePick::Close => Pick::Close,
+                NotePick::Reopen => Pick::Reopen,
+                NotePick::Unknown => return Err("Unsupported action.".into()),
+            };
+            crate::note_text::pick_item(&id, &note, &item, pick, cx)
+        }
+        NucleusAction::New { text, position, left } => crate::nucleus::add_note(&id, text, position, side(left), cx),
+        NucleusAction::Approve { review, said } => return crate::review::approve(&id, review, said, cx),
+        NucleusAction::Decline { review, reason } => return crate::review::decline_with(&id, review, &reason, cx),
+        NucleusAction::Unknown => return Err("Unsupported action.".into()),
+    }
+    Ok(())
+}
+
+pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) {
+    let nucleus = &mut remote.nucleus;
+    nucleus.hosted = shared.is_some();
+    let Some(shared) = shared else {
+        nucleus.shown = false;
+        nucleus.tab = None;
+        nucleus.notes.clear();
+        nucleus.reviews.clear();
+        nucleus.watching = None;
+        return;
+    };
+    nucleus.tab = shared.tab.as_ref().map(|tab| mirror_id(key, &tab.id));
+    nucleus.profile = shared.profile.clone();
+    nucleus.starting = shared.starting;
+    nucleus.notes = shared.notes.iter().map(|note| note_in(note, key)).collect();
+    nucleus.reviews = shared.reviews.clone();
+}
+
+fn note_in(note: &RemoteNote, key: &Key) -> Note {
+    let checks = note
+        .checks
+        .iter()
+        .map(|check| {
+            let state = match &check.reason {
+                Some(reason) => Check::Rejected(reason.clone(), Instant::now()),
+                None => Check::Pending,
+            };
+            (check.item.clone(), state)
+        })
+        .collect();
+    Note {
+        name: note.name.clone(),
+        title: note.title.clone(),
+        text: note.text.clone(),
+        tab: note.tab.as_ref().map(|tab| mirror_id(key, tab)),
+        changes: note.changes.as_ref().map(PathBuf::from),
+        side: side(note.left),
+        color: note.color,
+        folded: note.folded,
+        groups: note.groups.clone(),
+        position: note.position,
+        checks,
+        hosted: Some(Hosted {
+            latest: note.latest.clone(),
+            decides: note.decides.map(Duration::from_secs),
+            files: note.files.clone(),
+            added: note.added,
+            removed: note.removed,
+        }),
+    }
+}
+
+pub fn note_changes(before: &Note, after: &Note) -> Vec<NucleusAction> {
+    let note = || after.name.clone();
+    let mut actions = Vec::new();
+    if before.title != after.title {
+        actions.push(NucleusAction::Title { note: note(), title: after.title.clone() });
+    }
+    if before.text != after.text {
+        actions.push(NucleusAction::Text { note: note(), text: after.text.clone() });
+    }
+    if before.color != after.color {
+        actions.push(NucleusAction::Color { note: note(), color: after.color });
+    }
+    if before.folded != after.folded {
+        actions.push(NucleusAction::Fold { note: note(), folded: after.folded });
+    }
+    for (group, folded) in &after.groups {
+        if before.groups.get(group) != Some(folded) {
+            actions.push(NucleusAction::Group { note: note(), group: group.clone(), folded: *folded });
+        }
+    }
+    let left = after.side == Side::Left;
+    match after.position {
+        Some(position) if before.position != after.position || before.side != after.side => {
+            actions.push(NucleusAction::Place { note: note(), position, left })
+        }
+        None if before.position.is_some() || before.side != after.side => {
+            actions.push(NucleusAction::Dock { note: note(), left })
+        }
+        _ => {}
+    }
+    actions
+}
+
+pub fn diff(key: Key, project: &Path, file: &str, cx: &mut App) -> Task<Option<Vec<DiffLine>>> {
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(None) };
+    let (project, path) = (project.to_string_lossy().into_owned(), file.to_string());
+    let request = Request::Diff { project: project.clone(), path: path.clone(), commit: None };
+    let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
+    cx.spawn(async move |cx| {
+        let Ok(Response::Diff { lines }) = answered.await else {
+            let whole = cx.update(|cx| uplink.update(cx, |uplink, _| uplink.ask(key, Request::File { project, path })));
+            let Ok(Response::File { text, binary: false, .. }) = whole.await else { return None };
+            return Some(crate::git::text_lines(&text));
+        };
+        Some(
+            lines
+                .into_iter()
+                .map(|line| DiffLine {
+                    kind: match line.kind {
+                        super::protocol::LineKind::Added => LineKind::Added,
+                        super::protocol::LineKind::Removed => LineKind::Removed,
+                        super::protocol::LineKind::Context => LineKind::Context,
+                    },
+                    text: line.text,
+                    old: line.old,
+                    new: line.new,
+                })
+                .collect(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sends_only_what_the_user_changed_on_a_note() {
+        let before = Note { name: "plan".into(), text: "- [ ] a".into(), ..Default::default() };
+        let mut after = before.clone();
+        after.folded = true;
+        after.groups.insert("Done".into(), false);
+        assert_eq!(
+            note_changes(&before, &after),
+            vec![
+                NucleusAction::Fold { note: "plan".into(), folded: true },
+                NucleusAction::Group { note: "plan".into(), group: "Done".into(), folded: false },
+            ]
+        );
+        let placed = Note { position: Some([10.0, 20.0]), side: Side::Left, ..before.clone() };
+        assert_eq!(
+            note_changes(&before, &placed),
+            vec![NucleusAction::Place { note: "plan".into(), position: [10.0, 20.0], left: true }]
+        );
+        assert_eq!(
+            note_changes(&placed, &Note { position: None, side: Side::Right, ..placed.clone() }),
+            vec![NucleusAction::Dock { note: "plan".into(), left: false }]
+        );
+        assert!(note_changes(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn mirrors_notes_with_the_tabs_of_this_device() {
+        let key = [3; 32];
+        let note = RemoteNote {
+            name: "3f2a9c1d".into(),
+            tab: Some("3f2a9c1d-aaaa".into()),
+            checks: vec![
+                RemoteCheck { item: "ship".into(), reason: None },
+                RemoteCheck { item: "docs".into(), reason: Some("not yet".into()) },
+            ],
+            decides: Some(90),
+            ..Default::default()
+        };
+        let mirrored = note_in(&note, &key);
+        assert_eq!(mirrored.tab, Some(mirror_id(&key, "3f2a9c1d-aaaa")));
+        assert_eq!(mirrored.checks.get("ship"), Some(&Check::Pending));
+        assert!(matches!(mirrored.checks.get("docs"), Some(Check::Rejected(reason, _)) if reason == "not yet"));
+        assert_eq!(mirrored.hosted.and_then(|hosted| hosted.decides), Some(Duration::from_secs(90)));
+        let notes = vec![note_in(&note, &key)];
+        assert!(crate::note_text::target(&notes, "3f2a9c1d").is_some());
+    }
+}

@@ -2,13 +2,14 @@ use gpui::prelude::FluentBuilder;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::git::Change;
 use crate::palette::{self, Palette};
 use crate::store::{self, Store};
+use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
@@ -86,13 +87,91 @@ fn approved(count: usize, staged: Result<(), String>, said: &str) -> String {
     }
 }
 
+struct Shown {
+    id: u64,
+    project: PathBuf,
+    from: String,
+    note: String,
+    options: Vec<String>,
+    files: Option<Vec<Change>>,
+}
+
+fn hosted(view: &WorkspaceView, cx: &App) -> bool {
+    view.state(cx).is_some_and(|state| state.host.is_some())
+}
+
+fn shown(view: &WorkspaceView, cx: &App) -> Vec<Shown> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    if state.host.is_some() {
+        return state
+            .nucleus
+            .reviews
+            .iter()
+            .map(|review| Shown {
+                id: review.id,
+                project: PathBuf::from(&review.project),
+                from: review.from.clone(),
+                note: review.note.clone(),
+                options: review.options.clone(),
+                files: review.files.as_ref().map(|files| {
+                    files
+                        .iter()
+                        .map(|change| Change {
+                            path: change.path.clone(),
+                            status: change.status.chars().next().unwrap_or('M'),
+                            staged: change.staged,
+                            added: change.added,
+                            removed: change.removed,
+                        })
+                        .collect()
+                }),
+            })
+            .collect();
+    }
+    let store = view.store(cx);
+    store
+        .reviews
+        .iter()
+        .filter(|review| review.workspace == view.workspace)
+        .map(|review| Shown {
+            id: review.id,
+            project: review.project.clone(),
+            from: review
+                .requester
+                .as_ref()
+                .and_then(|tab| store.session(tab))
+                .map(|session| match session.read(cx).nucleus {
+                    true => "the nucleus".to_string(),
+                    false => session.read(cx).display_title(),
+                })
+                .unwrap_or_default(),
+            note: review.note.clone(),
+            options: review.options.clone(),
+            files: review.files.clone(),
+        })
+        .collect()
+}
+
+pub fn count(view: &WorkspaceView, cx: &App) -> usize {
+    shown(view, cx).len()
+}
+
 fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(review) = view.store(cx).reviews.iter().find(|review| review.id == id) else { return };
+    if crate::nucleus::watch_only(view, cx) {
+        return;
+    }
+    let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
     let finish = move |said: String, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
         if view.diff.is_some() {
             crate::nucleus::watch(view, None, window, cx);
         }
-        approve(id, said, cx);
+        match hosted(view, cx) {
+            true => {
+                let action = NucleusAction::Approve { review: id, said };
+                crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+            }
+            false => _ = approve(&view.workspace, id, said, cx),
+        }
     };
     let theme = ui::theme(cx);
     let first = palette::Item::new("approve", move |view, window, cx| {
@@ -114,12 +193,15 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
     view.show_palette(palette, window, cx);
 }
 
-fn approve(id: u64, said: String, cx: &mut Context<WorkspaceView>) {
+pub fn approve(workspace: &str, id: u64, said: String, cx: &mut App) -> Result<(), String> {
     let store = store::store(cx);
-    let Some(review) = store.read(cx).reviews.iter().find(|review| review.id == id) else { return };
+    let Some(review) = store.read(cx).reviews.iter().find(|review| review.id == id && review.workspace == workspace)
+    else {
+        return Err("This review is no longer open.".into());
+    };
     let (dir, paths): (PathBuf, Vec<String>) =
         (review.project.clone(), review.files.iter().flatten().map(|change| change.path.clone()).collect());
-    cx.spawn(async move |_, cx| {
+    cx.spawn(async move |cx| {
         let count = paths.len();
         let result = cx
             .background_executor()
@@ -129,17 +211,35 @@ fn approve(id: u64, said: String, cx: &mut Context<WorkspaceView>) {
         store.update(cx, |store, cx| store.answer_review(id, text, cx));
     })
     .detach();
+    Ok(())
 }
 
 fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    crate::actions::prompt(view, "why decline? (sent to the nucleus)", "", window, cx, move |reason, _, _, cx| {
-        let text = if reason.is_empty() {
-            "declined by the user.".to_string()
-        } else {
-            format!("declined by the user: {reason}")
-        };
-        store::store(cx).update(cx, |store, cx| store.answer_review(id, text, cx));
+    if crate::nucleus::watch_only(view, cx) {
+        return;
+    }
+    crate::actions::prompt(view, "why decline? (sent to the nucleus)", "", window, cx, move |reason, view, _, cx| {
+        match hosted(view, cx) {
+            true => {
+                let action = NucleusAction::Decline { review: id, reason };
+                crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+            }
+            false => _ = decline_with(&view.workspace, id, &reason, cx),
+        }
     });
+}
+
+pub fn decline_with(workspace: &str, id: u64, reason: &str, cx: &mut App) -> Result<(), String> {
+    let store = store::store(cx);
+    if !store.read(cx).reviews.iter().any(|review| review.id == id && review.workspace == workspace) {
+        return Err("This review is no longer open.".into());
+    }
+    let text = match reason.is_empty() {
+        true => "declined by the user.".to_string(),
+        false => format!("declined by the user: {reason}"),
+    };
+    store.update(cx, |store, cx| store.answer_review(id, text, cx));
+    Ok(())
 }
 
 fn button(
@@ -154,8 +254,7 @@ fn button(
 
 pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
     let Some(state) = view.state(cx) else { return Vec::new() };
-    let shown: Vec<&Review> =
-        view.store(cx).reviews.iter().filter(|review| review.workspace == view.workspace).collect();
+    let shown = shown(view, cx);
     let theme = ui::theme(cx);
     shown
         .into_iter()
@@ -193,15 +292,10 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                     })
                     .collect(),
             };
-            let from = review
-                .requester
-                .as_ref()
-                .and_then(|tab| view.store(cx).session(tab))
-                .map(|session| match session.read(cx).nucleus {
-                    true => " · from the nucleus".to_string(),
-                    false => format!(" · from {}", session.read(cx).display_title()),
-                })
-                .unwrap_or_default();
+            let from = match review.from.is_empty() {
+                true => String::new(),
+                false => format!(" · from {}", review.from),
+            };
             let project_name = state.project(&review.project).map(|project| project.display_name()).unwrap_or_default();
             let frame = SharedString::from(format!("review-{id}"));
             crate::nucleus_view::frame(frame, theme.orange, false, &theme)

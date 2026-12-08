@@ -813,7 +813,14 @@ impl Store {
                 }
             }
             SessionEvent::Watch(tab) => {
-                let found = self.sessions.keys().filter(|id| id.starts_with(tab.as_str())).cloned().collect::<Vec<_>>();
+                let host = &id[..id.len() - crate::uplink::plain_id(&id).len()];
+                let found = self
+                    .sessions
+                    .keys()
+                    .filter(|other| other.starts_with(host) && crate::uplink::is_mirror(other) == !host.is_empty())
+                    .filter(|other| crate::uplink::plain_id(other).starts_with(tab.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 if let (Some(window), [found]) = (self.window_of(&id), found.as_slice()) {
                     let found = found.clone();
                     cx.defer(move |cx| {

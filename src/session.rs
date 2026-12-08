@@ -288,6 +288,7 @@ impl Session {
         self.limit = tab.limited_until().map(|reset| crate::limit::Limited { reset, at: None });
         self.project = PathBuf::from(&tab.project);
         self.profile = tab.profile.clone();
+        self.nucleus = tab.nucleus;
         let chat = self.chat.capable;
         self.chat.capable = tab.chat;
         self.chat.shown = tab.chat;

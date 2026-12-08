@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext, Context, PromptLevel, Window};
 
-use super::protocol::{Action, Catalog, Request, Response, TabAction};
+use super::protocol::{Action, Catalog, NucleusAction, Request, Response, TabAction};
 use super::wire::{self, Key};
 use crate::menu::{self, Item};
 use crate::palette::{self, Palette};
@@ -42,6 +42,27 @@ fn send(workspace: String, key: Key, request: Request, cx: &mut App) {
     .detach();
 }
 
+pub fn nucleus_action(workspace: &str, action: NucleusAction, cx: &mut App) {
+    let Some(key) = host(workspace, cx).filter(|_| control(workspace, cx)) else { return };
+    let Some(name) = store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone()) else { return };
+    send(workspace.to_string(), key, Request::Nucleus { workspace: name, action }, cx);
+}
+
+pub fn nucleus_agents(workspace: &str, cx: &App) -> Vec<(String, String)> {
+    host(workspace, cx)
+        .and_then(|key| catalog(&key, cx))
+        .filter(|catalog| catalog.control)
+        .map(|catalog| {
+            catalog
+                .launchers
+                .into_iter()
+                .filter(|launcher| launcher.agent)
+                .map(|launcher| (launcher.name, launcher.command))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn tab_action(workspace: &str, id: &str, action: TabAction, cx: &mut App) {
     if let Some(key) = host(workspace, cx) {
         send(workspace.to_string(), key, Request::Tab { tab: tab_of(id), action }, cx);
@@ -55,7 +76,7 @@ pub fn project_action(workspace: &str, path: &Path, action: Action, cx: &mut App
     }
 }
 
-fn control(workspace: &str, cx: &App) -> bool {
+pub fn control(workspace: &str, cx: &App) -> bool {
     host(workspace, cx).and_then(|key| catalog(&key, cx)).is_some_and(|catalog| catalog.control)
 }
 

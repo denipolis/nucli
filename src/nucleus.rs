@@ -8,6 +8,7 @@ use crate::palette::{self, Palette};
 use crate::persist::{Note, NucleusFile, SavedTab, Side};
 use crate::session::{Activity, Kind, Session};
 use crate::store::{self, Store, Workspace};
+use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
 use crate::{icons, paths, settings};
 
@@ -20,6 +21,8 @@ pub struct Nucleus {
     pub watching: Option<String>,
     pub starting: bool,
     pub notes: Vec<Note>,
+    pub hosted: bool,
+    pub reviews: Vec<crate::uplink::protocol::RemoteReview>,
 }
 
 impl Nucleus {
@@ -127,7 +130,7 @@ pub fn profiles(cx: &App) -> Vec<AgentProfile> {
 
 impl Store {
     pub fn nucleus_of(&self, tab: &str) -> Option<&Workspace> {
-        self.workspaces.iter().find(|workspace| workspace.nucleus.tab.as_deref() == Some(tab))
+        self.every_workspace().find(|workspace| workspace.nucleus.tab.as_deref() == Some(tab))
     }
 
     pub fn start_nucleus(
@@ -178,7 +181,7 @@ impl Store {
     }
 
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
-        let Some(target) = self.workspace(workspace) else { return };
+        let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
         let Some(profile) = target.nucleus.profile.clone() else { return };
         let Some(profile) = settings::get(cx).agents.iter().find(|item| item.name == profile).cloned() else { return };
         let current = target.nucleus.tab.clone();
@@ -337,7 +340,19 @@ fn update(view: &WorkspaceView, cx: &mut App, change: impl FnOnce(&mut Nucleus))
 }
 
 pub fn shown(view: &WorkspaceView, cx: &App) -> bool {
-    view.state(cx).is_some_and(|state| state.nucleus.shown && state.host.is_none())
+    view.state(cx).is_some_and(|state| state.nucleus.shown && available(state))
+}
+
+fn available(state: &Workspace) -> bool {
+    state.host.is_none() || state.nucleus.hosted
+}
+
+fn hosted(view: &WorkspaceView, cx: &App) -> bool {
+    view.state(cx).is_some_and(|state| state.host.is_some())
+}
+
+pub fn watch_only(view: &WorkspaceView, cx: &App) -> bool {
+    hosted(view, cx) && !crate::uplink::remote_actions::control(&view.workspace, cx)
 }
 
 pub fn session(view: &WorkspaceView, cx: &App) -> Option<gpui::Entity<Session>> {
@@ -346,7 +361,7 @@ pub fn session(view: &WorkspaceView, cx: &App) -> Option<gpui::Entity<Session>> 
 }
 
 pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+    if view.state(cx).is_none_or(|state| !available(state)) {
         return;
     }
     view.settings = None;
@@ -382,11 +397,15 @@ fn start(view: &WorkspaceView, profile: AgentProfile, prompt: Option<String>, cx
 }
 
 pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+    if view.state(cx).is_none_or(|state| !available(state)) {
         return;
     }
     if shown(view, cx) && session(view, cx).is_some() {
         watch(view, None, window, cx);
+        return;
+    }
+    if hosted(view, cx) && !session(view, cx).is_some_and(|session| session.read(cx).is_running()) {
+        set_shown(view, true, window, cx);
         return;
     }
     crate::actions::prompt(view, "ask the nucleus", "", window, cx, |text, view, window, cx| {
@@ -415,6 +434,10 @@ pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Works
 }
 
 pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if hosted(view, cx) {
+        choose_there(view, window, cx);
+        return;
+    }
     let theme = crate::ui::theme(cx);
     let profiles = profiles(cx);
     let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
@@ -429,24 +452,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 let profile = profile.clone();
                 move |view, window, cx| {
                     let id = view.workspace.clone();
-                    let running = view.state(cx).and_then(|state| state.nucleus.tab.clone());
-                    let profile = profile.clone();
-                    store::store(cx).update(cx, |store, cx| {
-                        let current = running.as_ref().and_then(|tab| store.session(tab)).map(|session| {
-                            let session = session.read(cx);
-                            (session.profile.as_ref() == Some(&profile.name), session.is_running())
-                        });
-                        match current {
-                            Some((true, true)) => {}
-                            Some((true, false)) => store.restart_nucleus(&id, false, None, cx),
-                            _ => {
-                                if let Some(running) = running {
-                                    store.close_tab(&running, cx);
-                                }
-                                store.start_nucleus(&id, profile, None, None, cx);
-                            }
-                        }
-                    });
+                    let _ = switch(&id, &profile.name, cx);
                     view.focus_current(window, cx);
                 }
             })
@@ -472,7 +478,7 @@ pub fn new_note(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    if view.state(cx).is_none_or(|state| state.host.is_some()) {
+    if view.state(cx).is_none_or(|state| !available(state)) || watch_only(view, cx) {
         return;
     }
     let (position, side) = match at {
@@ -487,23 +493,93 @@ pub fn new_note(
             return;
         }
         let workspace = view.workspace.clone();
-        let Some(state) = view.state(cx) else { return };
-        let name = (1..)
-            .map(|number| format!("user-{number}"))
-            .find(|name| state.nucleus.notes.iter().all(|note| &note.name != name))
-            .unwrap_or_default();
-        let note = Note { name: name.clone(), title: "your note".into(), text: text.clone(), ..Default::default() };
-        store::store(cx).update(cx, |store, cx| {
-            store.set_note(&workspace, Note { side, position, ..note }, cx);
-            store.tell_nucleus(&workspace, format!("[nucli] the user added the note {name}: {text}"), cx);
-        });
+        match hosted(view, cx) {
+            true => {
+                let action = NucleusAction::New { text, position, left: side == Side::Left };
+                crate::uplink::remote_actions::nucleus_action(&workspace, action, cx);
+            }
+            false => add_note(&workspace, text, position, side, cx),
+        }
         set_shown(view, true, window, cx);
     });
 }
 
+pub fn add_note(workspace: &str, text: String, position: Option<[f32; 2]>, side: Side, cx: &mut App) {
+    let Some(state) = store::store(cx).read(cx).workspace(workspace) else { return };
+    let name = (1..)
+        .map(|number| format!("user-{number}"))
+        .find(|name| state.nucleus.notes.iter().all(|note| &note.name != name))
+        .unwrap_or_default();
+    let note = Note { name: name.clone(), title: "your note".into(), text: text.clone(), ..Default::default() };
+    store::store(cx).update(cx, |store, cx| {
+        store.set_note(workspace, Note { side, position, ..note }, cx);
+        store.tell_nucleus(workspace, format!("[nucli] the user added the note {name}: {text}"), cx);
+    });
+}
+
+pub fn switch(workspace: &str, profile: &str, cx: &mut App) -> Result<(), String> {
+    let profile = profiles(cx)
+        .into_iter()
+        .find(|item| item.name == profile)
+        .ok_or_else(|| format!("There is no agent named {profile}."))?;
+    let running = store::store(cx).read(cx).workspace(workspace).and_then(|state| state.nucleus.tab.clone());
+    store::store(cx).update(cx, |store, cx| {
+        let current = running.as_ref().and_then(|tab| store.session(tab)).map(|session| {
+            let session = session.read(cx);
+            (session.profile.as_ref() == Some(&profile.name), session.is_running())
+        });
+        match current {
+            Some((true, true)) => {}
+            Some((true, false)) => store.restart_nucleus(workspace, false, None, cx),
+            _ => {
+                if let Some(running) = running {
+                    store.close_tab(&running, cx);
+                }
+                store.start_nucleus(workspace, profile, None, None, cx);
+            }
+        }
+    });
+    Ok(())
+}
+
+fn choose_there(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let theme = crate::ui::theme(cx);
+    let agents = crate::uplink::remote_actions::nucleus_agents(&view.workspace, cx);
+    let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
+    let initial = agents.iter().position(|(name, _)| Some(name) == remembered.as_ref()).unwrap_or(0);
+    let items = agents
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, command))| {
+            let (glyph, color) = icons::agent(&command);
+            let profile = name.clone();
+            let mut item = palette::Item::new(name, move |view, window, cx| {
+                let action = NucleusAction::Start { profile: profile.clone() };
+                crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+                view.focus_current(window, cx);
+            })
+            .glyph(glyph, Some(color.color(theme.dark)))
+            .detail(if index < 9 { (index + 1).to_string() } else { String::new() });
+            item.digit = Some(index + 1);
+            item
+        })
+        .collect();
+    let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
+    let palette = cx.new(|cx| {
+        let mut palette =
+            Palette::new("nucleus agent", &format!("runs the Nucleus of {name} there"), items, initial, cx);
+        palette.digits = true;
+        palette
+    });
+    view.show_palette(palette, window, cx);
+}
+
 pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let id = view.workspace.clone();
-    store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, None, cx));
+    match hosted(view, cx) {
+        true => crate::uplink::remote_actions::nucleus_action(&id, NucleusAction::Restart { fresh, prompt: None }, cx),
+        false => store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, None, cx)),
+    }
     set_shown(view, true, window, cx);
 }
 

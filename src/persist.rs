@@ -263,6 +263,17 @@ pub struct Note {
     pub position: Option<[f32; 2]>,
     #[serde(skip)]
     pub checks: BTreeMap<String, Check>,
+    #[serde(skip)]
+    pub hosted: Option<Hosted>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Hosted {
+    pub latest: Option<String>,
+    pub decides: Option<std::time::Duration>,
+    pub files: Vec<String>,
+    pub added: usize,
+    pub removed: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]

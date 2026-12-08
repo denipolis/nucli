@@ -1,12 +1,13 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::chat_text::Block;
 use crate::persist::{Check, Note};
 use crate::store::Workspace;
+use crate::uplink::protocol::{NotePick, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus_view, ui};
 
@@ -308,7 +309,9 @@ pub fn linked(item: &str) -> (&str, Option<&str>) {
 
 pub fn target<'a>(notes: &'a [Note], name: &str) -> Option<&'a Note> {
     notes.iter().find(|note| note.name == name).or_else(|| {
-        notes.iter().find(|note| note.tab.as_ref().is_some_and(|tab| !name.is_empty() && tab.starts_with(name)))
+        notes.iter().find(|note| {
+            note.tab.as_ref().is_some_and(|tab| !name.is_empty() && crate::uplink::plain_id(tab).starts_with(name))
+        })
     })
 }
 
@@ -569,13 +572,27 @@ fn item_rows(
 }
 
 fn picked(view: &mut WorkspaceView, name: &str, item: &str, choice: Pick, cx: &mut Context<WorkspaceView>) {
+    if view.state(cx).is_none_or(|state| state.host.is_none()) {
+        pick_item(&view.workspace, name, item, choice, cx);
+        return;
+    }
+    let pick = match choice {
+        Pick::Check => NotePick::Check,
+        Pick::Withdraw => NotePick::Withdraw,
+        Pick::Close => NotePick::Close,
+        Pick::Reopen => NotePick::Reopen,
+    };
+    let action = NucleusAction::Pick { note: name.to_string(), item: item.to_string(), pick };
+    crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+}
+
+pub fn pick_item(workspace: &str, name: &str, item: &str, choice: Pick, cx: &mut App) {
     let mut told = None;
-    nucleus_view::change_note(view, name, cx, |note| told = pick(note, item, choice).ok());
+    nucleus_view::edit_note(workspace, name, cx, |note| told = pick(note, item, choice).ok());
     let Some(line) = told else { return };
-    let workspace = view.workspace.clone();
-    let heard = crate::store::store(cx).update(cx, |store, cx| store.tell_nucleus(&workspace, line, cx));
+    let heard = crate::store::store(cx).update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
     if !heard && choice == Pick::Check {
-        nucleus_view::change_note(view, name, cx, |note| {
+        nucleus_view::edit_note(workspace, name, cx, |note| {
             if let Ok(text) = edit(&note.text, &Edit::Done(item.to_string())) {
                 note.text = text;
             }

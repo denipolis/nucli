@@ -37,6 +37,8 @@ fn arrange(target: &mut Project, catalog: &Catalog, key: &Key, workspace: &str, 
 
 fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
     let name = remote.name.clone();
+    let shared = catalog.workspaces.iter().find(|workspace| workspace.name == name).and_then(|w| w.nucleus.as_ref());
+    super::nucleus::apply(remote, shared, key);
     let place = match &remote.selected {
         Some(Selected::Tab(tab)) => remote.project_of(tab).map(|project| {
             let index = project.tabs.iter().position(|item| item == tab).unwrap_or(0);
@@ -128,10 +130,17 @@ impl Uplink {
             .filter(|remote| !remote.closed && host_of(remote, &encoded))
             .map(|remote| remote.name.clone())
             .collect();
+        let nuclei = catalog
+            .workspaces
+            .iter()
+            .filter(|workspace| names.contains(&workspace.name))
+            .filter_map(|workspace| workspace.nucleus.as_ref()?.tab.as_ref());
         let wanted: Vec<String> = catalog
             .tabs
             .iter()
-            .filter(|tab| names.contains(&tab.workspace) && valid_tab(&tab.id))
+            .filter(|tab| names.contains(&tab.workspace))
+            .chain(nuclei)
+            .filter(|tab| valid_tab(&tab.id))
             .map(|tab| tab.id.clone())
             .collect();
         for tab in &wanted {

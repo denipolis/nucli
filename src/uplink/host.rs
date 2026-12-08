@@ -319,6 +319,10 @@ impl Uplink {
             }
             _ if !control => reply(&outbox, failed("This computer lets this device view only.")),
             Request::Tab { tab, action } => act::tab(&outbox, id, tab, action, cx),
+            Request::Nucleus { workspace, action } => match super::nucleus::act(&workspace, action, cx) {
+                Ok(()) => reply(&outbox, Response::Done),
+                Err(reason) => reply(&outbox, failed(reason)),
+            },
             Request::Attach { tab, name, size } => self.accept_attach(key, outbox, id, &tab, name, size, cx),
             Request::Folders { path } => {
                 let home = dirs::home_dir().unwrap_or_default();

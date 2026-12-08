@@ -753,6 +753,11 @@ impl Session {
         let Some(workspace) = store.read(cx).workspace_of(&self.id).map(|workspace| workspace.id.clone()) else {
             return;
         };
+        if self.remote.is_some() {
+            let action = crate::uplink::protocol::NucleusAction::Restart { fresh: false, prompt: Some(text) };
+            cx.defer(move |cx| crate::uplink::remote_actions::nucleus_action(&workspace, action, cx));
+            return;
+        }
         cx.defer(move |cx| store.update(cx, |store, cx| store.restart_nucleus(&workspace, false, Some(text), cx)));
     }
 
@@ -1963,7 +1968,10 @@ fn nucleus_tabs(session: &Session, cx: &App) -> crate::chat_text::Tabs {
     workspace
         .all_projects()
         .flat_map(|project| &project.tabs)
-        .filter_map(|id| store.session(id).map(|tab| (crate::control::short(id).to_string(), tab.clone())))
+        .filter_map(|id| {
+            let short = crate::control::short(crate::uplink::plain_id(id)).to_string();
+            store.session(id).map(|tab| (short, tab.clone()))
+        })
         .collect()
 }
 

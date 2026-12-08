@@ -7,7 +7,7 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
@@ -55,6 +55,7 @@ pub struct RemoteTab {
     pub limited: Option<SystemTime>,
     pub chat: bool,
     pub profile: Option<String>,
+    pub nucleus: bool,
 }
 
 impl RemoteTab {
@@ -74,6 +75,17 @@ impl RemoteTab {
         } else {
             None
         }
+    }
+}
+
+impl Catalog {
+    pub fn tab(&self, id: &str) -> Option<&RemoteTab> {
+        self.tabs.iter().find(|tab| tab.id == id).or_else(|| {
+            self.workspaces
+                .iter()
+                .filter_map(|workspace| workspace.nucleus.as_ref()?.tab.as_ref())
+                .find(|tab| tab.id == id)
+        })
     }
 }
 
@@ -102,6 +114,7 @@ impl Default for RemoteTab {
             limited: None,
             chat: false,
             profile: None,
+            nucleus: false,
         }
     }
 }
@@ -234,6 +247,56 @@ pub struct RemoteWorkspace {
     pub name: String,
     pub open: bool,
     pub muted: bool,
+    pub nucleus: Option<RemoteNucleus>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteNucleus {
+    pub tab: Option<RemoteTab>,
+    pub profile: Option<String>,
+    pub starting: bool,
+    pub notes: Vec<RemoteNote>,
+    pub reviews: Vec<RemoteReview>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteNote {
+    pub name: String,
+    pub title: String,
+    pub text: String,
+    pub tab: Option<String>,
+    pub changes: Option<String>,
+    pub left: bool,
+    pub color: Option<ItemColor>,
+    pub folded: bool,
+    pub groups: std::collections::BTreeMap<String, bool>,
+    pub position: Option<[f32; 2]>,
+    pub checks: Vec<RemoteCheck>,
+    pub latest: Option<String>,
+    pub decides: Option<u64>,
+    pub files: Vec<String>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteCheck {
+    pub item: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteReview {
+    pub id: u64,
+    pub project: String,
+    pub from: String,
+    pub note: String,
+    pub options: Vec<String>,
+    pub files: Option<Vec<RemoteChange>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -406,6 +469,87 @@ pub enum Request {
         tab: String,
         action: TabAction,
     },
+    Nucleus {
+        workspace: String,
+        action: NucleusAction,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum NucleusAction {
+    Start {
+        profile: String,
+    },
+    Restart {
+        fresh: bool,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    Fold {
+        note: String,
+        folded: bool,
+    },
+    Group {
+        note: String,
+        group: String,
+        folded: bool,
+    },
+    Color {
+        note: String,
+        color: Option<ItemColor>,
+    },
+    Title {
+        note: String,
+        title: String,
+    },
+    Text {
+        note: String,
+        text: String,
+    },
+    Place {
+        note: String,
+        position: [f32; 2],
+        left: bool,
+    },
+    Dock {
+        note: String,
+        left: bool,
+    },
+    Remove {
+        note: String,
+    },
+    Pick {
+        note: String,
+        item: String,
+        pick: NotePick,
+    },
+    New {
+        text: String,
+        position: Option<[f32; 2]>,
+        left: bool,
+    },
+    Approve {
+        review: u64,
+        said: String,
+    },
+    Decline {
+        review: u64,
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotePick {
+    Check,
+    Withdraw,
+    Close,
+    Reopen,
     #[serde(other)]
     Unknown,
 }
@@ -852,6 +996,43 @@ mod tests {
         assert_eq!(messages[0].task.as_ref().map(|task| task.kind), Some(ChatTaskKind::Shell));
         let older: RemoteTab = serde_json::from_str(r#"{"id":"t","kind":"agent"}"#).unwrap();
         assert!(!older.chat);
+    }
+
+    #[test]
+    fn nucleus_travels_and_falls_back() {
+        let nucleus = RemoteNucleus {
+            tab: Some(RemoteTab { id: "n".into(), nucleus: true, ..Default::default() }),
+            profile: Some("Claude".into()),
+            notes: vec![RemoteNote {
+                name: "plan".into(),
+                text: "- [ ] ship".into(),
+                checks: vec![RemoteCheck { item: "ship".into(), reason: None }],
+                ..Default::default()
+            }],
+            reviews: vec![RemoteReview { id: 3, files: Some(Vec::new()), ..Default::default() }],
+            ..Default::default()
+        };
+        let catalog = Catalog {
+            workspaces: vec![RemoteWorkspace { name: "w".into(), nucleus: Some(nucleus), ..Default::default() }],
+            ..Default::default()
+        };
+        let message = Message::Catalog(catalog.clone());
+        assert!(matches!(decode(&self::message(&message)), Some(Frame::Message(decoded)) if decoded == message));
+        assert!(catalog.tab("n").is_some_and(|tab| tab.nucleus));
+        let pick = Request::Nucleus {
+            workspace: "w".into(),
+            action: NucleusAction::Pick { note: "plan".into(), item: "ship".into(), pick: NotePick::Check },
+        };
+        let message = Message::Request { id: 2, request: pick };
+        assert!(matches!(decode(&self::message(&message)), Some(Frame::Message(decoded)) if decoded == message));
+        let newer: Request =
+            serde_json::from_str(r#"{"kind":"nucleus","workspace":"w","action":{"do":"dance"}}"#).unwrap();
+        assert!(matches!(newer, Request::Nucleus { action: NucleusAction::Unknown, .. }));
+        let picked: NucleusAction =
+            serde_json::from_str(r#"{"do":"pick","note":"n","item":"i","pick":"later"}"#).unwrap();
+        assert!(matches!(picked, NucleusAction::Pick { pick: NotePick::Unknown, .. }));
+        let older: RemoteWorkspace = serde_json::from_str(r#"{"name":"w","open":true}"#).unwrap();
+        assert!(older.nucleus.is_none());
     }
 
     #[test]

@@ -290,10 +290,10 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
 }
 
 fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
-    let state = view.state(cx).filter(|state| state.host.is_none())?;
+    let state = view.state(cx).filter(|state| state.host.is_none() || state.nucleus.hosted)?;
     let on = state.nucleus.shown;
     let theme = ui::theme(cx);
-    let reviews = view.store(cx).reviews.iter().filter(|review| review.workspace == view.workspace).count();
+    let reviews = crate::review::count(view, cx);
     let status = crate::nucleus_view::nucleus_glyph(view, cx);
     let working = status.is_some();
     let attention = crate::nucleus::session(view, cx).is_some_and(|session| session.read(cx).attention);

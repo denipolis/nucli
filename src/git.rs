@@ -293,7 +293,7 @@ pub fn plain_lines(path: &Path) -> Option<Vec<DiffLine>> {
     read_text(path).map(|text| text_lines(&text))
 }
 
-fn text_lines(text: &str) -> Vec<DiffLine> {
+pub fn text_lines(text: &str) -> Vec<DiffLine> {
     text.lines()
         .enumerate()
         .map(|(index, line)| DiffLine {
