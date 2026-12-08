@@ -325,7 +325,7 @@ pub fn themes(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             item.preview = Some(std::rc::Rc::new(move |_, _, cx| {
                 let mut settings = settings::get(cx).clone();
                 settings.theme = preview_id.clone();
-                cx.set_global(settings);
+                settings::install(settings, cx);
             }));
             item
         })

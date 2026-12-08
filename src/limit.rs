@@ -194,11 +194,12 @@ impl Session {
 
 impl Store {
     pub fn autoping(&mut self, cx: &mut Context<Self>) {
-        if !crate::settings::get(cx).auto_ping {
-            return;
-        }
         let now = SystemTime::now();
-        let sessions: Vec<_> = self.sessions.values().cloned().collect();
+        let pings = |id: &str| {
+            let workspace = self.workspace_of(id).map(|workspace| workspace.id.as_str()).unwrap_or_default();
+            crate::settings::of(cx, workspace).auto_ping
+        };
+        let sessions: Vec<_> = self.sessions.values().filter(|session| pings(&session.read(cx).id)).cloned().collect();
         for entity in sessions {
             let (next, first) = entity.update(cx, |session, cx| session.autoping(now, cx));
             let id = entity.read(cx).id.clone();

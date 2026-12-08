@@ -316,7 +316,7 @@ pub fn run() {
     application.run(|cx: &mut App| {
         load_fonts(cx);
         let (settings, onboarding) = first_launch(cx);
-        cx.set_global(settings);
+        settings::install(settings, cx);
         update::init(cx);
         theme::reload(cx);
         ui::init(cx);

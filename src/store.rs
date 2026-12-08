@@ -968,10 +968,9 @@ impl Store {
         if with_output {
             let _ = std::fs::create_dir_all(paths::scrollback_dir());
         }
-        let restore = settings::get(cx).restore_tabs;
         let taken: std::collections::HashSet<String> =
             self.sessions.values().filter_map(|session| session.read(cx).conversation.clone()).collect();
-        let saved = |ids: &[String], fallback: &[SavedTab]| -> Vec<SavedTab> {
+        let saved = |ids: &[String], fallback: &[SavedTab], restore: bool| -> Vec<SavedTab> {
             if ids.is_empty() && !fallback.is_empty() {
                 return fallback.to_vec();
             }
@@ -1001,13 +1000,13 @@ impl Store {
                 })
                 .collect()
         };
-        let project_file = |project: &Project| ProjectFile {
+        let project_file = |project: &Project, restore: bool| ProjectFile {
             path: project.path.clone(),
             name: project.name.clone(),
             color: project.color,
             collapsed: project.collapsed,
-            tabs: saved(&project.tabs, &project.saved),
-            terminals: saved(&project.terminals, &project.saved_terminals),
+            tabs: saved(&project.tabs, &project.saved, restore),
+            terminals: saved(&project.terminals, &project.saved_terminals, restore),
             active_tab: project.active_tab.clone(),
             terminal_shown: project.terminal_shown,
             file_groups: project.groups.clone(),
@@ -1026,14 +1025,15 @@ impl Store {
             workspaces: self
                 .workspaces
                 .iter()
-                .map(|workspace| WorkspaceFile {
+                .map(|workspace| (workspace, settings::of(cx, &workspace.id).restore_tabs))
+                .map(|(workspace, restore)| WorkspaceFile {
                     id: workspace.id.clone(),
                     name: workspace.name.clone(),
                     closed: workspace.closed,
                     window: workspace.window.clone(),
                     selected: workspace.selected.clone(),
-                    projects: workspace.projects.iter().map(project_file).collect(),
-                    scratch: project_file(&workspace.scratch),
+                    projects: workspace.projects.iter().map(|project| project_file(project, restore)).collect(),
+                    scratch: project_file(&workspace.scratch, restore),
                     layouts: workspace.layouts.clone(),
                     notifications: workspace.notifications,
                     uplink: workspace.uplink,
@@ -1056,7 +1056,7 @@ impl Store {
                     let remote_file = |project: &Project| ProjectFile {
                         tabs: Vec::new(),
                         terminals: Vec::new(),
-                        ..project_file(project)
+                        ..project_file(project, false)
                     };
                     Some(RemoteFile {
                         id: workspace.id.clone(),

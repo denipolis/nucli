@@ -211,7 +211,7 @@ impl Onboarding {
         if !settings.shells.is_empty() {
             self.shells = settings.shells.iter().cloned().map(|shell| (shell, true)).collect();
         }
-        cx.set_global(settings);
+        settings::install(settings, cx);
         self.import = Some(import);
         self.go(Step::Ready, cx);
     }
@@ -258,7 +258,7 @@ impl Onboarding {
         settings.shells = self.shells.iter().filter(|(_, on)| *on).map(|(shell, _)| shell.clone()).collect();
         cx.remove_global::<Active>();
         settings.write();
-        cx.set_global(settings);
+        settings::install(settings, cx);
         if let Some(import) = self.import.take() {
             if let Some(keys) = import.keybindings {
                 let _ = paths::write_atomic(&paths::keybindings_file(), keys.as_bytes());

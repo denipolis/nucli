@@ -44,6 +44,8 @@ const SECTIONS: [(SettingsSection, &str, &str, &str); 9] = [
     (SettingsSection::Keybindings, icons::KEYBOARD, "Keybindings", "Click a key, then press the new one."),
 ];
 
+const WORKSPACE_SECTIONS: [SettingsSection; 1] = [SettingsSection::General];
+
 const AGENT_FIELDS: [(&str, &str); 4] =
     [("Name", "name"), ("Executable", "executable"), ("Arguments", "--arguments"), ("Config folder", "default")];
 const SHELL_FIELDS: [(&str, &str); 2] = [("Name", "name"), ("Path", "/bin/sh")];
@@ -52,6 +54,7 @@ const THEME_COLUMNS: usize = 3;
 pub struct SettingsPage {
     pub focus: FocusHandle,
     pub selected: Option<Selected>,
+    pub scope: Option<String>,
     filter: Entity<TextInput>,
     recording: Option<(&'static str, Subscription)>,
     font_picker: Entity<crate::font_picker::FontPicker>,
@@ -101,6 +104,7 @@ pub fn show(
         view.settings = Some(SettingsPage {
             focus,
             selected,
+            scope: None,
             filter,
             recording: None,
             font_picker: cx.new(|cx| crate::font_picker::FontPicker::new(window, cx)),
@@ -234,6 +238,16 @@ pub fn group(theme: &Theme) -> Div {
 }
 
 pub fn row(label: &'static str, hint: impl Into<SharedString>, control: impl IntoElement, theme: &Theme) -> Div {
+    scoped_row(label, hint, None, control, theme)
+}
+
+fn scoped_row(
+    label: &'static str,
+    hint: impl Into<SharedString>,
+    origin: Option<AnyElement>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> Div {
     let hint = hint.into();
     div()
         .flex()
@@ -250,9 +264,95 @@ pub fn row(label: &'static str, hint: impl Into<SharedString>, control: impl Int
                 .flex_col()
                 .min_w_0()
                 .child(label)
-                .when(!hint.is_empty(), |this| this.child(div().text_color(theme.faint).child(hint))),
+                .when(!hint.is_empty(), |this| this.child(div().text_color(theme.faint).child(hint)))
+                .children(origin),
         )
         .child(div().flex_none().child(control))
+}
+
+#[derive(Clone)]
+pub struct Scope {
+    pub workspace: Option<String>,
+    pub global: Settings,
+    pub current: Settings,
+    pub names: Vec<(String, String)>,
+}
+
+impl Scope {
+    fn name(&self, id: &str) -> Option<&str> {
+        self.names.iter().find(|(known, _)| known == id).map(|(_, name)| name.as_str())
+    }
+}
+
+fn origin(scope: &Scope, path: &'static [&'static str], global: String, theme: &Theme) -> Option<AnyElement> {
+    let Some(workspace) = scope.workspace.clone() else {
+        let names: Vec<&str> = scope.global.overridden_in(path).iter().filter_map(|id| scope.name(id)).collect();
+        let text = match names.as_slice() {
+            [] => return None,
+            [one] => format!("{one} sets its own"),
+            many => format!("{} set their own", many.join(", ")),
+        };
+        return Some(div().text_color(theme.faint).child(text).into_any_element());
+    };
+    if !scope.global.overrides(&workspace, path) {
+        return Some(div().text_color(theme.faint).child(format!("from all workspaces: {global}")).into_any_element());
+    }
+    Some(
+        div()
+            .flex()
+            .gap(px(6.0))
+            .text_color(theme.faint)
+            .child(div().text_color(theme.accent).child("set here"))
+            .child(format!("· all workspaces: {global}"))
+            .child(
+                div()
+                    .id(SharedString::from(format!("inherit-{}", path.join("."))))
+                    .hover(|style| style.text_color(theme.accent))
+                    .child(icons::DISCARD)
+                    .tooltip(ui::tooltip("Use the value of All Workspaces"))
+                    .on_click(move |_, _, cx| settings::inherit(&workspace, path, cx)),
+            )
+            .into_any_element(),
+    )
+}
+
+fn on_off(on: bool) -> String {
+    if on { "on" } else { "off" }.into()
+}
+
+fn scoped_checkbox(
+    id: &'static str,
+    on: bool,
+    scope: &Scope,
+    set: fn(&mut Settings, bool),
+    theme: &Theme,
+) -> Stateful<Div> {
+    let workspace = scope.workspace.clone();
+    div()
+        .id(id)
+        .text_color(if on { theme.accent } else { theme.muted })
+        .hover(|style| style.text_color(theme.text))
+        .child(icons::checkbox(on))
+        .on_click(move |_, _, cx| settings::update_in(workspace.as_deref(), cx, |settings| set(settings, !on)))
+}
+
+fn switch_row(
+    (label, hint): (&'static str, &'static str),
+    key: &'static [&'static str],
+    scope: &Scope,
+    get: fn(&Settings) -> bool,
+    set: fn(&mut Settings, bool),
+    theme: &Theme,
+) -> Div {
+    let id = key.last().copied().unwrap_or_default();
+    let (on, global) = (get(&scope.current), get(&scope.global));
+    scoped_row(
+        label,
+        hint,
+        origin(scope, key, on_off(global), theme),
+        scoped_checkbox(id, on, scope, set, theme),
+        theme,
+    )
 }
 
 pub fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
@@ -402,15 +502,101 @@ fn table(
     }))
 }
 
-fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
+fn reopen_row(scope: &Scope, theme: &Theme) -> Div {
+    switch_row(
+        ("Reopen tabs", "Reopen tabs and agent conversations from the last session"),
+        &["restore_tabs"],
+        scope,
+        |settings| settings.restore_tabs,
+        |settings, on| settings.restore_tabs = on,
+        theme,
+    )
+}
+
+fn auto_ping_row(scope: &Scope, theme: &Theme) -> Div {
+    switch_row(
+        ("Auto-ping", "Tell an agent to continue once its usage limit resets"),
+        &["auto_ping"],
+        scope,
+        |settings| settings.auto_ping,
+        |settings, on| settings.auto_ping = on,
+        theme,
+    )
+}
+
+fn workspace_general(scope: &Scope, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+    let Some(id) = scope.workspace.clone() else { return Vec::new() };
+    let Some(state) = store::store(cx).read(cx).workspace(&id) else { return Vec::new() };
+    let only = |text: &'static str| Some(div().text_color(theme.faint).child(text).into_any_element());
+    let notify = state.notifications.unwrap_or(true);
+    let mut own = group(theme).child(scoped_row(
+        "Notifications",
+        "Notify for this workspace's agents; a project's or tab's own menu overrides it",
+        only("this workspace only"),
+        div()
+            .id("workspace-notifications")
+            .text_color(if notify { theme.accent } else { theme.muted })
+            .hover(|style| style.text_color(theme.text))
+            .child(icons::checkbox(notify))
+            .on_click({
+                let id = id.clone();
+                move |_, _, cx| crate::actions::set_workspace_notifications(&id, !notify, cx)
+            }),
+        theme,
+    ));
+    if crate::uplink::Uplink::enabled(cx) {
+        let shared = crate::uplink::workspace_shared(state, cx);
+        let global = on_off(scope.global.uplink.share);
+        let origin = match state.uplink {
+            Some(_) => div()
+                .flex()
+                .gap(px(6.0))
+                .text_color(theme.faint)
+                .child(div().text_color(theme.accent).child("set here"))
+                .child(format!("· all workspaces: {global}"))
+                .child(
+                    div()
+                        .id("inherit-uplink-share")
+                        .hover(|style| style.text_color(theme.accent))
+                        .child(icons::DISCARD)
+                        .tooltip(ui::tooltip("Use the value of All Workspaces"))
+                        .on_click({
+                            let id = id.clone();
+                            move |_, _, cx| {
+                                store::store(cx).update(cx, |store, cx| {
+                                    if let Some(workspace) = store.workspace_mut(&id) {
+                                        workspace.uplink = None;
+                                    }
+                                    store.changed(cx);
+                                })
+                            }
+                        }),
+                ),
+            None => div().text_color(theme.faint).child(format!("from all workspaces: {global}")),
+        };
+        own = own.child(scoped_row(
+            "Share over Uplink",
+            "Paired devices see this workspace; a project's or tab's own menu overrides it",
+            Some(origin.into_any_element()),
+            div()
+                .id("workspace-uplink-share")
+                .text_color(if shared { theme.accent } else { theme.muted })
+                .hover(|style| style.text_color(theme.text))
+                .child(icons::checkbox(shared))
+                .on_click(move |_, _, cx| crate::actions::set_workspace_shared(&id, !shared, cx)),
+            theme,
+        ));
+    }
+    vec![
+        group(theme).child(reopen_row(scope, theme)).child(auto_ping_row(scope, theme)).into_any_element(),
+        own.into_any_element(),
+    ]
+}
+
+fn general(current: &Settings, scope: &Scope, theme: &Theme) -> Vec<AnyElement> {
     vec![
         group(theme)
-            .child(row(
-                "Reopen tabs",
-                "Reopen tabs and agent conversations from the last session",
-                checkbox("restore-tabs", current.restore_tabs, |settings, on| settings.restore_tabs = on, theme),
-                theme,
-            ))
+            .child(reopen_row(scope, theme))
             .child(row(
                 "Agents as chat",
                 "Show agent tabs as a chat with an input box, Chat or Terminal shows the whole terminal",
@@ -423,12 +609,7 @@ fn general(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
                 checkbox("notifications", current.notifications, |settings, on| settings.notifications = on, theme),
                 theme,
             ))
-            .child(row(
-                "Auto-ping",
-                "Tell an agent to continue once its usage limit resets",
-                checkbox("auto-ping", current.auto_ping, |settings, on| settings.auto_ping = on, theme),
-                theme,
-            ))
+            .child(auto_ping_row(scope, theme))
             .child(row(
                 "Updates",
                 "Check GitHub for a new version. Install on restart downloads it in the background",
@@ -832,10 +1013,30 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         crate::uplink::page::ensure(view, window, cx);
     }
     let theme = ui::theme(cx);
-    let current = settings::get(cx).clone();
+    let names: Vec<(String, String)> =
+        view.store(cx).workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone())).collect();
+    let workspace = view
+        .settings
+        .as_ref()
+        .and_then(|page| page.scope.clone())
+        .filter(|scope| names.iter().any(|(id, _)| id == scope));
+    let current = match &workspace {
+        Some(id) => settings::of(cx, id).clone(),
+        None => settings::get(cx).clone(),
+    };
+    let scope = Scope {
+        workspace: workspace.clone(),
+        global: settings::get(cx).clone(),
+        current: current.clone(),
+        names: names.clone(),
+    };
     let system_dark = ui::system_dark(cx);
     let custom = crate::theme::custom(cx).to_vec();
-    let section = view.store(cx).ui.settings_section;
+    let stored = view.store(cx).ui.settings_section;
+    let section = match workspace {
+        Some(_) if !WORKSPACE_SECTIONS.contains(&stored) => SettingsSection::General,
+        _ => stored,
+    };
     let (title, description) = SECTIONS
         .iter()
         .find(|(id, ..)| *id == section)
@@ -851,26 +1052,70 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .bg(theme.surface)
         .border_r_1()
         .border_color(theme.border)
-        .children(SECTIONS.iter().map(|(id, glyph, label, _)| {
-            let id = *id;
-            let active = id == section;
-            div()
-                .id(SharedString::from(format!("settings-{label}")))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(3.0))
-                .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                .when(!active, |this| {
-                    this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
-                })
-                .child(div().flex_none().w(px(16.0)).child(*glyph))
-                .child(*label)
-                .on_click(move |_, _, cx| set_section(id, cx))
-        }));
+        .children(SECTIONS.iter().filter(|(id, ..)| workspace.is_none() || WORKSPACE_SECTIONS.contains(id)).map(
+            |(id, glyph, label, _)| {
+                let id = *id;
+                let active = id == section;
+                div()
+                    .id(SharedString::from(format!("settings-{label}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(3.0))
+                    .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!active, |this| {
+                        this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+                    })
+                    .child(div().flex_none().w(px(16.0)).child(*glyph))
+                    .child(*label)
+                    .on_click(move |_, _, cx| set_section(id, cx))
+            },
+        ));
+    let switcher = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.border)
+        .children(
+            std::iter::once((None, "All Workspaces".to_string()))
+                .chain(names.iter().map(|(id, name)| (Some(id.clone()), name.clone())))
+                .map(|(id, name)| {
+                    let active = id == workspace;
+                    let glyph = if id.is_some() { icons::WINDOW } else { icons::SETTINGS };
+                    div()
+                        .id(SharedString::from(format!("settings-scope-{}", id.as_deref().unwrap_or("all"))))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                        .when(!active, |this| {
+                            this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+                        })
+                        .child(glyph)
+                        .child(name)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(page) = &mut view.settings {
+                                page.scope = id.clone();
+                            }
+                            cx.notify();
+                        }))
+                }),
+        );
+    let scope_line = workspace.as_ref().and_then(|id| scope.name(id)).map(|name| {
+        format!(
+            "Only what a workspace can set for itself. {name} follows All Workspaces until you change a setting here."
+        )
+    });
     let body = match (section, &view.settings) {
-        (SettingsSection::General, _) => general(&current, &theme),
+        (SettingsSection::General, _) if workspace.is_some() => workspace_general(&scope, &theme, cx),
+        (SettingsSection::General, _) => general(&current, &scope, &theme),
         (SettingsSection::Appearance, _) => appearance(&current, &custom, system_dark, &theme),
         (SettingsSection::Terminal, Some(page)) => {
             terminal(&current, page.font_picker.clone().into_any_element(), &theme)
@@ -897,24 +1142,28 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 cx.stop_propagation();
             }
         }))
-        .child(nav)
+        .flex_col()
+        .child(switcher)
         .child(
-            div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .w(px(820.0))
-                    .max_w_full()
-                    .p(px(20.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_size(px(20.0)).line_height(px(28.0)).child(title))
-                            .child(div().text_color(theme.faint).child(description)),
-                    )
-                    .children(body),
+            div().flex().flex_1().min_h_0().child(nav).child(
+                div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .w(px(820.0))
+                        .max_w_full()
+                        .p(px(20.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(px(20.0)).line_height(px(28.0)).child(title))
+                                .child(div().text_color(theme.faint).child(description))
+                                .children(scope_line.map(|line| div().text_color(theme.accent).child(line))),
+                        )
+                        .children(body),
+                ),
             ),
         )
         .into_any_element()

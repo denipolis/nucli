@@ -1215,7 +1215,7 @@ pub fn end_theme_preview(cx: &mut App) {
     if let Ok(Some(saved)) = settings::Settings::read()
         && saved.theme != settings::get(cx).theme
     {
-        cx.set_global(saved);
+        settings::install(saved, cx);
     }
 }
 
@@ -1258,6 +1258,7 @@ pub fn set_workspace_name(id: &str, name: String, cx: &mut App) {
         store.changed(cx);
         store.windows.get(id).copied()
     });
+    settings::rename(id, &name, cx);
     if let Some(handle) = handle {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.set_window_title(&name));
@@ -1304,6 +1305,7 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 }
                 store.changed(cx);
             });
+            settings::forget(&id, cx);
             window.remove_window();
             cx.defer(|cx| {
                 let store = store::store(cx);
