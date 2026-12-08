@@ -66,6 +66,23 @@ fn asks(lines: &[String], top: usize, last: usize) -> bool {
         })
 }
 
+pub fn limit_wait(lines: &[String]) -> Option<String> {
+    let last = lines.iter().rposition(|line| !blank(line))?;
+    let start = last.saturating_sub(12);
+    (start..=last).rev().find_map(|row| {
+        let near = lines[row.saturating_sub(1).max(start)..=row].join(" ").to_lowercase();
+        if !near.contains("usage limit") && !near.contains("/usage-credits") {
+            return None;
+        }
+        let part = lines[row].split(['·', '•']).map(str::trim).find(|part| {
+            let text = part.to_lowercase();
+            text.contains("continu") && text.contains("automatically")
+        })?;
+        let mut chars = part.chars();
+        chars.next().map(|first| first.to_lowercase().chain(chars).collect())
+    })
+}
+
 pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
     asks(lines, top, last) || options(lines, top, last).is_some()
 }
@@ -376,6 +393,23 @@ mod tests {
         let mut tall = lines("  ⏸ plan mode on (shift+tab to cycle)");
         tall.extend(std::iter::repeat_n(String::new(), 30));
         assert_eq!(mode(&tall).as_deref(), Some("plan mode"));
+    }
+
+    #[test]
+    fn reads_the_usage_limit_wait_apart_from_questions() {
+        let wait = "  Usage limit reached · limit resets 9:40am\n  Continuing automatically at 9:40am · Esc to cancel · /usage-credits to continue now";
+        let below = format!("⏺ You've hit your 5-hour limit · resets 9:40am\n\n{RULE_LINE}\n❯ \n{RULE_LINE}\n{wait}\n");
+        let instead = format!("⏺ You've hit your 5-hour limit · resets 9:40am\n\n{RULE_LINE}\n{wait}\n{RULE_LINE}\n");
+        for text in [below, instead] {
+            assert_eq!(limit_wait(&screen(&text, 30)).as_deref(), Some("continuing automatically at 9:40am"));
+        }
+        let paused = "⏺ Goal paused · usage limit reached · continues automatically when it resets";
+        assert_eq!(limit_wait(&screen(paused, 30)).as_deref(), Some("continues automatically when it resets"));
+        let question =
+            format!("{RULE_LINE}\n Continue automatically after the update?\n\n Enter to confirm · Esc to cancel\n");
+        assert_eq!(limit_wait(&screen(&question, 30)), None);
+        let quoted = format!("⏺ It said usage limit reached.\n\n{}\n{RULE_LINE}\n❯ \n{RULE_LINE}\n", "\n".repeat(14));
+        assert_eq!(limit_wait(&screen(&quoted, 40)), None);
     }
 
     #[test]

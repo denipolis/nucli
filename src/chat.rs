@@ -163,6 +163,7 @@ pub struct Chat {
     pub messages: std::rc::Rc<Vec<Message>>,
     pub outgoing: Vec<Sent>,
     pub asking: bool,
+    pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
     cache_warned: bool,
@@ -1092,6 +1093,9 @@ impl Session {
     }
 
     pub fn asked(&self, lines: &[String]) -> Option<(usize, usize)> {
+        if crate::strip::limit_wait(lines).is_some() {
+            return None;
+        }
         if self.agent().is_some_and(|agent| agent.input_frame) {
             return crate::strip::frame(lines)
                 .filter(|(top, bottom)| self.is_running() && crate::strip::dialog(lines, *top, *bottom));
@@ -1120,6 +1124,9 @@ impl Session {
         }
         let lines = self.terminal.screen_lines();
         let peek = self.chat.peek;
+        if peek == Peek::Off && crate::strip::limit_wait(&lines).is_some() {
+            return;
+        }
         if self.input_box(&lines).is_some() {
             if peek == Peek::Off {
                 return;
@@ -1398,7 +1405,9 @@ impl Session {
                 session.set_completion(None, cx);
             }
             InputEvent::Submit => session.send_chat(cx),
-            InputEvent::Cancel if session.activity == Activity::Working => session.terminal.write(b"\x1b"),
+            InputEvent::Cancel if session.activity == Activity::Working && session.chat.limit_wait.is_none() => {
+                session.terminal.write(b"\x1b")
+            }
             InputEvent::Cancel if session.chat.selection.range.is_some() => {
                 session.chat.selection.clear();
                 cx.notify();
@@ -2742,6 +2751,11 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
         }
+        _ if session.chat.limit_wait.is_some() => session
+            .chat
+            .limit_wait
+            .as_ref()
+            .map(|wait| (format!("{} usage limit reached · {wait}", icons::LIMITS), theme.orange)),
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
@@ -3278,7 +3292,7 @@ fn composer_box(
                 })
                 .child(div().flex_1())
                 .children(info)
-                .when(working, |this| {
+                .when(working && session.chat.limit_wait.is_none(), |this| {
                     this.child(
                         div()
                             .id(SharedString::from(format!("chat-stop-{id}")))
@@ -3358,6 +3372,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     }
     let asked = if session.chat.tasks.busy() { None } else { session.asked(&lines) };
     session.chat.asking = asked.is_some();
+    session.chat.limit_wait = crate::strip::limit_wait(&lines);
     let input = composer.read(cx).focus_handle(cx);
     let target = match asked {
         Some(_) if input.is_focused(window) => Some(session.focus.clone()),
