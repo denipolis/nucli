@@ -155,6 +155,17 @@ fn untag(text: &str) -> String {
     out + &text[at..]
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CacheGate {
+    #[default]
+    Closed,
+    Asking(usize),
+    Confirmed,
+}
+
+const CACHE_CHOICES: [(&str, &str); 3] =
+    [(icons::SEND, "Send"), (icons::GAUGE, "Compact and send"), (icons::CLOSE, "Cancel")];
+
 #[derive(Default)]
 pub struct Chat {
     pub capable: bool,
@@ -166,7 +177,8 @@ pub struct Chat {
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
-    cache_warned: bool,
+    cache_gate: CacheGate,
+    cache_focus: Option<gpui::FocusHandle>,
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
@@ -727,12 +739,14 @@ impl Session {
         let stale = self.activity != Activity::Working
             && !text.starts_with(['/', '!'])
             && self.agent_info.as_ref().and_then(|info| crate::cache::expired(info, SystemTime::now())).is_some();
-        if stale && !self.chat.cache_warned {
-            self.chat.cache_warned = true;
+        if stale && self.chat.cache_gate == CacheGate::Closed {
+            self.chat.cache_gate = CacheGate::Asking(0);
+            self.chat.cache_focus = Some(cx.focus_handle());
             cx.notify();
             return;
         }
-        self.chat.cache_warned = false;
+        self.chat.cache_gate = CacheGate::Closed;
+        self.chat.cache_focus = None;
         let text = quote.unwrap_or_default() + &text;
         let text = text.trim_end().to_string();
         self.chat.reply = None;
@@ -811,6 +825,57 @@ impl Session {
         })
         .detach();
         self.take_back(queued, cx);
+    }
+
+    fn choose_cache(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(composer) = &self.chat.composer {
+            window.focus(&composer.read(cx).focus_handle(cx), cx);
+        }
+        self.chat.cache_focus = None;
+        let compact = self.agent().and_then(|agent| agent.compact);
+        match (choice, compact) {
+            (0, _) | (1, None) => self.send_chat(cx),
+            (1, Some(compact)) => {
+                self.chat.cache_gate = CacheGate::Confirmed;
+                self.say(compact, cx);
+                cx.spawn(async move |session, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = session.update(cx, |session, cx| session.send_chat(cx));
+                })
+                .detach();
+            }
+            _ => self.chat.cache_gate = CacheGate::Closed,
+        }
+        cx.notify();
+    }
+
+    fn cache_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let CacheGate::Asking(selected) = self.chat.cache_gate else { return };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let count = CACHE_CHOICES.len();
+        let choice = match event.keystroke.key.as_str() {
+            "up" => {
+                self.chat.cache_gate = CacheGate::Asking((selected + count - 1) % count);
+                None
+            }
+            "down" => {
+                self.chat.cache_gate = CacheGate::Asking((selected + 1) % count);
+                None
+            }
+            "enter" => Some(selected),
+            "escape" => Some(count - 1),
+            key => match key.parse::<usize>() {
+                Ok(number) if (1..=count).contains(&number) => Some(number - 1),
+                _ => return,
+            },
+        };
+        cx.stop_propagation();
+        match choice {
+            Some(choice) => self.choose_cache(choice, window, cx),
+            None => cx.notify(),
+        }
     }
 
     fn take_queued(&mut self) -> Vec<Sent> {
@@ -2740,13 +2805,7 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
 fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: &App) -> Option<(String, gpui::Hsla)> {
     let tick = crate::store::store(cx).read(cx).tick_fast;
     let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
-    let stale = session
-        .agent_info
-        .as_ref()
-        .filter(|_| session.chat.cache_warned)
-        .and_then(|info| crate::cache::expired(info, SystemTime::now()));
     match (session.exit, session.activity) {
-        _ if stale.is_some() => stale.map(|expired| (crate::cache::warning(&expired), theme.orange)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
@@ -2915,6 +2974,63 @@ fn question(
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+}
+
+fn cache_dialog(
+    session: &Session,
+    expired: &crate::cache::Expired,
+    focus: &gpui::FocusHandle,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Session>,
+) -> AnyElement {
+    let (title, detail) = crate::cache::warning(expired);
+    let selected = match session.chat.cache_gate {
+        CacheGate::Asking(selected) => selected,
+        _ => 0,
+    };
+    let id = session.id.clone();
+    let options = CACHE_CHOICES.iter().enumerate().map(|(index, (glyph, label))| {
+        div()
+            .id(SharedString::from(format!("chat-cache-{id}-{index}")))
+            .px(px(6.0))
+            .when(index == selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
+            .when(index != selected, |this| this.hover(|style| style.bg(theme.hover)))
+            .child(format!("{} {glyph} {label}", index + 1))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |session, _, window, cx| session.choose_cache(index, window, cx)))
+    });
+    let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
+    div()
+        .id(SharedString::from(format!("chat-cache-{}", session.id)))
+        .track_focus(focus)
+        .key_context("CacheDialog")
+        .on_key_down(
+            cx.listener(|session, event: &gpui::KeyDownEvent, window, cx| session.cache_key(event, window, cx)),
+        )
+        .flex()
+        .flex_col()
+        .mx(px(10.0))
+        .mb(px(10.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .border_1()
+        .border_color(theme.orange)
+        .bg(theme.surface)
+        .child(
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(div().flex_none().text_color(theme.orange).child(icons::CLOCK))
+                .child(div().text_color(theme.text).child(title)),
+        )
+        .child(div().text_color(theme.muted).child(detail))
+        .child(div().h(px(6.0)))
+        .children(options)
+        .child(div().pt(px(6.0)).text_color(theme.faint).child(format!(
+            "{} move  {check} choose {enter}  {close} cancel {esc}  or click an option",
+            icons::KEY_UP_DOWN
+        )))
+        .into_any_element()
 }
 
 fn attachment(
@@ -3325,15 +3441,7 @@ fn composer_box(
                         .px(px(6.0))
                         .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                         .when(!ready, |this| this.text_color(theme.faint))
-                        .child(format!(
-                            "{} {}",
-                            icons::SEND,
-                            match (working, session.chat.cache_warned) {
-                                (true, _) => "queue",
-                                (false, true) => "send anyway",
-                                (false, false) => "send",
-                            }
-                        ))
+                        .child(format!("{} {}", icons::SEND, if working { "queue" } else { "send" }))
                         .tooltip(ui::tooltip(match working {
                             true => format!("Queue the message for after the agent's turn {}", icons::KEY_ENTER),
                             false => format!("Send the message {}", icons::KEY_ENTER),
@@ -3373,10 +3481,23 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let asked = if session.chat.tasks.busy() { None } else { session.asked(&lines) };
     session.chat.asking = asked.is_some();
     session.chat.limit_wait = crate::strip::limit_wait(&lines);
+    let asking_cache = matches!(session.chat.cache_gate, CacheGate::Asking(_));
+    let stale = session
+        .agent_info
+        .as_ref()
+        .filter(|_| asking_cache && asked.is_none() && session.activity != Activity::Working)
+        .and_then(|info| crate::cache::expired(info, SystemTime::now()));
+    let held = session.chat.cache_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+    if asking_cache && stale.is_none() {
+        session.chat.cache_gate = CacheGate::Closed;
+        session.chat.cache_focus = None;
+    }
+    let dialog = session.chat.cache_focus.clone().filter(|_| stale.is_some());
     let input = composer.read(cx).focus_handle(cx);
-    let target = match asked {
-        Some(_) if input.is_focused(window) => Some(session.focus.clone()),
-        None if session.focus.is_focused(window) => Some(input),
+    let target = match (asked, &dialog) {
+        (Some(_), _) if input.is_focused(window) => Some(session.focus.clone()),
+        (None, Some(dialog)) if input.is_focused(window) || session.focus.is_focused(window) => Some(dialog.clone()),
+        (None, None) if session.focus.is_focused(window) || held => Some(input),
         _ => None,
     };
     if let Some(target) = target {
@@ -3584,6 +3705,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
+    let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
@@ -3599,6 +3721,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .child(bar)
         .children(tasks)
         .children(edits)
+        .children(notice)
         .child(input);
     let tint = theme.hover;
     div()
