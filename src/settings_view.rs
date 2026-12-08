@@ -7,7 +7,7 @@ use gpui::{
 use crate::agents::{self, AgentProfile, ShellProfile};
 use crate::commands::{self, COMMANDS, Keys};
 use crate::icons;
-use crate::persist::{Selected, SettingsSection};
+use crate::persist::SettingsSection;
 use crate::settings::{self, Appearance, AutoUpdate, CursorShape, Settings, StatusChips};
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
@@ -46,6 +46,34 @@ const SECTIONS: [(SettingsSection, &str, &str, &str); 9] = [
 
 const WORKSPACE_SECTIONS: [SettingsSection; 1] = [SettingsSection::General];
 
+const RADIUS: gpui::Pixels = px(8.0);
+
+fn keywords(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::General => {
+            "reopen restore tabs agents as chat notifications auto-ping usage limit updates settings file json"
+        }
+        SettingsSection::Appearance => "theme custom themes import folder mode system light dark interface size font",
+        SettingsSection::Terminal => "font size line height ligatures cursor block bar underline blinks",
+        SettingsSection::FileView => "breadcrumb icons symbols path",
+        SettingsSection::Agents => "profiles name executable arguments config folder add detect claude codex",
+        SettingsSection::Shells => "name path add detect",
+        SettingsSection::StatusChips => "placement focused every pane chips hide usage limits model context branch",
+        SettingsSection::Uplink => "pair devices phone share port network name remote",
+        SettingsSection::Keybindings => "keys shortcuts keybindings json",
+    }
+}
+
+fn matches(section: SettingsSection, title: &str, description: &str, query: &str) -> bool {
+    let hit = |text: &str| text.to_lowercase().contains(query);
+    query.is_empty()
+        || hit(title)
+        || hit(description)
+        || keywords(section).contains(query)
+        || section == SettingsSection::Keybindings
+            && COMMANDS.iter().any(|command| hit(command.title) || command.name.contains(query))
+}
+
 const AGENT_FIELDS: [(&str, &str); 4] =
     [("Name", "name"), ("Executable", "executable"), ("Arguments", "--arguments"), ("Config folder", "default")];
 const SHELL_FIELDS: [(&str, &str); 2] = [("Name", "name"), ("Path", "/bin/sh")];
@@ -53,8 +81,8 @@ const THEME_COLUMNS: usize = 3;
 
 pub struct SettingsPage {
     pub focus: FocusHandle,
-    pub selected: Option<Selected>,
     pub scope: Option<String>,
+    maximized: bool,
     filter: Entity<TextInput>,
     recording: Option<(&'static str, Subscription)>,
     font_picker: Entity<crate::font_picker::FontPicker>,
@@ -95,16 +123,17 @@ pub fn show(
     }
     if view.settings.is_none() {
         let focus = cx.focus_handle();
-        let selected = view.state(cx).and_then(|state| state.selected.clone());
-        let filter = cx.new(|cx| TextInput::new("filter commands", cx));
+        let filter = cx.new(|cx| TextInput::new("search settings", cx));
         let filter_subscription = cx.subscribe_in(&filter, window, |view, _, event, window, cx| match event {
-            InputEvent::Submit | InputEvent::Cancel => view.focus_current(window, cx),
+            InputEvent::Cancel => close(view, window, cx),
+            InputEvent::Submit => {}
             _ => cx.notify(),
         });
+        let remembered = cx.try_global::<Remembered>().cloned().unwrap_or_default();
         view.settings = Some(SettingsPage {
             focus,
-            selected,
-            scope: None,
+            scope: remembered.scope,
+            maximized: remembered.maximized,
             filter,
             recording: None,
             font_picker: cx.new(|cx| crate::font_picker::FontPicker::new(window, cx)),
@@ -125,6 +154,22 @@ pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     } else {
         show(view, None, window, cx);
     }
+}
+
+#[derive(Clone, Default)]
+struct Remembered {
+    scope: Option<String>,
+    maximized: bool,
+}
+
+impl gpui::Global for Remembered {}
+
+fn remember(page: &SettingsPage, cx: &mut App) {
+    cx.set_global(Remembered { scope: page.scope.clone(), maximized: page.maximized });
+}
+
+pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
+    window.focus(&page.filter.focus_handle(cx), cx);
 }
 
 pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -862,6 +907,7 @@ fn keybindings(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceVi
     let filter = page.filter.clone();
     let recording = page.recording.as_ref().map(|(name, _)| *name);
     let query = filter.read(cx).text.trim().to_lowercase();
+    let query = if keywords(SettingsSection::Keybindings).contains(&query) { String::new() } else { query };
     let bound = cx.try_global::<Keys>().map(|keys| keys.by_name.clone()).unwrap_or_default();
     let mut rows = Vec::new();
     for command in COMMANDS {
@@ -945,18 +991,6 @@ fn keybindings(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceVi
     vec![
         div()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(6.0))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(filter),
-            )
             .child(
                 button("edit-keybindings", "keybindings.json", theme)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenKeybindingsFile), cx)),
@@ -1032,46 +1066,54 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     };
     let system_dark = ui::system_dark(cx);
     let custom = crate::theme::custom(cx).to_vec();
+    let query = view.settings.as_ref().map(|page| page.filter.read(cx).text.trim().to_lowercase()).unwrap_or_default();
+    let shown: Vec<&(SettingsSection, &str, &str, &str)> = SECTIONS
+        .iter()
+        .filter(|(id, ..)| workspace.is_none() || WORKSPACE_SECTIONS.contains(id))
+        .filter(|(id, _, title, description)| matches(*id, title, description, &query))
+        .collect();
     let stored = view.store(cx).ui.settings_section;
-    let section = match workspace {
-        Some(_) if !WORKSPACE_SECTIONS.contains(&stored) => SettingsSection::General,
-        _ => stored,
+    let section = match shown.iter().find(|(id, ..)| *id == stored).or(shown.first()) {
+        Some((id, ..)) => *id,
+        None => stored,
     };
-    let (title, description) = SECTIONS
+    let (title, description) = shown
         .iter()
         .find(|(id, ..)| *id == section)
         .map(|(_, _, title, description)| (*title, *description))
-        .unwrap_or_default();
+        .unwrap_or(("Nothing matches", "No setting matches the search."));
+    let maximized = view.settings.as_ref().is_some_and(|page| page.maximized);
     let nav = div()
+        .id("settings-nav")
+        .when(!maximized, |this| this.rounded_bl(RADIUS))
         .flex()
         .flex_col()
         .flex_none()
         .w(px(170.0))
         .h_full()
         .py(px(8.0))
+        .overflow_y_scroll()
         .bg(theme.surface)
         .border_r_1()
         .border_color(theme.border)
-        .children(SECTIONS.iter().filter(|(id, ..)| workspace.is_none() || WORKSPACE_SECTIONS.contains(id)).map(
-            |(id, glyph, label, _)| {
-                let id = *id;
-                let active = id == section;
-                div()
-                    .id(SharedString::from(format!("settings-{label}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .py(px(3.0))
-                    .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                    .when(!active, |this| {
-                        this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
-                    })
-                    .child(div().flex_none().w(px(16.0)).child(*glyph))
-                    .child(*label)
-                    .on_click(move |_, _, cx| set_section(id, cx))
-            },
-        ));
+        .children(shown.iter().map(|(id, glyph, label, _)| {
+            let id = *id;
+            let active = id == section;
+            div()
+                .id(SharedString::from(format!("settings-{label}")))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(3.0))
+                .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                .when(!active, |this| {
+                    this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+                })
+                .child(div().flex_none().w(px(16.0)).child(*glyph))
+                .child(*label)
+                .on_click(move |_, _, cx| set_section(id, cx))
+        }));
     let switcher = div()
         .flex()
         .flex_none()
@@ -1103,6 +1145,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(page) = &mut view.settings {
                                 page.scope = id.clone();
+                                remember(page, cx);
                             }
                             cx.notify();
                         }))
@@ -1114,6 +1157,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         )
     });
     let body = match (section, &view.settings) {
+        _ if shown.is_empty() => Vec::new(),
         (SettingsSection::General, _) if workspace.is_some() => workspace_general(&scope, &theme, cx),
         (SettingsSection::General, _) => general(&current, &scope, &theme),
         (SettingsSection::Appearance, _) => appearance(&current, &custom, system_dark, &theme),
@@ -1129,20 +1173,83 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         _ => Vec::new(),
     };
     let Some(page) = &view.settings else { return div().into_any_element() };
-    div()
+    let control = |id: &'static str, glyph: &'static str, tip: &'static str| {
+        div()
+            .id(id)
+            .flex_none()
+            .px(px(6.0))
+            .text_color(theme.muted)
+            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+            .child(glyph)
+            .tooltip(ui::tooltip(tip))
+    };
+    let header = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .py(px(4.0))
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.border)
+        .when(!maximized, |this| this.rounded_t(RADIUS))
+        .child(icons::SETTINGS)
+        .child(div().flex_1().child("Settings"))
+        .child(
+            button("settings-open-file", "settings.json", &theme)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenSettingsFile), cx)),
+        )
+        .child(
+            control(
+                "settings-maximize",
+                if maximized { icons::CAPTION_RESTORE } else { icons::CAPTION_MAXIMIZE },
+                if maximized { "Restore" } else { "Fill the window" },
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                if let Some(page) = &mut view.settings {
+                    page.maximized = !page.maximized;
+                    remember(page, cx);
+                }
+                cx.notify();
+            })),
+        )
+        .child(
+            control("settings-close", icons::CLOSE, "Close")
+                .on_click(cx.listener(|view, _, window, cx| close(view, window, cx))),
+        );
+    let search = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(4.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().text_color(theme.faint).child(icons::SEARCH))
+        .child(div().flex_1().min_w_0().child(page.filter.clone()));
+    let panel = div()
         .id("settings-page")
         .key_context("Settings")
         .track_focus(&page.focus)
         .flex()
-        .size_full()
+        .flex_col()
+        .when(maximized, |this| this.size_full())
+        .when(!maximized, |this| this.w(gpui::relative(0.8)).h(gpui::relative(0.8)).rounded(RADIUS).shadow_lg())
         .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 close(view, window, cx);
                 cx.stop_propagation();
             }
         }))
-        .flex_col()
+        .child(header)
+        .child(search)
         .child(switcher)
         .child(
             div().flex().flex_1().min_h_0().child(nav).child(
@@ -1165,6 +1272,19 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         .children(body),
                 ),
             ),
-        )
+        );
+    div()
+        .id("settings-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .bg(gpui::black().opacity(0.2))
+        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, _, window, cx| close(view, window, cx)))
+        .child(panel)
         .into_any_element()
 }

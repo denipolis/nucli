@@ -70,7 +70,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Browse the folder of the shown file (the breadcrumbs' list) | `browse_folder` | `cmd-shift-.` | `ctrl-shift-.` |
 | Go back / forward (also the mouse's back and forward buttons) | `go_back` / `go_forward` | `ctrl--` / `ctrl-shift--` | `alt-left` / `alt-right` |
 | Hide the file view | `hide_file_view` | `escape` | `escape` |
-| Settings page | `open_settings` | `cmd-,` | `ctrl-,` |
+| Settings (opens and closes) | `open_settings` | `cmd-,` | `ctrl-,` |
 | Settings file | `open_settings_file` | | |
 | Keybindings in settings | `open_keybindings` | | |
 | Keybindings file | `open_keybindings_file` | | |

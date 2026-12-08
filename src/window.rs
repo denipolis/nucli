@@ -156,10 +156,6 @@ impl WorkspaceView {
                     .map(String::from);
                 let moved = nucleus && shown != view.shown_tab;
                 view.shown_tab = shown;
-                let selected = view.state(cx).and_then(|state| state.selected.clone());
-                if view.settings.as_ref().is_some_and(|page| page.selected != selected) {
-                    crate::settings_view::close(view, window, cx);
-                }
                 if view.palette.is_none() && view.rename.is_none() && (gone || moved || window.focused(cx).is_none()) {
                     view.focus_current(window, cx);
                 }
@@ -260,6 +256,10 @@ impl WorkspaceView {
     }
 
     pub fn focus_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            crate::settings_view::focus(page, window, cx);
+            return;
+        }
         if crate::nucleus::shown(self, cx) {
             let tab = self.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
             match tab.and_then(|id| self.store(cx).session(&id).cloned()) {
@@ -268,9 +268,7 @@ impl WorkspaceView {
             }
             return;
         }
-        if let Some(page) = &self.settings {
-            window.focus(&page.focus, cx);
-        } else if let Some(session) = self.selected_session(cx) {
+        if let Some(session) = self.selected_session(cx) {
             let focus = session.read(cx).focus.clone();
             window.focus(&focus, cx);
         } else if self.file_shown(cx) {
@@ -389,9 +387,6 @@ impl WorkspaceView {
 
     fn viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.state(cx).cloned() else { return div().into_any_element() };
-        if self.settings.is_some() {
-            return crate::settings_view::render(self, window, cx);
-        }
         if self.file_shown(cx) {
             return crate::file_view::render(self, window, cx);
         }
@@ -443,6 +438,7 @@ impl Render for WorkspaceView {
                 .into_any_element();
             crate::docks_view::render(self, viewport, window, cx)
         };
+        let settings = self.settings.is_some().then(|| crate::settings_view::render(self, window, cx));
         let mut root = div()
             .id("workspace")
             .key_context("Workspace")
@@ -491,7 +487,7 @@ impl Render for WorkspaceView {
                 }
             }))
             .child(crate::titlebar::render(self, window, cx))
-            .child(body)
+            .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
             .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, crate::nucleus::shown(self, cx), cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {

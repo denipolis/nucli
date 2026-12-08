@@ -35,12 +35,10 @@ fn location(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
             Some(session) => Some(session.read(cx).display_title()),
             None => state.and_then(|state| state.nucleus.profile.clone()),
         }
-    } else if let Some(remote) = remote.as_ref().filter(|_| view.settings.is_none()) {
+    } else if let Some(remote) = remote.as_ref() {
         name = remote.device.clone();
         let title = view.selected_session(cx).map(|session| session.read(cx).display_title()).unwrap_or_default();
         Some(if remote.project.is_empty() { title } else { format!("{} › {title}", remote.project) })
-    } else if view.settings.is_some() {
-        Some("settings".to_string())
     } else if view.file_shown(cx) {
         project.and_then(|project| project.active_file().map(String::as_str)).map(|file| {
             let path = file.split("@@").next().unwrap_or(file);
