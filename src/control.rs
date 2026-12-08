@@ -430,7 +430,12 @@ fn render(messages: &[Message]) -> String {
     for (index, message) in messages.iter().enumerate() {
         let limit = |limit: usize| if Some(index) == last { usize::MAX } else { limit };
         match message.role {
-            Role::User => lines.push(format!("[user]\n{}", clip(&message.text, limit(2000)))),
+            Role::User => {
+                lines.push(format!("[user]\n{}", clip(&message.text, limit(2000))));
+                if !message.output.is_empty() {
+                    lines.push(format!("[output]\n{}", clip(&message.output, limit(4000))));
+                }
+            }
             Role::Assistant => lines.push(format!("[assistant]\n{}", clip(&message.text, limit(4000)))),
             Role::Tool => lines.extend(message.text.lines().map(|line| format!("  $ {}", clip(line, 160)))),
         }
@@ -1037,6 +1042,8 @@ mod tests {
             render(&[message(Role::Tool, "Bash ls"), message(Role::Assistant, "ok")]),
             "  $ Bash ls\n[assistant]\nok"
         );
+        let shell = Message { output: std::sync::Arc::from("a\nb"), ..message(Role::User, "!ls") };
+        assert_eq!(render(&[shell]), "[user]\n!ls\n[output]\na\nb");
         assert_eq!(clip("abcdef", 3), "abc… (3 more characters)");
         let long = "x".repeat(5000);
         let shown =

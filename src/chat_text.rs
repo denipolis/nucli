@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::highlight::Token;
-use crate::messages::{Message, Picture, Role};
+use crate::messages::{Command, Message, Picture, Role, bare, command};
 use crate::session::{Session, SessionEvent};
 use crate::terminal::links::{Target, tokens};
 use crate::theme::Theme;
@@ -444,24 +444,34 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 pub type Shown = (Line, String, Vec<Swap>);
 
 pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
-    let short = |text: &str| display(text, links);
-    if message.role == Role::User {
-        return message
-            .text
-            .lines()
-            .enumerate()
-            .map(|(at, line)| {
-                let (text, swaps) = short(quoted(line).unwrap_or(line));
-                ((at, 0), text, swaps)
-            })
-            .collect();
+    if message.role != Role::User {
+        return rendered(&message.text, 0, links);
     }
-    let lines: Vec<&str> = message.text.lines().collect();
+    let slash = command(&message.text) == Some(Command::Slash);
+    let mut out: Vec<Shown> = bare(&message.text)
+        .lines()
+        .map(|line| quoted(line).unwrap_or(line))
+        .chain(if slash { "" } else { &message.output }.lines())
+        .enumerate()
+        .map(|(at, line)| {
+            let (text, swaps) = display(line, links);
+            ((at, 0), text, swaps)
+        })
+        .collect();
+    if slash {
+        out.extend(rendered(&message.output, out.len(), links));
+    }
+    out
+}
+
+fn rendered(text: &str, offset: usize, links: &HashMap<String, Target>) -> Vec<Shown> {
+    let short = |text: &str| display(text, links);
+    let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Shown> = Vec::new();
     let mut fenced: Option<usize> = None;
     let mut at = 0;
     while at < lines.len() {
-        let (index, line) = (at, lines[at]);
+        let (index, line) = (offset + at, lines[at]);
         at += 1;
         if fenced.is_none()
             && table_start(line, lines.get(at))
@@ -477,7 +487,7 @@ pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
             row(&mut out, index, line);
             at += 1;
             while let Some(next) = lines.get(at).filter(|row| row.trim_start().starts_with('|')) {
-                row(&mut out, at, next);
+                row(&mut out, offset + at, next);
                 at += 1;
             }
             continue;
@@ -791,6 +801,26 @@ mod tests {
                 ((9, 0), "1".to_string()),
                 ((9, 1), "2".to_string()),
                 ((10, 0), "end".to_string())
+            ]
+        );
+        let shell = Message { output: " M a.rs\n# b".into(), ..Message::new(Role::User, "!! git status") };
+        assert_eq!(
+            texts(&shell),
+            vec![((0, 0), "git status".to_string()), ((1, 0), " M a.rs".to_string()), ((2, 0), "# b".to_string())]
+        );
+        let slash = Message {
+            output: "# Usage\n\n| a | b |\n|---|---|\n| 1 | 2 |".into(),
+            ..Message::new(Role::User, "/cost")
+        };
+        assert_eq!(
+            texts(&slash),
+            vec![
+                ((0, 0), "/cost".to_string()),
+                ((1, 0), "Usage".to_string()),
+                ((3, 0), "a".to_string()),
+                ((3, 1), "b".to_string()),
+                ((5, 0), "1".to_string()),
+                ((5, 1), "2".to_string())
             ]
         );
     }

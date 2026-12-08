@@ -100,6 +100,27 @@ pub struct Picture {
     pub height: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Command {
+    Shell,
+    Slash,
+}
+
+pub fn command(text: &str) -> Option<Command> {
+    if text.starts_with('!') {
+        return Some(Command::Shell);
+    }
+    let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
+    (!name.is_empty() && !name.contains('/')).then_some(Command::Slash)
+}
+
+pub fn bare(text: &str) -> &str {
+    match command(text) {
+        Some(Command::Shell) => text.trim_start_matches('!').trim_start(),
+        _ => text,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Message {
     pub role: Role,
@@ -111,6 +132,7 @@ pub struct Message {
     pub error: bool,
     pub task: Option<Task>,
     pub resets: Option<std::time::SystemTime>,
+    pub output: Arc<str>,
 }
 
 impl Message {
@@ -125,6 +147,7 @@ impl Message {
             error: false,
             task: None,
             resets: None,
+            output: Arc::from(""),
         }
     }
 }
@@ -269,6 +292,16 @@ impl Log {
         }
     }
 
+    fn attach(&mut self, kind: Command, output: &str) -> bool {
+        let Some(last) = self.messages.last_mut() else { return false };
+        if last.role != Role::User || command(&last.text) != Some(kind) || !last.output.is_empty() {
+            return false;
+        }
+        let output = plain(output).replace('\t', "    ");
+        last.output = capped(output.trim_end().trim_start_matches(['\n', '\r']));
+        true
+    }
+
     fn user(&mut self, text: &str, images: Vec<Picture>) {
         let count = self.messages.len();
         self.say(Role::User, text);
@@ -395,9 +428,13 @@ fn summary(text: &str) -> String {
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    raw_tag(text, name).map(str::trim)
+}
+
+fn raw_tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let start = text.find(&format!("<{name}>"))? + name.len() + 2;
     let end = text[start..].find(&format!("</{name}>"))? + start;
-    Some(text[start..end].trim())
+    Some(&text[start..end])
 }
 
 pub fn user_text(text: &str) -> Option<String> {
@@ -490,14 +527,15 @@ fn claude_command(log: &mut Log, text: &str) -> bool {
         log.say(Role::User, &format!("{name} {}", tag(text, "command-args").unwrap_or_default()));
     } else if let Some(input) = tag(text, "bash-input") {
         log.say(Role::User, &format!("!{input}"));
-    } else if let Some(output) = tag(text, "local-command-stdout") {
-        log.say(Role::Assistant, &plain(output));
-    } else if let Some(output) = tag(text, "bash-stdout") {
+    } else if let Some(output) = raw_tag(text, "local-command-stdout") {
+        if !log.attach(Command::Slash, output) {
+            log.say(Role::Assistant, &plain(output.trim()));
+        }
+    } else if let Some(output) = raw_tag(text, "bash-stdout") {
         let task = backgrounded(output);
-        let output = [output, tag(text, "bash-stderr").unwrap_or_default()].join("\n");
-        let output = plain(output.trim());
-        if !output.is_empty() {
-            log.say(Role::Assistant, &format!("```\n{output}\n```"));
+        let output = [output.trim_end(), raw_tag(text, "bash-stderr").unwrap_or_default()].join("\n");
+        if !output.trim().is_empty() && !log.attach(Command::Shell, &output) {
+            log.say(Role::Assistant, &format!("```\n{}\n```", plain(output.trim())));
         }
         let command = log.messages.iter().rev().find(|message| message.role == Role::User).map(|message| {
             let command = message.text.strip_prefix('!').unwrap_or(&message.text);
@@ -783,7 +821,17 @@ fn codex(json: &Value, log: &mut Log) {
         return;
     }
     match (payload["type"].as_str(), payload["role"].as_str()) {
-        (Some("message"), Some("user")) => log.say(Role::User, &text_of(&payload["content"])),
+        (Some("message"), Some("user")) => {
+            let text = text_of(&payload["content"]);
+            match tag(&text, "user_shell_command").filter(|_| text.trim_start().starts_with("<user_shell_command>")) {
+                Some(record) => {
+                    let result = tag(record, "result").unwrap_or_default();
+                    log.say(Role::User, &format!("!{}", tag(record, "command").unwrap_or_default()));
+                    log.attach(Command::Shell, result.split_once("Output:").map_or("", |(_, output)| output));
+                }
+                None => log.say(Role::User, &text),
+            }
+        }
         (Some("message"), Some("assistant")) => log.say(Role::Assistant, &text_of(&payload["content"])),
         (Some("function_call"), _) if payload["name"] == "update_plan" => {
             let arguments: Value =
@@ -845,6 +893,11 @@ fn pi(json: &Value, log: &mut Log) {
     let content = &message["content"];
     match message["role"].as_str() {
         Some("user") => log.say(Role::User, &text_of(content)),
+        Some("bashExecution") => {
+            let bang = if message["excludeFromContext"] == true { "!!" } else { "!" };
+            log.say(Role::User, &format!("{bang}{}", message["command"].as_str().unwrap_or_default().trim()));
+            log.attach(Command::Shell, message["output"].as_str().unwrap_or_default());
+        }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -1152,7 +1205,10 @@ mod tests {
             done,
             ["completed", "completed", "killed", "killed"].map(|status| Some(status.to_string())).to_vec()
         );
-        assert_eq!(parse(Format::Claude, lines.iter().map(String::as_str)).len(), 5);
+        let all = parse(Format::Claude, lines.iter().map(String::as_str));
+        assert_eq!(all.len(), 4);
+        assert_eq!((all[3].text.as_str(), all[3].task.is_some()), ("!tail -f log", true));
+        assert!(all[3].output.starts_with("Command was manually backgrounded"));
     }
 
     #[test]
@@ -1231,13 +1287,13 @@ mod tests {
             roles(&messages),
             vec![
                 (Role::User, "/model opus"),
-                (Role::Assistant, "Set model to Opus"),
                 (Role::Tool, "Skill claude-in-chrome"),
                 (Role::Tool, "mcp__chrome__navigate https://a.b\nmcp__chrome__read_page"),
                 (Role::Tool, "Edit /w/a.rs"),
                 (Role::Tool, "Bash false"),
             ]
         );
+        assert_eq!(&*messages[0].output, "Set model to Opus");
         let calls: Vec<_> = messages.iter().filter_map(|message| message.call.clone()).collect();
         assert_eq!(calls[0].result.as_deref(), Some("Loaded skill"));
         assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));
@@ -1332,6 +1388,59 @@ mod tests {
             roles(&parse(Format::Codex, codex.into_iter())),
             vec![(Role::Assistant, "**Plan**\n\n✓ Read\n▸ Fix\n○ Test")]
         );
+    }
+
+    #[test]
+    fn keeps_command_output_with_the_command() {
+        let claude = [
+            r#"{"type":"user","message":{"role":"user","content":"<bash-input>gh status</bash-input>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<bash-stdout>\n M a.rs\n M b.rs\tok\n</bash-stdout><bash-stderr>warn</bash-stderr>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<bash-input>echo a\necho b</bash-input>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<bash-stdout></bash-stdout><bash-stderr></bash-stderr>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-args>opus</command-args>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Later</local-command-stdout>"}}"#,
+        ];
+        let pi = [
+            r#"{"type":"message","message":{"role":"bashExecution","command":"ls","output":"a\nb\n","exitCode":0,"excludeFromContext":false}}"#,
+            r#"{"type":"message","message":{"role":"bashExecution","command":"pwd","output":"/w","exitCode":0,"excludeFromContext":true}}"#,
+        ];
+        let codex = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\ngit status\n</command>\n<result>\nExit code: 0\nDuration: 0.0123 seconds\nOutput:\n M a.rs\n</result>\n</user_shell_command>"}]}}"#,
+        ];
+        let shown = |messages: &[Message]| {
+            messages
+                .iter()
+                .map(|message| (message.role, message.text.clone(), message.output.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let claude = parse(Format::Claude, claude.into_iter());
+        assert_eq!(
+            shown(&claude),
+            vec![
+                (Role::User, "!gh status".to_string(), " M a.rs\n M b.rs    ok\nwarn".to_string()),
+                (Role::User, "!echo a\necho b".to_string(), String::new()),
+                (Role::User, "/model opus".to_string(), "Set model".to_string()),
+                (Role::Assistant, "Later".to_string(), String::new()),
+            ]
+        );
+        let pi = parse(Format::Pi, pi.into_iter());
+        assert_eq!(
+            shown(&pi),
+            vec![
+                (Role::User, "!ls".to_string(), "a\nb".to_string()),
+                (Role::User, "!!pwd".to_string(), "/w".to_string()),
+            ]
+        );
+        let codex = parse(Format::Codex, codex.into_iter());
+        assert_eq!(shown(&codex), vec![(Role::User, "!git status".to_string(), " M a.rs".to_string())]);
+        let taken = |typed: &str, message: &Message| crate::chat::Sent::new(typed).taken_by(message);
+        assert!(taken("! gh status", &claude[0]));
+        assert!(taken("! echo a\necho b", &claude[1]));
+        assert!(taken("/model opus", &claude[2]));
+        assert!(taken("! ls", &pi[0]));
+        assert!(taken("!! pwd", &pi[1]));
+        assert!(taken("!git status", &codex[0]));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::chat_text::{Paint, Selection, marks, run};
-use crate::messages::{Call, Message, Role};
+use crate::messages::{Call, Command, Message, Role, bare, command};
 use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
@@ -74,10 +74,8 @@ fn words(text: &str) -> String {
 
 fn said(text: &str) -> String {
     let text = words(text);
-    match text.strip_prefix('!') {
-        Some(command) => format!("!{}", command.trim_start()),
-        None => text,
-    }
+    let bangs = text.len() - text.trim_start_matches('!').len();
+    format!("{}{}", &text[..bangs], text[bangs..].trim_start())
 }
 
 fn image_words(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
@@ -345,7 +343,13 @@ impl Chat {
         for row in &self.rows {
             let (role, text) = match *row {
                 Row::Message(at) if !marker(&self.messages[at].text) && !self.messages[at].text.is_empty() => {
-                    (self.messages[at].role, self.messages[at].text.clone())
+                    let message = &self.messages[at];
+                    let text = match (message.output.is_empty(), command(&message.text)) {
+                        (true, _) => message.text.clone(),
+                        (false, Some(Command::Slash)) => format!("{}\n\n{}", message.text, message.output),
+                        (false, _) => format!("{}\n\n```\n{}\n```", message.text, message.output),
+                    };
+                    (message.role, text)
                 }
                 Row::Tools(start, end) => {
                     let calls: Vec<&Call> =
@@ -1306,7 +1310,7 @@ fn table(rows: &[(usize, Vec<String>)], aligns: &[(bool, bool)], index: usize, p
         .into_any_element()
 }
 
-fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
+fn markdown(text: &str, index: usize, offset: usize, paint: &Paint) -> gpui::Div {
     let theme = paint.theme;
     let mut column = div().flex().flex_col();
     let lines: Vec<&str> = text.lines().collect();
@@ -1314,14 +1318,14 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
     while at < lines.len() {
         let line = lines[at];
         at += 1;
-        let key = Some((index, at - 1, 0));
+        let key = Some((index, offset + at - 1, 0));
         if line.trim_start().starts_with('|')
             && let Some(aligns) = lines.get(at).and_then(|next| alignments(next))
         {
-            let mut rows = vec![(at - 1, cells(line))];
+            let mut rows = vec![(offset + at - 1, cells(line))];
             at += 1;
             while let Some(row) = lines.get(at).filter(|row| row.trim_start().starts_with('|')) {
-                rows.push((at, cells(row)));
+                rows.push((offset + at, cells(row)));
                 at += 1;
             }
             column = column.child(table(&rows, &aligns, index, paint));
@@ -1360,7 +1364,7 @@ fn markdown(text: &str, index: usize, paint: &Paint) -> gpui::Div {
                 let tokens = syntax.as_ref().and_then(|syntax| syntax.get(row - start)).map_or(&[][..], Vec::as_slice);
                 div().min_h(px(4.0)).child(crate::chat_text::colored(
                     rows[row - start],
-                    Some((index, row, 0)),
+                    Some((index, offset + row, 0)),
                     false,
                     tokens,
                     paint,
@@ -2240,6 +2244,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 })
                 .into_any_element()
         }
+        Role::User if command(&message.text).is_some() => command_row(message, index, pending, look),
         Role::User => {
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
             let total = message.text.lines().count();
@@ -2285,32 +2290,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 .gap(px(6.0))
                 .group(group.clone())
                 .when(!pending, |this| this.child(actions(message, index, false, group, look)))
-                .when(pending, |this| {
-                    let label = if look.live == usize::MAX { "sending…" } else { "queued" };
-                    this.child(div().flex_none().text_color(theme.faint).child(label))
-                })
-                .when(pending && look.queue, |this| {
-                    let session = look.paint.session.clone();
-                    this.child(
-                        div()
-                            .id(SharedString::from(format!("chat-edit-queued-{index}")))
-                            .flex_none()
-                            .text_color(theme.faint)
-                            .hover(|style| style.text_color(theme.accent))
-                            .child(format!("{} edit", icons::EDIT))
-                            .tooltip(ui::tooltip(format!(
-                                "Take the queued messages back into the input {}",
-                                icons::KEY_UP
-                            )))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, window, cx| {
-                                let _ = session.update(cx, |session, cx| {
-                                    session.edit_queued(cx);
-                                    session.focus_view(window, cx);
-                                });
-                            }),
-                    )
-                })
+                .when(pending, |this| this.children(waiting(index, look)))
                 .child(
                     div()
                         .max_w(relative(0.8))
@@ -2341,7 +2321,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                                 .py(px(6.0))
                                 .bg(theme.surface)
                                 .cursor(gpui::CursorStyle::IBeam)
-                                .child(markdown(&message.text, index, &look.paint)),
+                                .child(markdown(&message.text, index, 0, &look.paint)),
                         )
                         .children(turn_footer(message, index, look)),
                 )
@@ -2349,6 +2329,130 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 .into_any_element()
         }
     }
+}
+
+fn waiting(index: usize, look: &Look) -> Vec<AnyElement> {
+    let theme = look.theme;
+    let label = if look.live == usize::MAX { "sending…" } else { "queued" };
+    let mut marks = vec![div().flex_none().text_color(theme.faint).child(label).into_any_element()];
+    if look.queue {
+        let session = look.paint.session.clone();
+        marks.push(
+            div()
+                .id(SharedString::from(format!("chat-edit-queued-{index}")))
+                .flex_none()
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child(format!("{} edit", icons::EDIT))
+                .tooltip(ui::tooltip(format!("Take the queued messages back into the input {}", icons::KEY_UP)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    let _ = session.update(cx, |session, cx| {
+                        session.edit_queued(cx);
+                        session.focus_view(window, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+    marks
+}
+
+fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
+    let theme = look.theme;
+    let group = SharedString::from(format!("chat-message-{index}-{pending}"));
+    let glyph = (command(&message.text) == Some(Command::Shell))
+        .then(|| div().flex_none().text_color(theme.accent).child(icons::TERMINAL));
+    let lines = bare(&message.text).lines().enumerate().map(|(line, text)| {
+        div().min_h(px(4.0)).child(run(text, (!pending).then_some((index, line, 0)), false, &look.paint))
+    });
+    let line = div()
+        .flex()
+        .gap(px(8.0))
+        .children(glyph)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.accent)
+                .cursor(gpui::CursorStyle::IBeam)
+                .when(pending, |this| this.opacity(0.6))
+                .children(lines),
+        )
+        .when(pending, |this| this.children(waiting(index, look)))
+        .when(!pending, |this| this.child(actions(message, index, false, group.clone(), look)));
+    let output = (!message.output.is_empty() && !pending).then(|| command_output(message, index, look));
+    div()
+        .w_full()
+        .px(px(14.0))
+        .pt(px(12.0))
+        .flex()
+        .flex_col()
+        .group(group)
+        .child(line)
+        .children(output)
+        .into_any_element()
+}
+
+fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
+    let theme = look.theme;
+    let first = bare(&message.text).lines().count();
+    let total = message.output.lines().count();
+    let folded = total > FOLD_LINES && !look.opened.contains(&index);
+    let shown: Vec<&str> = message.output.lines().take(if folded { FOLD_SHOWN } else { total }).collect();
+    let body = match command(&message.text) {
+        Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint).into_any_element(),
+        _ => div()
+            .children(shown.into_iter().enumerate().map(|(line, text)| {
+                div().min_h(px(4.0)).child(run(text, Some((index, first + line, 0)), false, &look.paint))
+            }))
+            .into_any_element(),
+    };
+    let session = look.paint.session.clone();
+    let fold = (total > FOLD_LINES).then(|| {
+        div()
+            .id(SharedString::from(format!("chat-fold-{index}")))
+            .pt(px(4.0))
+            .text_color(theme.faint)
+            .hover(|style| style.text_color(theme.accent))
+            .cursor_pointer()
+            .child(if folded {
+                format!("{} {} more lines", icons::CHEVRON_DOWN, total - FOLD_SHOWN)
+            } else {
+                format!("{} show less", icons::CHEVRON_UP)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                let _ = session.update(cx, |session, cx| {
+                    session.chat.toggle_message(index);
+                    cx.notify();
+                });
+            })
+    });
+    let group = SharedString::from(format!("chat-output-{index}"));
+    let text = message.output.clone();
+    div()
+        .ml(px(20.0))
+        .mt(px(4.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .flex()
+        .gap(px(8.0))
+        .bg(theme.surface)
+        .text_color(theme.muted)
+        .group(group.clone())
+        .child(div().flex_1().min_w_0().cursor(gpui::CursorStyle::IBeam).child(body).children(fold))
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-output-copy-{index}")))
+                .flex_none()
+                .invisible()
+                .group_hover(group, |style| style.visible())
+                .text_color(theme.faint)
+                .hover(|style| style.text_color(theme.accent))
+                .child(format!("{} copy", icons::COPY))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))),
+        )
 }
 
 fn turn_footer(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
@@ -3438,6 +3542,21 @@ mod tests {
         assert!(!Sent::new("! gh status").taken_by(&now("gh status")));
         let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "!gh status") };
         assert!(!Sent::new("! gh status").taken_by(&old));
+    }
+
+    #[test]
+    fn tells_commands_from_messages() {
+        assert_eq!(command("!ls"), Some(Command::Shell));
+        assert_eq!(command("!! pwd"), Some(Command::Shell));
+        assert_eq!(command("/model opus"), Some(Command::Slash));
+        assert_eq!(command("/plugin:skill x"), Some(Command::Slash));
+        assert_eq!(command("/clear"), Some(Command::Slash));
+        assert_eq!(command("/tmp/a/image.png"), None);
+        assert_eq!(command("/Users/x/a.rs is broken"), None);
+        assert_eq!(command("/ model"), None);
+        assert_eq!(command("/"), None);
+        assert_eq!(command("look at /model"), None);
+        assert!(Sent::new("!! pwd").taken_by(&Message::new(Role::User, "!!pwd")));
     }
 
     #[test]
