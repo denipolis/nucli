@@ -1,14 +1,13 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use futures::channel::oneshot::{self, Sender};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSArray, NSString, NSURL};
-use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController, UIViewController};
+use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
 use objc2_uniform_type_identifiers::UTTypeItem;
 
 pub struct State {
@@ -51,101 +50,23 @@ impl Picker {
     }
 }
 
-struct GalleryState {
-    left: usize,
-    paths: Vec<PathBuf>,
-    sender: Option<Sender<Vec<PathBuf>>>,
-}
+type GalleryHandler = DynBlock<dyn Fn(*const NSArray<NSString>)>;
 
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "NucliGalleryPicker"]
-    #[ivars = Rc<RefCell<GalleryState>>]
-    struct GalleryPicker;
-
-    unsafe impl NSObjectProtocol for GalleryPicker {
-        #[unsafe(method(picker:didFinishPicking:))]
-        fn did_pick(&self, _picker: &AnyObject, results: &NSArray<AnyObject>) {
-            let state = self.ivars().clone();
-            let providers: Vec<*mut NSObject> = results
-                .iter()
-                .filter_map(|result| {
-                    let provider: *mut NSObject = unsafe { msg_send![&*result, itemProvider] };
-                    (!provider.is_null()).then_some(provider)
-                })
-                .collect();
-            state.borrow_mut().left = providers.len();
-            if providers.is_empty() {
-                finish(&state);
-                return;
-            }
-            let type_id: Retained<NSString> = NSString::from_str("public.image");
-            for provider in providers {
-                let shared = state.clone();
-                let handler = Box::leak(Box::new(RcBlock::new(move |url: *mut NSObject, _: i8, _: *mut NSObject| {
-                    let mut state = shared.borrow_mut();
-                    if !url.is_null() {
-                        let url = unsafe { &*(url as *const NSURL) };
-                        if let Some(path) = url.path() {
-                            state.paths.push(PathBuf::from(path.to_string()));
-                        }
-                    }
-                    state.left -= 1;
-                    if state.left == 0 {
-                        drop(state);
-                        finish(&shared);
-                    }
-                })));
-                let _: () = unsafe {
-                    msg_send![provider, loadFileRepresentationForTypeIdentifier: &*type_id, completionHandler: &**handler]
-                };
-            }
-        }
-
-        #[unsafe(method(pickerDidCancel:))]
-        fn did_cancel(&self) {
-            finish(&self.ivars().clone());
-        }
-    }
-);
-
-thread_local! {
-    static GALLERY: RefCell<Option<Retained<GalleryPicker>>> = const { RefCell::new(None) };
-}
-
-fn finish(state: &Rc<RefCell<GalleryState>>) {
-    let mut state = state.borrow_mut();
-    let paths = std::mem::take(&mut state.paths);
-    if let Some(sender) = state.sender.take() {
-        let _ = sender.send(paths);
-    }
-    drop(state);
-    GALLERY.with(|gallery| gallery.borrow_mut().take());
+unsafe extern "C" {
+    fn nucli_pick_photos(handler: &GalleryHandler);
 }
 
 pub fn pick_gallery() -> oneshot::Receiver<Vec<PathBuf>> {
     let (sender, receiver) = oneshot::channel();
-    let Some(mtm) = MainThreadMarker::new() else { return receiver };
-    let Some(root) = crate::scanner::ios::root(mtm) else { return receiver };
-    let Some(configuration_class) = AnyClass::get(c"PHPickerConfiguration") else { return receiver };
-    let configuration: *mut NSObject = unsafe { msg_send![configuration_class, new] };
-    let Some(filter_class) = AnyClass::get(c"PHPickerFilter") else { return receiver };
-    let filter: *mut NSObject = unsafe { msg_send![filter_class, photosFilter] };
-    let _: () = unsafe { msg_send![configuration, setFilter: filter] };
-    let Some(picker_class) = AnyClass::get(c"PHPickerViewController") else { return receiver };
-    let controller: *mut NSObject = unsafe { msg_send![picker_class, initWithConfiguration: configuration] };
-    let picker = GalleryPicker::alloc(mtm).set_ivars(Rc::new(RefCell::new(GalleryState {
-        left: 0,
-        paths: Vec::new(),
-        sender: Some(sender),
-    })));
-    let picker: Retained<GalleryPicker> = unsafe { msg_send![super(picker), init] };
-    let delegate: *mut NSObject = &*picker as *const GalleryPicker as *mut NSObject;
-    let _: () = unsafe { msg_send![controller, setDelegate: delegate] };
-    let controller: &UIViewController = unsafe { &*(controller as *const UIViewController) };
-    root.presentViewController_animated_completion(controller, true, None);
-    GALLERY.with(|gallery| *gallery.borrow_mut() = Some(picker));
+    let sender = RefCell::new(Some(sender));
+    let handler = RcBlock::new(move |paths: *const NSArray<NSString>| {
+        let paths: &NSArray<NSString> = unsafe { &*paths };
+        let files = paths.iter().map(|path| PathBuf::from(path.to_string())).collect();
+        if let Some(sender) = sender.borrow_mut().take() {
+            let _ = sender.send(files);
+        }
+    });
+    unsafe { nucli_pick_photos(&handler) };
     receiver
 }
 
