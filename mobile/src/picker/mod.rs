@@ -11,16 +11,6 @@ pub fn pick(_: &mut App) -> oneshot::Receiver<Vec<PathBuf>> {
     ios::pick()
 }
 
-#[cfg(target_os = "ios")]
-pub fn pick_gallery(_: &mut App) -> oneshot::Receiver<Vec<PathBuf>> {
-    ios::pick_gallery()
-}
-
-#[cfg(not(target_os = "ios"))]
-pub fn pick_gallery(cx: &mut App) -> oneshot::Receiver<Vec<PathBuf>> {
-    pick(cx)
-}
-
 #[cfg(not(target_os = "ios"))]
 pub fn pick(cx: &mut App) -> oneshot::Receiver<Vec<PathBuf>> {
     let (sender, receiver) = oneshot::channel();
