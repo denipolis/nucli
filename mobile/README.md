@@ -16,23 +16,25 @@ Once:
 
 1. Open Xcode, go to Xcode › Settings › Accounts and add your Apple ID.
 2. Connect the phone with the cable, unlock it and tap Trust.
-3. Pick a bundle ID of your own, like `com.yourname.nucli.uplink`. Apple ties a bundle ID to one account, so you cannot use the one from this repo.
-4. In Xcode, create a new project: File › New › Project › iOS › App. Name it `uplink`, choose your Apple ID as the team and set the organization identifier to the rest of your bundle ID (`com.yourname.nucli`). You can keep this project anywhere.
+3. Open `mobile/uplink/uplink.xcodeproj` from this repository.
+4. Select the `uplink` target, open the Signing & Capabilities tab and tick "Automatically manage signing" with your Apple ID as the team.
 5. Pick your phone at the top of the window and press Run. The first time it fails with "Developer Mode disabled", and only then the switch shows up on the phone: Settings › Privacy & Security › Developer Mode, near the bottom. Turn it on, let the phone restart and confirm.
-6. Press Run again. Xcode creates a provisioning profile for the bundle ID and installs an empty app.
+6. Press Run again. Xcode creates a provisioning profile for the bundle ID and installs a placeholder app.
 
 Then build and install Nucli Uplink:
 
 1. `git clone https://github.com/denipolis/nucli.git`
 2. `cd nucli`
 3. `xcrun devicectl list devices` and copy your phone's identifier
-4. `BUNDLE_ID=com.yourname.nucli.uplink DEVICE=<identifier> ./scripts/mobile.sh device`
+4. `DEVICE=<identifier> ./scripts/mobile.sh device`
 
 It replaces the empty app with Nucli Uplink. With a free Apple ID, the first launch says the developer is not trusted: open Settings › General › VPN & Device Management, tap your Apple ID and trust it.
 
 If you have more than one signing certificate, pick one with `IDENTITY=<certificate name>` (`security find-identity -v -p codesigning` lists them).
 
 With a free Apple ID, run the `uplink` project from Xcode again every 7 days to renew the profile, then run the script again.
+
+The Xcode project is generated from `mobile/uplink/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`, then `xcodegen generate` inside `mobile/uplink/`. If your Apple ID cannot register the bundle ID `uk.polishch.nucli.uplink`, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml`, regenerate, and pass `BUNDLE_ID=<your bundle id>` to the script.
 
 ## Pairing
 
