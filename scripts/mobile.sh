@@ -19,12 +19,15 @@ rm -rf "$APP"
 mkdir -p "$APP"
 cp "$OUT/nucli-uplink" "$APP/"
 cp mobile/ios/Info.plist "$APP/"
+SHIM=$(find "$OUT/build" -name libNucliPhotoPicker.dylib 2>/dev/null | head -1)
+if [ -n "$SHIM" ]; then cp "$SHIM" "$APP/"; fi
 xcrun actool assets/icon/AppIcon.icon --compile "$APP" --platform "$PLATFORM" --app-icon AppIcon \
     --minimum-deployment-target "$(plutil -extract MinimumOSVersion raw mobile/ios/Info.plist)" \
     --target-device iphone --target-device ipad --output-partial-info-plist "$OUT/icon.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Merge $OUT/icon.plist" "$APP/Info.plist"
 
 if [ "$TARGET" = aarch64-apple-ios-sim ]; then
+    if [ -n "$SHIM" ]; then codesign --force --sign - "$APP/libNucliPhotoPicker.dylib"; fi
     codesign --force --sign - "$APP"
     if [ -n "$SIMULATOR" ]; then
         xcrun simctl install "$SIMULATOR" "$APP"
@@ -53,6 +56,7 @@ fi
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Info.plist"
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 plutil -extract Entitlements xml1 -o "$OUT/entitlements.plist" "$OUT/profile.plist"
+if [ -n "$SHIM" ]; then codesign --force --sign "${IDENTITY:-Apple Development}" "$APP/libNucliPhotoPicker.dylib"; fi
 codesign --force --sign "${IDENTITY:-Apple Development}" --entitlements "$OUT/entitlements.plist" "$APP"
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$APP"

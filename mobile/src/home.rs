@@ -787,6 +787,14 @@ impl Home {
                     mirror.update(cx, |mirror, cx| mirror.press(rest, cx));
                 }
             }
+            "pick" => {
+                let picked = crate::picker::pick_gallery(cx);
+                cx.spawn(async move |home, cx| {
+                    let files = picked.await.unwrap_or_default();
+                    let _ = home.update(cx, |home, _| home.say(format!("picked {} file(s)", files.len())));
+                })
+                .detach();
+            }
             _ => {}
         }
     }

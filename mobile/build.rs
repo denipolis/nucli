@@ -14,7 +14,7 @@ fn main() {
         let triple = if target.ends_with("-ios-sim") { "arm64-apple-ios17.0-simulator" } else { "arm64-apple-ios17.0" };
         let source = manifest.join("ios/NucliPhotoPicker.swift");
         println!("cargo:rerun-if-changed={}", source.display());
-        let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("NucliPhotoPicker.o");
+        let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("libNucliPhotoPicker.dylib");
         let sdk_path = Command::new("xcrun").args(["--sdk", sdk, "--show-sdk-path"]).output().expect("xcrun").stdout;
         let sdk_path = String::from_utf8(sdk_path).expect("sdk path").trim().to_string();
         let status = Command::new("xcrun")
@@ -24,9 +24,13 @@ fn main() {
                 &sdk_path,
                 "-target",
                 triple,
-                "-emit-object",
+                "-emit-library",
                 "-parse-as-library",
                 "-O",
+                "-Xlinker",
+                "-install_name",
+                "-Xlinker",
+                "@rpath/libNucliPhotoPicker.dylib",
                 source.to_str().expect("utf8 path"),
                 "-o",
                 out.to_str().expect("utf8 path"),
@@ -35,10 +39,10 @@ fn main() {
             .expect("swiftc");
         assert!(status.success(), "failed to compile the photo picker shim");
         println!("cargo:rustc-link-arg-bins={}", out.display());
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path");
         for framework in ["PhotosUI", "UIKit"] {
             println!("cargo:rustc-link-arg-bins=-framework");
             println!("cargo:rustc-link-arg-bins={framework}");
         }
-        println!("cargo:rustc-link-arg-bins=-Wl,-U,___chkstk_darwin");
     }
 }
