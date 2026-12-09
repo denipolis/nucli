@@ -100,7 +100,7 @@ impl Render for Field {
             .flex()
             .items_center()
             .when(!self.wrap, |this| this.h(px(ui::ROW)))
-            .when(self.wrap, |this| this.items_end().min_h(px(ui::ROW)).py(px(12.0)))
+            .when(self.wrap, |this| this.items_end().min_h(px(40.0)).py(px(8.0)))
             .px(px(12.0))
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
