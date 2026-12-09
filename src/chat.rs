@@ -1395,6 +1395,8 @@ impl Session {
             })
             .detach();
         }
+        let slash = sent.text.starts_with('/');
+        let pi = self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Pi));
         self.chat.outgoing.push(sent);
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
@@ -1403,6 +1405,21 @@ impl Session {
         }
         self.chat.stepped = None;
         cx.notify();
+        if slash && pi {
+            cx.spawn(async move |session, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                let _ = session.update(cx, |session, cx| {
+                    let before = session.chat.outgoing.len();
+                    session.chat.outgoing.retain(|sent| !sent.text.starts_with('/'));
+                    if session.chat.outgoing.len() != before {
+                        let count = session.chat.rows.len() + session.chat.outgoing.len();
+                        session.chat.relist(count);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn recall(&mut self, older: bool, cx: &mut Context<Self>) {
