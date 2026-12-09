@@ -7,27 +7,19 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		7A37B24F7CBC70DF4C8975CE /* UplinkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2006924E8C512D28A44D1731 /* UplinkApp.swift */; };
+		7DCE1CEAE58B29BA0011F962 /* UplinkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 986419BF6C35D348A5D7FAB0 /* UplinkApp.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		2006924E8C512D28A44D1731 /* UplinkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UplinkApp.swift; sourceTree = "<group>"; };
+		986419BF6C35D348A5D7FAB0 /* UplinkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UplinkApp.swift; sourceTree = "<group>"; };
 		ED902D8F5916537B1F240322 /* uplink.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = uplink.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		475D7F6EB19FC049CA96C228 /* uplink */ = {
-			isa = PBXGroup;
-			children = (
-				2006924E8C512D28A44D1731 /* UplinkApp.swift */,
-			);
-			path = uplink;
-			sourceTree = "<group>";
-		};
 		4D06077CD2B80201D3236A61 = {
 			isa = PBXGroup;
 			children = (
-				475D7F6EB19FC049CA96C228 /* uplink */,
+				986419BF6C35D348A5D7FAB0 /* UplinkApp.swift */,
 				7422C32EA27C36E740B97645 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -95,7 +87,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				7A37B24F7CBC70DF4C8975CE /* UplinkApp.swift in Sources */,
+				7DCE1CEAE58B29BA0011F962 /* UplinkApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -107,19 +99,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = uk.polishch.nucli.uplink;
-				PRODUCT_NAME = uplink;
+				PRODUCT_NAME = "nucli-uplink";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -130,19 +117,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = uk.polishch.nucli.uplink;
-				PRODUCT_NAME = uplink;
+				PRODUCT_NAME = "nucli-uplink";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

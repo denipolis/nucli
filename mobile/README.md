@@ -16,7 +16,7 @@ Once:
 
 1. Open Xcode, go to Xcode › Settings › Accounts and add your Apple ID.
 2. Connect the phone with the cable, unlock it and tap Trust.
-3. Open `mobile/uplink/uplink.xcodeproj` from this repository.
+3. Open `mobile/ios/uplink.xcodeproj` from this repository.
 4. Select the `uplink` target, open the Signing & Capabilities tab and tick "Automatically manage signing" with your Apple ID as the team.
 5. Pick your phone at the top of the window and press Run. The first time it fails with "Developer Mode disabled", and only then the switch shows up on the phone: Settings › Privacy & Security › Developer Mode, near the bottom. Turn it on, let the phone restart and confirm.
 6. Press Run again. Xcode creates a provisioning profile for the bundle ID and installs a placeholder app.
@@ -34,7 +34,7 @@ If you have more than one signing certificate, pick one with `IDENTITY=<certific
 
 With a free Apple ID, run the `uplink` project from Xcode again every 7 days to renew the profile, then run the script again.
 
-The Xcode project is generated from `mobile/uplink/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`, then `xcodegen generate` inside `mobile/uplink/`. If your Apple ID cannot register the bundle ID `uk.polishch.nucli.uplink`, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml`, regenerate, and pass `BUNDLE_ID=<your bundle id>` to the script.
+The Xcode project is generated from `mobile/ios/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`, then `xcodegen generate` inside `mobile/ios/`. If your Apple ID cannot register the bundle ID `uk.polishch.nucli.uplink`, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` and `CFBundleIdentifier` in `Info.plist`, regenerate, and pass `BUNDLE_ID=<your bundle id>` to the script.
 
 ## Pairing
 
