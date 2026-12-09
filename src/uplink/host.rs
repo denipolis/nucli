@@ -270,8 +270,12 @@ impl Uplink {
             outbox.send(&Message::Response { id, response });
         };
         let shared = shared_projects(cx);
-        let root_of =
-            |project: &str| shared.iter().find(|(root, _)| project_key(root) == project).map(|(root, _)| root.clone());
+        let upload_root = std::env::temp_dir().join("nucli-uplink");
+        let root_of = |project: &str| {
+            shared.iter().find(|(root, _)| project_key(root) == project).map(|(root, _)| root.clone()).or_else(|| {
+                (Path::new(project).file_name().is_some_and(|name| name == "nucli-uplink")).then(|| upload_root.clone())
+            })
+        };
         if let Some(project) = project_of(&request) {
             let Some(root) = root_of(project) else {
                 reply(&outbox, failed("This project is not shared."));

@@ -40,6 +40,18 @@ pub fn place(projects: &[RemoteProject], path: &str) -> Option<(String, String)>
         .max_by_key(|(project, _)| project.len())
 }
 
+pub fn upload(path: &str) -> Option<(String, String)> {
+    let (dir, name) = split_last(path)?;
+    let (root, folder) = split_last(dir)?;
+    (std::path::Path::new(root).file_name().is_some_and(|name| name == "nucli-uplink"))
+        .then(|| (root.to_string(), format!("{folder}/{name}")))
+}
+
+fn split_last(path: &str) -> Option<(&str, &str)> {
+    let index = path.rfind(['/', '\\'])?;
+    Some((&path[..index], &path[index + 1..]))
+}
+
 fn joined(text: &str, more: &str) -> String {
     match text.trim_end() {
         "" => more.to_string(),
@@ -423,11 +435,13 @@ impl Home {
             }
             return;
         };
-        let found = place(&online.catalog.projects, &path).or_else(|| {
-            let project = online.catalog.tab(tab).map(|tab| tab.project.clone()).unwrap_or_default();
-            let project = RemoteProject { path: project, ..Default::default() };
-            place(&[project], &path)
-        });
+        let found = place(&online.catalog.projects, &path)
+            .or_else(|| {
+                let project = online.catalog.tab(tab).map(|tab| tab.project.clone()).unwrap_or_default();
+                let project = RemoteProject { path: project, ..Default::default() };
+                place(&[project], &path)
+            })
+            .or_else(|| upload(&path));
         match found {
             Some((project, path)) => self.go(Screen::File { key, project, path }, window, cx),
             None => self.say("This file is outside the shared projects."),
@@ -533,5 +547,12 @@ mod tests {
         assert_eq!(place(&projects, "C:\\w\\src\\c.rs"), Some(("C:\\w".into(), "src/c.rs".into())));
         assert_eq!(place(&projects, "/pq/a.rs"), None);
         assert_eq!(joined("hi ", "x"), "hi x");
+    }
+
+    #[test]
+    fn finds_the_phone_upload_folder() {
+        assert_eq!(upload("/T/nucli-uplink/abc/p.jpg"), Some(("/T/nucli-uplink".into(), "abc/p.jpg".into())));
+        assert_eq!(upload("/T/nucli-uplink/abc"), None);
+        assert_eq!(upload("/p/inner/a.rs"), None);
     }
 }
