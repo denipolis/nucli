@@ -34,7 +34,7 @@ If you have more than one signing certificate, pick one with `IDENTITY=<certific
 
 With a free Apple ID, run the `uplink` project from Xcode again every 7 days to renew the profile, then run the script again.
 
-The Xcode project is generated from `mobile/ios/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`, then `xcodegen generate` inside `mobile/ios/`. If your Apple ID cannot register the bundle ID `uk.polishch.nucli.uplink`, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` and `CFBundleIdentifier` in `Info.plist`, regenerate, and pass `BUNDLE_ID=<your bundle id>` to the script.
+The Xcode project is generated from `mobile/ios/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`, then `xcodegen generate` inside `mobile/ios/`. Xcode writes your `DEVELOPMENT_TEAM` into the project when you sign; the pre-commit hook in `scripts/hooks/` strips it from every commit. Turn it on once per clone with `git config core.hooksPath scripts/hooks`. If your Apple ID cannot register the bundle ID `uk.polishch.nucli.uplink`, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` and `CFBundleIdentifier` in `Info.plist`, regenerate, and pass `BUNDLE_ID=<your bundle id>` to the script.
 
 ## Pairing
 

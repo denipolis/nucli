@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+file=mobile/ios/uplink.xcodeproj/project.pbxproj
+git show ":$file" 2>/dev/null | grep -q DEVELOPMENT_TEAM || exit 0
+tmp=$(mktemp)
+git show ":$file" | grep -v DEVELOPMENT_TEAM > "$tmp"
+blob=$(git hash-object -w "$tmp")
+git update-index --cacheinfo "100644,$blob,$file"
+rm -f "$tmp"
