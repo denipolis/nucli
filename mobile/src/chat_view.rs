@@ -363,7 +363,7 @@ impl Home {
             .when(running, |this| {
                 this.child(
                     ui::key("attach", icons::ADD, theme)
-                        .on_click(cx.listener(move |home, _, _, cx| home.pick_attachments(key, &attach_tab, cx))),
+                        .on_click(cx.listener(move |home, _, _, cx| home.attach_menu(key, &attach_tab, cx))),
                 )
                 .child(
                     ui::key("paste", icons::PASTE, theme)
@@ -434,8 +434,29 @@ impl Home {
         }
     }
 
-    fn pick_attachments(&mut self, key: Key, tab: &str, cx: &mut Context<Self>) {
-        let picked = crate::picker::pick(cx);
+    fn attach_menu(&mut self, key: Key, tab: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        {
+            use crate::sheet::{self, Sheet};
+            let (key, tab) = (key, tab.to_string());
+            self.sheet = Some(Sheet::Menu {
+                title: "attach".into(),
+                items: vec![
+                    sheet::action("photo library", {
+                        let (key, tab) = (key.clone(), tab.clone());
+                        move |home, _, cx| home.pick_attachments(key, &tab, true, cx)
+                    }),
+                    sheet::action("files", move |home, _, cx| home.pick_attachments(key, &tab, false, cx)),
+                ],
+            });
+            cx.notify();
+        }
+        #[cfg(not(target_os = "ios"))]
+        self.pick_attachments(key, tab, false, cx);
+    }
+
+    fn pick_attachments(&mut self, key: Key, tab: &str, gallery: bool, cx: &mut Context<Self>) {
+        let picked = if gallery { crate::picker::pick_gallery(cx) } else { crate::picker::pick(cx) };
         let tab = tab.to_string();
         cx.spawn(async move |this, cx| {
             let files = picked.await.unwrap_or_default();
