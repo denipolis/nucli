@@ -93,7 +93,7 @@ impl Home {
         if let Some(text) = unsent {
             mirror.update(cx, |mirror, cx| mirror.write(&clear_input(&text), cx));
             self.talk.update(cx, |field, cx| {
-                let rest = field.text.clone();
+                let rest = field.value();
                 field.set(joined(&text, &rest), cx)
             });
             self.say("not delivered: back in the input");
@@ -383,7 +383,7 @@ impl Home {
             let mirror = mirror.read(cx);
             (mirror.key, mirror.tab.clone())
         };
-        let text = self.talk.read(cx).text.trim().to_string();
+        let text = self.talk.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -453,7 +453,7 @@ impl Home {
         let Some(image) = image else {
             if let Some(text) = item.text() {
                 self.talk.update(cx, |field, cx| {
-                    let typed = field.text.clone();
+                    let typed = field.value();
                     field.set(joined(&typed, &text), cx)
                 });
             }
@@ -485,7 +485,7 @@ impl Home {
                 let _ = this.update(cx, |home, cx| {
                     match outcome {
                         Ok(Response::Attached { text }) => home.talk.update(cx, |field, cx| {
-                            let typed = field.text.clone();
+                            let typed = field.value();
                             field.set(format!("{} ", joined(&typed, &text)), cx)
                         }),
                         Ok(_) => {}

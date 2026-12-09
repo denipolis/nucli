@@ -7,7 +7,7 @@ use nucli_core::icons;
 use nucli_core::theme::{self, Theme};
 
 use crate::home::{Home, Screen};
-use crate::prefs::{self, Appearance, FONT_SIZES};
+use crate::prefs::{self, Appearance, FONT_SIZES, UI_FONT_SIZES};
 use crate::ui;
 
 const APPEARANCES: [(Appearance, &str); 3] =
@@ -92,12 +92,30 @@ impl Home {
                     })),
             );
         }
+        let ui_size = current.ui_font_size;
+        let (smaller, bigger) =
+            (prefs::stepped(&UI_FONT_SIZES, ui_size, -1), prefs::stepped(&UI_FONT_SIZES, ui_size, 1));
+        body = body
+            .child(ui::section("text", theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(16.0))
+                    .min_h(px(ui::ROW))
+                    .child(div().flex_1().text_color(theme.muted).child("font size"))
+                    .child(ui::button("ui-smaller", icons::REMOVE, theme).on_click(
+                        cx.listener(move |_, _, _, cx| prefs::update(cx, |prefs| prefs.ui_font_size = smaller)),
+                    ))
+                    .child(div().w(px(32.0)).flex().justify_center().child(format!("{ui_size}")))
+                    .child(ui::button("ui-bigger", icons::ADD, theme).on_click(
+                        cx.listener(move |_, _, _, cx| prefs::update(cx, |prefs| prefs.ui_font_size = bigger)),
+                    )),
+            )
+            .child(ui::hint("The size of all text in the app.", theme));
         let size = current.font_size;
-        let step = |delta: isize| {
-            let index = FONT_SIZES.iter().position(|value| *value >= size).unwrap_or(3) as isize;
-            FONT_SIZES[(index + delta).clamp(0, FONT_SIZES.len() as isize - 1) as usize]
-        };
-        let (smaller, bigger) = (step(-1), step(1));
+        let (smaller, bigger) = (prefs::stepped(&FONT_SIZES, size, -1), prefs::stepped(&FONT_SIZES, size, 1));
         body = body
             .child(ui::section("terminal", theme))
             .child(

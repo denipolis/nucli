@@ -89,7 +89,7 @@ impl Home {
 
     pub fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Ask { run, .. }) = self.sheet.take() else { return };
-        let text = self.input.read(cx).text.trim().to_string();
+        let text = self.input.read(cx).value().trim().to_string();
         window.blur(cx);
         if !text.is_empty() {
             run(text, self, window, cx);

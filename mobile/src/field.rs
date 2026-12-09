@@ -55,6 +55,10 @@ impl Field {
     fn shown(&self) -> String {
         format!("{}{}", self.text, self.marked.as_deref().unwrap_or(""))
     }
+
+    pub fn value(&self) -> String {
+        self.shown()
+    }
 }
 
 impl gpui::Focusable for Field {
@@ -67,6 +71,9 @@ impl Field {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "backspace" => {
+                if let Some(marked) = self.marked.take() {
+                    self.text.push_str(&marked);
+                }
                 self.text.pop();
                 cx.notify();
             }
@@ -108,7 +115,6 @@ impl Render for Field {
                 true => this.child(div().flex_1().min_w_0().child(shown)),
                 false => this.child(div().truncate().child(shown)),
             })
-            .when(focused, |this| this.child(div().w(px(8.0)).h(px(18.0)).bg(theme.accent)))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -157,7 +163,7 @@ impl gpui::EntityInputHandler for Field {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.text.encode_utf16().count();
+        let end = self.shown().encode_utf16().count();
         Some(UTF16Selection { range: end..end, reversed: false })
     }
 
@@ -178,7 +184,9 @@ impl gpui::EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked = None;
+        if let Some(marked) = self.marked.take() {
+            self.text.push_str(&marked);
+        }
         if text == "\n" {
             window.blur(cx);
             cx.emit(FieldEvent::Submit);

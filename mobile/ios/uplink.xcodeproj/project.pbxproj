@@ -12,7 +12,7 @@
 
 /* Begin PBXFileReference section */
 		986419BF6C35D348A5D7FAB0 /* UplinkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UplinkApp.swift; sourceTree = "<group>"; };
-		ED902D8F5916537B1F240322 /* uplink.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = uplink.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		ED902D8F5916537B1F240322 /* nucli-uplink.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "nucli-uplink.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -27,7 +27,7 @@
 		7422C32EA27C36E740B97645 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				ED902D8F5916537B1F240322 /* uplink.app */,
+				ED902D8F5916537B1F240322 /* nucli-uplink.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -49,7 +49,7 @@
 			packageProductDependencies = (
 			);
 			productName = uplink;
-			productReference = ED902D8F5916537B1F240322 /* uplink.app */;
+			productReference = ED902D8F5916537B1F240322 /* nucli-uplink.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -60,8 +60,6 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
-				TargetAttributes = {
-				};
 			};
 			buildConfigurationList = F8337A26D69A7E42EBE89F9D /* Build configuration list for PBXProject "uplink" */;
 			developmentRegion = en;

@@ -15,7 +15,6 @@ use nucli_core::theme::{self, Theme};
 
 use crate::prefs::{self, Appearance};
 
-pub const TEXT: f32 = 15.0;
 pub const SMALL: f32 = 12.0;
 pub const ROW: f32 = 48.0;
 pub const SPINNER_MS: u128 = 110;

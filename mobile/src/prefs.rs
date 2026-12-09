@@ -19,6 +19,7 @@ pub struct Prefs {
     pub appearance: Appearance,
     pub theme: String,
     pub font_size: f32,
+    pub ui_font_size: f32,
     pub onboarded: bool,
     pub agent: String,
     pub shell: String,
@@ -32,6 +33,7 @@ impl Default for Prefs {
             appearance: Appearance::System,
             theme: "nucli".into(),
             font_size: 13.0,
+            ui_font_size: 13.0,
             onboarded: false,
             agent: String::new(),
             shell: String::new(),
@@ -43,6 +45,12 @@ impl Default for Prefs {
 impl Global for Prefs {}
 
 pub const FONT_SIZES: [f32; 7] = [10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0];
+pub const UI_FONT_SIZES: [f32; 6] = [11.0, 12.0, 13.0, 14.0, 16.0, 18.0];
+
+pub fn stepped(sizes: &[f32], size: f32, delta: isize) -> f32 {
+    let index = sizes.iter().position(|value| *value >= size).unwrap_or(sizes.len() / 2) as isize;
+    sizes[(index + delta).clamp(0, sizes.len() as isize - 1) as usize]
+}
 
 pub fn dir() -> PathBuf {
     let folder = if cfg!(debug_assertions) { "Nucli Uplink Dev" } else { "Nucli Uplink" };
@@ -70,4 +78,17 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
     }
     cx.set_global(prefs);
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_within_the_sizes() {
+        assert_eq!(stepped(&UI_FONT_SIZES, 13.0, -1), 12.0);
+        assert_eq!(stepped(&UI_FONT_SIZES, 14.0, 1), 16.0);
+        assert_eq!(stepped(&UI_FONT_SIZES, 11.0, -1), 11.0);
+        assert_eq!(stepped(&UI_FONT_SIZES, 18.0, 1), 18.0);
+    }
 }

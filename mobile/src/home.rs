@@ -140,7 +140,7 @@ impl Home {
         .detach();
         cx.subscribe(&reach, |home, field, _: &FieldEvent, cx| {
             if let Screen::Device(key) = home.screen {
-                let text = field.read(cx).text.clone();
+                let text = field.read(cx).value();
                 home.link.update(cx, |link, cx| link.set_manual(&key, &text, cx));
             }
         })
@@ -527,7 +527,7 @@ impl Home {
     }
 
     pub fn connect_address(&mut self, cx: &mut Context<Self>) {
-        let address = self.address.read(cx).text.clone();
+        let address = self.address.read(cx).value();
         self.link.update(cx, |link, cx| link.connect_address(&address, cx));
     }
 
@@ -545,7 +545,7 @@ impl Home {
     }
 
     pub fn commit_staged(&mut self, cx: &mut Context<Self>) {
-        let message = self.message.read(cx).text.trim().to_string();
+        let message = self.message.read(cx).value().trim().to_string();
         let Screen::Project { key, project } = self.screen.clone() else { return };
         if message.is_empty() {
             self.say("Write a commit message first.");
@@ -869,7 +869,7 @@ impl Render for Home {
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(FAMILY)
-            .text_size(px(ui::TEXT))
+            .text_size(px(prefs::get(cx).ui_font_size))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .relative()
