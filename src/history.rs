@@ -106,8 +106,7 @@ pub fn claude_project_dir(dir: &Path, cwd: &Path) -> PathBuf {
 pub fn pi_session_dir(dir: &Path, cwd: &Path) -> PathBuf {
     let text = cwd.to_string_lossy();
     let relative = text.strip_prefix(['/', '\\']).unwrap_or(&text);
-    let encoded: String =
-        relative.chars().filter(|c| *c != ':').map(|c| if c == '/' || c == '\\' { '-' } else { c }).collect();
+    let encoded: String = relative.chars().map(|c| if c == '/' || c == '\\' || c == ':' { '-' } else { c }).collect();
     dir.join("sessions").join(format!("--{encoded}--"))
 }
 
@@ -370,7 +369,8 @@ mod tests {
         assert_eq!(claude_project_dir(dir, Path::new("/Users/a/my.app")), dir.join("projects/-Users-a-my-app"));
         assert_eq!(claude_project_dir(dir, Path::new("C:\\x")), dir.join("projects/C--x"));
         assert_eq!(pi_session_dir(dir, Path::new("/Users/a/b")), dir.join("sessions/--Users-a-b--"));
-        assert_eq!(pi_session_dir(dir, Path::new("C:\\x\\y")), dir.join("sessions/--C-x-y--"));
+        assert_eq!(pi_session_dir(dir, Path::new("C:\\x\\y")), dir.join("sessions/--C--x-y--"));
+        assert_eq!(pi_session_dir(dir, Path::new("/a:b")), dir.join("sessions/--a-b--"));
     }
 
     #[test]
