@@ -1098,6 +1098,7 @@ impl Store {
             open_with: self.open_with.clone(),
             skip_close_confirm_until: self.skip_close_confirm_until,
             picks: self.picks.clone(),
+            keep_awake: crate::awake::is_on(cx),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);

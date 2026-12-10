@@ -320,6 +320,8 @@ pub struct StateFile {
     pub open_with: BTreeMap<String, Vec<String>>,
     pub skip_close_confirm_until: u64,
     pub picks: crate::picks::Picks,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake: bool,
 }
 
 impl StateFile {

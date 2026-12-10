@@ -247,6 +247,7 @@ pub fn launch(cx: &mut App) {
         store.start_watching(cx);
     });
     uplink::init(cx);
+    crate::awake::restore(cx);
     cx.on_app_quit(|cx| {
         let state = store::store(cx).read(cx).snapshot(true, cx);
         state.write();

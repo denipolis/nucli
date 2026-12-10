@@ -9,6 +9,12 @@ pub fn is_on(cx: &App) -> bool {
     cx.try_global::<Awake>().is_some_and(|awake| awake.0.is_some())
 }
 
+pub fn restore(cx: &mut App) {
+    if crate::persist::StateFile::read().is_some_and(|state| state.keep_awake) {
+        cx.default_global::<Awake>().0 = Hold::new();
+    }
+}
+
 pub fn toggle(cx: &mut App) {
     let awake = cx.default_global::<Awake>();
     awake.0 = match awake.0.take() {
