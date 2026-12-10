@@ -32,6 +32,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
 | Nucleus: choose the agent that runs it | `choose_nucleus_agent` | | |
 | Nucleus: pin a note of your own | `new_nucleus_note` | | |
+| Attach a note as a quote to the message you send | `attach_note` | | |
 | Open project | `open_project` | `cmd-o` | `ctrl-o` |
 | Command palette: commands, files, tabs, projects, workspaces, agents and conversations | `command_palette` (also `quick_open`) | `cmd-p` | `ctrl-p` |
 | Command palette on commands only (`>`) | `show_commands` | `cmd-shift-p` | `ctrl-shift-p` |

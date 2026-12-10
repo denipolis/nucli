@@ -1038,7 +1038,7 @@ impl Session {
         }
     }
 
-    fn quote(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn quote(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.reply = Some(text);
         self.chat.selection.clear();
         self.focus_view(window, cx);

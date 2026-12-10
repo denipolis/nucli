@@ -690,6 +690,48 @@ pub fn new_note(
     });
 }
 
+pub fn attach_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(session) = view
+        .shown_tab
+        .as_ref()
+        .and_then(|tab| view.store(cx).session(tab))
+        .filter(|session| session.read(cx).chat.capable)
+        .cloned()
+    else {
+        return;
+    };
+    let theme = crate::ui::theme(cx);
+    let notes: Vec<(String, String, String)> = view
+        .state(cx)
+        .map(|state| {
+            state.nucleus.notes.iter().map(|note| (note.name.clone(), note.title.clone(), note.text.clone())).collect()
+        })
+        .unwrap_or_default();
+    let items: Vec<_> = notes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, title, text))| {
+            let (glyph, tint) = if name == "plan" { (icons::PLAN, theme.accent) } else { (icons::NOTE, theme.yellow) };
+            let label = if title.is_empty() { name.clone() } else { format!("{name} · {title}") };
+            let session = session.clone();
+            let head = if title.is_empty() { format!("note {name}") } else { format!("note {name}: {title}") };
+            let body = if text.is_empty() { String::new() } else { format!("\n{text}") };
+            let mut item = palette::Item::new(label, move |_, window, cx| {
+                session.update(cx, |session, cx| session.quote(format!("{head}{body}"), window, cx));
+            })
+            .glyph(glyph, Some(tint))
+            .subtitle(if index < 9 { (index + 1).to_string() } else { String::new() });
+            item.digit = Some(index + 1);
+            item
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let palette = cx.new(|cx| Palette::new("attach note", "quotes the note into the message you send", items, 0, cx));
+    view.show_palette(palette, window, cx);
+}
+
 pub fn add_note(workspace: &str, text: String, position: Option<[f32; 2]>, side: Side, cx: &mut App) {
     let Some(state) = store::store(cx).read(cx).workspace(workspace) else { return };
     let name = (1..)
