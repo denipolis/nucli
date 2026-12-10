@@ -1073,7 +1073,8 @@ impl Uplink {
                 .find(|project| project.path == tab.project)
                 .map(|project| format!("{device} · {}", project.name))
                 .unwrap_or(device.clone());
-            crate::notify::post(&tab.title, &project, &text, &id);
+            let title = if tab.nucleus { "Nucleus".to_string() } else { tab.title.clone() };
+            crate::notify::post(&title, &project, &text, &id);
         }
     }
 

@@ -108,6 +108,13 @@ fn capitalized(name: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+fn nucleus_title(task: Option<&str>, agent: Option<&str>) -> String {
+    match task.map(str::trim).filter(|task| !task.is_empty()) {
+        Some(task) => format!("Nucleus - {task}"),
+        None => format!("Nucleus - {}", capitalized(agent.unwrap_or("agent"))),
+    }
+}
+
 fn asks_trust(line: &str) -> bool {
     let text = line.to_lowercase();
     [
@@ -378,7 +385,7 @@ impl Store {
             return;
         }
         let Some(entity) = self.sessions.get(id).cloned() else { return };
-        let title = entity.update(cx, |session, cx| {
+        entity.update(cx, |session, cx| {
             session.attention = true;
             let notice = text.clone().unwrap_or_else(|| match session.exit {
                 Some(Some(code)) => format!("exited with code {code}"),
@@ -386,8 +393,19 @@ impl Store {
             });
             session.notice = Some((notice, std::time::SystemTime::now()));
             cx.notify();
-            session.display_title()
         });
+        let title = match entity.read(cx) {
+            session if session.nucleus => "Nucleus".to_string(),
+            session if session.supervised => {
+                let task = self
+                    .workspace_of(id)
+                    .and_then(|workspace| workspace.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(id)))
+                    .map(|note| note.title.as_str());
+                let agent = session.profile.clone().or_else(|| session.running_agent.clone());
+                nucleus_title(task, agent.as_deref())
+            }
+            session => session.display_title(),
+        };
         if let Some(text) = text
             && settings::get(cx).notifications
             && self.notifies(id, cx)
@@ -548,6 +566,13 @@ fn change(previous: Activity, activity: Activity) -> Option<Activity> {
 mod tests {
     use super::{asks_trust, change, compacting, trust_keys};
     use crate::session::Activity;
+
+    #[test]
+    fn nucleus_notification_titles() {
+        assert_eq!(super::nucleus_title(None, None), "Nucleus - Agent");
+        assert_eq!(super::nucleus_title(Some("  "), Some("claude")), "Nucleus - Claude");
+        assert_eq!(super::nucleus_title(Some(" Faster search "), Some("claude")), "Nucleus - Faster search");
+    }
 
     #[test]
     fn finishes_while_background_tasks_run() {
