@@ -36,8 +36,21 @@ pub struct Diff {
     pub project: std::path::PathBuf,
     pub file: String,
     pub lines: Option<Vec<crate::git::DiffLine>>,
+    tokens: Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>>,
     line: Option<usize>,
     scroll: gpui::UniformListScrollHandle,
+}
+
+fn diff_tokens(
+    file: &str,
+    lines: &[crate::git::DiffLine],
+) -> Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>> {
+    let Some(language) = crate::highlight::language_name(std::path::Path::new(file)) else { return Vec::new() };
+    let rows: Vec<crate::editor::Row> = lines
+        .iter()
+        .map(|line| crate::editor::Row { kind: line.kind, text: line.text.clone(), old: line.old, new: line.new })
+        .collect();
+    crate::editor::highlights(Some(language), &rows)
 }
 
 pub fn open_diff(
@@ -48,7 +61,8 @@ pub fn open_diff(
     cx: &mut Context<WorkspaceView>,
 ) {
     let scroll = gpui::UniformListScrollHandle::new();
-    view.diff = Some(Diff { project: project.clone(), file: file.clone(), lines: None, line, scroll });
+    view.diff =
+        Some(Diff { project: project.clone(), file: file.clone(), lines: None, tokens: Vec::new(), line, scroll });
     cx.notify();
     let host = crate::uplink::remote_actions::host(&view.workspace, cx);
     let remote = host.map(|key| crate::uplink::nucleus::diff(key, &project, &file, cx));
@@ -64,6 +78,7 @@ pub fn open_diff(
                     .await
             }
         };
+        let tokens = lines.as_ref().map(|lines| diff_tokens(&file, lines)).unwrap_or_default();
         let _ = view.update(cx, |view, cx| {
             if let Some(diff) = view.diff.as_mut().filter(|diff| diff.project == project && diff.file == file) {
                 let lines = lines.unwrap_or_default();
@@ -71,6 +86,7 @@ pub fn open_diff(
                 if let Some(index) = target {
                     diff.scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
                 }
+                diff.tokens = tokens;
                 diff.lines = Some(lines);
                 cx.notify();
             }
@@ -113,6 +129,7 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .map(|project| project.display_name())
         .unwrap_or_default();
     let lines = diff.lines.clone();
+    let tokens = diff.tokens.clone();
     let (target, scroll) = (diff.line, diff.scroll.clone());
     let (added, removed) = lines.iter().flatten().fold((0, 0), |(added, removed), line| match line.kind {
         LineKind::Added => (added + 1, removed),
@@ -195,6 +212,27 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                             };
                             let background =
                                 if target.is_some() && line.new == target { Some(theme.selection) } else { background };
+                            let content: gpui::AnyElement = match tokens.get(index).filter(|tokens| !tokens.is_empty())
+                            {
+                                Some(tokens) => {
+                                    let highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = tokens
+                                        .iter()
+                                        .map(|(range, token)| {
+                                            (
+                                                range.clone(),
+                                                gpui::HighlightStyle {
+                                                    color: Some(crate::editor::token_color(*token, &theme)),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                        })
+                                        .collect();
+                                    gpui::StyledText::new(line.text.clone())
+                                        .with_highlights(highlights)
+                                        .into_any_element()
+                                }
+                                None => div().child(line.text.clone()).into_any_element(),
+                            };
                             div()
                                 .h(height)
                                 .w_full()
@@ -205,7 +243,7 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                                 .child(div().flex_none().text_color(theme.faint).child(number(line.old)))
                                 .child(div().flex_none().text_color(theme.faint).child(number(line.new)))
                                 .child(div().flex_none().text_color(text).child(marker))
-                                .child(div().flex_1().min_w_0().truncate().text_color(text).child(line.text.clone()))
+                                .child(div().flex_1().min_w_0().truncate().text_color(text).child(content))
                                 .into_any_element()
                         })
                         .collect()

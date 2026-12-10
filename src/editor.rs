@@ -227,7 +227,7 @@ pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
     text
 }
 
-fn highlights(language: Option<&str>, rows: &[Row]) -> Vec<Vec<(Range<usize>, Token)>> {
+pub(crate) fn highlights(language: Option<&str>, rows: &[Row]) -> Vec<Vec<(Range<usize>, Token)>> {
     let mut result: Vec<Vec<(Range<usize>, Token)>> = vec![Vec::new(); rows.len()];
     for removed_side in [false, true] {
         let skip = if removed_side { LineKind::Added } else { LineKind::Removed };
