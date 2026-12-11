@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Entity, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, Pixels, Point,
-    SharedString, StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
+    AnyElement, Entity, FontWeight, HighlightStyle, Hsla, InteractiveText, IntoElement, ParentElement, Pixels, Point,
+    Rgba, SharedString, StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
 };
 
 use crate::highlight::Token;
@@ -406,6 +406,121 @@ pub fn run(text: &str, key: Option<Key>, markdown: bool, paint: &Paint) -> AnyEl
     draw(text, key, markdown, true, &[], paint)
 }
 
+pub fn ansi(text: &str, theme: &Theme) -> AnyElement {
+    let (shown, spans) = ansi_spans(text, theme);
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = spans
+        .into_iter()
+        .filter_map(|(range, fg, bg)| {
+            (fg.is_some() || bg.is_some())
+                .then(|| (range, HighlightStyle { color: fg, background_color: bg, ..Default::default() }))
+        })
+        .collect();
+    StyledText::new(shown).with_highlights(highlights).into_any_element()
+}
+
+type AnsiSpan = (Range<usize>, Option<Hsla>, Option<Hsla>);
+
+pub fn ansi_spans(text: &str, theme: &Theme) -> (String, Vec<AnsiSpan>) {
+    let table = crate::terminal::view::color_table(theme);
+    let hsla = |c: alacritty_terminal::vte::ansi::Rgb| {
+        Rgba { r: c.r as f32 / 255.0, g: c.g as f32 / 255.0, b: c.b as f32 / 255.0, a: 1.0 }.into()
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut shown = String::new();
+    let mut marks: Vec<(usize, Option<Hsla>, Option<Hsla>)> = vec![(0, None, None)];
+    let mut fg: Option<Hsla> = None;
+    let mut bg: Option<Hsla> = None;
+    let mut index = 0;
+    while index < chars.len() {
+        let c = chars[index];
+        if c != '\x1b' {
+            shown.push(c);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if index >= chars.len() {
+            break;
+        }
+        match chars[index] {
+            '[' => {
+                index += 1;
+                let start = index;
+                while index < chars.len() && !('\u{40}'..='\u{7e}').contains(&chars[index]) {
+                    index += 1;
+                }
+                if index >= chars.len() {
+                    break;
+                }
+                let (body, last) = (chars[start..index].to_vec(), chars[index]);
+                index += 1;
+                if last == 'm' {
+                    let params: Vec<u32> =
+                        body.iter().collect::<String>().split(';').filter_map(|part| part.parse().ok()).collect();
+                    let mut at = 0;
+                    while at < params.len() {
+                        let mut step = 1;
+                        match params[at] {
+                            0 => (fg, bg) = (None, None),
+                            30..=37 => fg = Some(hsla(table[(params[at] - 30) as usize])),
+                            90..=97 => fg = Some(hsla(table[(params[at] - 90 + 8) as usize])),
+                            39 => fg = None,
+                            40..=47 => bg = Some(hsla(table[(params[at] - 40) as usize])),
+                            100..=107 => bg = Some(hsla(table[(params[at] - 100 + 8) as usize])),
+                            49 => bg = None,
+                            38 | 48 => {
+                                let color = match (params.get(at + 1), params.get(at + 2)) {
+                                    (Some(5), Some(n)) if *n < 256 => {
+                                        step = 3;
+                                        Some(hsla(table[*n as usize]))
+                                    }
+                                    (Some(2), Some(_)) if at + 4 < params.len() => {
+                                        step = 5;
+                                        Some(hsla(alacritty_terminal::vte::ansi::Rgb {
+                                            r: params[at + 2] as u8,
+                                            g: params[at + 3] as u8,
+                                            b: params[at + 4] as u8,
+                                        }))
+                                    }
+                                    _ => None,
+                                };
+                                if params[at] == 38 {
+                                    fg = color.or(fg);
+                                } else {
+                                    bg = color.or(bg);
+                                }
+                            }
+                            _ => {}
+                        }
+                        at += step;
+                    }
+                    let line = shown.len();
+                    if marks.last().is_none_or(|(_, last_fg, last_bg)| *last_fg != fg || *last_bg != bg) {
+                        marks.push((line, fg, bg));
+                    }
+                }
+            }
+            ']' => {
+                index += 1;
+                while index < chars.len() && chars[index] != '\u{7}' && chars[index] != '\x1b' {
+                    index += 1;
+                }
+                index += if chars.get(index) == Some(&'\x1b') { 2 } else { 1 };
+            }
+            _ => index += 1,
+        }
+    }
+    let mut spans = Vec::new();
+    for pair in marks.windows(2) {
+        let (start, fg, bg) = pair[0];
+        let end = pair[1].0;
+        if end > start {
+            spans.push((start..end, fg, bg));
+        }
+    }
+    (shown, spans)
+}
+
 pub fn colored(
     text: &str,
     key: Option<Key>,
@@ -567,6 +682,31 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_ansi_output_like_a_dev_log() {
+        let theme = nucli_core::theme::resolve("nucli-dark", true, &[]);
+        let color = |hex: u32| {
+            Rgba {
+                r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+                g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+                b: (hex & 0xFF) as f32 / 255.0,
+                a: 1.0,
+            }
+            .into()
+        };
+        let (shown, spans) = ansi_spans(
+            "\x1b[32m  READY\x1b[0m in \x1b[1m32\x1b[0m ms \x1b[38;2;10;200;30mtrue\x1b[0m \x1b[41mbg\x1b[0m \x1b]8;;https://a\x07link\x1b]8;;\x07\x1b[Ktail",
+            &theme,
+        );
+        assert_eq!(shown, "  READY in 32 ms true bg linktail");
+        let (range, fg, bg) = &spans[0];
+        assert_eq!((range.clone(), *fg, *bg), (0..7, Some(color(0x87AF87)), None));
+        let true_color = spans.iter().find(|(_, fg, _)| fg == &Some(color(0x0AC81E))).unwrap();
+        assert_eq!(shown[true_color.0.clone()].to_string(), "true");
+        let (_, fg, bg) = spans.iter().find(|(_, _, bg)| bg.is_some()).unwrap();
+        assert!(fg.is_none() && *bg == Some(color(0xD75F5F)));
+    }
 
     #[test]
     fn colors_code_by_line() {

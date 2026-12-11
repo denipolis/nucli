@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::chat_text::{Paint, Selection, marks, run};
-use crate::messages::{Call, Command, Message, Role, bare, command};
+use crate::chat_text::{Paint, Selection, ansi, marks, run};
+use crate::messages::{Call, Command, Message, Role, bare, command, plain};
 use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
@@ -387,8 +387,8 @@ impl Chat {
                     let message = &self.messages[at];
                     let text = match (message.output.is_empty(), command(&message.text)) {
                         (true, _) => message.text.clone(),
-                        (false, Some(Command::Slash)) => format!("{}\n\n{}", message.text, message.output),
-                        (false, _) => format!("{}\n\n```\n{}\n```", message.text, message.output),
+                        (false, Some(Command::Slash)) => format!("{}\n\n{}", message.text, plain(&message.output)),
+                        (false, _) => format!("{}\n\n```\n{}\n```", message.text, plain(&message.output)),
                     };
                     (message.role, text)
                 }
@@ -1869,7 +1869,7 @@ fn diff_lines(lines: &[String], path: &str, paint: &crate::chat_text::Paint) -> 
 }
 
 fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::Theme) -> gpui::Div {
-    let copy = text.clone();
+    let copy = plain(&text);
     div()
         .flex()
         .flex_col()
@@ -1899,7 +1899,11 @@ fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::T
                 .py(px(4.0))
                 .bg(theme.background)
                 .text_color(theme.muted)
-                .child(SharedString::from(text.replace('\t', "    "))),
+                .child(if text.contains('\x1b') {
+                    ansi(&text.replace('\t', "    "), theme)
+                } else {
+                    div().child(SharedString::from(text.replace('\t', "    "))).into_any_element()
+                }),
         )
 }
 
@@ -2693,7 +2697,11 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
         Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint).into_any_element(),
         _ => div()
             .children(shown.into_iter().enumerate().map(|(line, text)| {
-                div().min_h(px(4.0)).child(run(text, Some((index, first + line, 0)), false, &look.paint))
+                div().min_h(px(4.0)).child(if text.contains('\x1b') {
+                    ansi(text, theme)
+                } else {
+                    run(text, Some((index, first + line, 0)), false, &look.paint)
+                })
             }))
             .into_any_element(),
     };
@@ -2740,7 +2748,7 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
                 .child(format!("{} copy", icons::COPY))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))),
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain(&text)))),
         )
 }
 

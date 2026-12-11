@@ -438,7 +438,7 @@ impl Log {
         if last.role != Role::User || command(&last.text) != Some(kind) || !last.output.is_empty() {
             return false;
         }
-        let output = plain(output).replace('\t', "    ");
+        let output = output.replace('\t', "    ");
         last.output = capped(output.trim_end().trim_start_matches(['\n', '\r']));
         true
     }
@@ -611,7 +611,7 @@ fn unpasted(text: &str) -> String {
     out + rest
 }
 
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut escape = false;
     for character in text.chars() {
@@ -1447,7 +1447,8 @@ mod tests {
                 (Role::Tool, "Bash false"),
             ]
         );
-        assert_eq!(&*messages[0].output, "Set model to Opus");
+        assert_eq!(&*messages[0].output, "Set model to \u{1b}[1mOpus\u{1b}[22m");
+        assert_eq!(plain(&messages[0].output), "Set model to Opus");
         let calls: Vec<_> = messages.iter().filter_map(|message| message.call.clone()).collect();
         assert_eq!(calls[0].result.as_deref(), Some("Loaded skill"));
         assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));

@@ -8,7 +8,7 @@ use gpui::{App, AsyncApp, Global, Keystroke};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile};
-use crate::messages::{self, Message, Role};
+use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
 use crate::session::{Activity, Kind, Session};
@@ -501,7 +501,7 @@ fn render(messages: &[Message]) -> String {
             Role::User => {
                 lines.push(format!("[user]\n{}", clip(&message.text, limit(2000))));
                 if !message.output.is_empty() {
-                    lines.push(format!("[output]\n{}", clip(&message.output, limit(4000))));
+                    lines.push(format!("[output]\n{}", clip(&plain(&message.output), limit(4000))));
                 }
             }
             Role::Assistant => lines.push(format!("[assistant]\n{}", clip(&message.text, limit(4000)))),

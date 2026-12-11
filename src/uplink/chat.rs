@@ -120,7 +120,7 @@ pub fn outgoing(message: &Message) -> ChatMessage {
         error: message.error,
         task: message.task.as_ref().map(task_out),
         resets: message.resets.map(millis),
-        output: message.output.to_string(),
+        output: crate::messages::plain(&message.output),
     }
 }
 

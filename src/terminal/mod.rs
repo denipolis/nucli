@@ -914,3 +914,42 @@ mod tests {
         assert_eq!(scanner.notifications(b"waiting\x1b\\"), vec!["Claude: waiting".to_string()]);
     }
 }
+
+#[cfg(test)]
+mod colors {
+    use super::*;
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+    #[test]
+    fn a_live_terminal_keeps_ansi_colors_in_its_grid() {
+        assert!(!cfg!(windows));
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf \'\\033[31mred\\033[0m \\033[38;2;10;200;30mtrue\\033[0m\'; sleep 30".into(),
+            ],
+            env: Vec::new(),
+            clear_env: false,
+            remove_env: Vec::new(),
+            cwd: std::env::temp_dir(),
+        };
+        let size = GridSize { cols: 40, rows: 6, cell_width: 8.0, cell_height: 16.0 };
+        let (mut terminal, _events) = Terminal::spawn(launch, size, CursorStyle::default()).unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            let (red, true_c) = {
+                let term = terminal.term.lock();
+                let row = &term.grid()[Line(0)];
+                (row[Column(0)].fg, row[Column(5)].fg)
+            };
+            if red == Color::Named(NamedColor::Red) && true_c == Color::Spec(Rgb { r: 10, g: 200, b: 30 }) {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(15), "fg stayed {red:?} {true_c:?}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        terminal.kill();
+    }
+}
