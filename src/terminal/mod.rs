@@ -915,7 +915,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod colors {
     use super::*;
     use alacritty_terminal::index::{Column, Line};
@@ -923,7 +923,6 @@ mod colors {
 
     #[test]
     fn a_live_terminal_keeps_ansi_colors_in_its_grid() {
-        assert!(!cfg!(windows));
         let launch = Launch {
             program: "/bin/sh".into(),
             args: vec![
