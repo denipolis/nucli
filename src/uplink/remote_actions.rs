@@ -20,6 +20,19 @@ pub fn catalog(key: &Key, cx: &App) -> Option<Catalog> {
     super::uplink(cx)?.read(cx).links.get(key)?.catalog.clone()
 }
 
+pub fn keep_awake_catalog<'a>(workspace: &str, cx: &'a App) -> Option<&'a Catalog> {
+    let key = host(workspace, cx)?;
+    let link = super::uplink(cx)?.read(cx).links.get(&key)?;
+    if link.outbox.is_closed() { None } else { link.catalog.as_ref() }
+}
+
+pub fn toggle_keep_awake(workspace: &str, cx: &mut App) {
+    let Some(key) = host(workspace, cx) else { return };
+    if let Some(request) = keep_awake_catalog(workspace, cx).and_then(Catalog::keep_awake_request) {
+        send(workspace.to_string(), key, request, cx);
+    }
+}
+
 fn tab_of(id: &str) -> String {
     id.rsplit(':').next().unwrap_or_default().to_string()
 }

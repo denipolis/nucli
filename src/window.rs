@@ -194,6 +194,11 @@ impl WorkspaceView {
                 }
             }),
         ]);
+        if store.read(cx).workspace(&workspace).is_some_and(|state| state.host.is_some())
+            && let Some(uplink) = crate::uplink::uplink(cx)
+        {
+            subscriptions.push(cx.observe(&uplink, |_, _, cx| cx.notify()));
+        }
         let id = workspace.clone();
         window.on_window_should_close(cx, move |window, cx| {
             crate::actions::close_workspace_window(&id, window, cx);

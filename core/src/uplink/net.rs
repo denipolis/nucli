@@ -662,6 +662,7 @@ impl Drop for Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uplink::protocol::{Catalog, Request};
 
     fn next(events: &mut futures::channel::mpsc::UnboundedReceiver<NetEvent>) -> NetEvent {
         futures::executor::block_on(async {
@@ -680,6 +681,71 @@ mod tests {
         let (events, received) = futures::channel::mpsc::unbounded();
         let hello = Hello { name: name.into(), os: "test".into(), version: "1".into(), ..Default::default() };
         (Shared::new(Identity::generate(), hello, events), received)
+    }
+
+    #[test]
+    fn keep_awake_catalogs_and_requests_stay_with_their_peer_across_reconnect() {
+        let (guest, mut guest_events) = node("guest");
+        let (host, mut host_events) = node("host");
+        let (other, mut other_events) = node("other");
+        let connect = |host: &Arc<Shared>, events: &mut _, guest_events: &mut _| {
+            host.trusted.lock().unwrap().insert(guest.identity.public);
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            dial(host.identity.public, vec![address.to_string()], address.port(), &guest);
+            let (socket, address) = listener.accept().unwrap();
+            incoming(socket, address, host);
+            let NetEvent::Connected(outgoing) = next(guest_events) else { panic!("guest not connected") };
+            let NetEvent::Connected(incoming) = next(events) else { panic!("host not connected") };
+            assert_eq!(outgoing.key, host.identity.public);
+            assert_eq!(incoming.key, guest.identity.public);
+            (outgoing, incoming)
+        };
+        let (selected, host_link) = connect(&host, &mut host_events, &mut guest_events);
+        let (other_client, other_link) = connect(&other, &mut other_events, &mut guest_events);
+        let mut catalogs = HashMap::new();
+        let mut receive = |connection: &Connection, remote: &Connection, enabled| {
+            let catalog = Catalog { control: true, keep_awake: Some(enabled), ..Default::default() };
+            assert!(remote.outbox.send(&Message::Catalog(catalog.clone())));
+            let NetEvent::Message(id, Message::Catalog(received)) = next(&mut guest_events) else {
+                panic!("catalog missing")
+            };
+            assert_eq!(id, connection.id);
+            assert_eq!(received, catalog);
+            catalogs.insert(connection.key, received);
+        };
+        receive(&selected, &host_link, false);
+        receive(&other_client, &other_link, true);
+        let request = catalogs[&selected.key].keep_awake_request().unwrap();
+        assert!(selected.outbox.send(&Message::Request { id: 1, request }));
+        let NetEvent::Message(id, Message::Request { id: 1, request: Request::SetKeepAwake { enabled } }) =
+            next(&mut host_events)
+        else {
+            panic!("request missing")
+        };
+        assert_eq!(id, host_link.id);
+        assert!(enabled);
+        assert!(other_events.try_recv().is_err());
+        let catalog = Catalog { control: true, keep_awake: Some(enabled), ..Default::default() };
+        assert!(host_link.outbox.send(&Message::Catalog(catalog.clone())));
+        assert!(
+            matches!(next(&mut guest_events), NetEvent::Message(id, Message::Catalog(state)) if id == selected.id && state == catalog)
+        );
+
+        selected.outbox.close();
+        assert!(matches!(next(&mut host_events), NetEvent::Closed(id) if id == host_link.id));
+        assert!(matches!(next(&mut guest_events), NetEvent::Closed(id) if id == selected.id));
+        assert!(!selected.outbox.send(&Message::Request { id: 2, request: Request::SetKeepAwake { enabled: false } }));
+        let (reconnected, host_link) = connect(&host, &mut host_events, &mut guest_events);
+        assert_ne!(selected.id, reconnected.id);
+        let catalog = Catalog { keep_awake: Some(false), ..catalog };
+        assert!(host_link.outbox.send(&Message::Catalog(catalog.clone())));
+        assert!(
+            matches!(next(&mut guest_events), NetEvent::Message(id, Message::Catalog(state)) if id == reconnected.id && state == catalog)
+        );
+        assert_eq!(catalogs[&other_client.key].keep_awake, Some(true));
+        reconnected.outbox.close();
+        other_client.outbox.close();
     }
 
     #[test]

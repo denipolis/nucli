@@ -24,6 +24,20 @@ fn failed(reason: impl Into<String>) -> Response {
     Response::Failed { reason: reason.into() }
 }
 
+fn view_only() -> Response {
+    failed("This computer lets this device view only.")
+}
+
+fn set_keep_awake(control: bool, enabled: bool, set: impl FnOnce(bool) -> bool) -> Response {
+    if !control {
+        view_only()
+    } else if set(enabled) {
+        Response::Done
+    } else {
+        failed("This computer could not change Keep awake.")
+    }
+}
+
 fn shared_projects(cx: &App) -> Vec<(PathBuf, String)> {
     let store = store::store(cx).read(cx);
     let default = settings::get(cx).uplink.share;
@@ -269,6 +283,10 @@ impl Uplink {
         let reply = move |outbox: &Outbox, response: Response| {
             outbox.send(&Message::Response { id, response });
         };
+        if let Request::SetKeepAwake { enabled } = request {
+            reply(&outbox, set_keep_awake(control, enabled, |enabled| crate::awake::set(enabled, cx)));
+            return;
+        }
         let shared = shared_projects(cx);
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
@@ -283,7 +301,7 @@ impl Uplink {
             };
             if let Request::Act { action, .. } = request {
                 if !control {
-                    reply(&outbox, failed("This computer lets this device view only."));
+                    reply(&outbox, view_only());
                     return;
                 }
                 let source = match &action {
@@ -301,7 +319,7 @@ impl Uplink {
                 if control {
                     self.accept_upload(key, outbox, id, root, request, cx);
                 } else {
-                    reply(&outbox, failed("This computer lets this device view only."));
+                    reply(&outbox, view_only());
                 }
                 return;
             }
@@ -321,7 +339,7 @@ impl Uplink {
                     })
                     .detach();
             }
-            _ if !control => reply(&outbox, failed("This computer lets this device view only.")),
+            _ if !control => reply(&outbox, view_only()),
             Request::Tab { tab, action } => act::tab(&outbox, id, tab, action, cx),
             Request::Nucleus { workspace, action } => match super::nucleus::act(&workspace, action, cx) {
                 Ok(()) => reply(&outbox, Response::Done),
@@ -441,6 +459,23 @@ impl Uplink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_awake_requires_control_and_reports_host_failure() {
+        assert_eq!(set_keep_awake(false, true, |_| panic!("view only")), view_only());
+        let mut enabled = false;
+        for desired in [true, true, false] {
+            assert_eq!(
+                set_keep_awake(true, desired, |value| {
+                    enabled = value;
+                    true
+                }),
+                Response::Done
+            );
+            assert_eq!(enabled, desired);
+        }
+        assert!(matches!(set_keep_awake(true, true, |_| false), Response::Failed { .. }));
+    }
 
     #[test]
     fn keeps_requests_inside_the_project() {

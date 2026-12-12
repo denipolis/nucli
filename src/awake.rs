@@ -16,12 +16,24 @@ pub fn restore(cx: &mut App) {
 }
 
 pub fn toggle(cx: &mut App) {
+    set(!is_on(cx), cx);
+}
+
+pub fn set(enabled: bool, cx: &mut App) -> bool {
+    if enabled == is_on(cx) {
+        return true;
+    }
     let awake = cx.default_global::<Awake>();
-    awake.0 = match awake.0.take() {
-        Some(_) => None,
-        None => Hold::new(),
-    };
+    awake.0 = if enabled { Hold::new() } else { None };
+    if enabled != is_on(cx) {
+        return false;
+    }
+    crate::store::store(cx).update(cx, |store, cx| {
+        store.schedule_save(cx);
+        cx.notify();
+    });
     cx.refresh_windows();
+    true
 }
 
 #[cfg(target_os = "macos")]

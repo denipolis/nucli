@@ -273,6 +273,7 @@ impl Link {
     pub fn disconnect(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(online) = self.online.remove(key) {
             online.outbox.close();
+            self.drop_asks(*key);
         }
         if let Some(dialing) = self.dialing.get_mut(key) {
             dialing.next = Instant::now() + Duration::from_secs(30);
@@ -284,6 +285,7 @@ impl Link {
         if let Some(online) = self.online.remove(key) {
             online.outbox.send(&Message::Unpair);
             online.outbox.close();
+            self.drop_asks(*key);
         }
         self.devices.retain(|device| device.public().as_ref() != Some(key));
         self.dialing.remove(key);
@@ -525,6 +527,7 @@ impl Link {
         }
         if let Some(previous) = self.online.insert(key, online) {
             previous.outbox.close();
+            self.drop_asks(key);
         }
         self.save();
     }

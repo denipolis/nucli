@@ -314,10 +314,10 @@ impl Uplink {
         if let Ok(mut pairing) = self.shared.pairing.lock() {
             *pairing = None;
         }
-        for link in self.links.values() {
+        for (key, link) in std::mem::take(&mut self.links) {
             link.outbox.close();
+            self.drop_transfers(key);
         }
-        self.links.clear();
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.clear();
         }
@@ -477,6 +477,7 @@ impl Uplink {
             existing.outbox.close();
             let conn = existing.conn;
             self.drop_watchers(conn, cx);
+            self.drop_transfers(key);
         }
         if let Some(dialing) = self.dialing.get_mut(&key) {
             dialing.backoff = Duration::from_secs(2);
@@ -526,6 +527,7 @@ impl Uplink {
         for id in mirrors {
             self.watch(&id, cx);
         }
+        cx.notify();
     }
 
     fn link_of(&self, conn: u64) -> Option<(Key, &Link)> {
@@ -710,6 +712,7 @@ impl Uplink {
         self.dialing.remove(key);
         if let Some(link) = self.links.remove(key) {
             link.outbox.send(&Message::Unpair);
+            self.drop_transfers(*key);
             if let Ok(mut outboxes) = self.outboxes.lock() {
                 outboxes.remove(key);
             }
@@ -1352,7 +1355,11 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
     }
     let store = store::store(cx).read(cx);
     let default = settings::get(cx).uplink.share;
-    let mut catalog = Catalog { control: device.access == Access::Control, ..Default::default() };
+    let mut catalog = Catalog {
+        control: device.access == Access::Control,
+        keep_awake: Some(crate::awake::is_on(cx)),
+        ..Default::default()
+    };
     catalog.workspaces = store
         .workspaces
         .iter()

@@ -124,6 +124,14 @@ fn remote(view: &WorkspaceView, cx: &App) -> bool {
     view.state(cx).is_some_and(|state| state.host.is_some())
 }
 
+pub fn toggle_keep_awake(view: &WorkspaceView, cx: &mut App) {
+    if remote(view, cx) {
+        crate::uplink::remote_actions::toggle_keep_awake(&view.workspace, cx);
+    } else {
+        crate::awake::toggle(cx);
+    }
+}
+
 pub fn open_launch(view: &mut WorkspaceView, kind: Launch, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let target = current_target(view, cx);
     if remote(view, cx) {
@@ -1411,7 +1419,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|_, _: &FontReset, _, cx| change_font(0.0, cx)))
         .on_action(cx.listener(|_, _: &DetectAgents, _, cx| detect(cx, true)))
         .on_action(cx.listener(|_, _: &DetectShells, _, cx| detect(cx, false)))
-        .on_action(cx.listener(|_, _: &ToggleKeepAwake, _, cx| crate::awake::toggle(cx)))
+        .on_action(cx.listener(|view, _: &ToggleKeepAwake, _, cx| toggle_keep_awake(view, cx)))
         .on_action(cx.listener(|_, _: &ToggleNotifications, _, cx| {
             settings::update(cx, |settings| settings.notifications = !settings.notifications)
         }))

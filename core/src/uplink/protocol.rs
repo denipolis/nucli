@@ -79,6 +79,10 @@ impl RemoteTab {
 }
 
 impl Catalog {
+    pub fn keep_awake_request(&self) -> Option<Request> {
+        self.keep_awake.filter(|_| self.control).map(|enabled| Request::SetKeepAwake { enabled: !enabled })
+    }
+
     pub fn tab(&self, id: &str) -> Option<&RemoteTab> {
         self.tabs.iter().find(|tab| tab.id == id).or_else(|| {
             self.workspaces
@@ -316,6 +320,8 @@ pub struct Catalog {
     pub workspaces: Vec<RemoteWorkspace>,
     pub launchers: Vec<RemoteLauncher>,
     pub control: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -393,6 +399,9 @@ pub enum Message {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     History,
+    SetKeepAwake {
+        enabled: bool,
+    },
     Resume {
         conversation: String,
     },
@@ -917,6 +926,20 @@ pub fn decode(frame: &[u8]) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_awake_requires_a_supported_catalog_with_control() {
+        let older: Catalog = serde_json::from_str(r#"{"control":true}"#).unwrap();
+        assert_eq!(older.keep_awake, None);
+        assert_eq!(older.keep_awake_request(), None);
+        assert_eq!(Catalog::default().keep_awake_request(), None);
+        for enabled in [false, true] {
+            let view = Catalog { keep_awake: Some(enabled), ..Default::default() };
+            assert_eq!(view.keep_awake_request(), None);
+            let control = Catalog { control: true, ..view };
+            assert_eq!(control.keep_awake_request(), Some(Request::SetKeepAwake { enabled: !enabled }));
+        }
+    }
 
     #[test]
     fn frames_round_trip() {

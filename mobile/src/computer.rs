@@ -56,7 +56,57 @@ impl Home {
             .flex()
             .flex_col()
             .child(header)
-            .child(ui::scroll("computer", &self.scroll).child(self.workspaces_of(key, theme, cx)))
+            .child(
+                ui::scroll("computer", &self.scroll)
+                    .child(self.computer_keep_awake(key, theme, cx))
+                    .children(self.notice_row(theme))
+                    .child(self.workspaces_of(key, theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn computer_keep_awake(&self, key: Key, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let online = self.link.read(cx).online.get(&key).filter(|online| !online.outbox.is_closed());
+        let on = online.and_then(|online| online.catalog.keep_awake);
+        let request = online.and_then(|online| online.catalog.keep_awake_request());
+        let state = match (online.is_some(), on, request.is_some()) {
+            (_, Some(true), true) => "On",
+            (_, Some(false), true) => "Off",
+            (_, Some(true), false) => "On · View only",
+            (_, Some(false), false) => "Off · View only",
+            (true, None, _) => "Unavailable",
+            (false, None, _) => "Offline",
+        };
+        ui::row("keep-awake", theme)
+            .child(
+                div()
+                    .text_color(if on == Some(true) { theme.accent } else { theme.faint })
+                    .child(if on == Some(true) { icons::COFFEE } else { icons::COFFEE_OUTLINE }),
+            )
+            .child(div().flex_1().child("Keep awake"))
+            .child(state)
+            .when_some(request, |this, request| {
+                this.on_click(cx.listener(move |home, _, _, cx| {
+                    if home.link.read(cx).online.get(&key).is_none_or(|online| {
+                        online.outbox.is_closed() || online.catalog.keep_awake_request().as_ref() != Some(&request)
+                    }) {
+                        return;
+                    }
+                    home.notice = None;
+                    home.fetch(
+                        key,
+                        request.clone(),
+                        move |home, response| {
+                            if home.screen == Screen::Computer(key)
+                                && let Response::Failed { reason } = response
+                            {
+                                home.notice = Some(reason);
+                            }
+                        },
+                        cx,
+                    );
+                }))
+            })
             .into_any_element()
     }
 

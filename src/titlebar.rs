@@ -381,9 +381,22 @@ fn update(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyEl
     )
 }
 
-fn keep_awake(cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn keep_awake(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
-    let on = crate::awake::is_on(cx);
+    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
+    let catalog = crate::uplink::remote_actions::keep_awake_catalog(&view.workspace, cx);
+    let on = if remote { catalog.and_then(|catalog| catalog.keep_awake) } else { Some(crate::awake::is_on(cx)) };
+    let control = !remote || catalog.is_some_and(|catalog| catalog.keep_awake_request().is_some());
+    let tip = match (remote, on, control) {
+        (true, None, _) => "Remote Keep awake unavailable",
+        (true, Some(true), false) => "Remote Keep awake on (view only)",
+        (true, Some(false), false) => "Remote Keep awake off (view only)",
+        (true, Some(true), true) => "Turn off remote Keep awake",
+        (true, Some(false), true) => "Turn on remote Keep awake",
+        (_, Some(true), _) => "Keeping the computer awake",
+        _ => "Keep the computer awake",
+    };
+    let active = on == Some(true);
     div()
         .id("keep-awake")
         .occlude()
@@ -392,11 +405,13 @@ fn keep_awake(cx: &mut Context<WorkspaceView>) -> AnyElement {
         .items_center()
         .h_full()
         .px(px(8.0))
-        .text_color(if on { theme.accent } else { theme.faint })
-        .hover(|style| style.bg(theme.hover).text_color(if on { theme.accent } else { theme.text }))
-        .child(if on { icons::COFFEE } else { icons::COFFEE_OUTLINE })
-        .tooltip(ui::tooltip(if on { "Keeping the computer awake" } else { "Keep the computer awake" }))
-        .on_click(|_, _, cx| crate::awake::toggle(cx))
+        .text_color(if active { theme.accent } else { theme.faint })
+        .child(if active { icons::COFFEE } else { icons::COFFEE_OUTLINE })
+        .tooltip(ui::tooltip(tip))
+        .when(control, |this| {
+            this.hover(|style| style.bg(theme.hover).text_color(if active { theme.accent } else { theme.text }))
+                .on_click(cx.listener(|view, _, _, cx| crate::actions::toggle_keep_awake(view, cx)))
+        })
         .into_any_element()
 }
 
@@ -527,7 +542,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .items_center()
                 .child(status)
                 .children(update(view, cx))
-                .child(keep_awake(cx))
+                .child(keep_awake(view, cx))
                 .when(client_decorated, |this| {
                     let control = |id: &'static str, glyph: &'static str| {
                         div()
