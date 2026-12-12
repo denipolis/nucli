@@ -20,9 +20,16 @@ pub struct Resizing {
     start: (f32, f32),
 }
 
-fn start_sizes(view: &WorkspaceView, drag: Drag, cx: &Context<WorkspaceView>) -> (f32, f32) {
+pub fn terminal_height(height: f32, window: &Window) -> f32 {
+    height.clamp(80.0, (f32::from(window.viewport_size().height) - 160.0).max(80.0))
+}
+
+fn start_sizes(view: &WorkspaceView, drag: Drag, window: &Window, cx: &Context<WorkspaceView>) -> (f32, f32) {
     match drag {
-        Drag::Terminal => (view.state(cx).map(|state| state.window.terminal_height).unwrap_or(240.0), 0.0),
+        Drag::Terminal => {
+            let height = view.state(cx).map(|state| state.window.terminal_height).unwrap_or(240.0);
+            (if crate::nucleus::shown(view, cx) { terminal_height(height, window) } else { height }, 0.0)
+        }
         Drag::Stack(dock, stack) => {
             (view.store(cx).ui.docks.dock(dock).get(stack).map(|stack| stack.size).unwrap_or(0.0), 0.0)
         }
@@ -42,8 +49,8 @@ fn start_sizes(view: &WorkspaceView, drag: Drag, cx: &Context<WorkspaceView>) ->
 pub fn start(
     drag: Drag,
 ) -> impl Fn(&mut WorkspaceView, &gpui::MouseDownEvent, &mut Window, &mut Context<WorkspaceView>) {
-    move |view, event, _, cx| {
-        let start = start_sizes(view, drag, cx);
+    move |view, event, window, cx| {
+        let start = start_sizes(view, drag, window, cx);
         view.resizing = Some(Resizing { drag, origin: event.position, start });
         cx.stop_propagation();
         cx.notify();
@@ -115,7 +122,7 @@ pub fn mouse_move(
         match drag {
             Drag::Terminal => {
                 if let Some(state) = store.workspace_mut(&workspace) {
-                    state.window.terminal_height = (start.0 - dy).clamp(80.0, (height - 160.0).max(80.0));
+                    state.window.terminal_height = terminal_height(start.0 - dy, window);
                 }
             }
             Drag::Stack(dock, stack) => {

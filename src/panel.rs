@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::icons;
 use crate::persist::View;
-use crate::store;
+use crate::store::{self, Project};
 use crate::ui;
 use crate::window::WorkspaceView;
 
@@ -46,22 +46,17 @@ pub fn render(
 
 pub fn terminal_panel(
     view: &mut WorkspaceView,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<AnyElement> {
     let theme = ui::theme(cx);
-    let state = view.state(cx)?.clone();
-    let project = match &state.selected {
-        Some(_) => state.current_project()?.clone(),
-        None => state.scratch.clone(),
-    };
-    if project.terminals.is_empty() {
-        return None;
-    }
-    let shown = project.terminal_shown;
-    let active = project.active_terminal.clone().or_else(|| project.terminals.first().cloned())?;
+    let nucleus = crate::nucleus::shown(view, cx);
+    let project = terminal_project(view, cx)?.clone();
+    let shown = nucleus || project.terminal_shown;
+    let active = project.selected_terminal()?.clone();
     let session = view.store(cx).session(&active)?.clone();
-    let height = state.window.terminal_height;
+    let height = view.state(cx)?.window.terminal_height;
+    let height = if nucleus { crate::resize::terminal_height(height, window) } else { height };
     if view.panel.revealed_terminal.as_ref() != Some(&active) {
         if let Some(index) = project.terminals.iter().position(|id| *id == active) {
             view.panel.terminal_tabs.scroll_to_item(index);
@@ -188,7 +183,7 @@ fn toggle_terminal_panel(view: &mut WorkspaceView, shown: bool, window: &mut Win
     cx.notify();
 }
 
-fn select_terminal(
+pub fn select_terminal(
     view: &mut WorkspaceView,
     path: &Path,
     id: &str,
@@ -196,10 +191,17 @@ fn select_terminal(
     cx: &mut Context<WorkspaceView>,
 ) {
     let workspace = view.workspace.clone();
+    let nucleus = crate::nucleus::shown(view, cx);
     store::store(cx).update(cx, |store, cx| {
-        if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(path)) {
+        if let Some(state) = store.workspace_mut(&workspace)
+            && let Some(project) = state.project_mut(path)
+        {
             project.active_terminal = Some(id.to_string());
-            project.terminal_shown = true;
+            if nucleus {
+                state.nucleus.terminal_project = Some(path.to_path_buf());
+            } else {
+                project.terminal_shown = true;
+            }
         }
         store.changed(cx);
     });
@@ -211,10 +213,8 @@ fn select_terminal(
 
 fn focus_active_terminal(view: &WorkspaceView, window: &mut Window, cx: &mut App) -> bool {
     let path = panel_target(view, cx);
-    let active = view
-        .state(cx)
-        .and_then(|state| state.project(&path))
-        .and_then(|project| project.active_terminal.clone().or_else(|| project.terminals.first().cloned()));
+    let active =
+        view.state(cx).and_then(|state| state.project(&path)).and_then(|project| project.selected_terminal().cloned());
     let Some(session) = active.and_then(|id| view.store(cx).session(&id).cloned()) else { return false };
     let focus = session.read(cx).focus.clone();
     window.focus(&focus, cx);
@@ -257,10 +257,8 @@ pub fn run(view: &mut WorkspaceView, command: &str, window: &mut Window, cx: &mu
         set_shown(view, true, cx);
         focus_active_terminal(view, window, cx);
     }
-    let active = view
-        .state(cx)
-        .and_then(|state| state.project(&path))
-        .and_then(|project| project.active_terminal.clone().or_else(|| project.terminals.first().cloned()));
+    let active =
+        view.state(cx).and_then(|state| state.project(&path)).and_then(|project| project.selected_terminal().cloned());
     let Some(session) = active.and_then(|id| view.store(cx).session(&id).cloned()) else { return };
     session.update(cx, |session, cx| {
         session.paste_text(command, cx);
@@ -271,49 +269,71 @@ pub fn run(view: &mut WorkspaceView, command: &str, window: &mut Window, cx: &mu
     cx.notify();
 }
 
-fn panel_target(view: &WorkspaceView, cx: &App) -> PathBuf {
-    view.current_project_path(cx).unwrap_or_default()
+pub fn panel_target(view: &WorkspaceView, cx: &App) -> PathBuf {
+    let current = view.current_project_path(cx).unwrap_or_default();
+    if crate::nucleus::shown(view, cx)
+        && let Some(state) = view.state(cx)
+    {
+        return state
+            .nucleus_terminal_project()
+            .or_else(|| state.project(&current))
+            .unwrap_or(&state.scratch)
+            .path
+            .clone();
+    }
+    current
 }
 
 fn set_shown(view: &WorkspaceView, shown: bool, cx: &mut App) {
     let workspace = view.workspace.clone();
     let path = panel_target(view, cx);
+    let nucleus = crate::nucleus::shown(view, cx);
     store::store(cx).update(cx, |store, cx| {
-        if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&path)) {
-            project.terminal_shown = shown;
+        if let Some(state) = store.workspace_mut(&workspace) {
+            if nucleus {
+                state.nucleus.terminal_project = shown.then_some(path);
+            } else if let Some(project) = state.project_mut(&path) {
+                project.terminal_shown = shown;
+            }
         }
         store.changed(cx);
     });
 }
 
-pub fn focused_terminal(view: &WorkspaceView, window: &Window, cx: &App) -> Option<String> {
+fn terminal_project<'a>(view: &WorkspaceView, cx: &'a App) -> Option<&'a Project> {
     let state = view.state(cx)?;
-    let project = match &state.selected {
-        Some(_) => state.current_project()?,
-        None => &state.scratch,
-    };
-    if !project.terminal_shown {
+    if crate::nucleus::shown(view, cx) {
+        return state.nucleus_terminal_project();
+    }
+    match &state.selected {
+        Some(_) => state.current_project(),
+        None => Some(&state.scratch),
+    }
+}
+
+pub fn focused_terminal(view: &WorkspaceView, window: &Window, cx: &App) -> Option<String> {
+    let project = terminal_project(view, cx)?;
+    if !crate::nucleus::shown(view, cx) && !project.terminal_shown {
         return None;
     }
-    let id = project.active_terminal.clone().or_else(|| project.terminals.first().cloned())?;
-    let session = view.store(cx).session(&id)?;
-    session.read(cx).focus.contains_focused(window, cx).then_some(id)
+    let id = project.selected_terminal()?;
+    let session = view.store(cx).session(id)?;
+    session.read(cx).focus.contains_focused(window, cx).then(|| id.clone())
 }
 
 pub fn toggle_terminal(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let path = panel_target(view, cx);
-    let project = view.state(cx).and_then(|state| state.project(&path)).cloned();
-    let Some(project) = project else { return };
-    if focused_terminal(view, window, cx).is_some() {
-        set_shown(view, false, cx);
-        view.focus_current(window, cx);
-        return;
-    }
-    if project.terminals.is_empty() {
+    let Some(project) = view.state(cx).and_then(|state| state.project(&path)) else { return };
+    let hide = if crate::nucleus::shown(view, cx) {
+        terminal_project(view, cx).is_some()
+    } else {
+        focused_terminal(view, window, cx).is_some()
+    };
+    if hide {
+        toggle_terminal_panel(view, false, window, cx);
+    } else if project.terminals.is_empty() {
         crate::actions::new_terminal_in(view, &path, window, cx);
-        return;
+    } else {
+        toggle_terminal_panel(view, true, window, cx);
     }
-    set_shown(view, true, cx);
-    focus_active_terminal(view, window, cx);
-    cx.notify();
 }

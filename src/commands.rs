@@ -888,6 +888,18 @@ mod tests {
     }
 
     #[test]
+    fn terminal_panel_shortcut_reaches_the_workspace_from_its_views() {
+        for contexts in [
+            &["Workspace"][..],
+            &["Workspace", "Terminal"],
+            &["Workspace", "FileView"],
+            &["Workspace", "Chat", "TextInput"],
+        ] {
+            assert_eq!(resolve(&[], contexts, "ctrl-`"), Some("toggle_terminal"));
+        }
+    }
+
+    #[test]
     fn terminal_keeps_shell_keys() {
         let terminal = ["Workspace", "Terminal"];
         for key in TERMINAL_KEYS.iter().chain(&["ctrl-a", "ctrl-b", "ctrl-c", "ctrl-g", "ctrl-k", "ctrl-r", "ctrl-u"]) {

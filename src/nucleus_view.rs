@@ -1300,9 +1300,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
     .on_action(cx.listener(|view, _: &ShowFiles, window, cx| nucleus::open_view(view, View::Files, window, cx)))
     .on_action(cx.listener(|view, _: &ShowChanges, window, cx| nucleus::open_view(view, View::Changes, window, cx)))
     .on_action(cx.listener(|view, _: &ShowCommits, window, cx| nucleus::open_view(view, View::Commits, window, cx)))
-    .on_action(
-        cx.listener(|view, _: &ToggleTerminal, window, cx| crate::actions::toggle_nucleus_terminal(view, window, cx)),
-    )
     .on_action(cx.listener(|view, _: &RenameTab, window, cx| {
         let Some(Tab::Session(id)) = view.state(cx).map(|state| state.nucleus.tabs.active().clone()) else { return };
         crate::actions::begin_rename(view, crate::window::Rename::Tab(id), window, cx);

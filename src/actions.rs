@@ -373,10 +373,21 @@ pub fn new_terminal_in(view: &mut WorkspaceView, path: &Path, window: &mut Windo
     }
     let workspace = view.workspace.clone();
     let path = path.to_path_buf();
-    let id = store::store(cx).update(cx, |store, cx| store.open_tab(&workspace, &path, Launcher::Terminal, None, cx));
-    if crate::nucleus::shown(view, cx) {
+    let nucleus = crate::nucleus::shown(view, cx);
+    let id = store::store(cx).update(cx, |store, cx| {
+        let shown = store
+            .workspace(&workspace)
+            .and_then(|state| state.project(&path))
+            .is_some_and(|project| project.terminal_shown);
+        let id = store.open_tab(&workspace, &path, Launcher::Terminal, None, cx)?;
+        if nucleus && let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&path)) {
+            project.terminal_shown = shown;
+        }
+        Some(id)
+    });
+    if nucleus {
         if let Some(id) = id {
-            view.select_tab(&id, window, cx);
+            crate::panel::select_terminal(view, &path, &id, window, cx);
         }
         return;
     }
@@ -390,21 +401,6 @@ pub fn new_terminal_in(view: &mut WorkspaceView, path: &Path, window: &mut Windo
         window.focus(&focus, cx);
     }
     cx.notify();
-}
-
-pub fn toggle_nucleus_terminal(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let path = current_target(view, cx);
-    let terminal = view.state(cx).and_then(|state| state.project(&path)?.active_terminal.clone());
-    if let Some(id) = terminal {
-        let tab = crate::nucleus_tabs::Tab::Session(id);
-        if view.state(cx).is_some_and(|state| state.nucleus.tabs.active() == &tab) {
-            crate::nucleus::watch(view, None, window, cx);
-        } else {
-            crate::nucleus::select_tab(view, tab, window, cx);
-        }
-    } else {
-        new_terminal_in(view, &path, window, cx);
-    }
 }
 
 pub fn resume_anywhere(
@@ -1552,9 +1548,10 @@ fn workspace_tools(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -
             crate::file_view::open_config(view, crate::paths::keybindings_file(), window, cx)
         }))
         .on_action(cx.listener(|view, _: &NewTerminal, window, cx| {
-            let target = current_target(view, cx);
+            let target = crate::panel::panel_target(view, cx);
             new_terminal_in(view, &target, window, cx)
         }))
+        .on_action(cx.listener(|view, _: &ToggleTerminal, window, cx| crate::panel::toggle_terminal(view, window, cx)))
 }
 
 fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
@@ -1604,7 +1601,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
     .on_action(cx.listener(|_, _: &ShowFiles, _, cx| docks_view::show(View::Files, cx)))
     .on_action(cx.listener(|_, _: &ShowChanges, _, cx| docks_view::show(View::Changes, cx)))
     .on_action(cx.listener(|_, _: &ShowCommits, _, cx| docks_view::show(View::Commits, cx)))
-    .on_action(cx.listener(|view, _: &ToggleTerminal, window, cx| crate::panel::toggle_terminal(view, window, cx)))
     .on_action(cx.listener(|view, _: &SplitRight, window, cx| crate::splits_view::split(view, true, window, cx)))
     .on_action(cx.listener(|view, _: &SplitDown, window, cx| crate::splits_view::split(view, false, window, cx)))
     .on_action(cx.listener(|view, _: &CloseSplit, window, cx| crate::splits_view::close_split(view, window, cx)))

@@ -26,6 +26,7 @@ pub struct Nucleus {
     pub tab: Option<String>,
     pub saved: Option<SavedTab>,
     pub tabs: Tabs,
+    pub terminal_project: Option<PathBuf>,
     pub starting: bool,
     launch: Option<String>,
     pub continuity: Continuity,
@@ -964,6 +965,16 @@ pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window,
 
 pub fn select_tab(view: &mut WorkspaceView, tab: Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     view.settings = None;
+    if let Tab::Session(id) = &tab
+        && let Some(path) = view
+            .state(cx)
+            .and_then(|state| state.project_of(id))
+            .filter(|project| project.terminals.contains(id))
+            .map(|project| project.path.clone())
+    {
+        crate::panel::select_terminal(view, &path, id, window, cx);
+        return;
+    }
     update(view, cx, |nucleus| nucleus.tabs.open(tab));
     seen(view, cx);
     view.focus_current(window, cx);
