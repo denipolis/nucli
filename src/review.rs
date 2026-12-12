@@ -43,40 +43,62 @@ pub fn changes(dir: &Path, wanted: &[String]) -> Vec<Change> {
     merged
 }
 
+fn replace(reviews: &mut Vec<Review>, review: Review) {
+    reviews.retain(|open| open.project != review.project);
+    reviews.push(review);
+}
+
+fn take(reviews: &mut Vec<Review>, workspace: &str, id: u64, needs_files: bool) -> Result<Review, String> {
+    let index = reviews
+        .iter()
+        .position(|review| review.id == id && review.workspace == workspace)
+        .ok_or("This review is no longer open.")?;
+    if needs_files && reviews[index].files.is_none() {
+        return Err("The review is still reading changes.".into());
+    }
+    Ok(reviews.remove(index))
+}
+
+fn set_files(reviews: &mut [Review], id: u64, files: Vec<Change>) -> bool {
+    let Some(review) = reviews.iter_mut().find(|review| review.id == id) else { return false };
+    review.files = Some(files);
+    true
+}
+
 impl Store {
     pub fn request_review(&mut self, mut review: Review, cx: &mut Context<Self>) -> u64 {
         self.next_review += 1;
         let id = self.next_review;
         review.id = id;
         let (project, requester, note) = (review.project.clone(), review.requester.clone(), review.note.clone());
-        self.reviews.push(review);
+        replace(&mut self.reviews, review);
         self.refresh_reviews(&[project], cx);
         if let Some(requester) = requester {
             self.mark_attention(&requester, Some(format!("Review: {note}")), cx);
         }
-        self.changed(cx);
+        cx.notify();
         id
     }
 
     pub fn refresh_reviews(&mut self, projects: &[PathBuf], cx: &mut Context<Self>) {
         for review in self.reviews.iter().filter(|review| projects.contains(&review.project)) {
             let (id, dir, wanted) = (review.id, review.project.clone(), review.wanted.clone());
+            let revision = self.revision(&dir);
+            let root = dir.clone();
             cx.spawn(async move |this, cx| {
                 let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
                 let _ = this.update(cx, |store, cx| {
-                    if let Some(review) = store.reviews.iter_mut().find(|review| review.id == id) {
-                        review.files = Some(files);
+                    if store.revision(&root) == revision && set_files(&mut store.reviews, id, files) {
+                        cx.notify();
                     }
-                    cx.notify();
                 });
             })
             .detach();
         }
     }
 
-    fn answer_review(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
-        let Some(index) = self.reviews.iter().position(|review| review.id == id) else { return };
-        let review = self.reviews.remove(index);
+    fn answer_review(&mut self, review: Review, text: String, cx: &mut Context<Self>) {
+        let id = review.id;
         if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
             session.update(cx, |session, _| session.inbox.push(format!("[nucli] review {id} {text}")));
         }
@@ -164,14 +186,60 @@ pub fn count(view: &WorkspaceView, cx: &App) -> usize {
     shown(view, cx).len()
 }
 
+pub struct Dialog {
+    project: PathBuf,
+    id: u64,
+    approving: bool,
+}
+
+pub fn current_id(view: &WorkspaceView, project: &Path, cx: &App) -> Option<u64> {
+    let state = view.state(cx)?;
+    if state.host.is_some() {
+        return state
+            .nucleus
+            .reviews
+            .iter()
+            .find(|review| Path::new(&review.project) == project)
+            .map(|review| review.id);
+    }
+    view.store(cx)
+        .reviews
+        .iter()
+        .find(|review| review.workspace == view.workspace && review.project == project)
+        .map(|review| review.id)
+}
+
+pub fn sync(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if let Some(diff) = &view.diff
+        && diff.review.is_some_and(|id| current_id(view, &diff.project, cx) != Some(id))
+    {
+        view.diff = None;
+    }
+    let Some(dialog) = view.review_dialog.take().filter(|_| view.palette.is_some()) else { return };
+    match current_id(view, &dialog.project, cx) {
+        Some(id) if id == dialog.id => view.review_dialog = Some(dialog),
+        latest => {
+            view.dismiss_palette(window, cx);
+            if let Some(id) = latest {
+                if dialog.approving {
+                    approve_dialog(view, id, window, cx);
+                } else {
+                    decline(view, id, window, cx);
+                }
+            }
+        }
+    }
+}
+
 fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     if crate::nucleus::watch_only(view, cx) {
         return;
     }
     let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
-    let finish = move |said: String, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
-        if view.diff.is_some() {
-            crate::nucleus::watch(view, None, window, cx);
+    let project = review.project.clone();
+    let finish = move |said: String, view: &mut WorkspaceView, _: &mut Window, cx: &mut Context<WorkspaceView>| {
+        if current_id(view, &project, cx) != Some(id) {
+            return;
         }
         match hosted(view, cx) {
             true => {
@@ -182,11 +250,13 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
         }
     };
     let theme = ui::theme(cx);
+    let confirm = finish.clone();
     let first = palette::Item::new("approve", move |view, window, cx| {
-        finish(view.prompt_text.trim().to_string(), view, window, cx)
+        confirm(view.prompt_text.trim().to_string(), view, window, cx)
     })
     .glyph(icons::CHECK, Some(theme.green));
-    let options = review.options.clone().into_iter().map(|option| {
+    let options = review.options.into_iter().map(|option| {
+        let finish = finish.clone();
         palette::Item::new(option.clone(), move |view, window, cx| finish(option.clone(), view, window, cx))
             .glyph(icons::REPLY, None)
     });
@@ -199,16 +269,18 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
         palette
     });
     view.show_palette(palette, window, cx);
+    view.review_dialog = Some(Dialog { project: review.project, id, approving: true });
 }
 
 pub fn approve(workspace: &str, id: u64, said: String, cx: &mut App) -> Result<(), String> {
     let store = store::store(cx);
-    let Some(review) = store.read(cx).reviews.iter().find(|review| review.id == id && review.workspace == workspace)
-    else {
-        return Err("This review is no longer open.".into());
-    };
-    let (dir, paths): (PathBuf, Vec<String>) =
-        (review.project.clone(), review.files.iter().flatten().map(|change| change.path.clone()).collect());
+    let review = store.update(cx, |store, cx| {
+        let review = take(&mut store.reviews, workspace, id, true)?;
+        cx.notify();
+        Ok::<_, String>(review)
+    })?;
+    let paths: Vec<String> = review.files.iter().flatten().map(|change| change.path.clone()).collect();
+    let dir = review.project.clone();
     cx.spawn(async move |cx| {
         let count = paths.len();
         let result = cx
@@ -216,7 +288,7 @@ pub fn approve(workspace: &str, id: u64, said: String, cx: &mut App) -> Result<(
             .spawn(async move { if paths.is_empty() { Ok(()) } else { crate::git::stage(&dir, &paths) } })
             .await;
         let text = approved(count, result, &said);
-        store.update(cx, |store, cx| store.answer_review(id, text, cx));
+        store.update(cx, |store, cx| store.answer_review(review, text, cx));
     })
     .detach();
     Ok(())
@@ -226,7 +298,12 @@ fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Cont
     if crate::nucleus::watch_only(view, cx) {
         return;
     }
+    let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
+    let project = review.project.clone();
     crate::actions::prompt(view, "why decline? (sent to the nucleus)", "", window, cx, move |reason, view, _, cx| {
+        if current_id(view, &project, cx) != Some(id) {
+            return;
+        }
         match hosted(view, cx) {
             true => {
                 let action = NucleusAction::Decline { review: id, reason };
@@ -235,19 +312,20 @@ fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Cont
             false => _ = decline_with(&view.workspace, id, &reason, cx),
         }
     });
+    view.review_dialog = Some(Dialog { project: review.project, id, approving: false });
 }
 
 pub fn decline_with(workspace: &str, id: u64, reason: &str, cx: &mut App) -> Result<(), String> {
     let store = store::store(cx);
-    if !store.read(cx).reviews.iter().any(|review| review.id == id && review.workspace == workspace) {
-        return Err("This review is no longer open.".into());
-    }
-    let text = match reason.is_empty() {
-        true => "declined by the user.".to_string(),
-        false => format!("declined by the user: {reason}"),
-    };
-    store.update(cx, |store, cx| store.answer_review(id, text, cx));
-    Ok(())
+    store.update(cx, |store, cx| {
+        let review = take(&mut store.reviews, workspace, id, false)?;
+        let text = match reason.is_empty() {
+            true => "declined by the user.".to_string(),
+            false => format!("declined by the user: {reason}"),
+        };
+        store.answer_review(review, text, cx);
+        Ok(())
+    })
 }
 
 fn button(
@@ -294,7 +372,15 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
                             .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                crate::nucleus_view::open_diff(view, project.clone(), file.clone(), None, cx)
+                                if current_id(view, &project, cx) == Some(id) {
+                                    crate::nucleus_view::open_review_diff(
+                                        view,
+                                        project.clone(),
+                                        file.clone(),
+                                        id,
+                                        cx,
+                                    );
+                                }
                             }))
                             .into_any_element()
                     })
@@ -335,8 +421,10 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                     )
                                     .on_click(cx.listener(
                                         move |view, _, window, cx| {
-                                            crate::actions::show_project(view, &project, window, cx);
-                                            window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
+                                            if current_id(view, &project, cx) == Some(id) {
+                                                crate::actions::show_project(view, &project, window, cx);
+                                                window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
+                                            }
                                         },
                                     )),
                                 )
@@ -379,6 +467,36 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_request_can_receive_files_or_a_decision() {
+        let request = |id, project: &str, note: &str| Review {
+            id,
+            workspace: "workspace".into(),
+            project: project.into(),
+            requester: None,
+            note: note.into(),
+            options: vec![note.into()],
+            wanted: vec![note.into()],
+            files: None,
+        };
+        let mut reviews = vec![request(1, "alpha", "old"), request(2, "beta", "independent")];
+        assert!(set_files(&mut reviews, 1, Vec::new()));
+        replace(&mut reviews, request(3, "alpha", "new"));
+        assert!(!set_files(&mut reviews, 1, Vec::new()));
+        assert!(take(&mut reviews, "workspace", 1, true).is_err());
+        assert!(take(&mut reviews, "workspace", 1, false).is_err());
+        assert!(take(&mut reviews, "workspace", 3, true).is_err());
+        assert!(set_files(&mut reviews, 3, Vec::new()));
+        assert!(take(&mut reviews, "other", 3, true).is_err());
+        let approved = take(&mut reviews, "workspace", 3, true).unwrap();
+        assert_eq!(approved.note, "new");
+        assert_eq!(approved.options, ["new"]);
+        assert_eq!(approved.wanted, ["new"]);
+        assert!(take(&mut reviews, "workspace", 3, true).is_err());
+        assert_eq!(take(&mut reviews, "workspace", 2, false).unwrap().note, "independent");
+        assert!(reviews.is_empty());
+    }
 
     #[test]
     fn adds_what_the_user_said_to_the_approval() {

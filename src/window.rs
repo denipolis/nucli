@@ -30,6 +30,7 @@ pub struct WorkspaceView {
     pub rename: Option<(Rename, Entity<TextInput>)>,
     pub menu: Option<Menu>,
     pub palette: Option<Entity<Palette>>,
+    pub review_dialog: Option<crate::review::Dialog>,
     pub press: Option<(crate::hold::Launch, std::time::Instant)>,
     pub title_menu: Option<usize>,
     pub title_menu_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
@@ -146,6 +147,7 @@ impl WorkspaceView {
             .collect();
         subscriptions.extend([
             cx.observe_in(&store, window, |view, store, window, cx| {
+                crate::review::sync(view, window, cx);
                 let gone = view.shown_tab.as_ref().is_some_and(|tab| !store.read(cx).sessions.contains_key(tab));
                 let nucleus = crate::nucleus::shown(view, cx);
                 let shown = view
@@ -211,6 +213,7 @@ impl WorkspaceView {
             rename: None,
             menu: None,
             palette: None,
+            review_dialog: None,
             press: None,
             title_menu: None,
             title_menu_bounds: Default::default(),
@@ -342,22 +345,28 @@ impl WorkspaceView {
     }
 
     pub fn show_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&palette, window, |view, _, event, window, cx| match event {
-            PaletteEvent::Confirm(item, alternate) => {
-                let run =
-                    if *alternate { item.alternate.clone().unwrap_or(item.run.clone()) } else { item.run.clone() };
-                view.palette = None;
-                view.focus_current(window, cx);
-                run(view, window, cx);
-                cx.notify();
+        self.review_dialog = None;
+        cx.subscribe_in(&palette, window, |view, palette, event, window, cx| {
+            if view.palette.as_ref() != Some(&palette) {
+                return;
             }
-            PaletteEvent::Preview(item) => {
-                if let Some(preview) = item.preview.clone() {
-                    preview(view, window, cx);
+            match event {
+                PaletteEvent::Confirm(item, alternate) => {
+                    let run =
+                        if *alternate { item.alternate.clone().unwrap_or(item.run.clone()) } else { item.run.clone() };
+                    view.palette = None;
+                    view.focus_current(window, cx);
+                    run(view, window, cx);
+                    cx.notify();
                 }
+                PaletteEvent::Preview(item) => {
+                    if let Some(preview) = item.preview.clone() {
+                        preview(view, window, cx);
+                    }
+                }
+                PaletteEvent::Text(text) => view.prompt_text = text.clone(),
+                PaletteEvent::Dismiss => view.dismiss_palette(window, cx),
             }
-            PaletteEvent::Text(text) => view.prompt_text = text.clone(),
-            PaletteEvent::Dismiss => view.dismiss_palette(window, cx),
         })
         .detach();
         let focus = palette.read(cx).input.read(cx).focus_handle(cx);

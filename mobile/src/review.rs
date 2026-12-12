@@ -12,10 +12,46 @@ use nucli_core::uplink::wire::Key;
 
 use crate::board;
 use crate::home::{Home, Screen};
-use crate::sheet::{Sheet, action, ask};
+use crate::sheet::{Sheet, action};
 use crate::ui;
 
+#[derive(Clone)]
+pub struct Target {
+    key: Key,
+    workspace: String,
+    id: u64,
+}
+
+impl Target {
+    fn current(&self, home: &Home, cx: &Context<Home>) -> bool {
+        home.link
+            .read(cx)
+            .online
+            .get(&self.key)
+            .and_then(|online| crate::nucleus::nucleus_of(&online.catalog, &self.workspace))
+            .is_some_and(|nucleus| nucleus.reviews.iter().any(|review| review.id == self.id))
+    }
+
+    fn send(&self, home: &mut Home, action: NucleusAction, cx: &mut Context<Home>) {
+        if self.current(home, cx) {
+            home.nucleus_act(self.key, &self.workspace, action, cx);
+        }
+    }
+}
+
 impl Home {
+    pub fn sync_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review_sheet.as_ref().is_some_and(|target| !target.current(self, cx)) {
+            self.review_sheet = None;
+            if self.sheet.take().is_some() {
+                window.blur(cx);
+            }
+        }
+        if self.review_diff.as_ref().is_some_and(|target| !target.current(self, cx)) {
+            self.back(window, cx);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn review_card(
         &self,
@@ -28,6 +64,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = review.id;
+        let target = Target { key, workspace: workspace.to_string(), id };
         let from = if review.from.is_empty() { String::new() } else { format!(" · from {}", review.from) };
         let title = format!("review · {}{from}", board::project_name(catalog, &review.project));
         let files: Vec<AnyElement> = match &review.files {
@@ -41,6 +78,7 @@ impl Home {
                 .map(|(index, change)| {
                     let screen =
                         Screen::Diff { key, project: review.project.clone(), path: change.path.clone(), commit: None };
+                    let target = target.clone();
                     div()
                         .id(SharedString::from(format!("review-{id}-file-{index}")))
                         .flex()
@@ -51,12 +89,17 @@ impl Home {
                         .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                         .child(div().flex_none().text_color(theme.green).child(format!("+{}", change.added)))
                         .child(div().flex_none().text_color(theme.red).child(format!("-{}", change.removed)))
-                        .on_click(cx.listener(move |home, _, window, cx| home.go(screen.clone(), window, cx)))
+                        .on_click(cx.listener(move |home, _, window, cx| {
+                            if target.current(home, cx) {
+                                home.go(screen.clone(), window, cx);
+                                home.review_diff = Some(target.clone());
+                            }
+                        }))
                         .into_any_element()
                 })
                 .collect(),
         };
-        let (approve, decline) = (workspace.to_string(), workspace.to_string());
+        let approve = target.clone();
         let options = review.options.clone();
         let buttons = div()
             .flex()
@@ -70,8 +113,10 @@ impl Home {
                 .flex_1()
                 .text_color(theme.green)
                 .on_click(cx.listener(move |home, _, _, cx| {
-                    let sheet = approve_menu(key, &approve, id, &options);
-                    home.show(sheet, cx)
+                    if approve.current(home, cx) {
+                        home.show(approve_menu(&approve, &options), cx);
+                        home.review_sheet = Some(approve.clone());
+                    }
                 })),
             )
             .child(
@@ -83,12 +128,15 @@ impl Home {
                 .flex_1()
                 .text_color(theme.red)
                 .on_click(cx.listener(move |home, _, window, cx| {
-                    let workspace = decline.clone();
-                    let run =
-                        Rc::new(move |reason: String, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
-                            home.nucleus_act(key, &workspace, NucleusAction::Decline { review: id, reason }, cx)
-                        });
-                    home.ask("why decline? (sent to the nucleus)".into(), String::new(), run, window, cx)
+                    if target.current(home, cx) {
+                        let answer = target.clone();
+                        let run =
+                            Rc::new(move |reason: String, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
+                                answer.send(home, NucleusAction::Decline { review: id, reason }, cx);
+                            });
+                        home.ask("why decline? (sent to the nucleus)".into(), String::new(), run, window, cx);
+                        home.review_sheet = Some(target.clone());
+                    }
                 })),
             );
         div()
@@ -124,18 +172,26 @@ impl Home {
     }
 }
 
-fn approve_menu(key: Key, workspace: &str, id: u64, options: &[String]) -> Sheet {
+fn approve_menu(target: &Target, options: &[String]) -> Sheet {
+    let id = target.id;
     let approve = |said: String| {
-        let workspace = workspace.to_string();
+        let target = target.clone();
         move |home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
-            home.nucleus_act(key, &workspace, NucleusAction::Approve { review: id, said: said.clone() }, cx)
+            target.send(home, NucleusAction::Approve { review: id, said: said.clone() }, cx);
         }
     };
     let mut items = vec![action(format!("{} approve", icons::CHECK), approve(String::new()))];
     items.extend(options.iter().map(|option| action(format!("{} {option}", icons::REPLY), approve(option.clone()))));
-    let workspace = workspace.to_string();
-    items.push(ask("approve with a note", "anything to add? (sent to the nucleus)", "", move |said, home, _, cx| {
-        home.nucleus_act(key, &workspace, NucleusAction::Approve { review: id, said }, cx)
+    let target = target.clone();
+    items.push(action("approve with a note…", move |home, window, cx| {
+        if target.current(home, cx) {
+            let answer = target.clone();
+            let run = Rc::new(move |said, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
+                answer.send(home, NucleusAction::Approve { review: id, said }, cx);
+            });
+            home.ask("anything to add? (sent to the nucleus)".into(), String::new(), run, window, cx);
+            home.review_sheet = Some(target.clone());
+        }
     }));
     Sheet::Menu { title: "approve".into(), items }
 }

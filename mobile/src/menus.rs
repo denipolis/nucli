@@ -588,6 +588,7 @@ impl Home {
     }
 
     pub fn show(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+        self.review_sheet = None;
         self.sheet = Some(sheet);
         cx.notify();
     }

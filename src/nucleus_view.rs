@@ -38,6 +38,7 @@ pub fn flash(view: &mut WorkspaceView, name: String, cx: &mut Context<WorkspaceV
 pub struct Diff {
     pub project: PathBuf,
     pub file: String,
+    pub review: Option<u64>,
     content: Option<FileContent>,
     changes: bool,
     tokens: Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>>,
@@ -106,7 +107,17 @@ pub fn open_diff(
     line: Option<usize>,
     cx: &mut Context<WorkspaceView>,
 ) {
-    show_file(view, project, file, line, None, cx);
+    show_file(view, project, file, line, None, None, cx);
+}
+
+pub fn open_review_diff(
+    view: &mut WorkspaceView,
+    project: PathBuf,
+    file: String,
+    review: u64,
+    cx: &mut Context<WorkspaceView>,
+) {
+    show_file(view, project, file, None, None, Some(review), cx);
 }
 
 fn show_file(
@@ -115,6 +126,7 @@ fn show_file(
     file: String,
     line: Option<usize>,
     preview_path: Option<PathBuf>,
+    review: Option<u64>,
     cx: &mut Context<WorkspaceView>,
 ) {
     let changes = preview_path.is_none();
@@ -135,6 +147,7 @@ fn show_file(
     view.diff = Some(Diff {
         project,
         file: file.clone(),
+        review,
         content: None,
         changes,
         tokens: Vec::new(),
@@ -179,7 +192,7 @@ pub fn open_file(view: &mut WorkspaceView, path: PathBuf, line: Option<usize>, c
         .or_else(|| path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_default();
     let file = path.strip_prefix(&project).unwrap_or(&path).to_string_lossy().into_owned();
-    show_file(view, project, file, line, Some(path), cx);
+    show_file(view, project, file, line, Some(path), None, cx);
 }
 
 fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
@@ -205,6 +218,7 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         LineKind::Context => (added, removed),
     });
     let (path, file, line) = (diff.project.clone(), diff.project.join(&diff.file), diff.line);
+    let review = diff.review;
     let known = view.state(cx).is_some_and(|state| state.project(&path).is_some());
     let header = div()
         .flex_none()
@@ -246,6 +260,9 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                 .hover(|style| style.text_color(theme.accent))
                 .child(format!("{} open in tabs", icons::TABS))
                 .on_click(cx.listener(move |view, _, window, cx| {
+                    if review.is_some_and(|id| crate::review::current_id(view, &path, cx) != Some(id)) {
+                        return;
+                    }
                     view.diff = None;
                     if known {
                         crate::actions::show_project(view, &path, window, cx);

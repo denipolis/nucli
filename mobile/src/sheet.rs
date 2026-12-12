@@ -82,6 +82,7 @@ pub fn ask_first(
 impl Home {
     pub fn ask(&mut self, title: String, value: String, run: Answer, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |field, cx| field.set(value, cx));
+        self.review_sheet = None;
         self.sheet = Some(Sheet::Ask { title, run });
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();

@@ -83,6 +83,8 @@ pub struct Home {
     pub drawer_scroll: ScrollHandle,
     pub drawer_focus: FocusHandle,
     pub sheet: Option<Sheet>,
+    pub review_sheet: Option<crate::review::Target>,
+    pub review_diff: Option<crate::review::Target>,
     pub sheet_focus: FocusHandle,
     pub input: Entity<Field>,
     pub message: Entity<Field>,
@@ -111,6 +113,7 @@ impl Home {
             if let Some((key, tab)) = opened {
                 home.open(key, tab, window, cx);
             }
+            home.sync_review(window, cx);
             home.follow_nucleus(cx);
             cx.notify();
         })
@@ -170,6 +173,8 @@ impl Home {
             drawer_scroll: ScrollHandle::new(),
             drawer_focus: cx.focus_handle(),
             sheet: None,
+            review_sheet: None,
+            review_diff: None,
             sheet_focus: cx.focus_handle(),
             input,
             message,
@@ -243,6 +248,8 @@ impl Home {
                 );
             }
             Screen::Diff { key, project, path, commit } => {
+                let moves = self.moves;
+                let current = move |home: &Home| current(home) && home.moves == moves;
                 self.view = None;
                 let whole = commit.is_none().then(|| Request::File { project: project.clone(), path: path.clone() });
                 let diff = self.link.update(cx, |link, cx| link.ask(key, Request::Diff { project, path, commit }, cx));
@@ -344,6 +351,7 @@ impl Home {
         self.forgetting = None;
         self.notice = None;
         self.slide = None;
+        self.review_diff = None;
         self.history.push(std::mem::replace(&mut self.screen, screen));
         self.moved(true);
         self.shown = Instant::now();
@@ -379,6 +387,7 @@ impl Home {
         self.forgetting = None;
         self.notice = None;
         self.slide = None;
+        self.review_diff = None;
         self.screen = self.history.pop().unwrap_or(Screen::Computers);
         if self.screen == Screen::Terminal && self.mirror.is_none() {
             self.screen = self.history.pop().unwrap_or(Screen::Computers);
