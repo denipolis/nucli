@@ -8,6 +8,32 @@ pub(super) fn screen_text(line: &str) -> &str {
     line.trim().trim_matches('│').trim()
 }
 
+pub(super) fn queue(lines: &[String]) -> Option<Vec<String>> {
+    let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let mut entries: Vec<String> = Vec::new();
+    let mut section = false;
+    for line in &lines[..prompt] {
+        match line.as_str() {
+            "• Queued follow-up inputs" | "• Messages to be submitted at end of turn" => section = true,
+            _ if section => {
+                if let Some(text) = line.strip_prefix("  ↳ ") {
+                    entries.push(super::words(text));
+                } else if let Some(text) = line.strip_prefix("    ")
+                    && !text.ends_with(" edit last queued message")
+                    && let Some(entry) = entries.last_mut()
+                {
+                    entry.push(' ');
+                    entry.push_str(&super::words(text));
+                } else if !line.trim().is_empty() {
+                    section = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(entries)
+}
+
 pub(super) fn receipt<'a>(sent: &str, line: &'a str) -> Option<Result<(), &'a str>> {
     if command(sent) != Some(Command::Slash) {
         return None;

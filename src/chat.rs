@@ -28,9 +28,23 @@ enum Peek {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CodexSubmission {
-    Local,
-    Remote,
+enum Dispatch {
+    Sending,
+    Unconfirmed,
+    Failed,
+}
+
+#[derive(Clone)]
+struct CodexSubmission {
+    local: bool,
+    dispatch: std::rc::Rc<std::cell::Cell<Dispatch>>,
+    queued: bool,
+}
+
+impl CodexSubmission {
+    fn new(local: bool) -> Self {
+        Self { local, dispatch: std::rc::Rc::new(std::cell::Cell::new(Dispatch::Sending)), queued: false }
+    }
 }
 
 #[derive(Clone)]
@@ -67,8 +81,8 @@ impl Sent {
     }
 
     pub fn taken_by(&self, message: &Message) -> bool {
-        let after = match self.codex {
-            Some(CodexSubmission::Local) => message.at.is_none_or(|at| {
+        let after = match &self.codex {
+            Some(codex) if codex.local => message.at.is_none_or(|at| {
                 at.duration_since(std::time::UNIX_EPOCH).is_ok_and(|at| at.as_millis() >= u128::from(self.at))
             }),
             _ => {
@@ -88,6 +102,20 @@ impl Sent {
             false if self.codex.is_some() && command(&mine) != Some(Command::Shell) => after && theirs == mine,
             false => after && theirs.ends_with(&mine),
         }
+    }
+
+    fn queued(&self) -> bool {
+        !self.now && self.codex.as_ref().is_none_or(|codex| codex.queued)
+    }
+
+    fn pending_label(&self) -> Option<&'static str> {
+        let codex = self.codex.as_ref()?;
+        Some(match (codex.queued, codex.dispatch.get()) {
+            (true, _) => "queued",
+            (_, Dispatch::Sending) => "sending…",
+            (_, Dispatch::Unconfirmed) => "unconfirmed",
+            (_, Dispatch::Failed) => "dispatch failed",
+        })
     }
 }
 
@@ -192,6 +220,7 @@ pub struct Chat {
     pub messages: std::rc::Rc<Vec<Message>>,
     pub outgoing: Vec<Sent>,
     codex_screen: Vec<String>,
+    codex_queue: Vec<String>,
     codex_error: Option<String>,
     pub asking: bool,
     pub limit_wait: Option<String>,
@@ -474,6 +503,7 @@ impl Chat {
             return (false, Vec::new());
         }
         let previous = std::mem::replace(&mut self.codex_screen, screen);
+        let mut changed = self.follow_codex_queue();
         let mut seen = std::collections::HashMap::new();
         for line in &previous {
             *seen.entry(codex::screen_text(line)).or_insert(0) += 1;
@@ -486,7 +516,7 @@ impl Chat {
                 continue;
             }
             if let Some((index, result)) = self.outgoing.iter().enumerate().find_map(|(index, sent)| {
-                sent.codex?;
+                sent.codex.as_ref().filter(|codex| codex.dispatch.get() != Dispatch::Sending)?;
                 codex::receipt(&sent.text, line).map(|result| (index, result))
             }) {
                 let sent = self.outgoing.remove(index);
@@ -496,11 +526,52 @@ impl Chat {
                 }
             }
         }
-        let changed = before != self.outgoing.len();
+        changed |= before != self.outgoing.len();
         if changed {
             self.relist(self.rows.len());
         }
         (changed, rejected)
+    }
+
+    fn follow_codex_queue(&mut self) -> bool {
+        let Some(queue) = codex::queue(&self.codex_screen) else { return false };
+        let old = std::mem::replace(&mut self.codex_queue, queue);
+        let mut changed = false;
+        let mut available = std::collections::HashMap::<_, usize>::new();
+        for text in &self.codex_queue {
+            *available.entry(text.as_str()).or_default() += 1;
+        }
+        let mut additions = available.clone();
+        for text in &old {
+            if let Some(count) = additions.get_mut(text.as_str()) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        for sent in self.outgoing.iter_mut().rev() {
+            let text = words(&sent.typed());
+            if let Some(codex) = sent.codex.as_mut().filter(|codex| codex.queued) {
+                if let Some(count) = available.get_mut(text.as_str()).filter(|count| **count > 0) {
+                    *count -= 1;
+                } else {
+                    codex.queued = false;
+                    changed = true;
+                }
+            }
+        }
+        for sent in &mut self.outgoing {
+            let text = words(&sent.typed());
+            if let Some(codex) =
+                sent.codex.as_mut().filter(|codex| !codex.queued && codex.dispatch.get() == Dispatch::Unconfirmed)
+                && let Some(count) = additions.get_mut(text.as_str()).filter(|count| **count > 0)
+                && let Some(remaining) = available.get_mut(text.as_str()).filter(|count| **count > 0)
+            {
+                *count -= 1;
+                *remaining -= 1;
+                codex.queued = true;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn toggle(&mut self, start: usize, row: usize) {
@@ -944,7 +1015,7 @@ impl Session {
     }
 
     fn take_queued(&mut self) -> Vec<Sent> {
-        let (queued, now) = std::mem::take(&mut self.chat.outgoing).into_iter().partition(|sent| !sent.now);
+        let (queued, now) = std::mem::take(&mut self.chat.outgoing).into_iter().partition(Sent::queued);
         self.chat.outgoing = now;
         queued
     }
@@ -956,10 +1027,11 @@ impl Session {
             && (typed
                 || !self.chat.attachments.is_empty()
                 || self.chat.reply.is_some()
-                || self.chat.outgoing.iter().any(|sent| !sent.now))
+                || self.chat.outgoing.iter().any(Sent::queued))
     }
 
     fn send_now(&mut self, cx: &mut Context<Self>) {
+        self.follow_codex_output(cx);
         let blocked = self.chat.tasks.busy() || self.remote.as_ref().is_some_and(|remote| !remote.control);
         let how = self.agent().and_then(|agent| agent.send_now);
         let Some(how) = how.filter(|_| self.can_send_now(cx) && self.is_running() && !blocked) else {
@@ -1296,7 +1368,7 @@ impl Session {
     }
 
     pub fn follow_codex_output(&mut self, cx: &mut Context<Self>) {
-        if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some() && command(&sent.text) == Some(Command::Slash)) {
+        if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some()) {
             return;
         }
         let (changed, rejected) = self.chat.codex_screen(self.terminal.screen_lines());
@@ -1345,6 +1417,17 @@ impl Session {
                 {
                     unsent.remove(index);
                 }
+                let (mut kept, unsent): (Vec<_>, Vec<_>) = unsent.into_iter().partition(|sent| {
+                    sent.codex.as_ref().is_some_and(|codex| {
+                        codex.dispatch.get() != Dispatch::Sending
+                            && (!codex.queued || command(&sent.text) == Some(Command::Slash))
+                    })
+                });
+                for codex in kept.iter_mut().filter_map(|sent| sent.codex.as_mut()) {
+                    codex.queued = false;
+                }
+                session.chat.outgoing = kept;
+                session.chat.relist(session.chat.rows.len());
                 if !unsent.is_empty() {
                     session.take_back(unsent, cx);
                 }
@@ -1512,13 +1595,28 @@ impl Session {
         if self.is_codex() {
             self.follow_codex_output(cx);
             self.chat.codex_screen = self.terminal.screen_lines();
+            if self.chat.outgoing.is_empty() {
+                self.chat.codex_queue = codex::queue(&self.chat.codex_screen).unwrap_or_default();
+            }
             self.chat.codex_error = None;
-            sent.codex = Some(if self.remote.is_some() { CodexSubmission::Remote } else { CodexSubmission::Local });
+            sent.codex = Some(CodexSubmission::new(self.remote.is_none()));
             sent.at = crate::terminal::now_ms();
             sent.after = Some(self.chat.messages.len());
         }
         self.typed = Some(std::time::Instant::now());
-        self.type_message(&sent.typed(), cx);
+        if let Some(codex) = &sent.codex {
+            let dispatch = codex.dispatch.clone();
+            self.type_message_with(
+                &sent.typed(),
+                move |ok, cx| {
+                    dispatch.set(if ok { Dispatch::Unconfirmed } else { Dispatch::Failed });
+                    cx.notify();
+                },
+                cx,
+            );
+        } else {
+            self.type_message(&sent.typed(), cx);
+        }
         if !sent.images.is_empty() && sent.pictures.is_empty() {
             let (at, paths) = (sent.at, sent.images.clone());
             cx.spawn(async move |session, cx| {
@@ -1870,6 +1968,7 @@ pub struct Look<'a> {
     pub project: String,
     pub live: usize,
     pub queue: bool,
+    pub pending_label: Option<&'static str>,
     pub last: usize,
     pub spinner: &'static str,
     pub opened: &'a HashSet<usize>,
@@ -2310,6 +2409,7 @@ impl gpui::Render for ChatPreview {
             project: format!("{}/", session.project.display()),
             live: usize::MAX,
             queue: false,
+            pending_label: None,
             last: usize::MAX,
             spinner: icons::SPINNER[0],
             opened: &opened,
@@ -2763,7 +2863,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
 
 fn waiting(index: usize, look: &Look) -> Vec<AnyElement> {
     let theme = look.theme;
-    let label = if look.live == usize::MAX { "sending…" } else { "queued" };
+    let label = look.pending_label.unwrap_or(if look.live == usize::MAX { "sending…" } else { "queued" });
     let mut marks = vec![div().flex_none().text_color(theme.faint).child(label).into_any_element()];
     if look.queue {
         let session = look.paint.session.clone();
@@ -3747,12 +3847,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
     let items = list(list_state.clone(), move |index, _, _| {
-        let sending = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at)).is_some_and(|sent| sent.now);
+        let sent = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at));
+        let sending = sent.is_some_and(|sent| sent.now);
         let look = Look {
             theme: &item_theme,
             project: project.clone(),
             live: if sending { usize::MAX } else { live },
             queue: queue && !sending,
+            pending_label: sent.and_then(Sent::pending_label),
             last: last_message,
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
@@ -4140,15 +4242,19 @@ mod tests {
         std::fs::write(&path, &first).unwrap();
         let transcript = || crate::messages::read(&path, crate::transcript::Format::Codex);
         chat.update(first.len() as u64, transcript());
-        let pending = |text| Sent {
-            codex: Some(CodexSubmission::Local),
-            after: Some(2),
-            at: crate::usage::parse_time("2026-12-01T10:00:02.500Z")
-                .unwrap()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64,
-            ..Sent::new(text)
+        let pending = |text| {
+            let codex = CodexSubmission::new(true);
+            codex.dispatch.set(Dispatch::Unconfirmed);
+            Sent {
+                codex: Some(codex),
+                after: Some(2),
+                at: crate::usage::parse_time("2026-12-01T10:00:02.500Z")
+                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64,
+                ..Sent::new(text)
+            }
         };
         chat.outgoing = vec![pending("Check sample B."), pending("Check sample B."), pending("/status")];
 
@@ -4161,12 +4267,13 @@ mod tests {
             terminal.screen_lines()
         };
         let queued = screen(
-            "• Working\r\n\r\n  Queued messages\r\n  Check sample B.\r\n  Check sample B.\r\n  /status\r\n\r\n› "
+            "• Working\r\n\r\n• Queued follow-up inputs\r\n  ↳ Check sample B.\r\n  ↳ Check sample B.\r\n  ↳ /status\r\n\r\n› "
                 .as_bytes(),
         );
-        assert!(!chat.codex_screen(queued.clone()).0);
+        assert!(chat.codex_screen(queued.clone()).0);
         assert!(!chat.codex_screen(queued).0);
         assert_eq!(chat.outgoing.len(), 3);
+        assert!(chat.outgoing.iter().all(|sent| sent.pending_label() == Some("queued")));
 
         let status = screen(b"  >_ Session status\r\n\r\n  Overview   Configuration   Session");
         assert!(chat.codex_screen(status.clone()).0);
@@ -4206,7 +4313,11 @@ mod tests {
     fn codex_resolves_commands_from_their_own_terminal_output() {
         let mut chat = Chat {
             outgoing: ["/pwd", "/compact", "/model"]
-                .map(|text| Sent { codex: Some(CodexSubmission::Local), ..Sent::new(text) })
+                .map(|text| {
+                    let codex = CodexSubmission::new(true);
+                    codex.dispatch.set(Dispatch::Unconfirmed);
+                    Sent { codex: Some(codex), ..Sent::new(text) }
+                })
                 .to_vec(),
             ..Chat::default()
         };
@@ -4215,6 +4326,34 @@ mod tests {
         assert!(chat.codex_screen(lines(&output)).0);
         assert_eq!(chat.outgoing.len(), 2);
         assert!(chat.codex_screen(lines(&[output[1], "  Making room to continue.", "  Select Model"])).0);
+        assert!(chat.outgoing.is_empty());
+    }
+
+    #[test]
+    fn codex_distinguishes_queue_from_unconfirmed_dispatch() {
+        let pending = |text| {
+            let codex = CodexSubmission::new(true);
+            codex.dispatch.set(Dispatch::Unconfirmed);
+            Sent { after: Some(0), codex: Some(codex), ..Sent::new(text) }
+        };
+        let mut chat = Chat { outgoing: vec![pending("/silent"), pending("Check sample B.")], ..Chat::default() };
+        let lines = |lines: &[&str]| lines.iter().map(|text| text.to_string()).collect();
+        let screen = ["• Working", "• Queued follow-up inputs", "  ↳ Check sample B.", "›"];
+        assert!(chat.codex_screen(lines(&screen)).0);
+        assert_eq!(chat.outgoing[0].pending_label(), Some("unconfirmed"));
+        assert_eq!(chat.outgoing[1].pending_label(), Some("queued"));
+        assert!(!chat.outgoing[0].queued());
+        assert!(chat.outgoing[1].queued());
+        assert!(!chat.codex_screen(lines(&screen)).0);
+        assert!(!chat.codex_screen(lines(&[">_ Session status"])).0);
+        assert!(!chat.codex_screen(lines(&screen)).0);
+        assert!(chat.codex_screen(lines(&["• Working", "›"])).0);
+        assert_eq!(chat.outgoing[1].pending_label(), Some("unconfirmed"));
+        chat.update(1, vec![Message::new(Role::User, "Check sample B.")]);
+        assert_eq!(chat.outgoing.len(), 1);
+        let (changed, rejected) = chat.codex_screen(lines(&["• Unrecognized command '/silent'.", "› /silent"]));
+        assert!(changed);
+        assert_eq!(rejected[0].text, "/silent");
         assert!(chat.outgoing.is_empty());
     }
 

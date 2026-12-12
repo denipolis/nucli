@@ -98,11 +98,12 @@ impl Listener {
         self.write_bytes(text.as_bytes());
     }
 
-    fn write_bytes(&self, bytes: &[u8]) {
-        if let Ok(mut writer) = self.writer.lock() {
-            let _ = writer.write_all(bytes);
-            let _ = writer.flush();
-        }
+    fn write_bytes(&self, bytes: &[u8]) -> bool {
+        self.writer.lock().is_ok_and(|mut writer| {
+            let written = writer.write_all(bytes);
+            let flushed = writer.flush();
+            written.is_ok() && flushed.is_ok()
+        })
     }
 
     fn wakeup(&self) {
@@ -326,11 +327,15 @@ impl Terminal {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        self.dispatch(bytes);
+    }
+
+    pub fn dispatch(&mut self, bytes: &[u8]) -> bool {
         if let Backend::Mirror { requests, .. } = &mut self.backend {
             requests(Request::Input(bytes.to_vec()));
-            return;
+            return true;
         }
-        self.listener.write_bytes(bytes);
+        self.listener.write_bytes(bytes)
     }
 
     pub fn write_remote(&self, bytes: &[u8]) {

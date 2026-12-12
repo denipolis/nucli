@@ -152,6 +152,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             project: project.clone(),
             live,
             queue: false,
+            pending_label: None,
             last: messages.len().saturating_sub(1),
             spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,

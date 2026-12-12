@@ -459,14 +459,26 @@ impl Session {
     }
 
     pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.type_message_with(text, |_, _| {}, cx);
+    }
+
+    pub fn type_message_with(
+        &mut self,
+        text: &str,
+        dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.chat.mirror.take().is_some() {
             self.terminal.write(&[5, 21]);
         }
         let bytes = crate::terminal::keys::paste(text, self.terminal.mode());
-        self.terminal.write(&bytes);
+        let pasted = self.terminal.dispatch(&bytes);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            let _ = this.update(cx, |session, _| session.terminal.write(b"\r"));
+            let _ = this.update(cx, |session, cx| {
+                let entered = session.terminal.dispatch(b"\r");
+                dispatched(pasted && entered, cx);
+            });
         })
         .detach();
     }
