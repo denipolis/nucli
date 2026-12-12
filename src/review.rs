@@ -19,6 +19,7 @@ pub struct Review {
     pub project: PathBuf,
     pub requester: Option<String>,
     pub note: String,
+    pub checks: Vec<String>,
     pub options: Vec<String>,
     pub wanted: Vec<String>,
     pub files: Option<Vec<Change>>,
@@ -99,17 +100,33 @@ impl Store {
 
     fn answer_review(&mut self, review: Review, text: String, cx: &mut Context<Self>) {
         let id = review.id;
+        let line = format!("[nucli] review {id} {text}");
         if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
-            session.update(cx, |session, _| session.inbox.push(format!("[nucli] review {id} {text}")));
+            session.update(cx, |session, _| session.inbox.push(line.clone()));
+        }
+        let workspace = self.workspace(&review.workspace);
+        let nucleus = workspace.and_then(|workspace| workspace.nucleus.tab.as_ref());
+        if nucleus != review.requester.as_ref() {
+            let project = workspace.and_then(|workspace| workspace.project(&review.project));
+            let project = project.map(|project| project.display_name()).unwrap_or_default();
+            let requester = review.requester.as_deref().map(crate::control::short).unwrap_or("user");
+            self.tell_nucleus(
+                &review.workspace,
+                format!("{line}\nProject: {project} · Requested by: {requester}\nReview note: {}", review.note),
+                cx,
+            );
         }
         cx.notify();
     }
 }
 
-fn approved(count: usize, staged: Result<(), String>, said: &str) -> String {
+fn approved(staged: Option<(usize, Result<(), String>)>, said: &str) -> String {
     let text = match staged {
-        Ok(()) => format!("approved by the user: {count} files staged."),
-        Err(error) => format!("approved by the user, but staging failed: {}.", error.trim().trim_end_matches('.')),
+        None => "approved by the user without staging.".into(),
+        Some((count, Ok(()))) => format!("approved by the user: {count} files staged."),
+        Some((_, Err(error))) => {
+            format!("approved by the user, but staging failed: {}.", error.trim().trim_end_matches('.'))
+        }
     };
     match said.trim() {
         "" => text,
@@ -117,11 +134,29 @@ fn approved(count: usize, staged: Result<(), String>, said: &str) -> String {
     }
 }
 
+fn approval(review: &Review, stage: bool, said: &str) -> String {
+    let staged = stage.then(|| {
+        let paths: Vec<String> = review.files.iter().flatten().map(|change| change.path.clone()).collect();
+        (paths.len(), crate::git::stage(&review.project, &paths))
+    });
+    approved(staged, said)
+}
+
+fn feedback(reason: &str) -> Result<String, String> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err("Describe what needs to change.".into());
+    }
+    Ok(format!("declined by the user: {reason}"))
+}
+
 struct Shown {
     id: u64,
     project: PathBuf,
     from: String,
     note: String,
+    scope: Option<Vec<String>>,
+    checks: Vec<String>,
     options: Vec<String>,
     files: Option<Vec<Change>>,
 }
@@ -142,6 +177,8 @@ fn shown(view: &WorkspaceView, cx: &App) -> Vec<Shown> {
                 project: PathBuf::from(&review.project),
                 from: review.from.clone(),
                 note: review.note.clone(),
+                scope: review.scope.clone(),
+                checks: review.checks.clone(),
                 options: review.options.clone(),
                 files: review.files.as_ref().map(|files| {
                     files
@@ -176,6 +213,8 @@ fn shown(view: &WorkspaceView, cx: &App) -> Vec<Shown> {
                 })
                 .unwrap_or_default(),
             note: review.note.clone(),
+            scope: Some(review.wanted.clone()),
+            checks: review.checks.clone(),
             options: review.options.clone(),
             files: review.files.clone(),
         })
@@ -237,21 +276,52 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
     }
     let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
     let project = review.project.clone();
+    let choose = move |stage, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        if current_id(view, &project, cx) == Some(id) {
+            next_action(view, id, stage, window, cx);
+        }
+    };
+    let mut items = Vec::new();
+    if review.scope.is_some() {
+        let choose = choose.clone();
+        items.push(palette::Item::new("Approve without staging", move |view, window, cx| {
+            choose(false, view, window, cx);
+        }));
+    }
+    items.push(palette::Item::new("Stage review files and approve", move |view, window, cx| {
+        choose(true, view, window, cx);
+    }));
+    let palette = cx.new(|cx| Palette::new("Approve review", "Choose how to approve", items, 0, cx));
+    view.show_palette(palette, window, cx);
+    view.review_dialog = Some(Dialog { project: review.project, id, approving: true });
+}
+
+fn next_action(view: &mut WorkspaceView, id: u64, stage: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
+    let project = review.project.clone();
+    let explicit_staging = stage && review.scope.is_some();
     let finish = move |said: String, view: &mut WorkspaceView, _: &mut Window, cx: &mut Context<WorkspaceView>| {
         if current_id(view, &project, cx) != Some(id) {
             return;
         }
         match hosted(view, cx) {
             true => {
-                let action = NucleusAction::Approve { review: id, said };
+                let action = match explicit_staging {
+                    true => NucleusAction::StageAndApprove { review: id, said },
+                    false => NucleusAction::Approve { review: id, said },
+                };
                 crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
             }
-            false => _ = approve(&view.workspace, id, said, cx),
+            false => {
+                if let Err(error) = approve(&view.workspace, id, said, stage, cx) {
+                    crate::actions::alert(&view.workspace, "Review decision", error, cx);
+                }
+            }
         }
     };
     let theme = ui::theme(cx);
     let confirm = finish.clone();
-    let first = palette::Item::new("approve", move |view, window, cx| {
+    let first = palette::Item::new("Confirm without a next action", move |view, window, cx| {
         confirm(view.prompt_text.trim().to_string(), view, window, cx)
     })
     .glyph(icons::CHECK, Some(theme.green));
@@ -262,8 +332,9 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
     });
     let items: Vec<palette::Item> = std::iter::once(first).chain(options).collect();
     view.prompt_text.clear();
+    let title = if stage { "Stage and approve · next action" } else { "Approve without staging · next action" };
     let palette = cx.new(|cx| {
-        let mut palette = Palette::new("approve · anything to add?", "type your own", items, 0, cx);
+        let mut palette = Palette::new(title, "Type a custom next action", items, 0, cx);
         palette.prompt = true;
         palette.choices = true;
         palette
@@ -272,22 +343,26 @@ fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &m
     view.review_dialog = Some(Dialog { project: review.project, id, approving: true });
 }
 
-pub fn approve(workspace: &str, id: u64, said: String, cx: &mut App) -> Result<(), String> {
+pub fn approve(workspace: &str, id: u64, said: String, stage: bool, cx: &mut App) -> Result<(), String> {
     let store = store::store(cx);
     let review = store.update(cx, |store, cx| {
-        let review = take(&mut store.reviews, workspace, id, true)?;
+        let review = take(&mut store.reviews, workspace, id, stage)?;
         cx.notify();
         Ok::<_, String>(review)
     })?;
-    let paths: Vec<String> = review.files.iter().flatten().map(|change| change.path.clone()).collect();
-    let dir = review.project.clone();
+    if !stage {
+        let text = approval(&review, false, &said);
+        store.update(cx, |store, cx| store.answer_review(review, text, cx));
+        return Ok(());
+    }
     cx.spawn(async move |cx| {
-        let count = paths.len();
-        let result = cx
+        let (review, text) = cx
             .background_executor()
-            .spawn(async move { if paths.is_empty() { Ok(()) } else { crate::git::stage(&dir, &paths) } })
+            .spawn(async move {
+                let text = approval(&review, true, &said);
+                (review, text)
+            })
             .await;
-        let text = approved(count, result, &said);
         store.update(cx, |store, cx| store.answer_review(review, text, cx));
     })
     .detach();
@@ -300,29 +375,37 @@ fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Cont
     }
     let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
     let project = review.project.clone();
-    crate::actions::prompt(view, "why decline? (sent to the nucleus)", "", window, cx, move |reason, view, _, cx| {
-        if current_id(view, &project, cx) != Some(id) {
-            return;
-        }
-        match hosted(view, cx) {
-            true => {
-                let action = NucleusAction::Decline { review: id, reason };
-                crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+    crate::actions::prompt(
+        view,
+        "Request changes · describe what to fix",
+        "",
+        window,
+        cx,
+        move |reason, view, window, cx| {
+            if current_id(view, &project, cx) != Some(id) {
+                return;
             }
-            false => _ = decline_with(&view.workspace, id, &reason, cx),
-        }
-    });
+            if reason.is_empty() {
+                decline(view, id, window, cx);
+                return;
+            }
+            match hosted(view, cx) {
+                true => {
+                    let action = NucleusAction::Decline { review: id, reason };
+                    crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+                }
+                false => _ = decline_with(&view.workspace, id, &reason, cx),
+            }
+        },
+    );
     view.review_dialog = Some(Dialog { project: review.project, id, approving: false });
 }
 
 pub fn decline_with(workspace: &str, id: u64, reason: &str, cx: &mut App) -> Result<(), String> {
+    let text = feedback(reason)?;
     let store = store::store(cx);
     store.update(cx, |store, cx| {
         let review = take(&mut store.reviews, workspace, id, false)?;
-        let text = match reason.is_empty() {
-            true => "declined by the user.".to_string(),
-            false => format!("declined by the user: {reason}"),
-        };
         store.answer_review(review, text, cx);
         Ok(())
     })
@@ -358,6 +441,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                     .enumerate()
                     .map(|(index, change)| {
                         let file = change.path.clone();
+                        let untracked = change.status == 'U';
                         let project = root.clone();
                         let open =
                             view.diff.as_ref().is_some_and(|diff| diff.project == root && diff.file == change.path);
@@ -378,6 +462,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                         project.clone(),
                                         file.clone(),
                                         id,
+                                        untracked,
                                         cx,
                                     );
                                 }
@@ -391,6 +476,16 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                 false => format!(" · from {}", review.from),
             };
             let project_name = state.project(&review.project).map(|project| project.display_name()).unwrap_or_default();
+            let scope = match &review.scope {
+                None => "See changed files".into(),
+                Some(paths) if paths.is_empty() => "All uncommitted changes".into(),
+                Some(paths) => paths.join(", "),
+            };
+            let checks = if review.checks.is_empty() { vec!["None reported".into()] } else { review.checks };
+            let files_label = match &review.files {
+                Some(files) => format!("Changed files ({})", files.len()),
+                None => "Changed files".into(),
+            };
             let frame = SharedString::from(format!("review-{id}"));
             crate::nucleus_view::frame(frame, theme.orange, false, &theme)
                 .child(crate::nucleus_view::title_bar(
@@ -407,15 +502,30 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                         .gap(px(2.0))
                         .px(px(8.0))
                         .py(px(4.0))
-                        .child(review.note.clone())
+                        .child(review.note)
+                        .child(div().text_color(theme.muted).child("Scope"))
+                        .child(scope)
+                        .child(div().text_color(theme.muted).child("Reported checks"))
+                        .children(checks.into_iter().map(|check| div().child(check)))
+                        .child(div().text_color(theme.muted).child(files_label))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("review-{id}-files")))
+                                .flex()
+                                .flex_col()
+                                .max_h(px(200.0))
+                                .overflow_y_scroll()
+                                .children(files),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .gap(px(8.0))
+                                .flex_wrap()
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-changes")),
-                                        format!("{} changes", icons::CHANGES),
+                                        format!("{} Project changes", icons::CHANGES),
                                         theme.muted,
                                         cx,
                                     )
@@ -431,7 +541,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-approve")),
-                                        format!("{} approve", icons::CHECK),
+                                        format!("{} Approve", icons::CHECK),
                                         theme.green,
                                         cx,
                                     )
@@ -442,21 +552,12 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 .child(
                                     button(
                                         SharedString::from(format!("review-{id}-decline")),
-                                        format!("{} decline", icons::CROSS),
+                                        format!("{} Request changes", icons::CROSS),
                                         theme.red,
                                         cx,
                                     )
                                     .on_click(cx.listener(move |view, _, window, cx| decline(view, id, window, cx))),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("review-{id}-files")))
-                                .flex()
-                                .flex_col()
-                                .max_h(px(200.0))
-                                .overflow_y_scroll()
-                                .children(files),
                         ),
                 )
                 .into_any_element()
@@ -476,6 +577,7 @@ mod tests {
             project: project.into(),
             requester: None,
             note: note.into(),
+            checks: vec![note.into()],
             options: vec![note.into()],
             wanted: vec![note.into()],
             files: None,
@@ -492,6 +594,7 @@ mod tests {
         let approved = take(&mut reviews, "workspace", 3, true).unwrap();
         assert_eq!(approved.note, "new");
         assert_eq!(approved.options, ["new"]);
+        assert_eq!(approved.checks, ["new"]);
         assert_eq!(approved.wanted, ["new"]);
         assert!(take(&mut reviews, "workspace", 3, true).is_err());
         assert_eq!(take(&mut reviews, "workspace", 2, false).unwrap().note, "independent");
@@ -500,16 +603,17 @@ mod tests {
 
     #[test]
     fn adds_what_the_user_said_to_the_approval() {
-        assert_eq!(approved(2, Ok(()), ""), "approved by the user: 2 files staged.");
-        assert_eq!(approved(2, Ok(()), " commit it "), "approved by the user: 2 files staged. commit it");
+        assert_eq!(approved(None, " continue "), "approved by the user without staging. continue");
+        assert_eq!(approved(Some((2, Ok(()))), ""), "approved by the user: 2 files staged.");
+        assert_eq!(approved(Some((2, Ok(()))), " commit it "), "approved by the user: 2 files staged. commit it");
         assert_eq!(
-            approved(0, Err("fatal: x\n".into()), "push"),
+            approved(Some((0, Err("fatal: x\n".into()))), "push"),
             "approved by the user, but staging failed: fatal: x. push"
         );
     }
 
     #[test]
-    fn lists_the_reviewed_changes() {
+    fn lists_reviewed_changes_and_only_stages_with_consent() {
         let dir = std::env::temp_dir().join(format!("nucli-review-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let git = |args: &[&str]| crate::git::run_checked(&dir, args).unwrap();
@@ -526,6 +630,25 @@ mod tests {
         assert_eq!(all, vec![("a.txt".to_string(), 1), ("src/new.rs".to_string(), 2)]);
         let some: Vec<String> = changes(&dir, &["src".into()]).into_iter().map(|change| change.path).collect();
         assert_eq!(some, vec!["src/new.rs".to_string()]);
+        let review = Review {
+            id: 1,
+            workspace: "workspace".into(),
+            project: dir.clone(),
+            requester: None,
+            note: "Add source file".into(),
+            checks: Vec::new(),
+            options: Vec::new(),
+            wanted: vec!["src".into()],
+            files: Some(changes(&dir, &["src".into()])),
+        };
+        assert!(feedback(" ").is_err());
+        assert_eq!(feedback(" add a test ").unwrap(), "declined by the user: add a test");
+        assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(approval(&review, false, "continue"), "approved by the user without staging. continue");
+        assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(approval(&review, true, ""), "approved by the user: 1 files staged.");
+        assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "src/new.rs");
+        crate::git::unstage(&dir, &some).unwrap();
         std::fs::remove_file(dir.join("a.txt")).unwrap();
         std::fs::remove_file(dir.join("src/new.rs")).unwrap();
         std::fs::write(dir.join("b.txt"), "b\n").unwrap();

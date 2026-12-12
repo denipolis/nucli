@@ -97,6 +97,8 @@ fn review_out(review: &crate::review::Review, store: &Store, cx: &App) -> Remote
         project: review.project.to_string_lossy().into_owned(),
         from,
         note: review.note.clone(),
+        scope: Some(review.wanted.clone()),
+        checks: review.checks.clone(),
         options: review.options.clone(),
         files: review.files.as_ref().map(|files| {
             files
@@ -160,7 +162,10 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
             crate::note_text::pick_item(&id, &note, &item, pick, cx)
         }
         NucleusAction::New { text, position, left } => crate::nucleus::add_note(&id, text, position, side(left), cx),
-        NucleusAction::Approve { review, said } => return crate::review::approve(&id, review, said, cx),
+        NucleusAction::Approve { review, said } => return crate::review::approve(&id, review, said, false, cx),
+        NucleusAction::StageAndApprove { review, said } => {
+            return crate::review::approve(&id, review, said, true, cx);
+        }
         NucleusAction::Decline { review, reason } => return crate::review::decline_with(&id, review, &reason, cx),
         NucleusAction::Unknown => return Err("Unsupported action.".into()),
     }

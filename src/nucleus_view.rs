@@ -115,9 +115,10 @@ pub fn open_review_diff(
     project: PathBuf,
     file: String,
     review: u64,
+    untracked: bool,
     cx: &mut Context<WorkspaceView>,
 ) {
-    show_file(view, project, file, None, None, Some(review), cx);
+    show_file(view, project, file, None, None, Some((review, untracked)), cx);
 }
 
 fn show_file(
@@ -126,7 +127,7 @@ fn show_file(
     file: String,
     line: Option<usize>,
     preview_path: Option<PathBuf>,
-    review: Option<u64>,
+    review: Option<(u64, bool)>,
     cx: &mut Context<WorkspaceView>,
 ) {
     let changes = preview_path.is_none();
@@ -147,7 +148,7 @@ fn show_file(
     view.diff = Some(Diff {
         project,
         file: file.clone(),
-        review,
+        review: review.map(|(id, _)| id),
         content: None,
         changes,
         tokens: Vec::new(),
@@ -156,7 +157,13 @@ fn show_file(
     });
     cx.notify();
     cx.spawn(async move |view, cx| {
-        let content = load.await;
+        let mut content = load.await;
+        if let (Some((_, true)), FileContent::Lines(lines)) = (review, &mut content) {
+            for line in lines.iter_mut().filter(|line| line.kind == crate::git::LineKind::Context) {
+                line.kind = crate::git::LineKind::Added;
+                line.old = None;
+            }
+        }
         let (tokens, target) = match &content {
             FileContent::Lines(lines) => {
                 (diff_tokens(&file, lines), line.and_then(|line| lines.iter().position(|row| row.new == Some(line))))

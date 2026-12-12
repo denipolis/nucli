@@ -302,6 +302,8 @@ pub struct RemoteReview {
     pub note: String,
     pub options: Vec<String>,
     pub files: Option<Vec<RemoteChange>>,
+    pub scope: Option<Vec<String>>,
+    pub checks: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -542,6 +544,10 @@ pub enum NucleusAction {
         left: bool,
     },
     Approve {
+        review: u64,
+        said: String,
+    },
+    StageAndApprove {
         review: u64,
         said: String,
     },
@@ -1058,6 +1064,18 @@ mod tests {
         assert!(matches!(picked, NucleusAction::Pick { pick: NotePick::Unknown, .. }));
         let older: RemoteWorkspace = serde_json::from_str(r#"{"name":"w","open":true}"#).unwrap();
         assert!(older.nucleus.is_none());
+    }
+
+    #[test]
+    fn review_scope_and_explicit_staging_round_trip() {
+        let older: RemoteReview = serde_json::from_str(r#"{"id":3}"#).unwrap();
+        assert_eq!(older.scope, None);
+        assert!(older.checks.is_empty());
+        let review =
+            RemoteReview { scope: Some(vec!["src".into()]), checks: vec!["Unit tests passed".into()], ..older };
+        assert_eq!(serde_json::from_str::<RemoteReview>(&serde_json::to_string(&review).unwrap()).unwrap(), review);
+        let stage = NucleusAction::StageAndApprove { review: 3, said: "continue".into() };
+        assert_eq!(serde_json::from_str::<NucleusAction>(&serde_json::to_string(&stage).unwrap()).unwrap(), stage);
     }
 
     #[test]

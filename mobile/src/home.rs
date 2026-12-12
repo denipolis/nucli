@@ -84,7 +84,7 @@ pub struct Home {
     pub drawer_focus: FocusHandle,
     pub sheet: Option<Sheet>,
     pub review_sheet: Option<crate::review::Target>,
-    pub review_diff: Option<crate::review::Target>,
+    pub review_diff: Option<(crate::review::Target, bool)>,
     pub sheet_focus: FocusHandle,
     pub input: Entity<Field>,
     pub message: Entity<Field>,
@@ -265,6 +265,15 @@ impl Home {
                     }
                     let _ = this.update(cx, |home, cx| {
                         if current(home) {
+                            if home.review_diff.as_ref().is_some_and(|(_, untracked)| *untracked)
+                                && let Response::Diff { lines } = &mut response
+                            {
+                                use nucli_core::uplink::protocol::LineKind;
+                                for line in lines.iter_mut().filter(|line| line.kind == LineKind::Context) {
+                                    line.kind = LineKind::Added;
+                                    line.old = None;
+                                }
+                            }
                             home.view = Some(response);
                             cx.notify();
                         }

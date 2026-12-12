@@ -347,7 +347,7 @@ impl WorkspaceView {
     pub fn show_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
         self.review_dialog = None;
         cx.subscribe_in(&palette, window, |view, palette, event, window, cx| {
-            if view.palette.as_ref() != Some(&palette) {
+            if view.palette.as_ref() != Some(palette) {
                 return;
             }
             match event {

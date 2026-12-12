@@ -47,7 +47,7 @@ impl Home {
                 window.blur(cx);
             }
         }
-        if self.review_diff.as_ref().is_some_and(|target| !target.current(self, cx)) {
+        if self.review_diff.as_ref().is_some_and(|(target, _)| !target.current(self, cx)) {
             self.back(window, cx);
         }
     }
@@ -79,6 +79,7 @@ impl Home {
                     let screen =
                         Screen::Diff { key, project: review.project.clone(), path: change.path.clone(), commit: None };
                     let target = target.clone();
+                    let untracked = change.status == "U";
                     div()
                         .id(SharedString::from(format!("review-{id}-file-{index}")))
                         .flex()
@@ -92,7 +93,7 @@ impl Home {
                         .on_click(cx.listener(move |home, _, window, cx| {
                             if target.current(home, cx) {
                                 home.go(screen.clone(), window, cx);
-                                home.review_diff = Some(target.clone());
+                                home.review_diff = Some((target.clone(), untracked));
                             }
                         }))
                         .into_any_element()
@@ -101,20 +102,31 @@ impl Home {
         };
         let approve = target.clone();
         let options = review.options.clone();
+        let modern = review.scope.is_some();
+        let scope = match &review.scope {
+            None => "See changed files".into(),
+            Some(paths) if paths.is_empty() => "All uncommitted changes".into(),
+            Some(paths) => paths.join(", "),
+        };
+        let checks = if review.checks.is_empty() { vec!["None reported".into()] } else { review.checks.clone() };
+        let files_label = match &review.files {
+            Some(files) => format!("Changed files ({})", files.len()),
+            None => "Changed files".into(),
+        };
         let buttons = div()
             .flex()
             .gap(px(8.0))
             .child(
                 ui::secondary(
                     SharedString::from(format!("review-{id}-approve")),
-                    format!("{} approve", icons::CHECK),
+                    format!("{} Approve", icons::CHECK),
                     theme,
                 )
                 .flex_1()
                 .text_color(theme.green)
                 .on_click(cx.listener(move |home, _, _, cx| {
                     if approve.current(home, cx) {
-                        home.show(approve_menu(&approve, &options), cx);
+                        home.show(approve_menu(&approve, &options, modern), cx);
                         home.review_sheet = Some(approve.clone());
                     }
                 })),
@@ -122,7 +134,7 @@ impl Home {
             .child(
                 ui::secondary(
                     SharedString::from(format!("review-{id}-decline")),
-                    format!("{} decline", icons::CROSS),
+                    format!("{} Request changes", icons::CROSS),
                     theme,
                 )
                 .flex_1()
@@ -134,7 +146,7 @@ impl Home {
                             Rc::new(move |reason: String, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
                                 answer.send(home, NucleusAction::Decline { review: id, reason }, cx);
                             });
-                        home.ask("why decline? (sent to the nucleus)".into(), String::new(), run, window, cx);
+                        home.ask("Request changes · describe what to fix".into(), String::new(), run, window, cx);
                         home.review_sheet = Some(target.clone());
                     }
                 })),
@@ -165,33 +177,67 @@ impl Home {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(review.note.clone())
-                    .when(control, |this| this.child(buttons))
-                    .child(div().flex().flex_col().text_size(px(ui::SMALL)).children(files)),
+                    .child(div().text_color(theme.muted).child("Scope"))
+                    .child(scope)
+                    .child(div().text_color(theme.muted).child("Reported checks"))
+                    .children(checks.into_iter().map(|check| div().child(check)))
+                    .child(div().text_color(theme.muted).child(files_label))
+                    .child(div().flex().flex_col().text_size(px(ui::SMALL)).children(files))
+                    .when(control, |this| this.child(buttons)),
             )
             .into_any_element()
     }
 }
 
-fn approve_menu(target: &Target, options: &[String]) -> Sheet {
+fn approve_menu(target: &Target, options: &[String], modern: bool) -> Sheet {
+    let choice = |label, stage| {
+        let target = target.clone();
+        let options = options.to_vec();
+        action(label, move |home, _, cx| {
+            if target.current(home, cx) {
+                home.show(next_menu(&target, &options, stage, modern), cx);
+                home.review_sheet = Some(target.clone());
+            }
+        })
+    };
+    let mut items = Vec::new();
+    if modern {
+        items.push(choice("Approve without staging", false));
+    }
+    items.push(choice("Stage review files and approve", true));
+    Sheet::Menu { title: "Approve review".into(), items }
+}
+
+fn next_menu(target: &Target, options: &[String], stage: bool, modern: bool) -> Sheet {
     let id = target.id;
+    let decision = move |said| match stage && modern {
+        true => NucleusAction::StageAndApprove { review: id, said },
+        false => NucleusAction::Approve { review: id, said },
+    };
     let approve = |said: String| {
         let target = target.clone();
         move |home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
-            target.send(home, NucleusAction::Approve { review: id, said: said.clone() }, cx);
+            target.send(home, decision(said.clone()), cx);
         }
     };
-    let mut items = vec![action(format!("{} approve", icons::CHECK), approve(String::new()))];
+    let mut items = vec![action("Confirm without a next action", approve(String::new()))];
     items.extend(options.iter().map(|option| action(format!("{} {option}", icons::REPLY), approve(option.clone()))));
     let target = target.clone();
-    items.push(action("approve with a note…", move |home, window, cx| {
+    items.push(action("Type a custom next action…", move |home, window, cx| {
         if target.current(home, cx) {
             let answer = target.clone();
             let run = Rc::new(move |said, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
-                answer.send(home, NucleusAction::Approve { review: id, said }, cx);
+                answer.send(home, decision(said), cx);
             });
-            home.ask("anything to add? (sent to the nucleus)".into(), String::new(), run, window, cx);
+            let title = if stage {
+                "Stage and approve · custom next action"
+            } else {
+                "Approve without staging · custom next action"
+            };
+            home.ask(title.into(), String::new(), run, window, cx);
             home.review_sheet = Some(target.clone());
         }
     }));
-    Sheet::Menu { title: "approve".into(), items }
+    let title = if stage { "Stage and approve · next action" } else { "Approve without staging · next action" };
+    Sheet::Menu { title: title.into(), items }
 }
