@@ -14,63 +14,7 @@ use crate::update::Phase;
 use crate::window::WorkspaceView;
 
 const TRAFFIC_LIGHT_CENTER: f32 = 17.0;
-const LOCATION_WIDTH: f32 = 427.0;
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
-
-fn location(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = ui::theme(cx);
-    let project = view.state(cx).map(|state| state.current_project().unwrap_or(&state.scratch));
-    let mut tint = project.and_then(|project| project.color).map(|color| color.color(theme.dark));
-    let mut name = project.map(|project| project.display_name()).unwrap_or_default();
-    let remote = view.selected_session(cx).and_then(|session| session.read(cx).remote.clone());
-    let mut glyph = if remote.is_some() { icons::UPLINK } else { icons::FOLDER };
-    let nucleus = crate::nucleus::shown(view, cx);
-    let detail = if nucleus {
-        glyph = icons::NUCLEUS;
-        tint = None;
-        name = "nucleus".into();
-        let state = view.state(cx);
-        let watched = state.and_then(|state| state.nucleus.watching.as_ref()).and_then(|id| view.store(cx).session(id));
-        match watched {
-            Some(session) => Some(session.read(cx).display_title()),
-            None => state.and_then(|state| state.nucleus.profile.clone()),
-        }
-    } else if let Some(remote) = remote.as_ref() {
-        name = remote.device.clone();
-        let title = view.selected_session(cx).map(|session| session.read(cx).display_title()).unwrap_or_default();
-        Some(if remote.project.is_empty() { title } else { format!("{} › {title}", remote.project) })
-    } else if view.file_shown(cx) {
-        project.and_then(|project| project.active_file().map(String::as_str)).map(|file| {
-            let path = file.split("@@").next().unwrap_or(file);
-            path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
-        })
-    } else {
-        view.selected_session(cx).map(|session| session.read(cx).display_title())
-    };
-    div()
-        .id("location")
-        .occlude()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .flex_shrink(1.)
-        .min_w_0()
-        .w(px(LOCATION_WIDTH))
-        .overflow_hidden()
-        .px(px(10.0))
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
-        .hover(|style| style.border_color(theme.muted))
-        .child(div().flex_none().text_color(tint.unwrap_or(theme.accent)).child(glyph))
-        .child(div().flex_none().child(name))
-        .when_some(detail, |this, detail| {
-            this.child(div().flex_none().text_color(theme.faint).child("›"))
-                .child(div().min_w_0().truncate().text_color(theme.muted).child(detail))
-        })
-        .on_click(cx.listener(|view, _, window, cx| crate::palettes::command_palette(view, false, window, cx)))
-        .into_any_element()
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
@@ -320,14 +264,10 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
             .border_1()
             .border_color(if on { theme.accent } else { theme.border })
             .child(
-                segment("mode-normal", !on)
-                    .child("tabs")
-                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::set_shown(view, false, window, cx))),
-            )
-            .child(
                 segment("mode-nucleus", on)
+                    .when(!on, |this| this.text_color(theme.accent))
                     .child(icons::NUCLEUS)
-                    .child("nucleus")
+                    .child("Nucleus")
                     .children(
                         status.map(|(glyph, color)| {
                             div().text_color(if on { theme.on_accent } else { color }).child(glyph)
@@ -343,8 +283,14 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
                                 .child(reviews.to_string()),
                         )
                     })
-                    .tooltip(ui::tooltip("Nucleus: one agent that runs the whole workspace"))
-                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::set_shown(view, true, window, cx))),
+                    .tooltip(ui::tooltip("Recommended: one agent coordinates the workspace"))
+                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::show(view, window, cx))),
+            )
+            .child(
+                segment("mode-direct", !on)
+                    .child("Direct")
+                    .tooltip(ui::tooltip("Manage projects, agents and tabs directly"))
+                    .on_click(cx.listener(|view, _, window, cx| crate::nucleus::show_direct(view, window, cx))),
             )
             .into_any_element(),
     )
@@ -476,7 +422,6 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
     let name = if offline { format!("{name} · offline") } else { name };
     let height = px((settings::get(cx).ui_font_size() * 2.4).round());
     let client_decorated = matches!(window.window_decorations(), gpui::Decorations::Client { .. });
-    let location = location(view, cx);
     let status = status(view, cx);
     let menus = (!cfg!(target_os = "macos")).then(|| menu_bar(view, cx));
     div()
@@ -530,16 +475,16 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                             view.open_menu(position, items, cx);
                         })),
                 )
-                .children(mode_switch(view, height, cx).map(|switch| div().flex().items_center().child(switch)))
                 .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center()),
         )
-        .child(location)
+        .children(mode_switch(view, height, cx))
         .child(
             div()
                 .flex()
                 .flex_1()
                 .h_full()
                 .items_center()
+                .justify_end()
                 .child(status)
                 .children(update(view, cx))
                 .child(keep_awake(view, cx))

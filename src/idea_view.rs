@@ -414,7 +414,7 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
                 asks => format!("{} {asks} · {done}/{total}", icons::QUESTION),
             };
             let item = palette::Item::new(idea.id.clone(), move |view, window, cx| {
-                crate::nucleus::set_shown(view, true, window, cx);
+                crate::nucleus::show(view, window, cx);
                 crate::nucleus_view::flash(view, name.clone(), cx);
             })
             .glyph(icons::NOTE, Some(theme.yellow))
@@ -516,7 +516,7 @@ fn answer_dialog(
 
 pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
-    let watched = state.nucleus.watching.clone().or_else(|| view.shown_tab.clone());
+    let watched = state.nucleus.watching().cloned().or_else(|| view.shown_tab.clone());
     let mut open = asked(state, None);
     open.sort_by_key(|asked| Some(&asked.tab) != watched.as_ref());
     match open.as_slice() {

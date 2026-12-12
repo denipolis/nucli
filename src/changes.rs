@@ -332,9 +332,7 @@ impl ChangesPanel {
             let (root, path) = (root.clone(), change.path.clone());
             cx.defer(move |cx| {
                 if let Some(handle) = handle {
-                    let _ = handle.update(cx, |view, window, cx| {
-                        crate::file_view::open_file(view, &root, &path, None, window, cx)
-                    });
+                    let _ = handle.update(cx, |view, window, cx| open_change_diff(view, &root, &path, window, cx));
                 }
             });
         };
@@ -403,6 +401,20 @@ impl ChangesPanel {
     }
 }
 
+fn open_change_diff(
+    view: &mut WorkspaceView,
+    root: &Path,
+    path: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    if crate::nucleus::shown(view, cx) {
+        crate::nucleus_view::open_diff(view, root.to_path_buf(), path.to_string(), None, window, cx);
+    } else {
+        crate::file_view::open_file(view, root, path, None, window, cx);
+    }
+}
+
 fn change_menu(
     view: &WorkspaceView,
     panel: Entity<ChangesPanel>,
@@ -417,7 +429,7 @@ fn change_menu(
     if !(deleted && !change.staged) {
         let (root, path) = (root.to_path_buf(), change.path.clone());
         items.push(menu::action("Open Changes", move |view, window, cx| {
-            crate::file_view::open_file(view, &root, &path, None, window, cx)
+            open_change_diff(view, &root, &path, window, cx)
         }));
     }
     let batch = |label: &'static str, kind: Batch| {

@@ -249,10 +249,14 @@ pub fn current_id(view: &WorkspaceView, project: &Path, cx: &App) -> Option<u64>
 }
 
 pub fn sync(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if let Some(diff) = &view.diff
-        && diff.review.is_some_and(|id| current_id(view, &diff.project, cx) != Some(id))
-    {
-        view.diff = None;
+    let stale: Vec<_> = view
+        .nucleus_diffs
+        .iter()
+        .filter(|(_, diff)| diff.review.is_some_and(|id| current_id(view, &diff.project, cx) != Some(id)))
+        .map(|(tab, _)| tab.clone())
+        .collect();
+    for tab in stale {
+        crate::nucleus::close_tab(view, &tab, window, cx);
     }
     let Some(dialog) = view.review_dialog.take().filter(|_| view.palette.is_some()) else { return };
     match current_id(view, &dialog.project, cx) {
@@ -443,8 +447,8 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                         let file = change.path.clone();
                         let untracked = change.status == 'U';
                         let project = root.clone();
-                        let open =
-                            view.diff.as_ref().is_some_and(|diff| diff.project == root && diff.file == change.path);
+                        let open = crate::nucleus_view::active_diff(view, cx)
+                            .is_some_and(|diff| diff.project == root && diff.file == change.path);
                         div()
                             .id(SharedString::from(format!("review-{id}-file-{index}")))
                             .flex()
@@ -455,7 +459,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                             .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
                             .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 if current_id(view, &project, cx) == Some(id) {
                                     crate::nucleus_view::open_review_diff(
                                         view,
@@ -463,6 +467,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                         file.clone(),
                                         id,
                                         untracked,
+                                        window,
                                         cx,
                                     );
                                 }
@@ -532,8 +537,11 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                     .on_click(cx.listener(
                                         move |view, _, window, cx| {
                                             if current_id(view, &project, cx) == Some(id) {
-                                                crate::actions::show_project(view, &project, window, cx);
-                                                window.dispatch_action(Box::new(crate::commands::ShowChanges), cx);
+                                                let tab = crate::nucleus_tabs::Tab::View(
+                                                    crate::persist::View::Changes,
+                                                    project.clone(),
+                                                );
+                                                crate::nucleus::select_tab(view, tab, window, cx);
                                             }
                                         },
                                     )),

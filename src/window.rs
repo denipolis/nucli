@@ -49,7 +49,8 @@ pub struct WorkspaceView {
     pub dragging_titlebar: bool,
     pub shown_tab: Option<String>,
     pub settings: Option<crate::settings_view::SettingsPage>,
-    pub diff: Option<crate::nucleus_view::Diff>,
+    pub nucleus_diffs: HashMap<crate::nucleus_tabs::Tab, crate::nucleus_view::Diff>,
+    pub nucleus_strip: gpui::ScrollHandle,
     pub flash: crate::nucleus_view::Flash,
     _subscriptions: Vec<Subscription>,
 }
@@ -232,7 +233,8 @@ impl WorkspaceView {
             dragging_titlebar: false,
             shown_tab: None,
             settings: None,
-            diff: None,
+            nucleus_diffs: HashMap::new(),
+            nucleus_strip: Default::default(),
             flash: Default::default(),
             _subscriptions: subscriptions,
         }
@@ -247,7 +249,17 @@ impl WorkspaceView {
     }
 
     pub fn current_project_path(&self, cx: &App) -> Option<PathBuf> {
-        self.state(cx)?.current_project().map(|project| project.path.clone())
+        let state = self.state(cx)?;
+        if crate::nucleus::shown(self, cx) {
+            let tab = state.nucleus.tabs.active();
+            if let crate::nucleus_tabs::Tab::Session(id) = tab {
+                return state.project_of(id).map(|project| project.path.clone());
+            }
+            if let Some(path) = tab.path() {
+                return Some(path.to_path_buf());
+            }
+        }
+        state.current_project().map(|project| project.path.clone())
     }
 
     pub fn selected_session(&self, cx: &App) -> Option<Entity<Session>> {
@@ -269,7 +281,15 @@ impl WorkspaceView {
             return;
         }
         if crate::nucleus::shown(self, cx) {
+            if let Some(index) = self.state(cx).and_then(|state| state.nucleus.tabs.active_index()) {
+                self.nucleus_strip.scroll_to_item(index);
+            }
             let tab = self.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
+            self.shown_tab = tab.clone();
+            if crate::file_view::nucleus_editor(self, cx).is_some() {
+                crate::file_view::focus_active(self, window, cx);
+                return;
+            }
             match tab.and_then(|id| self.store(cx).session(&id).cloned()) {
                 Some(session) => session.update(cx, |session, cx| session.focus_view(window, cx)),
                 None => window.focus(&self.focus, cx),
@@ -287,14 +307,16 @@ impl WorkspaceView {
     }
 
     pub fn select(&mut self, selected: Option<Selected>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.state(cx).and_then(|state| crate::nucleus::selection(state, selected.as_ref())) {
+            if let Some(Selected::Project(path)) = &selected {
+                store::store(cx).update(cx, |store, cx| store.refresh_conversations(path.clone(), cx));
+            }
+            crate::nucleus::select_tab(self, tab, window, cx);
+            return;
+        }
         let id = self.workspace.clone();
         self.settings = None;
-        store::store(cx).update(cx, |store, cx| {
-            if let Some(target) = store.workspace_mut(&id) {
-                target.nucleus.shown = false;
-            }
-            store.select(&id, selected, cx)
-        });
+        store::store(cx).update(cx, |store, cx| store.select(&id, selected, cx));
         if let Some(path) = self.current_project_path(cx) {
             let path = path.clone();
             store::store(cx).update(cx, |store, cx| store.refresh_conversations(path, cx));
@@ -393,9 +415,6 @@ impl WorkspaceView {
     }
 
     pub fn open_path(&mut self, path: &Path, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::nucleus::shown(self, cx) {
-            crate::nucleus::set_shown(self, false, window, cx);
-        }
         crate::file_view::open_path(self, path, line, window, cx);
     }
 
@@ -436,7 +455,9 @@ impl Render for WorkspaceView {
         if self.state(cx).is_none() {
             return div().into_any_element();
         }
-        let body = if crate::nucleus::shown(self, cx) {
+        let nucleus = crate::nucleus::shown(self, cx);
+        let tabs = nucleus.then(|| crate::nucleus_tabs::render(self, cx));
+        let body = if nucleus {
             crate::nucleus_view::render(self, window, cx)
         } else {
             let terminal = crate::panel::terminal_panel(self, window, cx);
@@ -501,9 +522,10 @@ impl Render for WorkspaceView {
                 }
             }))
             .child(crate::titlebar::render(self, window, cx))
+            .children(tabs)
             .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
             .children(crate::resize::capture(self, cx));
-        root = crate::actions::register(root, crate::nucleus::shown(self, cx), cx);
+        root = crate::actions::register(root, nucleus, cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {
             root = root.children(resize_edges());
         }

@@ -383,14 +383,6 @@ impl Workspace {
         self.all_projects().flat_map(|project| project.tabs.iter().cloned()).collect()
     }
 
-    pub fn current_project_mut(&mut self) -> Option<&mut Project> {
-        match self.selected.clone() {
-            Some(Selected::Project(path)) => self.project_mut(&path),
-            Some(Selected::Tab(id)) => self.project_of_mut(&id),
-            None => None,
-        }
-    }
-
     pub fn current_project(&self) -> Option<&Project> {
         match &self.selected {
             Some(Selected::Project(path)) => self.project(path),
@@ -770,9 +762,7 @@ impl Store {
         }
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {
             workspace.forget_tab(id);
-            if workspace.nucleus.watching.as_deref() == Some(id) {
-                workspace.nucleus.watching = None;
-            }
+            workspace.nucleus.tabs.close(&crate::nucleus_tabs::Tab::Session(id.to_string()));
             if matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id) {
                 workspace.selected = None;
             }
@@ -813,7 +803,7 @@ impl Store {
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |view, window, cx| {
                             if nucleus && crate::nucleus::shown(view, cx) {
-                                crate::nucleus_view::open_file(view, path, line, cx);
+                                crate::nucleus_view::open_file(view, path, line, window, cx);
                             } else {
                                 view.open_path(&path, line, window, cx);
                             }
@@ -961,9 +951,7 @@ impl Store {
             }
         }
         target.forget_tab(id);
-        if target.nucleus.watching.as_deref() == Some(id) {
-            target.nucleus.watching = None;
-        }
+        target.nucleus.tabs.close(&crate::nucleus_tabs::Tab::Session(id.to_string()));
         crate::note_text::drop_notes(&mut target.nucleus.notes, |note| note.tab.as_deref() != Some(id));
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {

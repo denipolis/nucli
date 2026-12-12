@@ -46,6 +46,7 @@ mod note_text;
 mod notify;
 mod nucleus;
 mod nucleus_actions;
+mod nucleus_tabs;
 mod nucleus_view;
 mod onboarding;
 mod overview;

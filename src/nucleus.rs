@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{App, AppContext, Context, Window};
 
 use crate::agents::{self, AgentProfile};
+use crate::nucleus_tabs::{Tab, Tabs};
 use crate::palette::{self, Palette};
-use crate::persist::{Note, NucleusFile, SavedTab, Side};
+use crate::persist::{Note, NucleusFile, SavedTab, Selected, Side};
 use crate::session::{Activity, Kind, Session};
 use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Store, Workspace};
@@ -24,7 +25,7 @@ pub struct Nucleus {
     pub profile: Option<String>,
     pub tab: Option<String>,
     pub saved: Option<SavedTab>,
-    pub watching: Option<String>,
+    pub tabs: Tabs,
     pub starting: bool,
     launch: Option<String>,
     pub continuity: Continuity,
@@ -47,8 +48,19 @@ impl Nucleus {
         }
     }
 
+    pub fn watching(&self) -> Option<&String> {
+        match self.tabs.active() {
+            Tab::Session(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn shown_tab(&self) -> Option<&String> {
-        self.watching.as_ref().or(self.tab.as_ref())
+        match self.tabs.active() {
+            Tab::Chat => self.tab.as_ref(),
+            Tab::Session(id) => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -665,8 +677,8 @@ pub fn session(view: &WorkspaceView, cx: &App) -> Option<gpui::Entity<Session>> 
     view.store(cx).session(id).cloned()
 }
 
-pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.state(cx).is_none_or(|state| !available(state)) {
+fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.state(cx).is_none_or(|state| on && !available(state) || state.nucleus.shown == on) {
         return;
     }
     view.settings = None;
@@ -679,9 +691,21 @@ pub fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &m
     cx.notify();
 }
 
-pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let on = !shown(view, cx);
-    set_shown(view, on, window, cx);
+pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    set_shown(view, true, window, cx);
+}
+
+pub fn show_direct(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    set_shown(view, false, window, cx);
+}
+
+pub fn go_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if shown(view, cx) {
+        watch(view, None, window, cx);
+    } else {
+        update(view, cx, |nucleus| nucleus.tabs.open(Tab::Chat));
+        show(view, window, cx);
+    }
 }
 
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -935,10 +959,56 @@ fn seen(view: &WorkspaceView, cx: &mut App) {
 }
 
 pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    view.diff = None;
-    update(view, cx, |nucleus| nucleus.watching = tab);
+    select_tab(view, tab.map(Tab::Session).unwrap_or_default(), window, cx);
+}
+
+pub fn select_tab(view: &mut WorkspaceView, tab: Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    view.settings = None;
+    update(view, cx, |nucleus| nucleus.tabs.open(tab));
     seen(view, cx);
     view.focus_current(window, cx);
+}
+
+pub fn close_tab(view: &mut WorkspaceView, tab: &Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if !tab.closable() {
+        return;
+    }
+    match tab {
+        Tab::File(project, file) | Tab::Diff(project, file) if !view.nucleus_diffs.contains_key(tab) => {
+            crate::file_view::close_nucleus_file(view, project, file, window, cx);
+        }
+        _ => {
+            view.nucleus_diffs.remove(tab);
+            dismiss_tab(view, tab, window, cx);
+        }
+    }
+}
+
+pub fn dismiss_tab(view: &mut WorkspaceView, tab: &Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    update(view, cx, |nucleus| nucleus.tabs.close(tab));
+    seen(view, cx);
+    view.focus_current(window, cx);
+}
+
+pub fn open_view(
+    view: &mut WorkspaceView,
+    kind: crate::persist::View,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let path = if kind.list() { Default::default() } else { view.current_project_path(cx).unwrap_or_default() };
+    select_tab(view, Tab::View(kind, path), window, cx);
+}
+
+pub fn selection(state: &Workspace, selected: Option<&Selected>) -> Option<Tab> {
+    if !state.nucleus.shown || !available(state) {
+        return None;
+    }
+    Some(match selected {
+        Some(Selected::Tab(id)) if state.nucleus.tab.as_ref() != Some(id) => Tab::Session(id.clone()),
+        Some(Selected::Project(path)) => Tab::Project(path.clone()),
+        _ => Tab::Chat,
+    })
 }
 
 pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
@@ -948,7 +1018,7 @@ pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut 
         watch(view, None, window, cx);
         return true;
     }
-    if state.nucleus.shown && state.project_of(id).is_some_and(|project| project.tabs.iter().any(|tab| tab == id)) {
+    if shown(view, cx) && state.project_of(id).is_some() {
         watch(view, Some(id.to_string()), window, cx);
         return true;
     }
@@ -958,6 +1028,33 @@ pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_selection_stays_in_its_mode() {
+        let mut workspace = Workspace::new("Work");
+        let direct = Selected::Tab("direct".into());
+        let agent = Selected::Tab("agent".into());
+        let project = Selected::Project("/repo".into());
+        workspace.selected = Some(direct.clone());
+        workspace.nucleus.tab = Some("nucleus".into());
+        assert_eq!(selection(&workspace, Some(&agent)), None);
+
+        workspace.nucleus.shown = true;
+        let agent_tab = selection(&workspace, Some(&agent)).unwrap();
+        assert_eq!(agent_tab, Tab::Session("agent".into()));
+        workspace.nucleus.tabs.open(agent_tab.clone());
+        assert_eq!(workspace.nucleus.shown_tab().map(String::as_str), Some("agent"));
+        assert_eq!(selection(&workspace, Some(&project)), Some(Tab::Project("/repo".into())));
+        assert_eq!(selection(&workspace, Some(&Selected::Tab("nucleus".into()))), Some(Tab::Chat));
+        assert_eq!(selection(&workspace, None), Some(Tab::Chat));
+        assert!(workspace.nucleus.shown);
+
+        workspace.nucleus.shown = false;
+        assert_eq!(selection(&workspace, Some(&agent)), None);
+        assert_eq!(workspace.selected, Some(direct));
+        workspace.nucleus.shown = true;
+        assert_eq!(workspace.nucleus.tabs.active(), &agent_tab);
+    }
 
     #[test]
     fn keeps_the_nucleus_between_launches() {
@@ -977,7 +1074,7 @@ mod tests {
         assert_eq!(nucleus.notes[0].side, crate::persist::Side::Right);
         nucleus.tab = Some("n".into());
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("n"));
-        nucleus.watching = Some("a".into());
+        nucleus.tabs.open(Tab::Session("a".into()));
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
         let profile =
             |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };

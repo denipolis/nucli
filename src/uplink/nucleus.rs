@@ -180,7 +180,7 @@ pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) 
         nucleus.tab = None;
         nucleus.notes.clear();
         nucleus.reviews.clear();
-        nucleus.watching = None;
+        nucleus.tabs = Default::default();
         return;
     };
     nucleus.tab = shared.tab.as_ref().map(|tab| mirror_id(key, &tab.id));

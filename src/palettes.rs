@@ -70,9 +70,6 @@ fn file_items(project: &Path, recent: &[String], files: &[String], local: bool, 
         let full = project.join(path);
         let opened = index < recent.len();
         let mut item = Item::new(path.clone(), move |view, window, cx| {
-            if crate::nucleus::shown(view, cx) {
-                crate::nucleus::set_shown(view, false, window, cx);
-            }
             crate::file_view::push_spot(view, cx);
             crate::file_view::open_file(view, &target, &relative, None, window, cx)
         })
@@ -124,8 +121,11 @@ fn load_files(
 
 pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let mut items = everything(view, cx);
-    let project =
-        view.state(cx).and_then(|state| state.current_project()).filter(|project| !project.is_scratch()).cloned();
+    let project = view
+        .current_project_path(cx)
+        .and_then(|path| view.state(cx)?.project(&path))
+        .filter(|project| !project.is_scratch())
+        .cloned();
     let workspace = view.workspace.clone();
     let local = view.state(cx).is_some_and(|state| state.host.is_none());
     if let Some(project) = &project {

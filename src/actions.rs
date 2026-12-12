@@ -353,6 +353,9 @@ pub fn open_folder(
 
 pub fn show_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     view.select(Some(Selected::Project(path.to_path_buf())), window, cx);
+    if crate::nucleus::shown(view, cx) {
+        return;
+    }
     let workspace = view.workspace.clone();
     store::store(cx).update(cx, |store, cx| {
         if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(path)) {
@@ -371,6 +374,12 @@ pub fn new_terminal_in(view: &mut WorkspaceView, path: &Path, window: &mut Windo
     let workspace = view.workspace.clone();
     let path = path.to_path_buf();
     let id = store::store(cx).update(cx, |store, cx| store.open_tab(&workspace, &path, Launcher::Terminal, None, cx));
+    if crate::nucleus::shown(view, cx) {
+        if let Some(id) = id {
+            view.select_tab(&id, window, cx);
+        }
+        return;
+    }
     if view.current_project_path(cx).as_deref() != Some(path.as_path()) {
         view.select(Some(Selected::Project(path.clone())), window, cx);
     }
@@ -381,6 +390,21 @@ pub fn new_terminal_in(view: &mut WorkspaceView, path: &Path, window: &mut Windo
         window.focus(&focus, cx);
     }
     cx.notify();
+}
+
+pub fn toggle_nucleus_terminal(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let path = current_target(view, cx);
+    let terminal = view.state(cx).and_then(|state| state.project(&path)?.active_terminal.clone());
+    if let Some(id) = terminal {
+        let tab = crate::nucleus_tabs::Tab::Session(id);
+        if view.state(cx).is_some_and(|state| state.nucleus.tabs.active() == &tab) {
+            crate::nucleus::watch(view, None, window, cx);
+        } else {
+            crate::nucleus::select_tab(view, tab, window, cx);
+        }
+    } else {
+        new_terminal_in(view, &path, window, cx);
+    }
 }
 
 pub fn resume_anywhere(
@@ -1382,7 +1406,7 @@ pub fn detect(cx: &mut App, agents_only: bool) {
 }
 
 pub fn register(root: Stateful<gpui::Div>, nucleus: bool, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
-    let root = shared(root, cx);
+    let root = workspace_tools(shared(root, cx), cx);
     if nucleus { crate::nucleus_view::register(root, cx) } else { normal(root, cx) }
 }
 
@@ -1437,7 +1461,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
                 format!("Version {}\nMIT License. Maple Mono NF font under SIL OFL 1.1.", env!("CARGO_PKG_VERSION"));
             drop(window.prompt(PromptLevel::Info, crate::paths::app_name(), Some(&detail), &["OK"], cx));
         }))
-        .on_action(cx.listener(|view, _: &ToggleNucleus, window, cx| crate::nucleus::toggle(view, window, cx)))
+        .on_action(cx.listener(|view, _: &ToggleNucleus, window, cx| crate::nucleus::go_to_chat(view, window, cx)))
         .on_action(cx.listener(|view, _: &ToggleChat, window, cx| crate::nucleus_view::toggle_chat(view, window, cx)))
         .on_action(cx.listener(|view, _: &AddToChat, window, cx| crate::file_view::add_to_chat(view, window, cx)))
         .on_action(cx.listener(|view, _: &CopyChat, _, cx| crate::nucleus_view::copy_chat(view, cx)))
@@ -1461,7 +1485,7 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         }))
 }
 
-fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
+fn workspace_tools(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
     root.capture_key_up(cx.listener(|view, _: &gpui::KeyUpEvent, window, cx| hold::release(view, window, cx)))
         .on_modifiers_changed(
             cx.listener(|view, _: &gpui::ModifiersChangedEvent, window, cx| hold::release(view, window, cx)),
@@ -1475,13 +1499,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
             picker(view, &target, window, cx)
         }))
         .on_action(cx.listener(|view, _: &NewTabWithoutProject, window, cx| picker(view, Path::new(""), window, cx)))
-        .on_action(cx.listener(|view, _: &MoveOutOfProject, window, cx| {
-            let focused = crate::panel::focused_terminal(view, window, cx);
-            let selected = view.state(cx).and_then(|state| state.selected_tab()).map(String::from);
-            if let Some(id) = focused.or(selected) {
-                move_tab(view, &id, Path::new(""), None, window, cx);
-            }
-        }))
         .on_action(cx.listener(|view, _: &NewTabInFolder, window, cx| {
             choose_folder(view, window, cx, |path, view, window, cx| {
                 let workspace = view.workspace.clone();
@@ -1521,52 +1538,6 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
                 crate::file_view::go_to_line(view, window, cx)
             }),
         )
-        .on_action(cx.listener(|view, _: &Close, window, cx| close(view, window, cx)))
-        .on_action(cx.listener(|view, _: &CloseProject, window, cx| {
-            if let Some(path) = view.current_project_path(cx) {
-                close_project(view, &path, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|view, _: &RenameTab, window, cx| {
-            if let Some(id) = view.state(cx).and_then(|state| state.selected_tab()).map(String::from) {
-                begin_rename(view, Rename::Tab(id), window, cx);
-            }
-        }))
-        .on_action(cx.listener(|view, _: &NextTab, window, cx| cycle(view, 1, window, cx)))
-        .on_action(cx.listener(|view, _: &PreviousTab, window, cx| cycle(view, -1, window, cx)))
-        .on_action(
-            cx.listener(|_, _: &ToggleLeftDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Left))),
-        )
-        .on_action(
-            cx.listener(|_, _: &ToggleRightDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Right))),
-        )
-        .on_action(
-            cx.listener(|_, _: &ToggleTopDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Top))),
-        )
-        .on_action(
-            cx.listener(|_, _: &ToggleBottomDock, _, cx| {
-                docks_view::update(cx, |docks| docks.toggle_dock(Dock::Bottom))
-            }),
-        )
-        .on_action(cx.listener(|_, _: &ResetLayout, _, cx| docks_view::update(cx, |docks| *docks = Default::default())))
-        .on_action(cx.listener(|view, _: &FilterList, window, cx| {
-            let docks = &view.store(cx).ui.docks;
-            let kind = View::ALL
-                .into_iter()
-                .filter(|kind| kind.list())
-                .find(|kind| docks.shown(*kind))
-                .unwrap_or(View::Projects);
-            docks_view::show(kind, cx);
-            if let Some(filter) = view.filters.get(&kind) {
-                window.focus(&filter.focus_handle(cx), cx);
-            }
-        }))
-        .on_action(cx.listener(|_, _: &ShowProjects, _, cx| docks_view::show(View::Projects, cx)))
-        .on_action(cx.listener(|_, _: &ShowAgents, _, cx| docks_view::show(View::Agents, cx)))
-        .on_action(cx.listener(|_, _: &ShowHistory, _, cx| docks_view::show(View::History, cx)))
-        .on_action(cx.listener(|_, _: &ShowFiles, _, cx| docks_view::show(View::Files, cx)))
-        .on_action(cx.listener(|_, _: &ShowChanges, _, cx| docks_view::show(View::Changes, cx)))
-        .on_action(cx.listener(|_, _: &ShowCommits, _, cx| docks_view::show(View::Commits, cx)))
         .on_action(cx.listener(|view, _: &FindInFiles, window, cx| crate::search_view::open(view, false, window, cx)))
         .on_action(cx.listener(|view, _: &ReplaceInFiles, window, cx| crate::search_view::open(view, true, window, cx)))
         .on_action(cx.listener(|view, _: &NextSearchResult, _, cx| crate::search_view::step(view, 1, cx)))
@@ -1580,26 +1551,75 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|view, _: &OpenKeybindingsFile, window, cx| {
             crate::file_view::open_config(view, crate::paths::keybindings_file(), window, cx)
         }))
-        .on_action(cx.listener(|view, _: &ToggleTerminal, window, cx| crate::panel::toggle_terminal(view, window, cx)))
         .on_action(cx.listener(|view, _: &NewTerminal, window, cx| {
             let target = current_target(view, cx);
             new_terminal_in(view, &target, window, cx)
         }))
-        .on_action(cx.listener(|view, _: &SplitRight, window, cx| crate::splits_view::split(view, true, window, cx)))
-        .on_action(cx.listener(|view, _: &SplitDown, window, cx| crate::splits_view::split(view, false, window, cx)))
-        .on_action(cx.listener(|view, _: &CloseSplit, window, cx| crate::splits_view::close_split(view, window, cx)))
-        .on_action(cx.listener(|view, _: &FocusLeft, window, cx| {
-            crate::splits_view::focus(view, crate::splits::Direction::Left, window, cx)
-        }))
-        .on_action(cx.listener(|view, _: &FocusRight, window, cx| {
-            crate::splits_view::focus(view, crate::splits::Direction::Right, window, cx)
-        }))
-        .on_action(cx.listener(|view, _: &FocusUp, window, cx| {
-            crate::splits_view::focus(view, crate::splits::Direction::Up, window, cx)
-        }))
-        .on_action(cx.listener(|view, _: &FocusDown, window, cx| {
-            crate::splits_view::focus(view, crate::splits::Direction::Down, window, cx)
-        }))
-        .on_action(cx.listener(|view, _: &TabSwitcher, window, cx| crate::switcher::open(view, 1, window, cx)))
-        .on_action(cx.listener(|view, _: &TabSwitcherBack, window, cx| crate::switcher::open(view, -1, window, cx)))
+}
+
+fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
+    root.on_action(cx.listener(|view, _: &MoveOutOfProject, window, cx| {
+        let focused = crate::panel::focused_terminal(view, window, cx);
+        let selected = view.state(cx).and_then(|state| state.selected_tab()).map(String::from);
+        if let Some(id) = focused.or(selected) {
+            move_tab(view, &id, Path::new(""), None, window, cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &Close, window, cx| close(view, window, cx)))
+    .on_action(cx.listener(|view, _: &CloseProject, window, cx| {
+        if let Some(path) = view.current_project_path(cx) {
+            close_project(view, &path, window, cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &RenameTab, window, cx| {
+        if let Some(id) = view.state(cx).and_then(|state| state.selected_tab()).map(String::from) {
+            begin_rename(view, Rename::Tab(id), window, cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &NextTab, window, cx| cycle(view, 1, window, cx)))
+    .on_action(cx.listener(|view, _: &PreviousTab, window, cx| cycle(view, -1, window, cx)))
+    .on_action(
+        cx.listener(|_, _: &ToggleLeftDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Left))),
+    )
+    .on_action(
+        cx.listener(|_, _: &ToggleRightDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Right))),
+    )
+    .on_action(cx.listener(|_, _: &ToggleTopDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Top))))
+    .on_action(
+        cx.listener(|_, _: &ToggleBottomDock, _, cx| docks_view::update(cx, |docks| docks.toggle_dock(Dock::Bottom))),
+    )
+    .on_action(cx.listener(|_, _: &ResetLayout, _, cx| docks_view::update(cx, |docks| *docks = Default::default())))
+    .on_action(cx.listener(|view, _: &FilterList, window, cx| {
+        let docks = &view.store(cx).ui.docks;
+        let kind =
+            View::ALL.into_iter().filter(|kind| kind.list()).find(|kind| docks.shown(*kind)).unwrap_or(View::Projects);
+        docks_view::show(kind, cx);
+        if let Some(filter) = view.filters.get(&kind) {
+            window.focus(&filter.focus_handle(cx), cx);
+        }
+    }))
+    .on_action(cx.listener(|_, _: &ShowProjects, _, cx| docks_view::show(View::Projects, cx)))
+    .on_action(cx.listener(|_, _: &ShowAgents, _, cx| docks_view::show(View::Agents, cx)))
+    .on_action(cx.listener(|_, _: &ShowHistory, _, cx| docks_view::show(View::History, cx)))
+    .on_action(cx.listener(|_, _: &ShowFiles, _, cx| docks_view::show(View::Files, cx)))
+    .on_action(cx.listener(|_, _: &ShowChanges, _, cx| docks_view::show(View::Changes, cx)))
+    .on_action(cx.listener(|_, _: &ShowCommits, _, cx| docks_view::show(View::Commits, cx)))
+    .on_action(cx.listener(|view, _: &ToggleTerminal, window, cx| crate::panel::toggle_terminal(view, window, cx)))
+    .on_action(cx.listener(|view, _: &SplitRight, window, cx| crate::splits_view::split(view, true, window, cx)))
+    .on_action(cx.listener(|view, _: &SplitDown, window, cx| crate::splits_view::split(view, false, window, cx)))
+    .on_action(cx.listener(|view, _: &CloseSplit, window, cx| crate::splits_view::close_split(view, window, cx)))
+    .on_action(cx.listener(|view, _: &FocusLeft, window, cx| {
+        crate::splits_view::focus(view, crate::splits::Direction::Left, window, cx)
+    }))
+    .on_action(cx.listener(|view, _: &FocusRight, window, cx| {
+        crate::splits_view::focus(view, crate::splits::Direction::Right, window, cx)
+    }))
+    .on_action(cx.listener(|view, _: &FocusUp, window, cx| {
+        crate::splits_view::focus(view, crate::splits::Direction::Up, window, cx)
+    }))
+    .on_action(cx.listener(|view, _: &FocusDown, window, cx| {
+        crate::splits_view::focus(view, crate::splits::Direction::Down, window, cx)
+    }))
+    .on_action(cx.listener(|view, _: &TabSwitcher, window, cx| crate::switcher::open(view, 1, window, cx)))
+    .on_action(cx.listener(|view, _: &TabSwitcherBack, window, cx| crate::switcher::open(view, -1, window, cx)))
 }

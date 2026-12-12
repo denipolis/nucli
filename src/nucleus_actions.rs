@@ -304,12 +304,12 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
     if show {
         let watch = id.clone();
         items.push(menu::action("Show Agent", move |view, window, cx| {
-            nucleus::set_shown(view, true, window, cx);
+            nucleus::show(view, window, cx);
             nucleus::watch(view, Some(watch.clone()), window, cx)
         }));
         let open = id.clone();
         items.push(menu::action("Open in Tabs", move |view, window, cx| {
-            nucleus::watch(view, None, window, cx);
+            nucleus::show_direct(view, window, cx);
             view.select_tab(&open, window, cx)
         }));
     }
@@ -426,7 +426,7 @@ pub fn item_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
 
 pub fn agent_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.host.is_none()) else { return };
-    let watched = state.nucleus.watching.clone().filter(|_| state.nucleus.shown);
+    let watched = state.nucleus.watching().cloned().filter(|_| state.nucleus.shown);
     if let Some(tab) = watched {
         let note =
             state.nucleus.notes.iter().find(|note| note.tab.as_ref() == Some(&tab)).map(|note| note.name.clone());

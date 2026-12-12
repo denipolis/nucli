@@ -811,7 +811,11 @@ pub fn open(view: &mut WorkspaceView, replace: bool, window: &mut Window, cx: &m
         .filter(|editor| editor.read(cx).focus.is_focused(window))
         .and_then(|editor| editor.read(cx).selected_text())
         .filter(|text| !text.is_empty() && !text.contains('\n'));
-    crate::docks_view::show(View::Search, cx);
+    if crate::nucleus::shown(view, cx) {
+        crate::nucleus::open_view(view, View::Search, window, cx);
+    } else {
+        crate::docks_view::show(View::Search, cx);
+    }
     if replace {
         store::store(cx).update(cx, |store, cx| {
             store.ui.search.replace = true;

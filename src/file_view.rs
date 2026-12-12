@@ -12,6 +12,7 @@ use crate::editor::{Content, Editor, EditorEvent};
 use crate::icons;
 use crate::menu::{self, Item};
 use crate::navigate::{self, Outcome};
+use crate::nucleus_tabs::Tab;
 use crate::palette::{self, Palette};
 use crate::persist::Selected;
 use crate::splits::{Direction, Rect, Zone};
@@ -120,11 +121,10 @@ fn with_window(
 }
 
 fn current_spot(view: &WorkspaceView, cx: &App) -> Option<Spot> {
-    let project = view.state(cx)?.current_project()?;
-    let file = project.active_file()?.clone();
-    let editor = view.files.open.get(&key(&project.path, &file))?;
+    let (project, file) = active_file(view, cx)?;
+    let editor = view.files.open.get(&key(project, file))?;
     let (line, col) = editor.read(cx).spot();
-    Some(Spot { project: project.path.clone(), file, line, col })
+    Some(Spot { project: project.to_path_buf(), file: file.to_string(), line, col })
 }
 
 pub fn push_spot(view: &mut WorkspaceView, cx: &App) {
@@ -172,14 +172,9 @@ fn jump(
 ) {
     let project = view.current_project_path(cx).unwrap_or_default();
     push_spot(view, cx);
-    let active =
-        view.state(cx).and_then(|state| state.current_project()).and_then(|project| project.active_file().cloned());
-    let same = active
-        .as_ref()
-        .and_then(|file| view.files.open.get(&key(&project, file)))
-        .is_some_and(|editor| editor.read(cx).full == location.path);
-    let file = match active {
-        Some(active) if same => active,
+    let same = active_editor(view, cx).is_some_and(|editor| editor.read(cx).full == location.path);
+    let file = match active_file(view, cx) {
+        Some((_, file)) if same => file.to_string(),
         _ => relative_spec(&project, &location.path),
     };
     open_file(view, &project, &file, None, window, cx);
@@ -188,7 +183,7 @@ fn jump(
         editor.goto_text_line(location.line, location.cols.clone());
         cx.notify();
     });
-    if side {
+    if side && !crate::nucleus::shown(view, cx) {
         split(view, Direction::Right, window, cx);
     }
 }
@@ -454,12 +449,13 @@ pub fn go_to_line(view: &mut WorkspaceView, window: &mut Window, cx: &mut Contex
 
 pub fn set_active_language(view: &WorkspaceView, language: Option<&'static str>, cx: &mut Context<WorkspaceView>) {
     let Some(editor) = active_editor(view, cx) else { return };
+    let Some((project, file)) = active_file(view, cx).map(|(root, file)| (root.to_path_buf(), file.to_string())) else {
+        return;
+    };
     editor.update(cx, |editor, cx| editor.set_language(language, cx));
     let workspace = view.workspace.clone();
     store::store(cx).update(cx, |store, cx| {
-        if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.current_project_mut())
-            && let Some(file) = project.active_file().cloned()
-        {
+        if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&project)) {
             match language {
                 Some(language) => project.languages.insert(file, language.to_string()),
                 None => project.languages.remove(&file),
@@ -473,10 +469,25 @@ pub fn is_dirty(view: &WorkspaceView, project: &Path, file: &str, cx: &App) -> b
     view.files.open.get(&key(project, file)).is_some_and(|editor| editor.read(cx).dirty)
 }
 
-pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
+pub fn nucleus_editor<'a>(view: &WorkspaceView, cx: &'a App) -> Option<(&'a Path, &'a str)> {
+    match view.state(cx)?.nucleus.tabs.active() {
+        Tab::File(project, file) => Some((project, file)),
+        Tab::Diff(project, file) if spec_parts(file).1.is_some() => Some((project, file)),
+        _ => None,
+    }
+}
+
+fn active_file<'a>(view: &WorkspaceView, cx: &'a App) -> Option<(&'a Path, &'a str)> {
+    if crate::nucleus::shown(view, cx) {
+        return nucleus_editor(view, cx);
+    }
     let project = view.state(cx)?.current_project()?;
-    let file = project.active_file()?;
-    view.files.open.get(&key(&project.path, file)).cloned()
+    Some((&project.path, project.active_file()?))
+}
+
+pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
+    let (project, file) = active_file(view, cx)?;
+    view.files.open.get(&key(project, file)).cloned()
 }
 
 fn reference(editor: &Editor) -> String {
@@ -528,11 +539,7 @@ pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 }
 
 pub fn focus_active(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some((path, file)) = view
-        .state(cx)
-        .and_then(|state| state.current_project())
-        .and_then(|project| project.active_file().cloned().map(|file| (project.path.clone(), file)))
-    else {
+    let Some((path, file)) = active_file(view, cx).map(|(path, file)| (path.to_path_buf(), file.to_string())) else {
         return;
     };
     let editor = editor_for(view, &path, &file, cx);
@@ -549,6 +556,18 @@ pub fn open_file(
     cx: &mut Context<WorkspaceView>,
 ) {
     view.settings = None;
+    if crate::nucleus::shown(view, cx) {
+        crate::nucleus::select_tab(view, Tab::file(project, relative), window, cx);
+        if let Some(line) = line
+            && let Some(editor) = active_editor(view, cx)
+        {
+            editor.update(cx, |editor, cx| {
+                editor.goto_line(line);
+                cx.notify();
+            });
+        }
+        return;
+    }
     let workspace = view.workspace.clone();
     let path = project.to_path_buf();
     let name = relative.to_string();
@@ -584,7 +603,8 @@ pub fn open_path(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let hosted = view.state(cx).filter(|state| state.host.is_some()).and_then(|state| {
+    let nucleus = crate::nucleus::shown(view, cx);
+    let owner = view.state(cx).filter(|state| nucleus || state.host.is_some()).and_then(|state| {
         state
             .projects
             .iter()
@@ -593,7 +613,7 @@ pub fn open_path(
             .max_by_key(|root| root.as_os_str().len())
             .cloned()
     });
-    let project = hosted.or_else(|| view.current_project_path(cx)).unwrap_or_default();
+    let project = if nucleus { owner } else { owner.or_else(|| view.current_project_path(cx)) }.unwrap_or_default();
     let relative = if project.as_os_str().is_empty() { None } else { path.strip_prefix(&project).ok() };
     match relative {
         Some(relative) => {
@@ -647,9 +667,40 @@ pub fn close_tab(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    confirm_close(view, project, file, window, cx, move |view, project, file, window, cx| {
+        remove_tab(view, project, file, window, cx);
+    });
+}
+
+pub fn close_nucleus_file(
+    view: &mut WorkspaceView,
+    project: &Path,
+    file: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let tab = Tab::file(project, file);
+    if view.state(cx).and_then(|state| state.project(project)).is_some_and(|project| project.group_of(file).is_some()) {
+        crate::nucleus::dismiss_tab(view, &tab, window, cx);
+        return;
+    }
+    confirm_close(view, project, file, window, cx, move |view, project, file, window, cx| {
+        view.files.open.remove(&key(project, file));
+        crate::nucleus::dismiss_tab(view, &tab, window, cx);
+    });
+}
+
+fn confirm_close(
+    view: &mut WorkspaceView,
+    project: &Path,
+    file: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    close: impl FnOnce(&mut WorkspaceView, &Path, &str, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) {
     let dirty = view.files.open.get(&key(project, file)).filter(|editor| editor.read(cx).dirty).cloned();
     let Some(editor) = dirty else {
-        remove_tab(view, project, file, window, cx);
+        close(view, project, file, window, cx);
         return;
     };
     let name = spec_parts(file).0.rsplit('/').next().unwrap_or(file).to_string();
@@ -670,7 +721,7 @@ pub fn close_tab(
             if choice == 0 {
                 editor.update(cx, |editor, cx| editor.save_file(cx));
             }
-            remove_tab(view, &project, &file, window, cx);
+            close(view, &project, &file, window, cx);
         });
     })
     .detach();
@@ -1354,7 +1405,7 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let content = editor.read(cx).content.clone();
     let full = editor.read(cx).full.clone();

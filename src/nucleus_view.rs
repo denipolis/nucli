@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 
 use crate::commands::*;
-use crate::persist::{Hosted, Note, Side};
+use crate::nucleus_tabs::Tab;
+use crate::persist::{Hosted, Note, Side, View};
 use crate::session::{Activity, Session};
 use crate::store::Workspace;
 use crate::uplink::protocol::NucleusAction;
@@ -44,6 +45,7 @@ pub struct Diff {
     tokens: Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>>,
     line: Option<usize>,
     scroll: gpui::UniformListScrollHandle,
+    _load: gpui::Task<()>,
 }
 
 fn diff_tokens(
@@ -105,22 +107,26 @@ pub fn open_diff(
     project: PathBuf,
     file: String,
     line: Option<usize>,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    show_file(view, project, file, line, None, None, cx);
+    show_file(view, project, file, line, None, None, window, cx);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn open_review_diff(
     view: &mut WorkspaceView,
     project: PathBuf,
     file: String,
     review: u64,
     untracked: bool,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    show_file(view, project, file, None, None, Some((review, untracked)), cx);
+    show_file(view, project, file, None, None, Some((review, untracked)), window, cx);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_file(
     view: &mut WorkspaceView,
     project: PathBuf,
@@ -128,6 +134,7 @@ fn show_file(
     line: Option<usize>,
     preview_path: Option<PathBuf>,
     review: Option<(u64, bool)>,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
     let changes = preview_path.is_none();
@@ -144,19 +151,10 @@ fn show_file(
             cx.background_executor().spawn(async move { load_diff(&dir, &path) })
         }
     };
-    let scroll = gpui::UniformListScrollHandle::new();
-    view.diff = Some(Diff {
-        project,
-        file: file.clone(),
-        review: review.map(|(id, _)| id),
-        content: None,
-        changes,
-        tokens: Vec::new(),
-        line,
-        scroll: scroll.clone(),
-    });
-    cx.notify();
-    cx.spawn(async move |view, cx| {
+    let tab = Tab::Diff(project.clone(), file.clone());
+    let key = tab.clone();
+    let name = file.clone();
+    let task = cx.spawn(async move |view, cx| {
         let mut content = load.await;
         if let (Some((_, true)), FileContent::Lines(lines)) = (review, &mut content) {
             for line in lines.iter_mut().filter(|line| line.kind == crate::git::LineKind::Context) {
@@ -166,12 +164,12 @@ fn show_file(
         }
         let (tokens, target) = match &content {
             FileContent::Lines(lines) => {
-                (diff_tokens(&file, lines), line.and_then(|line| lines.iter().position(|row| row.new == Some(line))))
+                (diff_tokens(&name, lines), line.and_then(|line| lines.iter().position(|row| row.new == Some(line))))
             }
             _ => (Vec::new(), None),
         };
         let _ = view.update(cx, |view, cx| {
-            if let Some(diff) = view.diff.as_mut().filter(|diff| std::rc::Rc::ptr_eq(&diff.scroll.0, &scroll.0)) {
+            if let Some(diff) = view.nucleus_diffs.get_mut(&key) {
                 if let Some(index) = target {
                     diff.scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
                 }
@@ -180,11 +178,31 @@ fn show_file(
                 cx.notify();
             }
         });
-    })
-    .detach();
+    });
+    view.nucleus_diffs.insert(
+        tab.clone(),
+        Diff {
+            project,
+            file,
+            review: review.map(|(id, _)| id),
+            content: None,
+            changes,
+            tokens: Vec::new(),
+            line,
+            scroll: gpui::UniformListScrollHandle::new(),
+            _load: task,
+        },
+    );
+    nucleus::select_tab(view, tab, window, cx);
 }
 
-pub fn open_file(view: &mut WorkspaceView, path: PathBuf, line: Option<usize>, cx: &mut Context<WorkspaceView>) {
+pub fn open_file(
+    view: &mut WorkspaceView,
+    path: PathBuf,
+    line: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     let project = view
         .state(cx)
         .and_then(|state| {
@@ -199,12 +217,16 @@ pub fn open_file(view: &mut WorkspaceView, path: PathBuf, line: Option<usize>, c
         .or_else(|| path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_default();
     let file = path.strip_prefix(&project).unwrap_or(&path).to_string_lossy().into_owned();
-    show_file(view, project, file, line, Some(path), None, cx);
+    show_file(view, project, file, line, Some(path), None, window, cx);
+}
+
+pub fn active_diff<'a>(view: &'a WorkspaceView, cx: &App) -> Option<&'a Diff> {
+    view.nucleus_diffs.get(view.state(cx)?.nucleus.tabs.active())
 }
 
 fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     use crate::git::LineKind;
-    let diff = view.diff.as_ref()?;
+    let diff = active_diff(view, cx)?;
     let theme = ui::theme(cx);
     let (glyph, color) = icons::file(&diff.file);
     let project = view
@@ -224,9 +246,8 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         LineKind::Removed => (added, removed + 1),
         LineKind::Context => (added, removed),
     });
-    let (path, file, line) = (diff.project.clone(), diff.project.join(&diff.file), diff.line);
+    let (path, file, line) = (diff.project.clone(), diff.file.clone(), diff.line);
     let review = diff.review;
-    let known = view.state(cx).is_some_and(|state| state.project(&path).is_some());
     let header = div()
         .flex_none()
         .flex()
@@ -237,20 +258,6 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
-        .child(
-            div()
-                .id("nucleus-diff-back")
-                .flex_none()
-                .flex()
-                .gap(px(6.0))
-                .text_color(theme.accent)
-                .hover(|style| style.bg(theme.hover))
-                .child("‹")
-                .child(icons::NUCLEUS)
-                .child("nucleus")
-                .on_click(cx.listener(|view, _, window, cx| nucleus::watch(view, None, window, cx))),
-        )
-        .child(div().flex_none().text_color(theme.faint).child("│"))
         .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
         .child(div().flex_none().max_w(px(420.0)).truncate().child(diff.file.clone()))
         .child(div().flex_none().text_color(theme.faint).child(project))
@@ -265,16 +272,12 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                 .flex_none()
                 .text_color(theme.faint)
                 .hover(|style| style.text_color(theme.accent))
-                .child(format!("{} open in tabs", icons::TABS))
+                .child("Open file")
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if review.is_some_and(|id| crate::review::current_id(view, &path, cx) != Some(id)) {
                         return;
                     }
-                    view.diff = None;
-                    if known {
-                        crate::actions::show_project(view, &path, window, cx);
-                    }
-                    view.open_path(&file, line, window, cx);
+                    crate::file_view::open_file(view, &path, &file, line, window, cx);
                 })),
         );
     let message = |text| div().p(px(12.0)).text_color(theme.faint).child(text).into_any_element();
@@ -755,7 +758,7 @@ fn change_lines(
         .children(stat.map(|stat| div().text_color(theme.green).child(format!("+{}", stat.added))))
         .children(stat.map(|stat| div().text_color(theme.red).child(format!("-{}", stat.removed))));
     let rows = files.into_iter().enumerate().map(|(index, file)| {
-        let open = view.diff.as_ref().is_some_and(|diff| diff.project == path && diff.file == file);
+        let open = active_diff(view, cx).is_some_and(|diff| diff.project == path && diff.file == file);
         let (glyph, color) = icons::file(&file);
         let project = path.to_path_buf();
         div()
@@ -766,7 +769,9 @@ fn change_lines(
             .hover(|style| style.bg(theme.hover))
             .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
             .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-            .on_click(cx.listener(move |view, _, _, cx| open_diff(view, project.clone(), file.clone(), None, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                open_diff(view, project.clone(), file.clone(), None, window, cx);
+            }))
             .into_any_element()
     });
     vec![
@@ -786,7 +791,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let theme = ui::theme(cx);
     let session = note.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     let flashing = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
-    let watched = flashing || note.tab.is_some() && state.nucleus.watching == note.tab && view.diff.is_none();
+    let watched = flashing || matches!(state.nucleus.tabs.active(), Tab::Session(id) if note.tab.as_ref() == Some(id));
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match (&session, &note.changes) {
         (Some(session), _) => {
             let data = session.read(cx);
@@ -900,29 +905,15 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             this.child(div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(4.0)).children(lines))
         })
         .when_some(tab, |this, tab| {
-            this.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                if event.click_count() == 2 {
-                    open_in_normal(view, &tab, window, cx);
-                } else {
-                    nucleus::watch(view, Some(tab.clone()), window, cx);
-                }
+            this.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+                view.select_tab(&tab, window, cx);
             }))
         })
         .into_any_element()
 }
 
-fn tasks(state: &Workspace, cx: &App) -> Vec<String> {
-    let store = crate::store::store(cx).read(cx);
-    [Side::Left, Side::Right]
-        .into_iter()
-        .flat_map(|side| state.nucleus.notes.iter().filter(move |note| note.side == side))
-        .filter_map(|note| note.tab.clone())
-        .filter(|tab| store.session(tab).is_some())
-        .collect()
-}
-
 fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    nucleus::watch(view, None, window, cx);
+    nucleus::show_direct(view, window, cx);
     view.select_tab(id, window, cx);
 }
 
@@ -1042,20 +1033,6 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
-        .child(
-            div()
-                .id("nucleus-back")
-                .flex_none()
-                .flex()
-                .gap(px(6.0))
-                .text_color(theme.accent)
-                .hover(|style| style.bg(theme.hover))
-                .child("‹")
-                .child(icons::NUCLEUS)
-                .child("nucleus")
-                .on_click(cx.listener(|view, _, window, cx| nucleus::watch(view, None, window, cx))),
-        )
-        .child(div().flex_none().text_color(theme.faint).child("│"))
         .child(div().flex_none().text_color(color).child(status))
         .child(div().flex_none().text_color(kind_color).child(kind))
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
@@ -1161,29 +1138,53 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .into_any_element()
 }
 
-pub fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(state) = view.state(cx).cloned() else { return div().into_any_element() };
     if !cx.has_active_drag() {
         view.moving_note = None;
     }
-    let watched = state.nucleus.watching.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
-    let main = match (watched, nucleus::session(view, cx)) {
-        _ if view.diff.is_some() => diff_view(view, cx).unwrap_or_else(|| div().into_any_element()),
-        (Some(session), _) => div()
+    let active = state.nucleus.tabs.active();
+    let watched = match active {
+        Tab::Session(id) => view.store(cx).session(id).cloned(),
+        _ => None,
+    };
+    let main = match active {
+        Tab::Session(_) if let Some(session) = watched => div()
             .size_full()
             .flex()
             .flex_col()
             .child(header(view, &session, cx))
             .child(div().flex_1().min_h_0().child(session))
             .into_any_element(),
-        (None, Some(session)) => div().size_full().child(session).into_any_element(),
-        (None, None) => welcome(view, &state, cx),
+        Tab::Chat | Tab::Session(_) => state
+            .nucleus
+            .shown_tab()
+            .and_then(|id| view.store(cx).session(id))
+            .map(|session| div().size_full().child(session.clone()).into_any_element())
+            .unwrap_or_else(|| welcome(view, &state, cx)),
+        Tab::Diff(..) if active_diff(view, cx).is_some() => {
+            diff_view(view, cx).unwrap_or_else(|| div().into_any_element())
+        }
+        Tab::File(project, file) | Tab::Diff(project, file) => {
+            let editor = crate::file_view::editor_for(view, project, file, cx);
+            let data = editor.read(cx);
+            let fallback_focus = (!matches!(data.content, crate::editor::Content::Text)).then(|| data.focus.clone());
+            div()
+                .id("nucleus-file-body")
+                .size_full()
+                .when_some(fallback_focus, |this, focus| this.track_focus(&focus))
+                .child(crate::file_view::body(&editor, cx))
+                .into_any_element()
+        }
+        Tab::Project(path) => crate::overview::project(view, path, cx),
+        Tab::View(kind, _) if kind.list() => crate::sidebar::render(view, *kind, cx),
+        Tab::View(kind, _) => crate::panel::render(view, *kind, window, cx),
     };
     let Notes { left, right, placed } = notes(view, &state, window, cx);
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
-    let overlay = view.diff.is_none();
+    let overlay = matches!(active, Tab::Chat | Tab::Session(_));
     let width = notes_width(window);
     let roomy = window.viewport_size().width - width * 2.0 >= px(560.0);
     let pad = if overlay && roomy && (left.is_some() || right.is_some()) { width } else { px(0.0) };
@@ -1266,66 +1267,46 @@ pub fn copy_chat(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
 }
 
-fn pick(view: &mut WorkspaceView, offset: isize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(state) = view.state(cx).cloned() else { return };
-    let ids = tasks(&state, cx);
-    let current = state.nucleus.watching.as_ref().and_then(|id| ids.iter().position(|item| item == id));
-    let slots = ids.len() as isize + 1;
-    let now = current.map_or(0, |index| index as isize + 1);
-    let next = (now + offset).rem_euclid(slots);
-    let target = if next == 0 { None } else { ids.get(next as usize - 1).cloned() };
-    nucleus::watch(view, target, window, cx);
-}
-
-fn leave<A: gpui::Action>(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
-    root.on_action(cx.listener(|view, action: &A, window, cx| {
-        nucleus::set_shown(view, false, window, cx);
-        let action = action.boxed_clone();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, cx| window.dispatch_action(action, cx));
-        });
-    }))
+pub fn step(view: &mut WorkspaceView, offset: isize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(tab) = view.state(cx).map(|state| state.nucleus.tabs.step(offset)) else { return };
+    nucleus::select_tab(view, tab, window, cx);
 }
 
 pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
-    let root = root
-        .on_action(cx.listener(|view, _: &Close, window, cx| {
-            if view.diff.take().is_some() {
-                cx.notify();
-            } else {
-                nucleus::watch(view, None, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|view, _: &NextTab, window, cx| pick(view, 1, window, cx)))
-        .on_action(cx.listener(|view, _: &PreviousTab, window, cx| pick(view, -1, window, cx)));
-    let root = leave::<NewShell>(root, cx);
-    let root = leave::<NewAgent>(root, cx);
-    let root = leave::<NewShellPicker>(root, cx);
-    let root = leave::<NewAgentPicker>(root, cx);
-    let root = leave::<NewTabPicker>(root, cx);
-    let root = leave::<NewTabWithoutProject>(root, cx);
-    let root = leave::<NewTabInFolder>(root, cx);
-    let root = leave::<OpenProject>(root, cx);
-    let root = leave::<ShowProjects>(root, cx);
-    let root = leave::<ShowAgents>(root, cx);
-    let root = leave::<ShowHistory>(root, cx);
-    let root = leave::<ShowFiles>(root, cx);
-    let root = leave::<ShowChanges>(root, cx);
-    let root = leave::<ShowCommits>(root, cx);
-    let root = leave::<FindInFiles>(root, cx);
-    let root = leave::<ReplaceInFiles>(root, cx);
-    let root = leave::<FilterList>(root, cx);
-    let root = leave::<ToggleLeftDock>(root, cx);
-    let root = leave::<ToggleRightDock>(root, cx);
-    let root = leave::<ToggleTopDock>(root, cx);
-    let root = leave::<ToggleBottomDock>(root, cx);
-    let root = leave::<OpenSettingsFile>(root, cx);
-    let root = leave::<OpenKeybindings>(root, cx);
-    let root = leave::<OpenKeybindingsFile>(root, cx);
-    let root = leave::<ToggleTerminal>(root, cx);
-    let root = leave::<NewTerminal>(root, cx);
-    let root = leave::<TabSwitcher>(root, cx);
-    leave::<TabSwitcherBack>(root, cx)
+    root.on_action(cx.listener(|view, _: &Close, window, cx| {
+        if view.settings.is_some() {
+            crate::settings_view::close(view, window, cx);
+        } else if let Some(tab) = view.state(cx).map(|state| state.nucleus.tabs.active().clone()) {
+            nucleus::close_tab(view, &tab, window, cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &NextTab, window, cx| step(view, 1, window, cx)))
+    .on_action(cx.listener(|view, _: &PreviousTab, window, cx| step(view, -1, window, cx)))
+    .on_action(cx.listener(|view, _: &TabSwitcher, window, cx| step(view, 1, window, cx)))
+    .on_action(cx.listener(|view, _: &TabSwitcherBack, window, cx| step(view, -1, window, cx)))
+    .on_action(cx.listener(|view, _: &FilterList, window, cx| {
+        let kind = match view.state(cx).map(|state| state.nucleus.tabs.active()) {
+            Some(Tab::View(kind, _)) if kind.list() => *kind,
+            _ => View::Projects,
+        };
+        nucleus::open_view(view, kind, window, cx);
+        if let Some(filter) = view.filters.get(&kind) {
+            window.focus(&filter.focus_handle(cx), cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &ShowProjects, window, cx| nucleus::open_view(view, View::Projects, window, cx)))
+    .on_action(cx.listener(|view, _: &ShowAgents, window, cx| nucleus::open_view(view, View::Agents, window, cx)))
+    .on_action(cx.listener(|view, _: &ShowHistory, window, cx| nucleus::open_view(view, View::History, window, cx)))
+    .on_action(cx.listener(|view, _: &ShowFiles, window, cx| nucleus::open_view(view, View::Files, window, cx)))
+    .on_action(cx.listener(|view, _: &ShowChanges, window, cx| nucleus::open_view(view, View::Changes, window, cx)))
+    .on_action(cx.listener(|view, _: &ShowCommits, window, cx| nucleus::open_view(view, View::Commits, window, cx)))
+    .on_action(
+        cx.listener(|view, _: &ToggleTerminal, window, cx| crate::actions::toggle_nucleus_terminal(view, window, cx)),
+    )
+    .on_action(cx.listener(|view, _: &RenameTab, window, cx| {
+        let Some(Tab::Session(id)) = view.state(cx).map(|state| state.nucleus.tabs.active().clone()) else { return };
+        crate::actions::begin_rename(view, crate::window::Rename::Tab(id), window, cx);
+    }))
 }
 
 #[cfg(test)]

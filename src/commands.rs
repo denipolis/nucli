@@ -165,7 +165,7 @@ pub const COMMANDS: &[Command] = &[
     command!("new_tab_picker", "New Tab…", NewTabPicker, ""),
     command!("new_tab_in_folder", "New Tab in Folder…", NewTabInFolder, "cmd-alt-shift-t"),
     command!("new_tab_without_project", "New Tab Without Project…", NewTabWithoutProject, ""),
-    command!("toggle_nucleus", "Nucleus", ToggleNucleus, "cmd-j"),
+    command!("toggle_nucleus", "Go to Nucleus Chat", ToggleNucleus, "cmd-j"),
     command!("toggle_chat", "Chat or Terminal", ToggleChat, "cmd-e"),
     command!("add_to_chat", "Add File or Selection to Chat", AddToChat, "cmd-l"),
     command!("copy_chat", "Copy Conversation as Markdown", CopyChat, ""),
