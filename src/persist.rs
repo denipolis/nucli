@@ -131,6 +131,8 @@ pub struct SavedTab {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
@@ -377,7 +379,12 @@ mod tests {
                 }],
                 projects: vec![ProjectFile {
                     path: "/tmp/x".into(),
-                    tabs: vec![SavedTab { id: "t".into(), kind: Some(Kind::Agent), ..Default::default() }],
+                    tabs: vec![SavedTab {
+                        id: "t".into(),
+                        kind: Some(Kind::Agent),
+                        launched_by: Some("parent".into()),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 }],
                 ..Default::default()

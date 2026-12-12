@@ -34,6 +34,7 @@ mod git;
 mod highlight;
 mod history;
 mod hold;
+mod ideas;
 #[cfg(target_os = "macos")]
 mod import;
 mod limit;

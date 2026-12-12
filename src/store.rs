@@ -1181,6 +1181,7 @@ impl Store {
                     session.uplink = tab.uplink;
                     session.notifications = tab.notifications;
                     session.supervised = tab.supervised;
+                    session.launched_by = tab.launched_by.clone();
                     session.task = tab.task.clone();
                     session.worktree = worktree;
                     session.chat.draft = tab.draft.clone().unwrap_or_default();

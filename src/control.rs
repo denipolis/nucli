@@ -19,6 +19,8 @@ use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
 use crate::{paths, settings};
 
+pub(crate) mod ideas;
+
 #[derive(Serialize, Deserialize)]
 pub struct Request {
     pub token: String,
@@ -198,6 +200,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "open" => done(open(caller, &args, cx)),
         "note" => done(note(caller, &args, cx)),
         "notes" => done(notes(caller, cx)),
+        "idea" => ideas::handle(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
         _ => done(Err(format!("Unknown command \"{command}\". Run `nucli help`."))),
     }
 }
@@ -314,6 +317,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli note rm <name>                    remove a note
   nucli notes                             the notes, with their text; (checking) marks a check of the user
                                           that waits for --done or --reject
+  nucli idea help                         assign ideas, report work, link child agents, and resolve questions
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
 it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
@@ -343,8 +347,8 @@ struct Place {
     nucleus: bool,
 }
 
-fn caller_place(store: &Store, caller: &str) -> Option<Place> {
-    store.workspaces.iter().find_map(|workspace| {
+fn caller_place(workspaces: &[crate::store::Workspace], caller: &str) -> Option<Place> {
+    workspaces.iter().find_map(|workspace| {
         let place = |project: PathBuf, nucleus: bool| Place { workspace: workspace.id.clone(), project, nucleus };
         if workspace.nucleus.tab.as_deref() == Some(caller) {
             return Some(place(PathBuf::new(), true));
@@ -358,7 +362,7 @@ fn is_nucleus(caller: Option<&str>, cx: &App) -> bool {
 }
 
 fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
-    let own = caller.and_then(|caller| caller_place(store, caller));
+    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller));
     let whole = |workspace: &crate::store::Workspace| -> Vec<Place> {
         workspace
             .all_projects()
@@ -383,10 +387,15 @@ fn reachable_tabs(store: &Store, caller: Option<&str>) -> Vec<String> {
 fn find(caller: Option<&str>, query: Option<&String>, cx: &App) -> Result<gpui::Entity<Session>, String> {
     let query = query.ok_or("Name a tab: run `nucli tabs` for the ids.")?;
     let store = store::store(cx).read(cx);
-    let hits: Vec<String> =
-        reachable_tabs(store, caller).into_iter().filter(|id| id.starts_with(query.as_str())).collect();
+    let tabs = reachable_tabs(store, caller);
+    let id = find_tab_id(&tabs, query)?;
+    store.session(id).cloned().ok_or_else(|| format!("Tab {query} is gone."))
+}
+
+fn find_tab_id<'a>(tabs: impl IntoIterator<Item = &'a String>, query: &str) -> Result<&'a str, String> {
+    let hits: Vec<&String> = tabs.into_iter().filter(|id| id.starts_with(query)).collect();
     match hits.as_slice() {
-        [id] => store.session(id).cloned().ok_or_else(|| format!("Tab {query} is gone.")),
+        [id] => Ok(id),
         [] => Err(format!("No tab {query} here. Run `nucli tabs`.")),
         _ => Err(format!("{query} matches several tabs; give more characters.")),
     }
@@ -716,13 +725,13 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
     let store = store::store(cx);
     let places = reachable(store.read(cx), caller);
     let workspace = caller
-        .and_then(|caller| caller_place(store.read(cx), caller))
+        .and_then(|caller| caller_place(&store.read(cx).workspaces, caller))
         .map(|place| place.workspace)
         .or_else(|| store.read(cx).last_workspace.clone().filter(|id| store.read(cx).windows.contains_key(id)))
         .or_else(|| places.first().map(|place| place.workspace.clone()))
         .ok_or("No open workspace.")?;
     let Some(wanted) = wanted else {
-        let own = caller.and_then(|caller| caller_place(store.read(cx), caller));
+        let own = caller.and_then(|caller| caller_place(&store.read(cx).workspaces, caller));
         return Ok((workspace, own.map(|place| place.project).unwrap_or_default()));
     };
     let found = places.iter().find(|place| {
@@ -830,6 +839,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         .map(|default| format!(", not the default {default}"))
         .unwrap_or_default();
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
+    let launched_by = caller.map(String::from);
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
     let (fallback, project) = (short(&id).to_string(), path.clone());
@@ -854,6 +864,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         if let Some(session) = store.read(cx).session(&id).cloned() {
             session.update(cx, |session, _| {
                 session.supervised = supervised;
+                session.launched_by = launched_by;
                 session.worktree = worktree;
             });
         }
@@ -892,7 +903,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
 
 fn land(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
     let store = store::store(cx);
-    if caller.and_then(|caller| caller_place(store.read(cx), caller)).is_some_and(|place| !place.nucleus) {
+    if caller.and_then(|caller| caller_place(&store.read(cx).workspaces, caller)).is_some_and(|place| !place.nucleus) {
         return Err("Only the Nucleus lands branches.".into());
     }
     let entity = find(caller, args.first(), cx)?;
@@ -957,7 +968,7 @@ fn open(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         return Err(format!("{} is not a folder.", path.display()));
     }
     let store = store::store(cx);
-    if caller.and_then(|caller| caller_place(store.read(cx), caller)).is_some_and(|place| !place.nucleus) {
+    if caller.and_then(|caller| caller_place(&store.read(cx).workspaces, caller)).is_some_and(|place| !place.nucleus) {
         return Err("Only the Nucleus opens projects.".into());
     }
     let (workspace, _) = target_project(caller, None, cx)?;
