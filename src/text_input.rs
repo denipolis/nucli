@@ -211,7 +211,15 @@ impl Layout {
         let mut top = px(0.0);
         for (start, line) in &self.lines {
             if offset <= start + line.len() {
-                let at = line.position_for_index(offset.saturating_sub(*start), self.line_height);
+                let index = offset.saturating_sub(*start);
+                if let Some(row) = line
+                    .wrap_boundaries()
+                    .iter()
+                    .position(|boundary| line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index == index)
+                {
+                    return point(px(0.0), top + self.line_height * (row + 1));
+                }
+                let at = line.position_for_index(index, self.line_height);
                 return at.map_or(point(px(0.0), top), |at| point(at.x, top + at.y));
             }
             top += line.size(self.line_height).height;
@@ -321,6 +329,11 @@ impl TextInput {
 
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    pub fn with_text(mut self, text: &str) -> Self {
+        self.text = self.clean(text);
         self
     }
 

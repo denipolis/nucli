@@ -281,6 +281,7 @@ pub struct Palette {
     rows: Vec<Row>,
     selected: usize,
     pub prompt: bool,
+    multiline_prompt: bool,
     pub choices: bool,
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
@@ -302,7 +303,24 @@ impl Focusable for Palette {
 impl Palette {
     pub fn new(title: &str, placeholder: &str, items: Vec<Item>, initial: usize, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
+        Self::with_input(title, input, items, initial, false, cx)
+    }
+
+    pub fn note_editor(title: &str, text: &str, save: Item, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextInput::new("", cx).multiline().with_text(text));
+        Self::with_input(title, input, vec![save], 0, true, cx)
+    }
+
+    fn with_input(
+        title: &str,
+        input: Entity<TextInput>,
+        items: Vec<Item>,
+        initial: usize,
+        multiline_prompt: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.subscribe(&input, |palette: &mut Palette, _, event, cx| match event {
+            InputEvent::Changed | InputEvent::Up | InputEvent::Down if palette.multiline_prompt => {}
             InputEvent::Changed => {
                 let text = palette.input.read(cx).text.clone();
                 if palette.digits
@@ -317,6 +335,9 @@ impl Palette {
                 }
                 palette.filter(cx);
             }
+            InputEvent::Submit if palette.multiline_prompt => palette.input.update(cx, |input, cx| {
+                input.insert("\n", cx);
+            }),
             InputEvent::Submit => palette.confirm(false, cx),
             InputEvent::Cancel => cx.emit(PaletteEvent::Dismiss),
             InputEvent::Up => palette.move_by(-1, cx),
@@ -329,7 +350,8 @@ impl Palette {
             items,
             rows: Vec::new(),
             selected: 0,
-            prompt: false,
+            prompt: multiline_prompt,
+            multiline_prompt,
             choices: false,
             digits: false,
             anchor: None,
@@ -339,6 +361,9 @@ impl Palette {
             scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
         };
+        if multiline_prompt {
+            return palette;
+        }
         palette.filter(cx);
         if let Some(row) =
             palette.rows.iter().position(|row| matches!(row, Row::Item { index, .. } if *index == initial))
@@ -550,8 +575,56 @@ impl Palette {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
+        if self.multiline_prompt {
+            let save_key = if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" };
+            return div()
+                .w(px(640.0).min(window.viewport_size().width - px(16.0)))
+                .bg(theme.elevated)
+                .border_1()
+                .border_color(theme.accent)
+                .on_key_down(cx.listener(Self::key_down))
+                .child(div().px(px(10.0)).py(px(6.0)).text_color(theme.text).child(self.title.clone()))
+                .child(
+                    div()
+                        .mx(px(10.0))
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .min_h(px(100.0))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(self.input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .p(px(10.0))
+                        .child(
+                            div()
+                                .id("note-editor-cancel")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .text_color(theme.muted)
+                                .hover(|style| style.bg(theme.hover))
+                                .child("Cancel Esc")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss))),
+                        )
+                        .child(
+                            div()
+                                .id("note-editor-save")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .bg(theme.accent)
+                                .text_color(theme.on_accent)
+                                .child(format!("Save {save_key}"))
+                                .on_click(cx.listener(|palette, _, _, cx| palette.confirm(false, cx))),
+                        ),
+                );
+        }
         let size = crate::settings::get(cx).ui_font_size();
         let line = px((size * 1.9).round());
         let kind_width = px((size * 0.62 * 12.0).round());

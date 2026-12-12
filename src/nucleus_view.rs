@@ -446,6 +446,21 @@ pub fn edit_text(workspace: &str, name: &str, text: String, cx: &mut App) {
     });
 }
 
+pub fn open_note_editor(
+    view: &mut WorkspaceView,
+    title: &str,
+    text: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    save: impl Fn(String, &mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) {
+    let item = crate::palette::Item::new("Save", move |view, window, cx| {
+        save(std::mem::take(&mut view.prompt_text), view, window, cx);
+    });
+    let palette = cx.new(|cx| crate::palette::Palette::note_editor(title, text, item, cx));
+    view.show_palette(palette, window, cx);
+}
+
 fn note_menu(note: &Note) -> Vec<menu::Item> {
     let name = note.name.clone();
     let named = move || name.clone();
@@ -462,23 +477,13 @@ fn note_menu(note: &Note) -> Vec<menu::Item> {
             move |text, view, _, cx| change_note(view, &name, cx, |note| note.title = text),
         );
     }));
-    let (text, edit) = (crate::control::escape(&note.text), named());
+    let (text, edit) = (note.text.clone(), named());
     items.push(menu::action("Edit Text…", move |view, window, cx| {
         let name = edit.clone();
-        crate::actions::prompt(
-            view,
-            "note text (\\n starts a new line)",
-            &text,
-            window,
-            cx,
-            move |text, view, _, cx| {
-                let text = crate::control::unescape(&text);
-                match hosted(view, cx) {
-                    true => change_note(view, &name, cx, |note| note.text = text),
-                    false => edit_text(&view.workspace, &name, text, cx),
-                }
-            },
-        );
+        open_note_editor(view, "Edit note", &text, window, cx, move |text, view, _, cx| match hosted(view, cx) {
+            true => change_note(view, &name, cx, |note| note.text = text),
+            false => edit_text(&view.workspace, &name, text, cx),
+        });
     }));
     let colors = named();
     items.push(menu::Item::Colors {
@@ -513,6 +518,18 @@ pub fn progress(text: &str) -> (usize, usize) {
         crate::chat_text::Block::Item(_, "○", _) => (done, total + 1),
         _ => (done, total),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn multiline_note_round_trips_with_markdown_checklist() {
+    let text = "\n## Checklist\n\n- [ ] Open **item**\n    - [x] Nested item\n\n    literal \\n  \n\n";
+    let mut note = Note { text: text.into(), ..Note::default() };
+    crate::note_text::prune(&mut note);
+    let json = serde_json::to_string(&note).unwrap();
+    let reopened: Note = serde_json::from_str(&json).unwrap();
+    assert_eq!(reopened.text, text);
+    assert_eq!(progress(&reopened.text), (1, 2));
 }
 
 pub fn change_note(

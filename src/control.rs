@@ -1061,7 +1061,7 @@ fn note_text(words: &[String]) -> String {
     unescape(&words.join(" ")).trim_end().to_string()
 }
 
-pub fn unescape(text: &str) -> String {
+fn unescape(text: &str) -> String {
     text.replace("\\\\n", "\u{0}").replace("\\n", "\n").replace('\u{0}', "\\n")
 }
 

@@ -677,8 +677,8 @@ pub fn new_note(
         }
         None => (None, Side::Left),
     };
-    crate::actions::prompt(view, "note (the nucleus sees it)", "", window, cx, move |text, view, window, cx| {
-        if text.is_empty() {
+    crate::nucleus_view::open_note_editor(view, "New note", "", window, cx, move |text, view, window, cx| {
+        if text.trim().is_empty() {
             return;
         }
         let workspace = view.workspace.clone();
