@@ -892,6 +892,9 @@ impl Session {
             composer.insert(&draft, cx);
         });
         let sent = Sent { text, images, ..Sent::new("") };
+        if sent.images.is_empty() && uploads.is_empty() && self.reset_nucleus(&sent.text, cx) {
+            return;
+        }
         if self.remote.is_some() && self.is_running() {
             self.send_remote(sent, uploads, cx);
             return;

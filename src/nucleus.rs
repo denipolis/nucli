@@ -1,6 +1,10 @@
+mod conversation;
+
+pub use conversation::Continuity;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, AppContext, Context, Window};
 
@@ -22,6 +26,8 @@ pub struct Nucleus {
     pub saved: Option<SavedTab>,
     pub watching: Option<String>,
     pub starting: bool,
+    launch: Option<String>,
+    pub continuity: Continuity,
     pub notes: Vec<Note>,
     pub ideas: Vec<crate::ideas::Idea>,
     pub hosted: bool,
@@ -36,6 +42,7 @@ impl Nucleus {
             saved: file.tab,
             notes: file.notes,
             ideas: file.ideas,
+            continuity: file.continuity,
             ..Default::default()
         }
     }
@@ -306,20 +313,28 @@ impl Store {
         self.every_workspace().find(|workspace| workspace.nucleus.tab.as_deref() == Some(tab))
     }
 
-    pub fn start_nucleus(
+    fn start_nucleus(
         &mut self,
         workspace: &str,
         profile: AgentProfile,
-        saved: Option<SavedTab>,
         prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let profiles = &settings::get(cx).agents;
         let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
-        if target.nucleus.tab.is_some() || target.nucleus.starting {
+        if target.nucleus.tab.is_some() {
             return;
         }
-        target.nucleus.profile = Some(profile.name.clone());
+        let id = uuid::Uuid::new_v4().to_string();
         target.nucleus.starting = true;
+        target.nucleus.launch = Some(id.clone());
+        target.nucleus.profile = Some(profile.name.clone());
+        let saved = target.nucleus.saved.clone();
+        let legacy = saved.as_ref().and_then(|tab| {
+            let name = tab.profile.as_ref()?;
+            Some((profiles.iter().find(|profile| &profile.name == name)?.clone(), tab.conversation.clone()?))
+        });
+        let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
         let text = brief(target, settings::of(cx, workspace));
         let model =
@@ -327,28 +342,42 @@ impl Store {
         let workspace = workspace.to_string();
         self.changed(cx);
         cx.spawn(async move |this, cx| {
-            let write = dir.clone();
-            let ready = cx.background_executor().spawn(async move { prepare(&write, &text) }).await;
+            let (mut continuity, mut spec, ready) = cx.background_executor().spawn(async move {
+                let launch = continuity.plan(&profile, &dir, legacy.as_ref().map(|(profile, id)| (profile, id.as_str())));
+                let mut text = text;
+                if launch.handoff {
+                    text.push_str("\nUse `nucli notes` and `nucli tabs` to recover this workspace's current plan and tasks.\n");
+                }
+                let ready = prepare(&dir, &text);
+                let mut spec = store::spec(Kind::Agent, Some(profile), None, launch.conversation, launch.resume, dir);
+                spec.nucleus = true;
+                spec.model = model;
+                spec.prompt = prompt;
+                (continuity, spec, ready)
+            }).await;
             let _ = this.update(cx, |store, cx| {
+                if !store.workspace(&workspace).is_some_and(|target| target.nucleus.launch.as_ref() == Some(&id)) {
+                    return;
+                }
                 if let Err(error) = ready {
                     eprintln!("nucleus folder: {error}");
                 }
-                let (conversation, resume) =
-                    store::resume_target(&profile, &dir, saved.as_ref().and_then(|tab| tab.conversation.clone()));
-                let mut spec = store::spec(Kind::Agent, Some(profile), None, conversation, resume, dir);
-                spec.nucleus = true;
-                spec.model = model;
-                spec.id = saved.as_ref().map(|tab| tab.id.clone());
-                spec.prompt = prompt;
-                let id = store.spawn(spec, cx);
-                if let (Some(id), Some(tab)) = (&id, &saved)
-                    && let Some(entity) = store.sessions.get(id)
+                spec.id = Some(id);
+                continuity.begin(spec.profile.as_ref().expect("Nucleus profile"), spec.conversation.clone(), SystemTime::now());
+                let tab = store.spawn(spec, cx);
+                if let Some(entity) = tab.as_ref().and_then(|id| store.sessions.get(id))
+                    && let Some(saved) = &saved
                 {
-                    entity.update(cx, |session, _| session.name = tab.name.clone());
+                    entity.update(cx, |session, _| session.name = saved.name.clone());
                 }
                 if let Some(target) = store.workspace_mut(&workspace) {
-                    target.nucleus.tab = id;
+                    if tab.is_some() {
+                        target.nucleus.continuity = continuity;
+                        target.nucleus.saved = None;
+                    }
+                    target.nucleus.tab = tab;
                     target.nucleus.starting = false;
+                    target.nucleus.launch = None;
                 }
                 store.changed(cx);
             });
@@ -356,28 +385,80 @@ impl Store {
         .detach();
     }
 
-    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
-        let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
-        let Some(profile) = target.nucleus.profile.clone() else { return };
-        let Some(profile) = settings::get(cx).agents.iter().find(|item| item.name == profile).cloned() else { return };
+    fn replace_nucleus(
+        &mut self,
+        workspace: &str,
+        profile: Option<AgentProfile>,
+        fresh: bool,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
+        let reset = prompt.as_deref().is_some_and(conversation::resets);
+        let fresh = fresh || reset;
+        if target.nucleus.starting && !fresh {
+            return;
+        }
         let current = target.nucleus.tab.clone();
-        let saved = current
-            .as_ref()
-            .and_then(|id| self.sessions.get(id))
-            .map(|session| session.read(cx).saved_tab())
-            .filter(|_| !fresh);
+        if fresh {
+            target.nucleus.continuity = Continuity::default();
+            target.nucleus.saved = None;
+        } else if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)) {
+            let saved = session.read(cx).saved_tab();
+            if let Some(target) = self.workspace_mut(workspace) {
+                target.nucleus.saved = Some(saved);
+            }
+        }
         if let Some(id) = current {
             self.close_tab(&id, cx);
         }
-        self.start_nucleus(workspace, profile, saved, prompt, cx);
+        if let Some(profile) = profile {
+            self.start_nucleus(workspace, profile, prompt.filter(|_| !reset), cx);
+        } else if let Some(target) = self.workspace_mut(workspace) {
+            target.nucleus.profile = None;
+            target.nucleus.starting = false;
+            target.nucleus.launch = None;
+            self.changed(cx);
+        }
+    }
+
+    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
+        let profile =
+            settings::get(cx).agents.iter().find(|item| Some(&item.name) == target.nucleus.profile.as_ref()).cloned();
+        if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
+            self.replace_nucleus(workspace, profile, fresh, prompt, cx);
+        }
     }
 
     pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
-        let Some(target) = self.workspace_mut(workspace) else { return };
-        let Some(saved) = target.nucleus.saved.take() else { return };
-        let profile = saved.profile.as_ref().and_then(|name| profiles(cx).into_iter().find(|item| &item.name == name));
-        if let Some(profile) = profile {
-            self.start_nucleus(workspace, profile, Some(saved), None, cx);
+        let Some(target) = self.workspace(workspace) else { return };
+        if target.nucleus.starting || !settings::of(cx, workspace).restore_tabs {
+            return;
+        }
+        let Some(saved) = target.nucleus.saved.as_ref() else { return };
+        let name = target.nucleus.profile.as_ref().or(saved.profile.as_ref());
+        if let Some(profile) = profiles(cx).into_iter().find(|item| Some(&item.name) == name) {
+            self.start_nucleus(workspace, profile, None, cx);
+        }
+    }
+
+    pub fn nucleus_scope(&self, tab: &str) -> Option<(agents::AgentKind, &std::path::Path)> {
+        self.nucleus_of(tab)?.nucleus.continuity.scope()
+    }
+
+    pub fn remember_nucleus(
+        &mut self,
+        tab: &str,
+        kind: agents::AgentKind,
+        conversation: String,
+        observed: SystemTime,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.workspaces.iter_mut().find(|target| target.nucleus.tab.as_deref() == Some(tab))
+            && target.nucleus.continuity.observe(kind, conversation, observed)
+        {
+            self.schedule_save(cx);
         }
     }
 
@@ -504,6 +585,41 @@ impl Store {
 }
 
 impl Session {
+    pub fn reset_nucleus(&self, text: &str, cx: &mut Context<Self>) -> bool {
+        if !self.nucleus || !conversation::resets(text) {
+            return false;
+        }
+        let store = store::store(cx);
+        let Some(workspace) = store.read(cx).workspace_of(&self.id).map(|target| target.id.clone()) else {
+            return false;
+        };
+        let tab = self.id.clone();
+        let remote = self.remote.is_some();
+        cx.defer(move |cx| {
+            if remote {
+                let action = NucleusAction::Restart { fresh: true, prompt: None };
+                crate::uplink::remote_actions::nucleus_action(&workspace, action, cx);
+            } else {
+                store.update(cx, |store, cx| {
+                    if store.workspace(&workspace).is_some_and(|target| target.nucleus.tab.as_ref() == Some(&tab)) {
+                        store.restart_nucleus(&workspace, true, None, cx);
+                    }
+                });
+            }
+        });
+        true
+    }
+
+    pub fn reset_nucleus_from_terminal(&self, bytes: &[u8], cx: &mut Context<Self>) -> bool {
+        if !self.nucleus || self.remote.is_some() || self.running_agent.is_none() || bytes != b"\r" {
+            return false;
+        }
+        let Ok(row) = usize::try_from(self.terminal.cursor_line().line.0) else { return false };
+        let lines = self.terminal.screen_lines();
+        let Some(input) = lines.get(row).map(|line| line.trim_start()) else { return false };
+        input.strip_prefix(['❯', '›', '>']).is_some_and(|command| self.reset_nucleus(command, cx))
+    }
+
     fn flush_inbox(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
         if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
@@ -570,7 +686,7 @@ pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
 
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.nucleus.shown && state.host.is_none()) else { return };
-    if state.nucleus.tab.is_some() || state.nucleus.saved.is_some() || state.nucleus.starting {
+    if state.nucleus.tab.is_some() || state.nucleus.starting {
         return;
     }
     let remembered = state.nucleus.profile.clone();
@@ -582,7 +698,7 @@ pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
 
 fn start(view: &WorkspaceView, profile: AgentProfile, prompt: Option<String>, cx: &mut App) {
     let id = view.workspace.clone();
-    store::store(cx).update(cx, |store, cx| store.start_nucleus(&id, profile, None, prompt, cx));
+    store::store(cx).update(cx, |store, cx| store.replace_nucleus(&id, Some(profile), false, prompt, cx));
 }
 
 pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -762,12 +878,7 @@ pub fn switch(workspace: &str, profile: &str, cx: &mut App) -> Result<(), String
         match current {
             Some((true, true)) => {}
             Some((true, false)) => store.restart_nucleus(workspace, false, None, cx),
-            _ => {
-                if let Some(running) = running {
-                    store.close_tab(&running, cx);
-                }
-                store.start_nucleus(workspace, profile, None, None, cx);
-            }
+            _ => store.replace_nucleus(workspace, Some(profile), false, None, cx),
         }
     });
     Ok(())
@@ -856,6 +967,7 @@ mod tests {
             tab: Some(SavedTab { id: "t".into(), ..Default::default() }),
             notes: vec![Note { name: "plan".into(), text: "- [ ] a".into(), ..Default::default() }],
             ideas: Vec::new(),
+            ..Default::default()
         };
         let back: NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(back, file);

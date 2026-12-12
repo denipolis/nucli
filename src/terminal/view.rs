@@ -233,7 +233,10 @@ fn button_code(button: MouseButton) -> Option<u8> {
 
 impl Session {
     pub fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if self.exit.is_some() || self.remote.as_ref().is_some_and(|remote| !remote.control) {
+        if self.exit.is_some()
+            || self.remote.as_ref().is_some_and(|remote| !remote.control)
+            || self.reset_nucleus_from_terminal(bytes, cx)
+        {
             return;
         }
         {

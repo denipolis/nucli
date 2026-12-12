@@ -23,7 +23,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
     RemoteNucleus {
         tab,
         profile: nucleus.profile.clone(),
-        starting: nucleus.starting || nucleus.saved.is_some(),
+        starting: nucleus.starting,
         notes: nucleus.notes.iter().map(|note| note_out(note, store, cx)).collect(),
         reviews: store
             .reviews

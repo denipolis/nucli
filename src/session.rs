@@ -459,6 +459,9 @@ impl Session {
     }
 
     pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.reset_nucleus(text, cx) {
+            return;
+        }
         self.type_message_with(text, |_, _| {}, cx);
     }
 
@@ -489,8 +492,14 @@ impl Session {
         if !settled || self.running_agent.is_none() || self.activity == Activity::Waiting {
             return;
         }
-        if !self.chat.messages.is_empty() {
+        if !self.nucleus && !self.chat.messages.is_empty() {
             self.pending = None;
+            return;
+        }
+        if self.pending.is_some()
+            && self.nucleus
+            && (self.asks_trust() || self.asked(&self.terminal.screen_lines()).is_some())
+        {
             return;
         }
         if let Some(text) = self.pending.take() {

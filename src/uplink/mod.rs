@@ -978,7 +978,7 @@ impl Uplink {
         let Some((key, _)) = self.link_of(conn) else { return };
         let Some(session) = self.controlled(conn, key, tab, cx) else { return };
         session.update(cx, |session, cx| {
-            if session.exit.is_some() {
+            if session.exit.is_some() || session.reset_nucleus_from_terminal(data, cx) {
                 return;
             }
             {

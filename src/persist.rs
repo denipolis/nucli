@@ -233,6 +233,8 @@ pub struct NucleusFile {
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab: Option<SavedTab>,
+    #[serde(skip_serializing_if = "crate::nucleus::Continuity::is_empty")]
+    pub continuity: crate::nucleus::Continuity,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

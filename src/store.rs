@@ -1061,6 +1061,7 @@ impl Store {
                             Some(session) => restore.then(|| session.read(cx).saved_tab()),
                             None => workspace.nucleus.saved.clone(),
                         },
+                        continuity: workspace.nucleus.continuity.clone(),
                         notes: workspace.nucleus.notes.clone(),
                         ideas: workspace.nucleus.ideas.clone(),
                     },

@@ -114,6 +114,72 @@ pub fn claude_conversation_exists(dir: &Path, cwd: &Path, id: &str) -> bool {
     claude_project_dir(dir, cwd).join(format!("{id}.jsonl")).is_file()
 }
 
+pub fn nucleus_transcript(
+    kind: AgentKind,
+    dir: &Path,
+    cwd: &Path,
+    id: Option<&str>,
+    since: Option<SystemTime>,
+) -> Option<(String, SystemTime)> {
+    if kind == AgentKind::Agy {
+        let id = id?;
+        let conversation =
+            crate::antigravity::conversations(dir).into_iter().find(|item| item.cwd == cwd && item.id == id)?;
+        let path = dir.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
+        return path.is_file().then_some((conversation.id, conversation.modified));
+    }
+    let (folder, depth) = match kind {
+        AgentKind::Claude => (claude_project_dir(dir, cwd), 0),
+        AgentKind::Codex => (dir.join("sessions"), usize::MAX),
+        AgentKind::Pi => (pi_session_dir(dir, cwd), 0),
+        _ => return None,
+    };
+    let files = if kind == AgentKind::Claude
+        && let Some(id) = id
+    {
+        let path = folder.join(format!("{id}.jsonl"));
+        let modified = path.metadata().ok()?.modified().ok()?;
+        vec![(path, modified)]
+    } else {
+        newest(&folder, depth, usize::MAX)
+    };
+    let mut matching = files.into_iter().filter_map(|(path, modified)| {
+        if since.is_some_and(|since| modified < since)
+            || id.is_some_and(|id| !path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id)))
+        {
+            return None;
+        }
+        let head = read_prefix(&path, 262144);
+        let metadata =
+            head.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| match kind {
+                AgentKind::Claude => line["cwd"].is_string() && line["sessionId"].is_string(),
+                AgentKind::Codex => line["type"] == "session_meta",
+                AgentKind::Pi => line["type"] == "session",
+                _ => false,
+            })?;
+        let session = match kind {
+            AgentKind::Claude | AgentKind::Pi => &metadata,
+            _ => &metadata["payload"],
+        };
+        let found = session[if kind == AgentKind::Claude { "sessionId" } else { "id" }].as_str()?;
+        let folder = Path::new(session["cwd"].as_str()?);
+        let created = session["timestamp"]
+            .as_str()
+            .or_else(|| metadata["timestamp"].as_str())
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            .map(SystemTime::from);
+        (folder == cwd
+            && !found.is_empty()
+            && path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(found))
+            && id.is_none_or(|id| id == found)
+            && since.is_none_or(|since| created.is_some_and(|time| time >= since)))
+        .then(|| (found.to_string(), modified, created))
+    });
+    let (id, modified, _) =
+        if since.is_some() { matching.max_by_key(|(_, _, created)| *created)? } else { matching.next()? };
+    Some((id, modified))
+}
+
 pub fn newest_codex_conversation(
     dir: &Path,
     cwd: &Path,

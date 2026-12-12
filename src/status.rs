@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{App, Context};
 
@@ -21,6 +21,7 @@ struct Job {
     root: Option<u32>,
     own: Option<AgentProfile>,
     conversation: Option<String>,
+    nucleus: Option<(AgentKind, PathBuf, PathBuf)>,
     chat: Option<Option<u64>>,
     outputs: Vec<PathBuf>,
     nested: bool,
@@ -33,6 +34,7 @@ pub struct Probe {
     pub subagents: Vec<Subagent>,
     pub branch: Option<String>,
     pub info: Option<AgentInfo>,
+    nucleus_conversation: Option<(AgentKind, String, SystemTime)>,
     pub messages: Option<(u64, Vec<crate::messages::Message>)>,
     pub outputs: Vec<(PathBuf, String)>,
     pub nested: Vec<crate::messages::Task>,
@@ -55,10 +57,14 @@ fn config_dirs(agent: &str, own: Option<&AgentProfile>, profiles: &[AgentProfile
 }
 
 fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: bool) -> Probe {
+    let observed = SystemTime::now();
     let process = process::inspect(job.pid, job.root);
     let name = process.as_ref().map(|info| info.name.clone()).unwrap_or_default();
-    let dirs = config_dirs(&name, job.own.as_ref(), profiles);
     let kind = AgentKind::from_executable(&name);
+    let dirs = match &job.nucleus {
+        Some((agent, dir, _)) if Some(*agent) == kind => vec![dir.clone()],
+        _ => config_dirs(&name, job.own.as_ref(), profiles),
+    };
     let claude =
         process.as_ref().filter(|_| kind == Some(AgentKind::Claude)).and_then(|info| claude::process(info.pid, &dirs));
     let folder = claude.as_ref().and_then(|status| {
@@ -100,7 +106,23 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         (Some(length) != known).then(|| (length, crate::messages::read(path, format)))
     });
     let outputs = job.outputs.iter().map(|path| (path.clone(), claude::output(path))).collect();
-    Probe { process, claude, subagents, branch, info, messages, outputs, nested, viewed }
+    let nucleus_conversation = job.nucleus.as_ref().and_then(|(agent, _, root)| {
+        let cwd = process.as_ref()?.cwd.as_ref()?;
+        if Some(*agent) != kind || cwd != root {
+            return None;
+        }
+        let id = match agent {
+            AgentKind::Claude => &claude.as_ref()?.session_id,
+            AgentKind::Agy => {
+                let info = info.as_ref()?;
+                info.transcript.as_ref()?;
+                info.conversation.as_ref()?
+            }
+            _ => return None,
+        };
+        Some((*agent, id.clone(), observed))
+    });
+    Probe { process, claude, subagents, branch, info, nucleus_conversation, messages, outputs, nested, viewed }
 }
 
 fn capitalized(name: &str) -> String {
@@ -276,6 +298,9 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
+                    nucleus: self
+                        .nucleus_scope(&session.id)
+                        .map(|(kind, dir)| (kind, dir.to_path_buf(), session.project.clone())),
                     chat: (session.kind == Kind::Agent || session.running_agent.is_some())
                         .then_some(session.chat.length),
                     outputs: session
@@ -310,6 +335,9 @@ impl Store {
                 let mut events = Vec::new();
                 for (id, probe) in results {
                     let Some(entity) = store.sessions.get(&id).cloned() else { continue };
+                    if let Some((kind, conversation, observed)) = probe.nucleus_conversation.clone() {
+                        store.remember_nucleus(&id, kind, conversation, observed, cx);
+                    }
                     let roots: Vec<std::path::PathBuf> = store
                         .nucleus_of(&id)
                         .map(|workspace| workspace.projects.iter().map(|project| project.path.clone()).collect())
