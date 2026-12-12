@@ -340,7 +340,23 @@ fn wanted(format: Format, line: &str) -> bool {
                 || (line.contains("\"type\":\"queue-operation\"") && line.contains("<task-notification>")))
                 && !line.contains("\"type\":\"api-request")
         }
-        Format::Codex => line.contains("\"response_item\"") || line.contains("\"thread_rolled_back\""),
+        Format::Codex => {
+            line.contains("\"response_item\"")
+                || (line.contains("\"event_msg\"")
+                    && [
+                        "\"item_completed\"",
+                        "\"agent_message\"",
+                        "\"user_message\"",
+                        "\"task_started\"",
+                        "\"turn_started\"",
+                        "\"task_complete\"",
+                        "\"turn_complete\"",
+                        "\"turn_aborted\"",
+                        "\"thread_rolled_back\"",
+                    ]
+                    .iter()
+                    .any(|kind| line.contains(kind)))
+        }
         Format::Pi | Format::Gemini | Format::Antigravity => true,
     }
 }
@@ -353,6 +369,15 @@ struct Log {
     calls: HashMap<String, usize>,
     questions: std::collections::HashSet<String>,
     pictures: std::collections::VecDeque<usize>,
+    codex_ids: HashMap<String, usize>,
+    codex_previous: Option<(usize, CodexSource, bool)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexSource {
+    Response,
+    Completed,
+    Legacy,
 }
 
 const TOOL_PICTURES: usize = 20;
@@ -503,6 +528,8 @@ impl Log {
         self.messages.truncate(cut);
         self.calls.retain(|_, index| *index < cut);
         self.pictures.retain(|index| *index < cut);
+        self.codex_ids.retain(|_, index| *index < cut);
+        self.codex_previous = None;
     }
 
     fn result(&mut self, id: &str, text: String, output: &str, failed: bool) -> Option<&mut Call> {
@@ -965,15 +992,96 @@ fn claude(json: &Value, log: &mut Log) {
     }
 }
 
+fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source: CodexSource) {
+    let text = if role == Role::User { user_text(text) } else { Some(text.trim().to_string()) };
+    let Some(text) = text.filter(|text| !text.is_empty()) else { return };
+    let id = id.filter(|id| !id.is_empty());
+    if let Some(index) = id.and_then(|id| log.codex_ids.get(id)).copied() {
+        if source == CodexSource::Completed {
+            log.messages[index].text = text;
+        }
+        log.codex_previous = None;
+        return;
+    }
+    let index = log.messages.len();
+    if let Some((previous, origin, identified)) = log.codex_previous.take()
+        && previous + 1 == index
+        && origin != source
+        && (!identified
+            || id.is_none()
+            || role == Role::User && origin == CodexSource::Response && source == CodexSource::Completed)
+        && log.messages[previous].role == role
+        && log.messages[previous].text == text
+    {
+        if let Some(id) = id {
+            log.codex_ids.insert(id.to_string(), previous);
+        }
+        return;
+    }
+    if let Some(id) = id {
+        log.codex_ids.insert(id.to_string(), index);
+    }
+    log.messages.push(Message { at: log.time, ..Message::new(role, text) });
+    log.codex_previous = Some((index, source, id.is_some()));
+}
+
+fn codex_event(payload: &Value, log: &mut Log) {
+    match payload["type"].as_str() {
+        Some("item_completed") => {
+            let item = &payload["item"];
+            let (role, text) = match item["type"].as_str() {
+                Some("UserMessage") => (Role::User, text_of(&item["content"])),
+                Some("AgentMessage")
+                    if !matches!(item["moderation"]["display"]["mode"].as_str(), Some("hide" | "block")) =>
+                {
+                    let text = item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|block| block["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (Role::Assistant, text)
+                }
+                _ => return,
+            };
+            codex_message(log, role, &text, item["id"].as_str(), CodexSource::Completed);
+        }
+        Some("agent_message" | "user_message") => {
+            let role = if payload["type"] == "agent_message" { Role::Assistant } else { Role::User };
+            if let Some(text) = payload["message"].as_str() {
+                codex_message(log, role, text, None, CodexSource::Legacy);
+            }
+        }
+        Some("task_started" | "turn_started") => log.codex_previous = None,
+        Some("task_complete" | "turn_complete" | "turn_aborted") => {
+            log.codex_previous = None;
+            let error = payload["error"]["message"].as_str().filter(|text| !text.is_empty());
+            let interrupted = payload["type"] == "turn_aborted" && payload["reason"] == "interrupted";
+            let Some(text) = error.or_else(|| interrupted.then_some("[Request interrupted by user]")) else { return };
+            let index = log.messages.len();
+            if let Some(id) = payload["turn_id"].as_str() {
+                let id = format!("turn-end:{id}");
+                if log.codex_ids.contains_key(&id) {
+                    return;
+                }
+                log.codex_ids.insert(id, index);
+            }
+            log.messages.push(Message { at: log.time, error: error.is_some(), ..Message::new(Role::Assistant, text) });
+        }
+        Some("thread_rolled_back") => log.roll_back(payload["num_turns"].as_u64().unwrap_or_default() as usize),
+        _ => {}
+    }
+}
+
 fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
-    if json["type"] == "event_msg" && payload["type"] == "thread_rolled_back" {
-        log.roll_back(payload["num_turns"].as_u64().unwrap_or_default() as usize);
-        return;
+    match json["type"].as_str() {
+        Some("event_msg") => return codex_event(payload, log),
+        Some("response_item") => {}
+        _ => return,
     }
-    if json["type"] != "response_item" {
-        return;
-    }
+    let id = payload["id"].as_str();
     match (payload["type"].as_str(), payload["role"].as_str()) {
         (Some("message"), Some("user")) => {
             let text = text_of(&payload["content"]);
@@ -983,10 +1091,12 @@ fn codex(json: &Value, log: &mut Log) {
                     log.say(Role::User, &format!("!{}", tag(record, "command").unwrap_or_default()));
                     log.attach(Command::Shell, result.split_once("Output:").map_or("", |(_, output)| output));
                 }
-                None => log.say(Role::User, &text),
+                None => codex_message(log, Role::User, &text, id, CodexSource::Response),
             }
         }
-        (Some("message"), Some("assistant")) => log.say(Role::Assistant, &text_of(&payload["content"])),
+        (Some("message"), Some("assistant")) => {
+            codex_message(log, Role::Assistant, &text_of(&payload["content"]), id, CodexSource::Response);
+        }
         (Some("function_call"), _) if payload["name"] == "update_plan" => {
             let arguments: Value =
                 payload["arguments"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
@@ -1595,6 +1705,43 @@ mod tests {
             roles(&parse(Format::Codex, lines.iter().map(String::as_str))),
             vec![(Role::User, "first"), (Role::Assistant, "one"), (Role::User, "instead")]
         );
+    }
+
+    #[test]
+    fn codex_replays_async_messages_during_a_turn() {
+        let fixture = include_str!("fixtures/codex-delivery.jsonl");
+        let path = std::env::temp_dir().join(format!("nucli-codex-delivery-{}.jsonl", std::process::id()));
+        let split = fixture.find("{\"timestamp\":\"2026-12-01T10:00:04.000Z\"").unwrap();
+        let (live, rest) = fixture.split_at(split);
+        std::fs::write(&path, live).unwrap();
+        let messages = read(&path, Format::Codex);
+        assert_eq!(
+            roles(&messages),
+            [
+                (Role::User, "Check the sample."),
+                (Role::Assistant, "I started the check."),
+                (Role::Assistant, "The sample passed."),
+                (Role::Assistant, "Which sample should I check next?\n- A\n- B\n\nAny other input?"),
+            ]
+        );
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&path).unwrap(), rest.as_bytes())
+            .unwrap();
+        let messages = read(&path, Format::Codex);
+        assert_eq!(messages, parse(Format::Codex, fixture.lines()));
+        assert_eq!(messages, read(&path, Format::Codex));
+        assert_eq!(messages[4].text, "Check sample B.");
+        assert!(messages[5].error);
+        assert_eq!(messages[5].text, "The sample service is unavailable.");
+        assert_eq!(messages.last().unwrap().text, "[Request interrupted by user]");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_keeps_distinct_legacy_messages_with_equal_text() {
+        let response = r#"{"type":"response_item","payload":{"type":"message","id":"step","role":"assistant","content":[{"type":"output_text","text":"Still running."}]}}"#;
+        let event = r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Still running."}}"#;
+        let messages = parse(Format::Codex, [response, event, event].into_iter());
+        assert_eq!(roles(&messages), [(Role::Assistant, "Still running."), (Role::Assistant, "Still running.")]);
     }
 
     #[test]

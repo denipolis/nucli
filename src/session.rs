@@ -321,6 +321,7 @@ impl Session {
         match event {
             Event::Wakeup => {
                 self.terminal.take_wakeup();
+                self.follow_codex_output(cx);
                 self.refresh_search(cx);
                 cx.notify();
             }
@@ -335,6 +336,7 @@ impl Session {
             Event::Exit(code) => {
                 self.exit = Some(code);
                 self.activity = Activity::Idle;
+                self.finish_codex_delivery(code, cx);
                 if code != Some(0) {
                     let text = match code {
                         Some(code) => format!("\r\n\x1b[2m[process exited with code {code}]\x1b[0m\r\n"),

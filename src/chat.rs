@@ -17,12 +17,20 @@ use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
+mod codex;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Peek {
     #[default]
     Off,
     Terminal,
     Declined,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexSubmission {
+    Local,
+    Remote,
 }
 
 #[derive(Clone)]
@@ -33,6 +41,7 @@ pub struct Sent {
     pictures: Vec<crate::messages::Picture>,
     after: Option<usize>,
     now: bool,
+    codex: Option<CodexSubmission>,
 }
 
 impl Sent {
@@ -44,6 +53,7 @@ impl Sent {
             pictures: Vec::new(),
             after: None,
             now: false,
+            codex: None,
         }
     }
 
@@ -57,10 +67,17 @@ impl Sent {
     }
 
     pub fn taken_by(&self, message: &Message) -> bool {
-        let after = self.after.is_some()
-            || message.at.is_none_or(|at| {
-                at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
-            });
+        let after = match self.codex {
+            Some(CodexSubmission::Local) => message.at.is_none_or(|at| {
+                at.duration_since(std::time::UNIX_EPOCH).is_ok_and(|at| at.as_millis() >= u128::from(self.at))
+            }),
+            _ => {
+                self.after.is_some()
+                    || message.at.is_none_or(|at| {
+                        at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64) + 5000 >= self.at
+                    })
+            }
+        };
         let mut text = untag(&message.text);
         for path in &self.images {
             text = text.replace(&shell_word(path), " ");
@@ -68,6 +85,7 @@ impl Sent {
         let (theirs, mine) = (said(&text), said(&self.text));
         match mine.is_empty() {
             true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
+            false if self.codex.is_some() && command(&mine) != Some(Command::Shell) => after && theirs == mine,
             false => after && theirs.ends_with(&mine),
         }
     }
@@ -173,6 +191,8 @@ pub struct Chat {
     pub length: Option<u64>,
     pub messages: std::rc::Rc<Vec<Message>>,
     pub outgoing: Vec<Sent>,
+    codex_screen: Vec<String>,
+    codex_error: Option<String>,
     pub asking: bool,
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
@@ -411,18 +431,27 @@ impl Chat {
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
         let before = self.outgoing.len();
+        let first = self
+            .messages
+            .iter()
+            .zip(&messages)
+            .position(|(old, new)| old != new)
+            .unwrap_or(self.messages.len().min(messages.len()));
         let users: Vec<(usize, &Message)> =
             messages.iter().enumerate().filter(|(_, message)| message.role == Role::User).collect();
-        self.outgoing.retain(|sent| {
-            !users.iter().any(|(at, user)| sent.after.is_none_or(|after| *at >= after) && sent.taken_by(user))
+        let mut used = HashSet::new();
+        self.outgoing.retain_mut(|sent| {
+            if sent.codex.is_some() && messages.len() < self.messages.len() {
+                sent.after = sent.after.map(|after| after.min(messages.len()));
+            }
+            !users.iter().any(|(at, user)| {
+                (sent.codex.is_none() || *at >= first)
+                    && sent.after.is_none_or(|after| *at >= after)
+                    && sent.taken_by(user)
+                    && (sent.codex.is_none() || used.insert(*at))
+            })
         });
         if *self.messages != messages || before != self.outgoing.len() {
-            let first = self
-                .messages
-                .iter()
-                .zip(&messages)
-                .position(|(old, new)| old != new)
-                .unwrap_or(self.messages.len().min(messages.len()));
             self.messages = std::rc::Rc::new(messages);
             let rows = rows(&self.messages);
             if self.list.as_ref().is_some_and(behind) {
@@ -438,6 +467,40 @@ impl Chat {
             self.rows = rows;
             self.relist(row.min(changed));
         }
+    }
+
+    fn codex_screen(&mut self, screen: Vec<String>) -> (bool, Vec<Sent>) {
+        if screen.iter().all(|line| line.trim().is_empty()) {
+            return (false, Vec::new());
+        }
+        let previous = std::mem::replace(&mut self.codex_screen, screen);
+        let mut seen = std::collections::HashMap::new();
+        for line in &previous {
+            *seen.entry(codex::screen_text(line)).or_insert(0) += 1;
+        }
+        let before = self.outgoing.len();
+        let mut rejected = Vec::new();
+        for line in &self.codex_screen {
+            if let Some(count) = seen.get_mut(codex::screen_text(line)).filter(|count| **count > 0) {
+                *count -= 1;
+                continue;
+            }
+            if let Some((index, result)) = self.outgoing.iter().enumerate().find_map(|(index, sent)| {
+                sent.codex?;
+                codex::receipt(&sent.text, line).map(|result| (index, result))
+            }) {
+                let sent = self.outgoing.remove(index);
+                if let Err(error) = result {
+                    self.codex_error = Some(error.to_string());
+                    rejected.push(sent);
+                }
+            }
+        }
+        let changed = before != self.outgoing.len();
+        if changed {
+            self.relist(self.rows.len());
+        }
+        (changed, rejected)
     }
 
     fn toggle(&mut self, start: usize, row: usize) {
@@ -757,7 +820,7 @@ impl Session {
             composer.clear(cx);
             composer.insert(&draft, cx);
         });
-        let sent = Sent { text, at: crate::terminal::now_ms(), images, pictures: Vec::new(), after: None, now: false };
+        let sent = Sent { text, images, ..Sent::new("") };
         if self.remote.is_some() && self.is_running() {
             self.send_remote(sent, uploads, cx);
             return;
@@ -790,7 +853,9 @@ impl Session {
         {
             return;
         }
-        let stuck = |sent: &Sent| now.saturating_sub(sent.at) >= 4000 && !sent.text.starts_with(['/', '!']);
+        let stuck = |sent: &Sent| {
+            sent.codex.is_none() && now.saturating_sub(sent.at) >= 4000 && !sent.text.starts_with(['/', '!'])
+        };
         if !self.chat.outgoing.iter().any(stuck) {
             return;
         }
@@ -1161,6 +1226,12 @@ impl Session {
         if crate::strip::limit_wait(lines).is_some() {
             return None;
         }
+        if self.is_running()
+            && self.is_codex()
+            && let Some(top) = lines.iter().rposition(|line| codex::status_panel(line))
+        {
+            return Some((top, lines.iter().rposition(|line| !line.trim().is_empty()).unwrap_or(top)));
+        }
         if self.agent().is_some_and(|agent| agent.input_frame) {
             return crate::strip::frame(lines)
                 .filter(|(top, bottom)| self.is_running() && crate::strip::dialog(lines, *top, *bottom));
@@ -1218,6 +1289,69 @@ impl Session {
     pub fn agent(&self) -> Option<&'static crate::agent_kind::Agent> {
         let running = self.running_agent.as_deref().and_then(crate::agents::AgentKind::from_executable);
         running.or(self.agent).map(crate::agents::AgentKind::agent)
+    }
+
+    fn is_codex(&self) -> bool {
+        self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Codex))
+    }
+
+    pub fn follow_codex_output(&mut self, cx: &mut Context<Self>) {
+        if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some() && command(&sent.text) == Some(Command::Slash)) {
+            return;
+        }
+        let (changed, rejected) = self.chat.codex_screen(self.terminal.screen_lines());
+        if !rejected.is_empty() {
+            let lines = &self.chat.codex_screen;
+            if rejected.iter().any(|sent| {
+                lines
+                    .iter()
+                    .any(|line| line.trim_start().strip_prefix('›').is_some_and(|draft| draft.trim() == sent.text))
+            }) {
+                self.terminal.write(&clear_input(&rejected));
+            }
+            self.take_back(rejected, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn finish_codex_delivery(&mut self, code: Option<u32>, cx: &mut Context<Self>) {
+        if !self.is_codex() {
+            return;
+        }
+        self.follow_codex_output(cx);
+        let path = self.agent_info.as_ref().and_then(|info| info.transcript.clone());
+        if path.is_none() && self.chat.outgoing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |session, cx| {
+            let transcript = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = path?;
+                    let length = std::fs::metadata(&path).ok()?.len();
+                    Some((length, crate::messages::read(&path, crate::transcript::Format::Codex)))
+                })
+                .await;
+            let _ = session.update(cx, |session, cx| {
+                if let Some((length, messages)) = transcript {
+                    session.chat.update(length, messages);
+                    session.scan_links(cx);
+                }
+                let mut unsent = std::mem::take(&mut session.chat.outgoing);
+                if code == Some(0)
+                    && let Some(index) = unsent.iter().position(|sent| matches!(sent.text.as_str(), "/quit" | "/exit"))
+                {
+                    unsent.remove(index);
+                }
+                if !unsent.is_empty() {
+                    session.take_back(unsent, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
@@ -1374,7 +1508,15 @@ impl Session {
         .detach();
     }
 
-    fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
+    fn send(&mut self, mut sent: Sent, cx: &mut Context<Self>) {
+        if self.is_codex() {
+            self.follow_codex_output(cx);
+            self.chat.codex_screen = self.terminal.screen_lines();
+            self.chat.codex_error = None;
+            sent.codex = Some(if self.remote.is_some() { CodexSubmission::Remote } else { CodexSubmission::Local });
+            sent.at = crate::terminal::now_ms();
+            sent.after = Some(self.chat.messages.len());
+        }
         self.typed = Some(std::time::Instant::now());
         self.type_message(&sent.typed(), cx);
         if !sent.images.is_empty() && sent.pictures.is_empty() {
@@ -2477,7 +2619,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
     let row = div().w_full().px(px(14.0)).flex();
     match message.role {
         Role::Tool => call(message, index, index, look),
-        Role::User if message.text.starts_with("[Request interrupted by user") => row
+        _ if message.text.starts_with("[Request interrupted by user") && message.call.is_none() => row
             .pt(px(10.0))
             .justify_center()
             .text_color(theme.faint)
@@ -2841,7 +2983,9 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
             .limit_wait
             .as_ref()
             .map(|wait| (format!("{} usage limit reached · {wait}", icons::LIMITS), theme.orange)),
+        _ if session.is_codex() && lines.iter().any(|line| codex::status_panel(line)) => None,
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
+        _ if session.chat.codex_error.is_some() => session.chat.codex_error.clone().map(|error| (error, theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => Some(match crate::strip::activity(lines) {
@@ -3939,6 +4083,7 @@ mod tests {
             pictures: Vec::new(),
             after: None,
             now: false,
+            codex: None,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
         assert_eq!(sent("look").typed(), "look\n\n/tmp/nucli-paste/a/image.png");
@@ -3984,6 +4129,93 @@ mod tests {
         assert_eq!(command("/"), None);
         assert_eq!(command("look at /model"), None);
         assert!(Sent::new("!! pwd").taken_by(&Message::new(Role::User, "!!pwd")));
+    }
+
+    #[test]
+    fn codex_waits_for_terminal_receipts_and_new_user_records() {
+        let fixture = include_str!("fixtures/codex-delivery.jsonl");
+        let mut chat = Chat::default();
+        let first = fixture.lines().take(5).collect::<Vec<_>>().join("\n") + "\n";
+        let path = std::env::temp_dir().join(format!("nucli-codex-pending-{}.jsonl", std::process::id()));
+        std::fs::write(&path, &first).unwrap();
+        let transcript = || crate::messages::read(&path, crate::transcript::Format::Codex);
+        chat.update(first.len() as u64, transcript());
+        let pending = |text| Sent {
+            codex: Some(CodexSubmission::Local),
+            after: Some(2),
+            at: crate::usage::parse_time("2026-12-01T10:00:02.500Z")
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+            ..Sent::new(text)
+        };
+        chat.outgoing = vec![pending("Check sample B."), pending("Check sample B."), pending("/status")];
+
+        let terminal_size = crate::terminal::GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
+        let (mut terminal, _events, _feeds) =
+            crate::terminal::Terminal::mirror(terminal_size, Default::default(), Box::new(|_| {}));
+        let mut screen = |bytes: &[u8]| {
+            terminal.feed(b"\x1b[2J\x1b[H");
+            terminal.feed(bytes);
+            terminal.screen_lines()
+        };
+        let queued = screen(
+            "• Working\r\n\r\n  Queued messages\r\n  Check sample B.\r\n  Check sample B.\r\n  /status\r\n\r\n› "
+                .as_bytes(),
+        );
+        assert!(!chat.codex_screen(queued.clone()).0);
+        assert!(!chat.codex_screen(queued).0);
+        assert_eq!(chat.outgoing.len(), 3);
+
+        let status = screen(b"  >_ Session status\r\n\r\n  Overview   Configuration   Session");
+        assert!(chat.codex_screen(status.clone()).0);
+        assert_eq!(chat.outgoing.len(), 2);
+        chat.outgoing.push(pending("/status"));
+        assert!(
+            !chat
+                .codex_screen(screen("│ >_ Session status    │\r\n\r\n  Overview   Configuration   Session".as_bytes()))
+                .0
+        );
+        assert_eq!(chat.outgoing.len(), 3);
+
+        std::fs::write(&path, fixture).unwrap();
+        chat.update(fixture.len() as u64, transcript());
+        assert_eq!(
+            chat.outgoing.iter().map(|sent| sent.text.as_str()).collect::<Vec<_>>(),
+            ["Check sample B.", "/status"]
+        );
+        chat.update(fixture.len() as u64, transcript());
+        assert_eq!(chat.outgoing.len(), 2);
+
+        let unknown = "/missing";
+        chat.outgoing.push(pending(unknown));
+        let rejected = screen(
+            "• Unrecognized command '/missing'. Type \"/\" for a list of supported commands.\r\n\r\n› /missing"
+                .as_bytes(),
+        );
+        let (changed, returned) = chat.codex_screen(rejected);
+        assert!(changed);
+        assert_eq!(returned[0].text, unknown);
+        assert!(chat.codex_error.as_deref().unwrap().starts_with("Unrecognized command '/missing'."));
+        assert_eq!(chat.outgoing.len(), 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_resolves_commands_from_their_own_terminal_output() {
+        let mut chat = Chat {
+            outgoing: ["/pwd", "/compact", "/model"]
+                .map(|text| Sent { codex: Some(CodexSubmission::Local), ..Sent::new(text) })
+                .to_vec(),
+            ..Chat::default()
+        };
+        let lines = |lines: &[&str]| lines.iter().map(|text| text.to_string()).collect();
+        let output = ["• Current working directory: sample", "• Compacting context", "• Select Model"];
+        assert!(chat.codex_screen(lines(&output)).0);
+        assert_eq!(chat.outgoing.len(), 2);
+        assert!(chat.codex_screen(lines(&[output[1], "  Making room to continue.", "  Select Model"])).0);
+        assert!(chat.outgoing.is_empty());
     }
 
     #[test]
