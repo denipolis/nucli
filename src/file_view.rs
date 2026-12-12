@@ -1287,11 +1287,14 @@ fn path_bar(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl In
         })
 }
 
-fn image_view(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = ui::theme(cx);
-    let full = editor.read(cx).full.clone();
-    let bytes = std::fs::metadata(&full).map(|meta| meta.len()).unwrap_or(0);
-    let pixels = image::image_dimensions(&full).ok().map(|(w, h)| format!("{w}×{h}  ")).unwrap_or_default();
+pub fn image_details(full: &Path) -> String {
+    let bytes = std::fs::metadata(full).map(|meta| meta.len()).unwrap_or(0);
+    let pixels = image::image_dimensions(full).ok().map(|(w, h)| format!("{w}×{h}  ")).unwrap_or_default();
+    format!("{pixels}{}", human_size(bytes))
+}
+
+pub fn image_view(full: PathBuf, details: String, theme: &crate::theme::Theme) -> AnyElement {
+    let faint = theme.faint;
     let (dark, light) = if theme.dark {
         (gpui::rgb(0x1A1A1A), gpui::rgb(0x262626))
     } else {
@@ -1335,16 +1338,11 @@ fn image_view(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyEl
                     .absolute()
                     .size_full(),
                 )
-                .child(img(full).absolute().size_full().object_fit(ObjectFit::ScaleDown)),
+                .child(img(full).absolute().size_full().object_fit(ObjectFit::ScaleDown).with_fallback(move || {
+                    div().p(px(12.0)).text_color(faint).child("could not display image").into_any_element()
+                })),
         )
-        .child(
-            div()
-                .px(px(10.0))
-                .border_t_1()
-                .border_color(theme.border)
-                .text_color(theme.muted)
-                .child(format!("{pixels}{}", human_size(bytes))),
-        )
+        .child(div().px(px(10.0)).border_t_1().border_color(theme.border).text_color(theme.muted).child(details))
         .into_any_element()
 }
 
@@ -1362,7 +1360,7 @@ fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElement 
     let full = editor.read(cx).full.clone();
     let local = !editor.read(cx).backend.is_remote();
     match content {
-        Content::Image => image_view(editor, cx),
+        Content::Image => image_view(full.clone(), image_details(&full), &theme),
         Content::Binary(bytes) => div()
             .id("binary")
             .size_full()

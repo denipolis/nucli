@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const WHOLE_FILE: &str = "-U100000000";
-const MAX_TEXT_SIZE: u64 = 4000000;
+pub const MAX_TEXT_SIZE: u64 = 4000000;
 const COLORS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

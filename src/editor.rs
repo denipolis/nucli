@@ -945,14 +945,9 @@ impl Editor {
         if self.full.starts_with(&cache) {
             return;
         }
-        let Some(uplink) = crate::uplink::uplink(cx) else { return };
-        let name = self.full.file_name().map(|name| name.to_os_string()).unwrap_or_default();
-        let target = cache.join(uuid::Uuid::new_v4().to_string()).join(name);
-        let project = root.to_string_lossy().into_owned();
-        let path = self.path.clone();
-        let fetched = uplink.update(cx, |uplink, cx| uplink.download(key, &project, &path, target, cx));
+        let fetched = crate::uplink::files::download_image(key, &root, &self.path, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(file)) = fetched.await {
+            if let Some(file) = fetched.await {
                 let _ = this.update(cx, |editor, cx| {
                     editor.full = file;
                     cx.notify();

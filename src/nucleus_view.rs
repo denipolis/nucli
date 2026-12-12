@@ -1,3 +1,6 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -33,9 +36,10 @@ pub fn flash(view: &mut WorkspaceView, name: String, cx: &mut Context<WorkspaceV
 }
 
 pub struct Diff {
-    pub project: std::path::PathBuf,
+    pub project: PathBuf,
     pub file: String,
-    pub lines: Option<Vec<crate::git::DiffLine>>,
+    content: Option<FileContent>,
+    changes: bool,
     tokens: Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>>,
     line: Option<usize>,
     scroll: gpui::UniformListScrollHandle,
@@ -45,7 +49,7 @@ fn diff_tokens(
     file: &str,
     lines: &[crate::git::DiffLine],
 ) -> Vec<Vec<(std::ops::Range<usize>, crate::highlight::Token)>> {
-    let Some(language) = crate::highlight::language_name(std::path::Path::new(file)) else { return Vec::new() };
+    let Some(language) = crate::highlight::language_name(Path::new(file)) else { return Vec::new() };
     let rows: Vec<crate::editor::Row> = lines
         .iter()
         .map(|line| crate::editor::Row { kind: line.kind, text: line.text.clone(), old: line.old, new: line.new })
@@ -53,41 +57,106 @@ fn diff_tokens(
     crate::editor::highlights(Some(language), &rows)
 }
 
+pub(super) enum FileContent {
+    Lines(Vec<crate::git::DiffLine>),
+    Image(PathBuf, String),
+    Message(&'static str),
+}
+
+pub(super) fn preview(path: PathBuf) -> FileContent {
+    let unreadable = FileContent::Message("could not read file");
+    let Ok(meta) = path.metadata() else { return unreadable };
+    if !meta.is_file() {
+        return unreadable;
+    }
+    let Ok(file) = std::fs::File::open(&path) else { return unreadable };
+    if meta.len() > 0 && crate::editor::is_image(&path) {
+        let details = crate::file_view::image_details(&path);
+        return FileContent::Image(path, details);
+    }
+    let limit = crate::git::MAX_TEXT_SIZE;
+    if meta.len() > limit {
+        return FileContent::Message("file is too large to preview");
+    }
+    let mut bytes = Vec::new();
+    if file.take(limit + 1).read_to_end(&mut bytes).is_err() {
+        return unreadable;
+    }
+    if bytes.len() as u64 > limit {
+        return FileContent::Message("file is too large to preview");
+    }
+    match std::str::from_utf8(&bytes) {
+        Ok(text) if !text.contains('\0') => FileContent::Lines(crate::git::text_lines(text)),
+        _ => FileContent::Message("binary preview unavailable"),
+    }
+}
+
+fn load_diff(project: &Path, file: &str) -> FileContent {
+    FileContent::Lines(
+        crate::git::file_diff(project, file, None)
+            .or_else(|| crate::git::plain_lines(&project.join(file)))
+            .unwrap_or_default(),
+    )
+}
+
 pub fn open_diff(
     view: &mut WorkspaceView,
-    project: std::path::PathBuf,
+    project: PathBuf,
     file: String,
     line: Option<usize>,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let scroll = gpui::UniformListScrollHandle::new();
-    view.diff =
-        Some(Diff { project: project.clone(), file: file.clone(), lines: None, tokens: Vec::new(), line, scroll });
-    cx.notify();
+    show_file(view, project, file, line, None, cx);
+}
+
+fn show_file(
+    view: &mut WorkspaceView,
+    project: PathBuf,
+    file: String,
+    line: Option<usize>,
+    preview_path: Option<PathBuf>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let changes = preview_path.is_none();
     let host = crate::uplink::remote_actions::host(&view.workspace, cx);
-    let remote = host.map(|key| crate::uplink::nucleus::diff(key, &project, &file, cx));
+    let load = match (host, preview_path) {
+        (Some(key), Some(_)) => crate::uplink::nucleus::file(key, &project, &file, cx),
+        (Some(key), None) => {
+            let diff = crate::uplink::nucleus::diff(key, &project, &file, cx);
+            cx.background_executor().spawn(async move { FileContent::Lines(diff.await.unwrap_or_default()) })
+        }
+        (None, Some(path)) => cx.background_executor().spawn(async move { preview(path) }),
+        (None, None) => {
+            let (dir, path) = (project.clone(), file.clone());
+            cx.background_executor().spawn(async move { load_diff(&dir, &path) })
+        }
+    };
+    let scroll = gpui::UniformListScrollHandle::new();
+    view.diff = Some(Diff {
+        project,
+        file: file.clone(),
+        content: None,
+        changes,
+        tokens: Vec::new(),
+        line,
+        scroll: scroll.clone(),
+    });
+    cx.notify();
     cx.spawn(async move |view, cx| {
-        let (dir, path) = (project.clone(), file.clone());
-        let lines = match remote {
-            Some(remote) => remote.await,
-            None => {
-                cx.background_executor()
-                    .spawn(async move {
-                        crate::git::file_diff(&dir, &path, None).or_else(|| crate::git::plain_lines(&dir.join(&path)))
-                    })
-                    .await
+        let content = load.await;
+        let (tokens, target) = match &content {
+            FileContent::Lines(lines) => {
+                (diff_tokens(&file, lines), line.and_then(|line| lines.iter().position(|row| row.new == Some(line))))
             }
+            _ => (Vec::new(), None),
         };
-        let tokens = lines.as_ref().map(|lines| diff_tokens(&file, lines)).unwrap_or_default();
         let _ = view.update(cx, |view, cx| {
-            if let Some(diff) = view.diff.as_mut().filter(|diff| diff.project == project && diff.file == file) {
-                let lines = lines.unwrap_or_default();
-                let target = line.and_then(|line| lines.iter().position(|row| row.new == Some(line)));
+            if let Some(diff) = view.diff.as_mut().filter(|diff| std::rc::Rc::ptr_eq(&diff.scroll.0, &scroll.0)) {
                 if let Some(index) = target {
                     diff.scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
                 }
                 diff.tokens = tokens;
-                diff.lines = Some(lines);
+                diff.content = Some(content);
                 cx.notify();
             }
         });
@@ -95,12 +164,7 @@ pub fn open_diff(
     .detach();
 }
 
-pub fn open_file(
-    view: &mut WorkspaceView,
-    path: std::path::PathBuf,
-    line: Option<usize>,
-    cx: &mut Context<WorkspaceView>,
-) {
+pub fn open_file(view: &mut WorkspaceView, path: PathBuf, line: Option<usize>, cx: &mut Context<WorkspaceView>) {
     let project = view
         .state(cx)
         .and_then(|state| {
@@ -115,7 +179,7 @@ pub fn open_file(
         .or_else(|| path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_default();
     let file = path.strip_prefix(&project).unwrap_or(&path).to_string_lossy().into_owned();
-    open_diff(view, project, file, line, cx);
+    show_file(view, project, file, line, Some(path), cx);
 }
 
 fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
@@ -128,10 +192,14 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .and_then(|state| state.project(&diff.project))
         .map(|project| project.display_name())
         .unwrap_or_default();
-    let lines = diff.lines.clone();
+    let lines = match &diff.content {
+        Some(FileContent::Lines(lines)) => Some(lines),
+        _ => None,
+    };
+    let changes = diff.changes;
     let tokens = diff.tokens.clone();
     let (target, scroll) = (diff.line, diff.scroll.clone());
-    let (added, removed) = lines.iter().flatten().fold((0, 0), |(added, removed), line| match line.kind {
+    let (added, removed) = lines.into_iter().flatten().fold((0, 0), |(added, removed), line| match line.kind {
         LineKind::Added => (added + 1, removed),
         LineKind::Removed => (added, removed + 1),
         LineKind::Context => (added, removed),
@@ -185,12 +253,16 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                     view.open_path(&file, line, window, cx);
                 })),
         );
-    let body = match lines {
-        None => div().p(px(12.0)).text_color(theme.faint).child("reading the diff…").into_any_element(),
-        Some(lines) if lines.is_empty() => {
-            div().p(px(12.0)).text_color(theme.faint).child("no changes to show").into_any_element()
+    let message = |text| div().p(px(12.0)).text_color(theme.faint).child(text).into_any_element();
+    let body = match &diff.content {
+        None => message(if changes { "reading the diff…" } else { "reading file…" }),
+        Some(FileContent::Message(text)) => message(*text),
+        Some(FileContent::Image(path, details)) => crate::file_view::image_view(path.clone(), details.clone(), &theme),
+        Some(FileContent::Lines(lines)) if lines.is_empty() => {
+            message(if changes { "no changes to show" } else { "empty file" })
         }
-        Some(lines) => {
+        Some(FileContent::Lines(lines)) => {
+            let lines = lines.clone();
             let count = lines.len();
             let digits = lines.iter().filter_map(|line| line.new.or(line.old)).max().unwrap_or(1).to_string().len();
             let height = px((crate::settings::get(cx).font_size() * crate::settings::get(cx).line_height()).round());
@@ -240,9 +312,11 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                                 .gap(px(8.0))
                                 .px(px(10.0))
                                 .when_some(background, |this, color| this.bg(color))
-                                .child(div().flex_none().text_color(theme.faint).child(number(line.old)))
+                                .when(changes, |row| {
+                                    row.child(div().flex_none().text_color(theme.faint).child(number(line.old)))
+                                })
                                 .child(div().flex_none().text_color(theme.faint).child(number(line.new)))
-                                .child(div().flex_none().text_color(text).child(marker))
+                                .when(changes, |row| row.child(div().flex_none().text_color(text).child(marker)))
                                 .child(div().flex_1().min_w_0().truncate().text_color(text).child(content))
                                 .into_any_element()
                         })
@@ -1232,6 +1306,63 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::git::LineKind;
+
+    #[test]
+    fn previews_unchanged_files_and_keeps_explicit_diffs() {
+        let root = std::env::temp_dir().join(format!("nucli-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q"]);
+        let text = root.join("sample.txt");
+        let png = root.join("sample.png");
+        let svg = root.join("sample.svg");
+        let empty = root.join("empty");
+        let binary = root.join("sample.bin");
+        std::fs::write(&text, "before\n").unwrap();
+        image::RgbImage::new(1, 1).save(&png).unwrap();
+        std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#).unwrap();
+        std::fs::write(&empty, []).unwrap();
+        std::fs::write(&binary, [255, 254, 253]).unwrap();
+        git(&["add", "--", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=",
+            "commit",
+            "-qm",
+            "add fixtures",
+        ]);
+        assert!(crate::git::status(&root).unwrap().changes.is_empty());
+
+        assert!(matches!(preview(png), FileContent::Image(_, details) if details.starts_with("1×1")));
+        assert!(matches!(preview(svg), FileContent::Image(_, _)));
+        assert!(
+            matches!(preview(text.clone()), FileContent::Lines(lines) if lines == crate::git::text_lines("before"))
+        );
+        assert!(matches!(preview(empty), FileContent::Lines(lines) if lines.is_empty()));
+        assert!(matches!(preview(binary), FileContent::Message("binary preview unavailable")));
+        assert!(matches!(preview(root.join("missing")), FileContent::Message("could not read file")));
+
+        std::fs::write(&text, "after\n").unwrap();
+        assert!(matches!(preview(text), FileContent::Lines(lines) if lines == crate::git::text_lines("after")));
+        let FileContent::Lines(lines) = load_diff(&root, "sample.txt") else { panic!("expected diff lines") };
+        assert_eq!(
+            lines.iter().map(|line| (line.kind, line.text.as_str())).collect::<Vec<_>>(),
+            [(LineKind::Removed, "before"), (LineKind::Added, "after")]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn counts_the_checklist() {
         assert_eq!(super::progress("# goal\n- [x] a\n  - [ ] b\n- c\n- [X] d"), (2, 3));

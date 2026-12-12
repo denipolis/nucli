@@ -252,6 +252,30 @@ pub fn note_changes(before: &Note, after: &Note) -> Vec<NucleusAction> {
     actions
 }
 
+pub(crate) fn file(key: Key, project: &Path, path: &str, cx: &mut App) -> Task<crate::nucleus_view::FileContent> {
+    use crate::nucleus_view::FileContent;
+
+    let unreadable = FileContent::Message("could not read file");
+    if crate::editor::is_image(Path::new(path)) {
+        let fetched = super::files::download_image(key, project, path, cx);
+        return cx
+            .background_executor()
+            .spawn(async move { fetched.await.map(crate::nucleus_view::preview).unwrap_or(unreadable) });
+    }
+
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(unreadable) };
+    let request = Request::File { project: project.to_string_lossy().into_owned(), path: path.to_string() };
+    let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
+    cx.background_executor().spawn(async move {
+        match answered.await {
+            Ok(Response::File { binary: true, .. }) => FileContent::Message("binary preview unavailable"),
+            Ok(Response::File { truncated: true, .. }) => FileContent::Message("file is too large to preview"),
+            Ok(Response::File { text, .. }) => FileContent::Lines(crate::git::text_lines(&text)),
+            _ => unreadable,
+        }
+    })
+}
+
 pub fn diff(key: Key, project: &Path, file: &str, cx: &mut App) -> Task<Option<Vec<DiffLine>>> {
     let Some(uplink) = super::uplink(cx) else { return Task::ready(None) };
     let (project, path) = (project.to_string_lossy().into_owned(), file.to_string());

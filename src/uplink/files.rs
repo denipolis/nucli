@@ -13,6 +13,15 @@ fn name_of(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
+pub fn download_image(key: Key, project: &std::path::Path, path: &str, cx: &mut App) -> Task<Option<PathBuf>> {
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(None) };
+    let name = std::path::Path::new(path).file_name().unwrap_or_default();
+    let target = crate::paths::cache_dir().join("remote").join(uuid::Uuid::new_v4().to_string()).join(name);
+    let project = project.to_string_lossy();
+    let fetched = uplink.update(cx, |uplink, cx| uplink.download(key, &project, path, target, cx));
+    cx.background_executor().spawn(async move { fetched.await.ok()?.ok() })
+}
+
 pub fn upload(key: Key, project: &str, folder: &str, files: Vec<PathBuf>, workspace: &str, cx: &mut App) {
     let Some(uplink) = super::uplink(cx) else { return };
     for file in files {
