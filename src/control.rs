@@ -286,7 +286,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start, with the usage
                                           limits a running tab of the profile reports (for the
-                                          Nucleus also its default agent and the one it runs on)
+                                          Nucleus also its default, allowlists and reported models)
   nucli new [<agent>] [-p <project>] [--title <title>] [--worktree] [--model <model>] [prompt]
                                           start an agent tab, with a first prompt if given; without
                                           <agent> the Nucleus starts its default agent
@@ -517,31 +517,63 @@ fn agent_line(profile: &AgentProfile, tags: &[String], limits: &str) -> String {
     format!("{:<16} {}{tags}{limits}", profile.name, profile.summary())
 }
 
+fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<String>>) -> String {
+    let models: Vec<_> = models
+        .iter()
+        .filter(|model| allowed.is_none_or(|allowed| allowed.contains(&model.name)))
+        .map(|model| {
+            if model.description.is_empty() {
+                format!("{:?}", model.name)
+            } else {
+                format!("{:?} ({:?})", model.name, model.description)
+            }
+        })
+        .collect();
+    if models.is_empty() { String::new() } else { format!(" · reported models {}", models.join(", ")) }
+}
+
 fn profiles(caller: Option<&str>, cx: &App) -> String {
     let nucleus = nucleus_agents(caller, cx);
     let store = store::store(cx).read(cx);
-    let limits = |name: &str| {
-        let session = store.sessions.values().map(|session| session.read(cx)).find(|session| {
-            session.profile.as_deref() == Some(name)
-                && session.agent_info.as_ref().is_some_and(|info| !info.limits.is_empty())
-        })?;
-        let limits = &session.agent_info.as_ref()?.limits;
-        let text: Vec<String> = limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
-        Some(format!(" · {}", text.join(" ")))
-    };
+    let nucleus_caller = nucleus.is_some();
     let mut lines: Vec<String> = settings::get(cx)
         .agents
         .iter()
         .filter(|profile| profile.is_launchable())
         .map(|profile| {
+            let mut tabs = store.sessions.values().map(|session| session.read(cx)).filter(|session| {
+                session.profile.as_deref() == Some(profile.name.as_str())
+                    && (!nucleus_caller || (session.remote.is_none() && session.is_running()))
+            });
+            let limits = tabs
+                .clone()
+                .filter_map(|session| session.agent_info.as_ref())
+                .find(|info| !info.limits.is_empty())
+                .map(|info| {
+                    let text: Vec<_> =
+                        info.limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
+                    let label = if nucleus_caller { "usage " } else { "" };
+                    format!(" · {label}{}", text.join(" "))
+                })
+                .unwrap_or_default();
             let tags = nucleus.as_ref().map(|agents| agents.tags(&profile.name)).unwrap_or_default();
-            agent_line(profile, &tags, &limits(&profile.name).unwrap_or_default())
+            let mut line = agent_line(profile, &tags, &limits);
+            if let Some(agents) = nucleus.as_ref().filter(|agents| agents.allows(&profile.name)) {
+                if let Some(at) = tabs.clone().filter_map(Session::limited_until).max() {
+                    line.push_str(&format!(" · tab {}", crate::limit::status(at)));
+                }
+                if profile.kind().and_then(|kind| kind.model_flag()).is_some()
+                    && let Some(info) =
+                        tabs.find_map(|session| session.agent_info.as_ref().filter(|info| !info.models.is_empty()))
+                {
+                    line.push_str(&reported_models(&info.models, agents.models_of(&profile.name)));
+                }
+            }
+            line
         })
         .collect();
     if let Some(default) = nucleus.as_ref().and_then(|agents| agents.default.as_ref()) {
-        lines.push(format!(
-            "Start agents on {default}, the default, unless the user names another: nucli new -p <project> ... starts it."
-        ));
+        lines.push(format!("Default when no profile is specified: {default}."));
     }
     lines.join("\n")
 }
@@ -1349,6 +1381,31 @@ mod tests {
             "claude-personal  claude · default, runs the Nucleus · 5h 10%"
         );
         assert_eq!(agent_line(&profile, &[], ""), "claude-personal  claude");
+    }
+
+    #[test]
+    fn reports_only_models_within_the_allowlist() {
+        let catalog = [
+            nucli_core::chips::Entry {
+                name: "routine".into(),
+                description: "Economical for small edits".into(),
+                ..Default::default()
+            },
+            nucli_core::chips::Entry {
+                name: "reasoning".into(),
+                description: "Supports long-context diagnosis".into(),
+                ..Default::default()
+            },
+        ];
+        let all = reported_models(&catalog, None);
+        assert!(all.contains("\"routine\" (\"Economical for small edits\")"));
+        assert!(all.contains("\"reasoning\" (\"Supports long-context diagnosis\")"));
+        let allowed = vec!["routine".into()];
+        assert_eq!(
+            reported_models(&catalog, Some(&allowed)),
+            " · reported models \"routine\" (\"Economical for small edits\")"
+        );
+        assert!(reported_models(&[], Some(&allowed)).is_empty());
     }
 
     #[test]
