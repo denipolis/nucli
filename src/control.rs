@@ -3,8 +3,10 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
 use gpui::{App, AsyncApp, Global, Keystroke};
+use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile};
@@ -32,13 +34,40 @@ pub struct Reply {
 }
 
 pub struct Control {
-    pub address: String,
-    pub token: String,
+    address: String,
+    credentials: std::sync::Arc<Credentials>,
 }
 
 impl Global for Control {}
 
 type Answer = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+struct Credentials {
+    user: String,
+    tabs: hmac::Key,
+}
+
+impl Credentials {
+    fn new() -> Self {
+        Self {
+            user: uuid::Uuid::new_v4().simple().to_string(),
+            tabs: hmac::Key::new(hmac::HMAC_SHA256, uuid::Uuid::new_v4().as_bytes()),
+        }
+    }
+
+    fn tab_token(&self, tab: &str) -> String {
+        URL_SAFE_NO_PAD.encode(hmac::sign(&self.tabs, tab.as_bytes()).as_ref())
+    }
+
+    fn allows(&self, request: &Request) -> bool {
+        match request.tab.as_deref() {
+            Some(tab) => URL_SAFE_NO_PAD
+                .decode(&request.token)
+                .is_ok_and(|token| hmac::verify(&self.tabs, tab.as_bytes(), &token).is_ok()),
+            None => request.token == self.user,
+        }
+    }
+}
 
 struct Call {
     request: Request,
@@ -53,7 +82,7 @@ pub fn variables(tab: &str, cx: &App) -> Vec<(String, String)> {
     let Some(control) = cx.try_global::<Control>() else { return Vec::new() };
     vec![
         ("NUCLI_ADDRESS".into(), control.address.clone()),
-        ("NUCLI_TOKEN".into(), control.token.clone()),
+        ("NUCLI_TOKEN".into(), control.credentials.tab_token(tab)),
         ("NUCLI_TAB".into(), tab.into()),
     ]
 }
@@ -61,17 +90,17 @@ pub fn variables(tab: &str, cx: &App) -> Vec<(String, String)> {
 pub fn start(cx: &mut App) {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else { return };
     let Ok(address) = listener.local_addr().map(|address| address.to_string()) else { return };
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let json = serde_json::json!({ "address": address, "token": token });
+    let credentials = std::sync::Arc::new(Credentials::new());
+    let json = serde_json::json!({ "address": address, "token": credentials.user });
     if let Err(error) = nucli_core::uplink::devices::write_private(&file(), format!("{json}\n").as_bytes()) {
         eprintln!("control: {error}");
     }
-    cx.set_global(Control { address, token: token.clone() });
+    cx.set_global(Control { address, credentials: credentials.clone() });
     let (calls, mut incoming) = futures::channel::mpsc::unbounded::<Call>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (calls, token) = (calls.clone(), token.clone());
-            std::thread::spawn(move || serve(stream, &token, calls));
+            let (calls, credentials) = (calls.clone(), credentials.clone());
+            std::thread::spawn(move || serve(stream, &credentials, calls));
         }
     });
     cx.spawn(async move |cx| {
@@ -83,7 +112,7 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-fn serve(stream: TcpStream, token: &str, calls: futures::channel::mpsc::UnboundedSender<Call>) {
+fn serve(stream: TcpStream, credentials: &Credentials, calls: futures::channel::mpsc::UnboundedSender<Call>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(mut writer) = stream.try_clone() else { return };
     let mut line = String::new();
@@ -91,7 +120,7 @@ fn serve(stream: TcpStream, token: &str, calls: futures::channel::mpsc::Unbounde
         return;
     }
     let reply = match serde_json::from_str::<Request>(&line) {
-        Ok(request) if request.token == token => {
+        Ok(request) if credentials.allows(&request) => {
             let (reply, answer) = std::sync::mpsc::channel();
             let _ = calls.unbounded_send(Call { request, reply });
             match answer.recv_timeout(Duration::from_secs(30)) {
@@ -142,11 +171,13 @@ fn later(run: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'stati
 
 fn handle(request: Request, cx: &mut App) -> Answer {
     let store = store::store(cx);
-    let caller = request.tab.filter(|tab| store.read(cx).sessions.contains_key(tab));
+    let caller = request.tab.as_deref();
+    if caller.is_some_and(|tab| !store.read(cx).sessions.contains_key(tab)) {
+        return done(Err("The calling tab is gone.".into()));
+    }
     let mut args = request.args.into_iter();
     let command = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
-    let caller = caller.as_deref();
     seen(caller, &command, &args, cx);
     if let Some(reason) = nucleus_settings(caller, cx).and_then(|nucleus| switched_off(&command, &nucleus)) {
         return done(Err(reason.into()));

@@ -45,22 +45,33 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
 }
 
-fn endpoint() -> Option<(String, String)> {
-    if let (Ok(address), Ok(token)) = (std::env::var("NUCLI_ADDRESS"), std::env::var("NUCLI_TOKEN")) {
-        return Some((address, token));
+fn endpoint() -> Option<(String, String, Option<String>)> {
+    match (std::env::var_os("NUCLI_ADDRESS"), std::env::var_os("NUCLI_TOKEN"), std::env::var_os("NUCLI_TAB")) {
+        (Some(address), Some(token), tab) => {
+            return Some((
+                address.into_string().ok()?,
+                token.into_string().ok()?,
+                tab.map(|tab| tab.into_string()).transpose().ok()?,
+            ));
+        }
+        (None, None, None) => {}
+        _ => return None,
     }
     let text = std::fs::read_to_string(crate::control::file()).ok()?;
     let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some((json["address"].as_str()?.to_string(), json["token"].as_str()?.to_string()))
+    Some((json["address"].as_str()?.to_string(), json["token"].as_str()?.to_string(), None))
 }
 
 fn call(args: Vec<String>) -> Result<Reply, String> {
-    let (address, token) = endpoint().ok_or("Nucli is not running.")?;
+    let (address, token, tab) = endpoint().ok_or("Nucli is not running.")?;
+    request(&address, Request { token, tab, args })
+}
+
+pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> {
     let address = address.parse().map_err(|_| "Nucli is not running.")?;
     let mut stream =
         TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| "Nucli is not running.")?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let request = Request { token, tab: std::env::var("NUCLI_TAB").ok(), args };
     let json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(stream, "{json}").map_err(|error| error.to_string())?;
     let mut answer = String::new();
