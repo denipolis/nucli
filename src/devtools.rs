@@ -276,6 +276,27 @@ fn run(line: &str, cx: &mut App) {
             };
             window.dispatch_event(event.to_platform_input(), cx);
         }
+        "click" => {
+            let mut parts = rest.split_whitespace();
+            let numbers: Vec<f32> = parts.by_ref().take(2).filter_map(|part| part.parse().ok()).collect();
+            let [x, y] = numbers[..] else { return };
+            let kind = parts.next().unwrap_or("left");
+            let position = gpui::point(gpui::px(x), gpui::px(y));
+            let button = if kind == "right" { gpui::MouseButton::Right } else { gpui::MouseButton::Left };
+            let modifiers = match kind {
+                "cmd" => Modifiers { platform: true, ..Default::default() },
+                _ => Modifiers::default(),
+            };
+            let clicks = if kind == "double" { 2 } else { 1 };
+            let moved = gpui::MouseMoveEvent { position, pressed_button: None, modifiers };
+            window.dispatch_event(moved.to_platform_input(), cx);
+            for click_count in 1..=clicks {
+                let down = gpui::MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+                window.dispatch_event(down.to_platform_input(), cx);
+                let up = gpui::MouseUpEvent { button, position, modifiers, click_count };
+                window.dispatch_event(up.to_platform_input(), cx);
+            }
+        }
         "scroll" => {
             let mut parts = rest.split_whitespace().filter_map(|part| part.parse::<f32>().ok());
             let (Some(x), Some(y), Some(dy)) = (parts.next(), parts.next(), parts.next()) else { return };
