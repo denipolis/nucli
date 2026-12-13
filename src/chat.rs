@@ -3770,7 +3770,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         }),
                     )
                 })
-                .when(nucleus && !fresh && session.chat.agent.is_none(), |this| {
+                .when(!fresh && session.chat.agent.is_none(), |this| {
                     this.on_scroll(cx.listener(|session, event: &gpui::ScrollEvent, _, cx| {
                         let Some(list) = &session.chat.list else { return };
                         let bounds = list.viewport_bounds();
