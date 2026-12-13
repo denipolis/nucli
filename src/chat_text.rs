@@ -29,9 +29,22 @@ pub type Line = (usize, usize);
 #[derive(Default)]
 pub struct Selection {
     pub range: Option<(Spot, Spot)>,
-    pub dragging: bool,
+    pub pressed: Option<Point<Pixels>>,
     pub menu: Option<Point<Pixels>>,
     pub runs: Runs,
+}
+
+fn run_at(mut runs: impl Iterator<Item = gpui::Bounds<Pixels>>, position: Point<Pixels>, exact: bool) -> Option<usize> {
+    if exact {
+        return runs.position(|bounds| bounds.contains(&position));
+    }
+    runs.enumerate()
+        .min_by_key(|(_, bounds)| {
+            let dx = (position.x - position.x.clamp(bounds.left(), bounds.right())).abs();
+            let dy = (position.y - position.y.clamp(bounds.top(), bounds.bottom())).abs();
+            (dx + dy, dy, !bounds.contains(&position))
+        })
+        .map(|(index, _)| index)
 }
 
 impl Selection {
@@ -46,27 +59,9 @@ impl Selection {
 
     fn spot_at(&self, position: Point<Pixels>, exact: bool) -> Option<Spot> {
         let runs = self.runs.borrow();
-        let gap = |at: Pixels, start: Pixels, end: Pixels| {
-            f32::from(if at < start {
-                start - at
-            } else if at > end {
-                at - end
-            } else {
-                px(0.0)
-            })
-        };
-        let distance = |layout: &TextLayout| {
-            let bounds = layout.bounds();
-            (gap(position.y, bounds.top(), bounds.bottom()), gap(position.x, bounds.left(), bounds.right()))
-        };
-        let (key, layout) = runs.iter().min_by(|a, b| {
-            let ((ay, ax), (by, bx)) = (distance(&a.1), distance(&b.1));
-            (ay + ax).total_cmp(&(by + bx)).then(ay.total_cmp(&by))
-        })?;
+        let index = run_at(runs.iter().map(|(_, layout)| layout.bounds()), position, exact)?;
+        let (key, layout) = &runs[index];
         let bounds = layout.bounds();
-        if exact && !bounds.contains(&position) {
-            return None;
-        }
         let offset = if position.y < bounds.top() {
             0
         } else if position.y > bounds.bottom() {
@@ -86,6 +81,7 @@ impl Selection {
 
     pub fn press(&mut self, position: Point<Pixels>, clicks: usize) {
         self.menu = None;
+        self.pressed = (clicks == 1).then_some(position);
         let Some(spot) = self.spot_at(position, true) else {
             self.range = None;
             return;
@@ -97,7 +93,10 @@ impl Selection {
             _ => (spot.offset, spot.offset),
         };
         self.range = Some((Spot { offset: start, ..spot }, Spot { offset: end, ..spot }));
-        self.dragging = clicks < 3;
+    }
+
+    fn clicked(&self, position: Point<Pixels>) -> bool {
+        self.pressed.is_some_and(|start| (position - start).magnitude() <= 2.0) && self.ordered().is_none()
     }
 
     pub fn drag(&mut self, position: Point<Pixels>) {
@@ -107,17 +106,16 @@ impl Selection {
     }
 
     pub fn release(&mut self, position: Point<Pixels>) {
-        if self.dragging {
+        if self.pressed.take().is_some() {
             self.drag(position);
         }
-        self.dragging = false;
         self.menu = self.ordered().map(|_| position);
     }
 
     pub fn clear(&mut self) {
         self.range = None;
         self.menu = None;
-        self.dragging = false;
+        self.pressed = None;
     }
 }
 
@@ -239,11 +237,20 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 
 pub type Shown = (Line, String, Vec<Swap>);
 
+pub fn event_text(text: &str) -> Option<&str> {
+    let text = text.strip_prefix("[nucli]")?.trim();
+    Some(text.split(" See it with `nucli ").next().unwrap_or(text))
+}
+
 pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
     if message.role != Role::User {
         return rendered(&message.text, 0, links);
     }
     let slash = command(&message.text) == Some(Command::Slash);
+    if let Some(event) = event_text(&message.text) {
+        let (text, swaps) = display(event, links);
+        return vec![((0, 0), text, swaps)];
+    }
     let mut out: Vec<Shown> = bare(&message.text)
         .lines()
         .map(|line| quoted(line).unwrap_or(line))
@@ -644,21 +651,23 @@ fn draw(
         let tips = targets.clone();
         let spans = ranges.clone();
         InteractiveText::new(id, styled)
-            .on_click(ranges, move |index, window, cx| match targets.get(index) {
-                Some(Hit::Link(Target::Url(url))) => cx.open_url(url),
-                Some(Hit::Link(Target::File(path, line))) => {
-                    let (path, line) = (path.clone(), *line);
-                    let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(path, line)));
-                }
-                Some(Hit::Image(Some(picture))) => {
-                    let image = picture.image.clone();
-                    let _ = session.update(cx, |session, cx| session.open_image(image, cx));
-                }
-                Some(Hit::Tab(tab, _)) if window.modifiers().secondary(cx) => {
-                    let tab = tab.clone();
-                    let _ = session.update(cx, |_, cx| cx.emit(SessionEvent::Watch(tab)));
-                }
-                _ => {}
+            .on_click(ranges, move |index, window, cx| {
+                let _ = session.update(cx, |session, cx| {
+                    if !session.chat.selection.clicked(window.mouse_position()) {
+                        return;
+                    }
+                    session.chat.selection.clear();
+                    cx.stop_propagation();
+                    match targets.get(index) {
+                        Some(Hit::Link(Target::Url(url))) => cx.open_url(url),
+                        Some(Hit::Link(Target::File(path, line))) => {
+                            cx.emit(SessionEvent::OpenPath(path.clone(), *line))
+                        }
+                        Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
+                        Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
+                        _ => {}
+                    }
+                });
             })
             .tooltip(move |at, _, cx| {
                 let index = spans.iter().position(|range| range.contains(&at))?;
@@ -682,6 +691,42 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hits_the_visible_run_at_shared_edges_and_snaps_only_while_dragging() {
+        let bounds = |x, y| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(40.0), px(20.0)));
+        let runs = [bounds(10.0, 10.0), bounds(10.0, 30.0), bounds(60.0, 30.0)];
+        let hit = |x, y, exact| run_at(runs.into_iter(), gpui::point(px(x), px(y)), exact);
+        assert_eq!(hit(10.0, 30.0, true), Some(1));
+        assert_eq!(hit(10.0, 30.0, false), Some(1));
+        assert_eq!(hit(58.0, 35.0, true), None);
+        assert_eq!(hit(58.0, 35.0, false), Some(2));
+        assert_eq!(hit(50.0, 20.0, true), None);
+        assert_eq!(hit(20.0, 0.0, false), Some(0));
+    }
+
+    #[test]
+    fn opens_targets_only_on_a_single_click_without_selection() {
+        let mut selection = Selection::default();
+        let start = gpui::point(px(10.0), px(10.0));
+        selection.press(start, 1);
+        assert!(selection.clicked(start));
+        assert!(!selection.clicked(gpui::point(px(20.0), px(10.0))));
+        selection.range = Some((Spot::default(), Spot { offset: 1, ..Spot::default() }));
+        assert!(!selection.clicked(start));
+        selection.release(start);
+        assert!(!selection.clicked(start));
+        selection.press(start, 2);
+        assert!(!selection.clicked(start));
+    }
+
+    #[test]
+    fn copies_the_tab_id_at_its_displayed_offset_in_an_event() {
+        let event = Message::new(Role::User, "[nucli] tab 1234abcd (task): done. See it with `nucli read 1234abcd`.");
+        let from = Spot { offset: 4, ..Spot::default() };
+        let to = Spot { offset: 12, ..Spot::default() };
+        assert_eq!(copied(&[event], &HashMap::new(), from, to), "1234abcd");
+    }
 
     #[test]
     fn colors_ansi_output_like_a_dev_log() {

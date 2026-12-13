@@ -2225,7 +2225,7 @@ impl gpui::Render for ChatPreview {
                     .child(div().flex_none().text_color(theme.faint).child(format!(
                         "{} open {}",
                         icons::OPEN,
-                        icons::secondary_click()
+                        icons::CLICK
                     ))),
             )
             .child(
@@ -2518,23 +2518,18 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
             .into_any_element(),
         Role::User if message.text.starts_with("[nucli]") => {
-            let tab = message.text.strip_prefix("[nucli] tab ").and_then(|rest| rest.split_whitespace().next());
-            let session = look.paint.session.clone();
-            row.id(SharedString::from(format!("chat-note-{index}")))
-                .pt(px(10.0))
+            let text = crate::chat_text::event_text(&message.text).unwrap_or_default();
+            row.pt(px(10.0))
                 .justify_center()
                 .gap(px(6.0))
                 .text_color(theme.faint)
                 .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
-                .child(div().min_w_0().child({
-                    let text = message.text.trim_start_matches("[nucli]").trim();
-                    text.split(" See it with `nucli ").next().unwrap_or(text).to_string()
-                }))
-                .when_some(tab.map(str::to_string), |this, tab| {
-                    this.cursor_pointer().hover(|style| style.text_color(theme.text)).on_click(move |_, _, cx| {
-                        let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::Watch(tab.clone())));
-                    })
-                })
+                .child(div().min_w_0().cursor(gpui::CursorStyle::IBeam).child(run(
+                    text,
+                    Some((index, 0, 0)),
+                    false,
+                    &look.paint,
+                )))
                 .into_any_element()
         }
         Role::User if command(&message.text).is_some() => command_row(message, index, pending, look),
@@ -2803,6 +2798,8 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
             .id(SharedString::from(format!("chat-{name}-{index}")))
             .flex_none()
             .text_color(theme.faint)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(|style| style.text_color(theme.accent))
             .child(format!("{glyph} {name}"))
     };
@@ -3539,6 +3536,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         list_state.set_scroll_handler(move |_, _, cx| {
             let _ = weak.update(cx, |session, cx| {
                 session.chat.stepped = None;
+                session.chat.selection.menu = None;
                 cx.notify();
             });
         });
@@ -3604,7 +3602,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
-    let items = list(list_state, move |index, _, _| {
+    let items = list(list_state.clone(), move |index, _, _| {
         let sending = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at)).is_some_and(|sent| sent.now);
         let look = Look {
             theme: &item_theme,
@@ -3772,6 +3770,22 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         }),
                     )
                 })
+                .when(nucleus && !fresh && session.chat.agent.is_none(), |this| {
+                    this.on_scroll(cx.listener(|session, event: &gpui::ScrollEvent, _, cx| {
+                        let Some(list) = &session.chat.list else { return };
+                        let bounds = list.viewport_bounds();
+                        if bounds.contains(&event.position)
+                            || !(bounds.top()..bounds.bottom()).contains(&event.position.y)
+                        {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(px(20.0));
+                        list.set_offset_from_scrollbar(list.scroll_px_offset_for_scrollbar() + delta);
+                        session.chat.stepped = None;
+                        session.chat.selection.menu = None;
+                        cx.notify();
+                    }))
+                })
                 .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(tint))
                 .drag_over::<crate::file_ops::DraggedPath>(move |style, _, _, _| style.bg(tint))
                 .drag_over::<crate::file_view::DraggedFile>(move |style, _, _, _| style.bg(tint))
@@ -3796,14 +3810,18 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .bg(theme.background)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|session, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.listener(move |session, event: &gpui::MouseDownEvent, window, cx| {
                         session.focus_view(window, cx);
-                        session.chat.selection.press(event.position, event.click_count);
+                        if session.chat.agent.is_some() || list_state.viewport_bounds().contains(&event.position) {
+                            session.chat.selection.press(event.position, event.click_count);
+                        } else {
+                            session.chat.selection.clear();
+                        }
                         cx.notify();
                     }),
                 )
                 .on_mouse_move(cx.listener(|session, event: &gpui::MouseMoveEvent, _, cx| {
-                    if !session.chat.selection.dragging {
+                    if session.chat.selection.pressed.is_none() {
                         return;
                     }
                     if event.pressed_button == Some(MouseButton::Left) {
@@ -3819,6 +3837,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         session.chat.selection.release(event.position);
                         cx.notify();
                     }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|session, _, _, _| session.chat.selection.pressed = None),
                 )
                 .on_action(cx.listener(|session, _: &crate::text_input::Copy, _, cx| session.copy_selection(cx)))
                 .on_action(cx.listener(|session, _: &crate::commands::Copy, _, cx| session.copy_selection(cx)))
