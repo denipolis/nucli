@@ -128,13 +128,33 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
         .iter()
         .flat_map(|member| member.pending().into_iter().map(move |entry| (*member, entry)))
         .filter_map(|(member, entry)| match &entry.event {
-            Event::Question { text, options, .. } => {
+            Event::Question { id, text, options } => {
                 let options = match options.is_empty() {
                     true => String::new(),
                     false => format!(" · {}", options.join(" · ")),
                 };
                 let text = prefixed(idea, member, &format!("{text}{options}"));
-                Some(line(icons::QUESTION, theme.orange, text, theme.text))
+                let (idea, question) = (member.id.clone(), id.clone());
+                let button = div()
+                    .id(SharedString::from(format!("idea-answer-{idea}-{question}")))
+                    .flex_none()
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .child(format!("{} answer", icons::REPLY))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        answer_dialog(view, &idea, &question, window, cx);
+                    }));
+                Some(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(div().flex_none().min_w(px(10.0)).text_color(theme.orange).child(icons::QUESTION))
+                        .child(div().flex_1().min_w_0().child(text))
+                        .child(button)
+                        .into_any_element(),
+                )
             }
             _ => None,
         })
@@ -314,6 +334,163 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
     }
     let palette = cx.new(|cx| Palette::new("show idea", "flashes its note beside the Nucleus chat", items, 0, cx));
     view.show_palette(palette, window, cx);
+}
+
+pub struct Asked {
+    pub idea: String,
+    pub question: String,
+    pub tab: String,
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+pub fn asked(state: &Workspace, tab: Option<&str>) -> Vec<Asked> {
+    state
+        .nucleus
+        .ideas
+        .iter()
+        .filter(|idea| tab.is_none_or(|tab| idea.tab == tab))
+        .flat_map(|idea| {
+            idea.pending().into_iter().filter_map(|entry| match &entry.event {
+                Event::Question { id, text, options } => Some(Asked {
+                    idea: idea.id.clone(),
+                    question: id.clone(),
+                    tab: idea.tab.clone(),
+                    text: text.clone(),
+                    options: options.clone(),
+                }),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn answer_dialog(
+    view: &mut WorkspaceView,
+    idea: &str,
+    question: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Some(asked) = view.state(cx).and_then(|state| {
+        asked(state, None).into_iter().find(|asked| asked.idea == idea && asked.question == question)
+    }) else {
+        return;
+    };
+    let (idea, question) = (asked.idea.clone(), asked.question.clone());
+    let finish = move |option: Option<String>, view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>| {
+        let typed = view.prompt_text.trim().to_string();
+        let Some(text) = Some(typed).filter(|typed| !typed.is_empty()).or(option) else { return };
+        let workspace = view.workspace.clone();
+        if let Err(error) = crate::ideas::answer(&workspace, &idea, &question, text, cx) {
+            crate::actions::alert(&workspace, "Not answered", error, cx);
+        }
+    };
+    let items: Vec<palette::Item> = match asked.options.is_empty() {
+        true => {
+            let finish = finish.clone();
+            vec![palette::Item::new("answer", move |view, _, cx| finish(None, view, cx)).glyph(icons::REPLY, None)]
+        }
+        false => asked
+            .options
+            .iter()
+            .map(|option| {
+                let (finish, option) = (finish.clone(), option.clone());
+                palette::Item::new(option.clone(), move |view, _, cx| finish(Some(option.clone()), view, cx))
+                    .glyph(icons::REPLY, None)
+            })
+            .collect(),
+    };
+    view.prompt_text.clear();
+    let title = format!("{} · {}", asked.idea, asked.text);
+    let palette = cx.new(|cx| {
+        let mut palette = Palette::new(&title, "type your own answer", items, 0, cx);
+        palette.prompt = true;
+        palette.choices = true;
+        palette
+    });
+    view.show_palette(palette, window, cx);
+}
+
+pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    let watched = state.nucleus.watching.clone().or_else(|| view.shown_tab.clone());
+    let mut open = asked(state, None);
+    open.sort_by_key(|asked| Some(&asked.tab) != watched.as_ref());
+    match open.as_slice() {
+        [] => {}
+        [only] => {
+            let (idea, question) = (only.idea.clone(), only.question.clone());
+            answer_dialog(view, &idea, &question, window, cx);
+        }
+        _ => {
+            let theme = ui::theme(cx);
+            let items = open
+                .into_iter()
+                .map(|asked| {
+                    let (idea, question) = (asked.idea.clone(), asked.question.clone());
+                    palette::Item::new(asked.text.clone(), move |view, window, cx| {
+                        answer_dialog(view, &idea, &question, window, cx)
+                    })
+                    .glyph(icons::QUESTION, Some(theme.orange))
+                    .detail(asked.idea)
+                })
+                .collect();
+            let palette = cx.new(|cx| Palette::new("answer a question", "pick the question", items, 0, cx));
+            view.show_palette(palette, window, cx);
+        }
+    }
+}
+
+pub fn chat_strip(
+    session: &crate::session::Session,
+    theme: &crate::theme::Theme,
+    cx: &Context<crate::session::Session>,
+) -> Option<AnyElement> {
+    let store = crate::store::store(cx).read(cx);
+    let (state, tab) = match session.nucleus {
+        true => (store.nucleus_of(&session.id)?, None),
+        false => (store.workspace_of(&session.id)?, Some(session.id.as_str())),
+    };
+    let open = asked(state, tab);
+    if open.is_empty() {
+        return None;
+    }
+    let keys = if cfg!(target_os = "macos") { format!("{}⌥J", icons::KEY_CMD) } else { "ctrl alt J".into() };
+    let rows = open.into_iter().map(|asked| {
+        let options = match asked.options.is_empty() {
+            true => String::new(),
+            false => format!(" · {}", asked.options.join(" · ")),
+        };
+        let who = match session.nucleus {
+            true => store.session(&asked.tab).map(|agent| format!("{} · ", agent.read(cx).display_title())),
+            false => None,
+        };
+        div().flex().gap(px(8.0)).child(div().flex_none().text_color(theme.orange).child(icons::QUESTION)).child(
+            div().flex_1().min_w_0().truncate().child(format!(
+                "{}{}: {}{options}",
+                who.unwrap_or_default(),
+                asked.idea,
+                asked.text
+            )),
+        )
+    });
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(px(10.0))
+            .mt(px(4.0))
+            .mb(px(4.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(theme.orange)
+            .bg(theme.surface)
+            .children(rows)
+            .child(div().text_color(theme.faint).child(format!("{} answer {keys}", icons::REPLY)))
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

@@ -207,6 +207,10 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
     Ok(Recorded::New(entry))
 }
 
+pub fn answer(workspace: &str, idea: &str, question: &str, text: String, cx: &mut App) -> Result<Recorded, String> {
+    record_in(workspace, idea, Actor::User, Event::Answer { question: question.into(), text }, cx)
+}
+
 pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut App) -> Result<Recorded, String> {
     let store = store::store(cx);
     let (recorded, tab) = store.update(cx, |store, cx| {

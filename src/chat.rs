@@ -3732,6 +3732,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
+    let ideas = asked.is_none().then(|| crate::idea_view::chat_strip(session, &theme, cx)).flatten();
     let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
@@ -3747,6 +3748,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .child(body)
         .child(bar)
         .children(tasks)
+        .children(ideas)
         .children(edits)
         .children(notice)
         .child(input);
