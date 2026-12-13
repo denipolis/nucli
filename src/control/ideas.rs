@@ -3,12 +3,14 @@ use serde::Serialize;
 
 use super::{caller_place, find, find_tab_id};
 use crate::ideas::{self, Actor, Event, Idea, Recorded};
+use crate::persist::{Note, Side};
 use crate::session::Kind;
 use crate::store;
 
 pub const HELP: &str = "Track the work on an idea and the questions it raises. Replies are JSON.
 
-  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab, linking a note by name
+  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab; its progress shows on
+                                              the note <note>, else <idea> (made when missing)
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
   nucli idea list                             the ideas you see: progress, blockers, results, open questions
   nucli idea show <idea>                      an idea and its activity, in order
@@ -199,10 +201,15 @@ fn assign(
     {
         return Err(format!("No note {note}. Run `nucli notes`."));
     }
-    let assigned = Idea { id: idea.clone(), tab: tab.clone(), note, parent, log: Vec::new() };
+    let note = parent.is_none().then(|| note.unwrap_or_else(|| idea.clone()));
+    let assigned = Idea { id: idea.clone(), tab: tab.clone(), note: note.clone(), parent, log: Vec::new() };
     let fresh = store.update(cx, |store, cx| {
         let state = store.workspace_mut(&workspace).ok_or("The workspace is closed.")?;
         let fresh = ideas::assign(&mut state.nucleus.ideas, assigned, actor)?;
+        let missing = note.filter(|name| !state.nucleus.notes.iter().any(|known| known.name == *name));
+        if let Some(name) = missing {
+            store.set_note(&workspace, Note { name, side: Side::Left, ..Default::default() }, cx);
+        }
         if fresh {
             store.changed(cx);
         }

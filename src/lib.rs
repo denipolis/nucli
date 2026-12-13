@@ -34,6 +34,7 @@ mod git;
 mod highlight;
 mod history;
 mod hold;
+mod idea_view;
 mod ideas;
 #[cfg(target_os = "macos")]
 mod import;

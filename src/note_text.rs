@@ -285,7 +285,7 @@ pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Conte
     rows
 }
 
-fn heading(
+pub fn heading(
     note: &Note,
     title: &str,
     count: usize,

@@ -704,6 +704,8 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     };
     let working = session.as_ref().is_some_and(|session| session.read(cx).activity == Activity::Working);
     let (done, total) = progress(&note.text);
+    let (idea_done, idea_total) = crate::idea_view::progress(state, note);
+    let (done, total) = (done + idea_done, total + idea_total);
     let stop = session.clone();
     let (fold, remove) = (name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
@@ -743,6 +745,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
+        lines.extend(crate::idea_view::rows(state, note, cx));
         lines.extend(crate::note_text::rows(view, state, note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
