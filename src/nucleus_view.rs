@@ -953,7 +953,6 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
                     .flex_none()
                     .text_color(theme.faint)
                     .hover(|style| style.text_color(theme.accent))
-                    .tooltip(ui::tooltip("Message, land or close the agent"))
                     .child(format!("{} actions", icons::ELLIPSIS))
                     .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                         view.open_menu(event.position(), items.clone(), cx)
