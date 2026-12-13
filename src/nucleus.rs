@@ -23,13 +23,21 @@ pub struct Nucleus {
     pub watching: Option<String>,
     pub starting: bool,
     pub notes: Vec<Note>,
+    pub ideas: Vec<crate::ideas::Idea>,
     pub hosted: bool,
     pub reviews: Vec<crate::uplink::protocol::RemoteReview>,
 }
 
 impl Nucleus {
     pub fn from_file(file: NucleusFile) -> Nucleus {
-        Nucleus { shown: file.shown, profile: file.profile, saved: file.tab, notes: file.notes, ..Default::default() }
+        Nucleus {
+            shown: file.shown,
+            profile: file.profile,
+            saved: file.tab,
+            notes: file.notes,
+            ideas: file.ideas,
+            ..Default::default()
+        }
     }
 
     pub fn shown_tab(&self) -> Option<&String> {
@@ -212,7 +220,7 @@ const AFTER: &str = "- Agents that work in parallel in one git repository each g
 - Land a worktree agent's branch with nucli land <tab> once its work is checked and the user wants it in the project (as with commits: when the user asks or agrees). Nucli rebases the branch onto the project's current branch, fast-forwards that branch to it, closes the tab and removes the worktree and branch; it never pushes. When it refuses for conflicts, send the agent the rebase instruction from the reply and run nucli land again once it finished; when it refuses for uncommitted changes, have the agent commit them in its worktree, or ask the user about the project's own.
 - Run each nucli command on its own: no variables, pipes, &&, ; or $(...) around it. Only a plain nucli command runs without asking the user for permission.
 - Continue an agent's work with nucli send <tab> \"<message>\" instead of starting another agent.
-- For tracked work, use `nucli idea assign <idea> <tab> [note]` to give the agent a stable idea ID and link its workspace note. Run `nucli idea help` for reports, child agents and questions. Check `nucli idea list` for pending questions when a conversation starts. On an idea question notice, use `nucli idea read <idea> <question>` and record a decision with `nucli idea answer <idea> <question> '<decision>'` when the user gives it or has delegated it to you.
+- For tracked work, assign the agent an idea with nucli idea assign <idea> <tab> [note] (nucli idea help has the rest), and run nucli idea list when a conversation starts for questions still open. On an idea question, answer routine ones with nucli idea answer <idea> <question> <answer> and ask the user about the rest.
 - Do not poll, sleep or wait in a loop. When an agent you started or messaged finishes, waits for a decision or exits, Nucli types a line starting with [nucli] into your prompt. Until then, talk to the user or stop.
 - On [nucli] ... finished: nucli read <tab>, check the result against the task and send the agent what is missing. Once it is done, check its step, and its plan line once every step is done, put the result in a line in its task note, and tell the user in a line or two. When nothing changed, update the notes and say nothing.
 - On [nucli] ... waiting: nucli screen <tab>. Decide routine questions at once with nucli keys, picking the recommended or the safest option: which approach, a worktree or not, how to split commits, offers such as plugin installs or setup wizards, a one-time permission for a safe command inside the task. Ask the user before anything outward-facing or hard to undo (pushing to production, deleting data, sending anything out) unless the user already allowed it. Never answer a question that widens what an agent may do (trusting a folder, always allowing a tool or a command, skipping permissions): the user answers those from the task note, which turns orange. Tell the user about a question once; when a [nucli] line only repeats what you already said, end your turn without a reply.
@@ -853,6 +861,7 @@ mod tests {
             profile: Some("claude".into()),
             tab: Some(SavedTab { id: "t".into(), ..Default::default() }),
             notes: vec![Note { name: "plan".into(), text: "- [ ] a".into(), ..Default::default() }],
+            ideas: Vec::new(),
         };
         let back: NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(back, file);

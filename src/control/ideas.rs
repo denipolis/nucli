@@ -1,263 +1,224 @@
-use std::path::PathBuf;
-
 use gpui::App;
+use serde::Serialize;
 
-use super::{Answer, caller_place, done, find_tab_id, later};
-use crate::ideas::{self, Actor, Command, Event, Notice, Report};
+use super::{caller_place, find, find_tab_id};
+use crate::ideas::{self, Actor, Event, Idea, Recorded, Report};
 use crate::session::Kind;
-use crate::store::{self, Workspace};
+use crate::store;
 
-#[cfg(test)]
-mod tests;
+pub const HELP: &str = "Track work on an idea and the questions it raises. Replies are JSON.
 
-pub(crate) const HELP: &str = "Track work and decisions in a workspace. Commands return JSON.
-
-  nucli idea workspaces                       list open local workspaces from an external terminal
-  nucli idea --workspace <workspace-id> ...   select a workspace from an external terminal
-
-  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab and optionally link a note by name
-  nucli idea list                            list visible assignments and pending question IDs
-  nucli idea show <idea>                     show an assignment and its ordered activity, including child links
-  nucli idea child <idea> <child-idea> <tab>  assign a new child idea to an agent you started with nucli new
-  nucli idea report <idea> <event> <step|progress|blocker|result> <text>
-                                             record work on an assigned idea
+  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab, linking a note by name
+  nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
+  nucli idea list                             the ideas you see, with their pending question IDs
+  nucli idea show <idea>                      an idea and its activity, in order
+  nucli idea report <idea> <id> <step|progress|blocker|result> <text>
+                                              record work on your idea
   nucli idea ask <idea> <question> <text> [<option>...]
-                                             ask a question, with optional suggested answers
-  nucli idea answer <idea> <question> <text>  resolve a question once as the user or Nucleus
-  nucli idea read <idea> <question>           get the question and its answer (null while pending)
+                                              ask the user a question, with suggested answers
+  nucli idea answer <idea> <question> <text>  answer a question (the user and the Nucleus)
 
-The user and Nucleus can assign, answer and read across the selected workspace.
-Agents can read, report, ask and link children on their own assignments.
-Tabs accept unique ID prefixes. Quote each text or option with spaces.
-Start each idea, event or question ID with an ASCII letter or digit. Use up to 64 ASCII letters, digits, hyphens and underscores.
-Idea IDs are unique per workspace. Report and question IDs are unique per idea.
-Repeat the same command with the same IDs and payload to retry it safely.
-Use nucli screen and nucli keys for terminal prompts, and nucli review for change reviews.
+The user and the Nucleus assign ideas and answer questions; an agent reports and asks on its own ideas.
+IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces, report and
+question IDs within their idea. Repeating a command with the same IDs and text changes nothing.
+Native permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
 ";
 
-pub(crate) fn wants_help(args: &[String]) -> bool {
-    args.is_empty() || matches!(args, [arg] if matches!(arg.as_str(), "help" | "--help" | "-h"))
-}
-
-struct Scope<'a> {
-    workspace: &'a Workspace,
-    project: Option<PathBuf>,
-    actor: Actor,
-}
-
-fn scope<'a, 'b>(
-    caller: Option<&str>,
-    args: &'b [String],
-    workspaces: &'a [Workspace],
-) -> Result<(Scope<'a>, &'b [String]), String> {
-    let (id, project, actor, args) = if let Some(tab) = caller {
-        let place = caller_place(workspaces, tab).ok_or("The calling tab has no local workspace.")?;
-        let actor = if place.nucleus { Actor::Nucleus } else { Actor::Tab(tab.into()) };
-        (place.workspace, (!place.nucleus).then_some(place.project), actor, args)
-    } else if let [flag, id, rest @ ..] = args
-        && flag == "--workspace"
-    {
-        (id.clone(), None, Actor::User, rest)
-    } else {
-        return Err(
-            "Select a workspace with `nucli idea --workspace <id> <command>`. Run `nucli idea workspaces` to list IDs."
-                .into(),
-        );
-    };
-    let workspace = workspaces
-        .iter()
-        .find(|workspace| !workspace.closed && workspace.host.is_none() && workspace.id == id)
-        .ok_or("No open local workspace with that ID.")?;
-    Ok((Scope { workspace, project, actor }, args))
-}
-
 fn id(value: &str) -> Result<String, String> {
-    if value.len() > 64
-        || !value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        || !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(
-            "Start the ID with an ASCII letter or digit. Use up to 64 ASCII letters, digits, hyphens and underscores."
-                .into(),
-        );
+    let fits = value.len() <= 64
+        && value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    match fits {
+        true => Ok(value.into()),
+        false => Err(format!("\"{value}\" is not an ID: use up to 64 ASCII letters, digits, - and _.")),
     }
-    Ok(value.into())
 }
 
 fn text(value: &str) -> Result<String, String> {
-    if value.trim().is_empty() {
-        return Err("Provide nonempty text.".into());
+    match value.trim().is_empty() {
+        true => Err("Give a text that is not empty.".into()),
+        false => Ok(value.into()),
     }
-    Ok(value.into())
 }
 
-fn parse(
-    args: &[String],
-    target: impl FnOnce(&str, Option<&str>, bool) -> Result<String, String>,
-) -> Result<Command, String> {
-    let Some((verb, args)) = args.split_first() else { return Err("Run `nucli idea help` for commands.".into()) };
-    match (verb.as_str(), args) {
-        ("list", []) => Ok(Command::List),
-        ("show", [idea]) => Ok(Command::Show(id(idea)?)),
-        ("read", [idea, question]) => Ok(Command::Read(id(idea)?, id(question)?)),
-        ("assign", [idea, query, note @ ..]) if note.len() <= 1 => {
-            let note = note.first().cloned();
-            Ok(Command::Assign {
-                idea: id(idea)?,
-                query: id(query)?,
-                target: target(query, note.as_deref(), false),
-                note,
-                parent: None,
-            })
+fn json(value: impl Serialize) -> Result<String, String> {
+    serde_json::to_string(&value).map_err(|error| error.to_string())
+}
+
+fn actor(caller: Option<&str>, cx: &App) -> Actor {
+    match caller {
+        None => Actor::User,
+        Some(tab) if super::is_nucleus(Some(tab), cx) => Actor::Nucleus,
+        Some(tab) => Actor::Tab(tab.into()),
+    }
+}
+
+fn workspace_of_idea(caller: Option<&str>, idea: &str, actor: &Actor, cx: &App) -> Result<String, String> {
+    let store = store::store(cx).read(cx);
+    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+    store
+        .workspaces
+        .iter()
+        .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
+        .find(|workspace| workspace.nucleus.ideas.iter().any(|known| known.id == idea && known.visible_to(actor)))
+        .map(|workspace| workspace.id.clone())
+        .ok_or_else(|| format!("No idea {idea} here. Run `nucli idea list`."))
+}
+
+pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
+    let actor = actor(caller, cx);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
+        ["list"] => list(caller, &actor, cx),
+        ["show", idea] => {
+            let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
+            let store = store::store(cx).read(cx);
+            let ideas = &store.workspace(&workspace).ok_or("The workspace is closed.")?.nucleus.ideas;
+            json(ideas.iter().find(|known| known.id == *idea))
         }
-        ("child", [parent, idea, query]) => Ok(Command::Assign {
-            idea: id(idea)?,
-            query: id(query)?,
-            target: target(query, None, true),
-            note: None,
-            parent: Some(id(parent)?),
-        }),
-        ("report", [idea, event, kind, words]) => {
-            let kind = match kind.as_str() {
+        ["assign", idea, tab, note @ ..] if note.len() <= 1 => {
+            if !actor.manages() {
+                return Err("Only the user or the Nucleus assigns an idea.".into());
+            }
+            let note = note.first().map(|note| note.to_string());
+            assign(caller, actor, id(idea)?, tab, note, None, cx)
+        }
+        ["child", parent, idea, tab] => {
+            let workspace = workspace_of_idea(caller, parent, &actor, cx)?;
+            let owns = store::store(cx)
+                .read(cx)
+                .workspace(&workspace)
+                .and_then(|state| state.nucleus.ideas.iter().find(|known| known.id == *parent))
+                .is_some_and(|known| matches!(&actor, Actor::Tab(tab) if *tab == known.tab));
+            if !owns {
+                return Err(format!("Only the agent idea {parent} is assigned to links children to it."));
+            }
+            assign(caller, actor, id(idea)?, tab, None, Some(parent.to_string()), cx)
+        }
+        ["report", idea, entry, kind, words] => {
+            let kind = match *kind {
                 "step" => Report::Step,
                 "progress" => Report::Progress,
                 "blocker" => Report::Blocker,
                 "result" => Report::Result,
-                _ => return Err("Choose step, progress, blocker or result for the report kind.".into()),
+                _ => return Err("The kind is step, progress, blocker or result.".into()),
             };
-            Ok(Command::Record(id(idea)?, Event::Report { id: id(event)?, kind, text: text(words)? }))
+            record(caller, actor, idea, Event::Report { id: id(entry)?, kind, text: text(words)? }, cx)
         }
-        ("ask", [idea, question, words, options @ ..]) => {
+        ["ask", idea, question, words, options @ ..] => {
             let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
-            Ok(Command::Record(id(idea)?, Event::Question { id: id(question)?, text: text(words)?, options }))
+            record(caller, actor, idea, Event::Question { id: id(question)?, text: text(words)?, options }, cx)
         }
-        ("answer", [idea, question, words]) => {
-            Ok(Command::Record(id(idea)?, Event::Answer { question: id(question)?, text: text(words)? }))
+        ["answer", idea, question, words] => {
+            record(caller, actor, idea, Event::Answer { question: id(question)?, text: text(words)? }, cx)
         }
-        _ => Err("Invalid idea command. Run `nucli idea help`.".into()),
+        _ => Err("Run `nucli idea help` for the commands.".into()),
     }
 }
 
-struct AgentTab<'a> {
-    launched_by: Option<&'a str>,
-}
-
-impl Scope<'_> {
-    fn target<'a>(
-        &self,
-        query: &str,
-        note: Option<&str>,
-        child: bool,
-        agent: impl FnOnce(&str) -> Option<AgentTab<'a>>,
-    ) -> Result<String, String> {
-        let tabs = self
-            .workspace
-            .all_projects()
-            .filter(|project| self.project.as_ref().is_none_or(|path| &project.path == path))
-            .flat_map(|project| &project.tabs);
-        let id = find_tab_id(tabs, query)?;
-        let target = agent(id).ok_or("Select a local agent tab.")?;
-        if child && !matches!(&self.actor, Actor::Tab(tab) if target.launched_by == Some(tab.as_str())) {
-            return Err("Select a child tab you started with `nucli new`.".into());
-        }
-        if let Some(note) = note
-            && !self
-                .workspace
-                .nucleus
-                .notes
-                .iter()
-                .any(|known| known.name == note && known.tab.as_deref().is_none_or(|tab| tab == id))
-        {
-            return Err("Select a workspace note for this tab or a note without a tab.".into());
-        }
-        Ok(id.into())
+fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Summary<'a> {
+        id: &'a str,
+        tab: &'a str,
+        note: Option<&'a str>,
+        parent: Option<&'a str>,
+        pending: Vec<&'a str>,
     }
+    let store = store::store(cx).read(cx);
+    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+    let ideas: Vec<Summary> = store
+        .workspaces
+        .iter()
+        .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
+        .flat_map(|workspace| &workspace.nucleus.ideas)
+        .filter(|idea| idea.visible_to(actor))
+        .map(|idea| Summary {
+            id: &idea.id,
+            tab: crate::control::short(&idea.tab),
+            note: idea.note.as_deref(),
+            parent: idea.parent.as_deref(),
+            pending: idea
+                .pending()
+                .into_iter()
+                .filter_map(|entry| match &entry.event {
+                    Event::Question { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        })
+        .collect();
+    json(ideas)
 }
 
-enum Prepared {
-    Immediate(String),
-    Execute { workspace: String, actor: Actor, command: Command },
-}
-
-fn prepare<'a>(
+fn assign(
     caller: Option<&str>,
-    args: &[String],
-    workspaces: &[Workspace],
-    agent: impl FnOnce(&str) -> Option<AgentTab<'a>>,
-) -> Result<Prepared, String> {
-    if wants_help(args) {
-        return Ok(Prepared::Immediate(HELP.into()));
-    }
-    if matches!(args, [verb] if verb == "workspaces") {
-        if caller.is_some() {
-            return Err("Run this command from an external terminal.".into());
-        }
-        let entries: Vec<_> = workspaces
-            .iter()
-            .filter(|workspace| !workspace.closed && workspace.host.is_none())
-            .map(|workspace| serde_json::json!({"id": workspace.id, "name": workspace.name}))
-            .collect();
-        return serde_json::to_string(&entries).map(Prepared::Immediate).map_err(|error| error.to_string());
-    }
-    let (scope, args) = scope(caller, args, workspaces)?;
-    let command = parse(args, |tab, note, child| scope.target(tab, note, child, agent))?;
-    Ok(Prepared::Execute { workspace: scope.workspace.id.clone(), actor: scope.actor, command })
-}
-
-pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let state = store::store(cx).read(cx);
-    let prepared = prepare(caller, args, &state.workspaces, |tab| {
-        let session = state.session(tab)?.read(cx);
-        (session.kind == Kind::Agent && session.remote.is_none())
-            .then_some(AgentTab { launched_by: session.launched_by.as_deref() })
-    })?;
-    let (workspace, actor, command) = match prepared {
-        Prepared::Immediate(text) => return Ok(done(Ok(text))),
-        Prepared::Execute { workspace, actor, command } => (workspace, actor, command),
+    actor: Actor,
+    idea: String,
+    tab: &str,
+    note: Option<String>,
+    parent: Option<String>,
+    cx: &mut App,
+) -> Result<String, String> {
+    let session = match &parent {
+        None => find(caller, Some(&tab.to_string()), cx)?,
+        Some(_) => started_by(caller, tab, cx)?,
     };
-    let dir = crate::paths::data_dir().join("ideas");
-    Ok(later(
-        async move |cx| {
-            let id = workspace.clone();
-            let outcome =
-                cx.background_executor().spawn(async move { ideas::execute(&dir, &id, actor, command) }).await?;
-            if let Some(notice) = outcome.notice {
-                cx.update(|cx| notify(&workspace, notice, cx));
-            }
-            Ok(outcome.text)
-        },
-        cx,
-    ))
-}
-
-fn notify(workspace: &str, notice: Notice, cx: &mut App) {
+    let session = session.read(cx);
+    if session.kind != Kind::Agent || session.remote.is_some() {
+        return Err(format!("Tab {tab} is not an agent on this computer."));
+    }
+    let tab = session.id.clone();
     let store = store::store(cx);
-    let (tab, message) = match notice {
-        Notice::Assigned { idea, tab } => (
-            tab,
-            format!("[nucli] Idea {idea} is assigned to you. Run `nucli idea show {idea}` and `nucli idea help`."),
-        ),
-        Notice::Answered { idea, question, tab } => (
-            tab,
-            format!(
-                "[nucli] Question {question} on idea {idea} was answered. Run `nucli idea read {idea} {question}`."
-            ),
-        ),
-        Notice::Asked { idea, question } => {
-            store.update(cx, |store, cx| {
-                store.tell_nucleus(
-                    workspace,
-                    format!("[nucli] Question {question} on idea {idea}. Run `nucli idea read {idea} {question}`."),
-                    cx,
-                );
-            });
-            return;
-        }
-    };
-    let state = store.read(cx);
-    if let Some(session) = state.session(&tab)
-        && state.workspace_of(&tab).is_some_and(|known| known.id == workspace)
+    let workspace = store.read(cx).workspace_of(&tab).map(|state| state.id.clone()).ok_or("The tab is gone.")?;
+    let elsewhere = store
+        .read(cx)
+        .workspaces
+        .iter()
+        .any(|state| state.id != workspace && state.nucleus.ideas.iter().any(|known| known.id == idea));
+    if elsewhere {
+        return Err(format!("Idea {idea} is used in another workspace."));
+    }
+    if let Some(note) = &note
+        && !store
+            .read(cx)
+            .workspace(&workspace)
+            .is_some_and(|state| state.nucleus.notes.iter().any(|known| known.name == *note))
     {
-        session.clone().update(cx, |session, _| session.inbox.push(message));
+        return Err(format!("No note {note}. Run `nucli notes`."));
+    }
+    let assigned = Idea { id: idea.clone(), tab: tab.clone(), note, parent, log: Vec::new() };
+    let fresh = store.update(cx, |store, cx| {
+        let state = store.workspace_mut(&workspace).ok_or("The workspace is closed.")?;
+        let fresh = ideas::assign(&mut state.nucleus.ideas, assigned, actor)?;
+        if fresh {
+            store.changed(cx);
+        }
+        Ok::<_, String>(fresh)
+    })?;
+    if fresh && let Some(session) = store.read(cx).session(&tab).cloned() {
+        let line = format!("[nucli] Idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
+        session.update(cx, |session, _| session.inbox.push(line));
+    }
+    Ok(format!("Idea {idea} is assigned to {}.", crate::control::short(&tab)))
+}
+
+fn started_by(caller: Option<&str>, tab: &str, cx: &App) -> Result<gpui::Entity<crate::session::Session>, String> {
+    let store = store::store(cx).read(cx);
+    let started: Vec<String> = store
+        .sessions
+        .iter()
+        .filter(|(_, session)| session.read(cx).launched_by.as_deref() == caller)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let id = find_tab_id(&started, tab).map_err(|_| format!("You started no tab {tab} with `nucli new`."))?;
+    store.session(id).cloned().ok_or_else(|| format!("Tab {tab} is gone."))
+}
+
+fn record(caller: Option<&str>, actor: Actor, idea: &str, event: Event, cx: &mut App) -> Result<String, String> {
+    let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
+    match ideas::record_in(&workspace, idea, actor, event, cx)? {
+        Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
     }
 }

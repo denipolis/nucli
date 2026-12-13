@@ -235,6 +235,8 @@ pub struct NucleusFile {
     pub tab: Option<SavedTab>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ideas: Vec<crate::ideas::Idea>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]

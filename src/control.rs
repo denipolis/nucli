@@ -19,7 +19,7 @@ use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
 use crate::{paths, settings};
 
-pub(crate) mod ideas;
+mod ideas;
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -200,7 +200,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "open" => done(open(caller, &args, cx)),
         "note" => done(note(caller, &args, cx)),
         "notes" => done(notes(caller, cx)),
-        "idea" => ideas::handle(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
+        "idea" => done(ideas::handle(caller, &args, cx)),
         _ => done(Err(format!("Unknown command \"{command}\". Run `nucli help`."))),
     }
 }
@@ -1184,6 +1184,19 @@ mod tests {
 
     fn message(role: Role, text: &str) -> Message {
         Message::new(role, text)
+    }
+
+    #[test]
+    fn binds_a_token_to_its_tab_and_launch() {
+        let credentials = Credentials::new();
+        let request =
+            |token: String, tab: Option<&str>| Request { token, tab: tab.map(String::from), args: Vec::new() };
+        assert!(credentials.allows(&request(credentials.tab_token("a"), Some("a"))));
+        assert!(!credentials.allows(&request(credentials.tab_token("a"), Some("nucleus"))));
+        assert!(!credentials.allows(&request(credentials.tab_token("a"), None)));
+        assert!(credentials.allows(&request(credentials.user.clone(), None)));
+        assert!(!credentials.allows(&request(credentials.user.clone(), Some("a"))));
+        assert!(!Credentials::new().allows(&request(credentials.tab_token("a"), Some("a"))));
     }
 
     #[test]

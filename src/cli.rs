@@ -15,13 +15,6 @@ pub fn arguments() -> Option<Vec<String>> {
 }
 
 pub fn run(mut args: Vec<String>) -> i32 {
-    if let [command, rest @ ..] = args.as_slice()
-        && command == "idea"
-        && crate::control::ideas::wants_help(rest)
-    {
-        print!("{}", crate::control::ideas::HELP);
-        return 0;
-    }
     if args.last().map(String::as_str) == Some("-") {
         let mut text = String::new();
         if std::io::stdin().read_to_string(&mut text).is_err() {
