@@ -86,6 +86,7 @@ pub enum Kind {
 pub fn timeline<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a crate::ideas::Entry)> {
     let mut entries: Vec<_> = family.iter().flat_map(|idea| idea.log.iter().map(move |entry| (*idea, entry))).collect();
     entries.sort_by_key(|(_, entry)| entry.at);
+    entries.dedup_by_key(|(_, entry)| entry.at);
     entries
 }
 
@@ -100,8 +101,10 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &crate::ideas::Entry) ->
         Actor::User => "you".to_string(),
         Actor::Nucleus => "nucleus".to_string(),
         Actor::Nucli => "nucli".to_string(),
-        Actor::Tab(tab) if *tab == member.tab => member.id.clone(),
-        Actor::Tab(tab) => crate::control::short(tab).to_string(),
+        Actor::Tab(tab) => family
+            .iter()
+            .find(|known| known.tab == *tab)
+            .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone()),
     };
     let who = name(&entry.by);
     let (kind, what) = match &entry.event {
@@ -524,7 +527,8 @@ mod tests {
         let answer = Event::Answer { question: "tone".into(), text: "Yes".into() };
         assert!(matches!(record(&mut ideas, "docs", Actor::User, answer), Ok(Recorded::New(_))));
         assert!(record(&mut ideas, "feature", lead.clone(), Event::Done { step: "api".into() }).is_ok());
-        assert!(crate::ideas::log(&mut ideas, Actor::Nucleus, lead, "Ship it today."));
+        assert!(crate::ideas::log(&mut ideas, Actor::Nucleus, lead.clone(), "Ship it today."));
+        assert!(crate::ideas::log(&mut ideas, lead, Actor::Tab("helper".into()), "Formal it is."));
         let family: Vec<&Idea> = vec![&ideas[0], &ideas[1]];
         let lines: Vec<String> = timeline(&family)
             .into_iter()
@@ -538,7 +542,8 @@ mod tests {
                 "docs asks: Formal?",
                 "you decided: Yes",
                 "feature did Build the API",
-                "nucleus → feature: Ship it today."
+                "nucleus → feature: Ship it today.",
+                "feature → docs: Formal it is."
             ]
         );
     }
