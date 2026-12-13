@@ -279,8 +279,23 @@ pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut 
     Ok(recorded)
 }
 
+fn agent_message(idea: &str, entry: &Entry) -> Option<String> {
+    let message = match &entry.event {
+        Event::Answer { question, text } => format!("answer to question {question}: {text}"),
+        Event::Done { step } if entry.by == Actor::User => format!("the user completed step {step}"),
+        Event::Unblocked { blocker } if entry.by == Actor::User => format!("the user cleared blocker {blocker}"),
+        _ => return None,
+    };
+    Some(format!("[nucli] idea {idea}: {message}"))
+}
+
 fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
     let store = store::store(cx);
+    if let Some(line) = agent_message(idea, entry)
+        && let Some(session) = store.read(cx).session(tab).cloned()
+    {
+        session.update(cx, |session, _| session.inbox.push(line));
+    }
     match &entry.event {
         Event::Question { id, text, options } => {
             let title = store.read(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
@@ -294,15 +309,9 @@ fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
             );
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
-        Event::Answer { question, text } => {
-            if let Some(session) = store.read(cx).session(tab).cloned() {
-                let line = format!("[nucli] idea {idea}: answer to question {question}: {text}");
-                session.update(cx, |session, _| session.inbox.push(line));
-            }
-            if entry.by == Actor::User {
-                let line = format!("[nucli] idea {idea}: the user answered question {question}: {text}");
-                store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
-            }
+        Event::Answer { question, text } if entry.by == Actor::User => {
+            let line = format!("[nucli] idea {idea}: the user answered question {question}: {text}");
+            store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
         Event::Blocker { text, .. } if entry.by != Actor::Nucleus => {
             let line = format!("[nucli] idea {idea} is blocked: {text}");
@@ -325,6 +334,19 @@ mod tests {
 
     fn agent() -> Actor {
         Actor::Tab("agent".into())
+    }
+
+    #[test]
+    fn tells_the_agent_when_the_user_resolves_an_item() {
+        for (event, message) in [
+            (Event::Done { step: "build".into() }, "[nucli] idea feature: the user completed step build"),
+            (Event::Unblocked { blocker: "key".into() }, "[nucli] idea feature: the user cleared blocker key"),
+        ] {
+            let mut entry = Entry { at: 1, by: Actor::User, event };
+            assert_eq!(agent_message("feature", &entry).as_deref(), Some(message));
+            entry.by = agent();
+            assert_eq!(agent_message("feature", &entry), None);
+        }
     }
 
     #[test]

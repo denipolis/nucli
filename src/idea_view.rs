@@ -70,6 +70,38 @@ fn prefixed(root: &Idea, member: &Idea, text: &str) -> String {
     }
 }
 
+struct OpenItem<'a> {
+    idea: &'a Idea,
+    id: &'a str,
+    text: &'a str,
+    event: Event,
+}
+
+fn open_items<'a>(family: &[&'a Idea]) -> Vec<OpenItem<'a>> {
+    let mut items = Vec::new();
+    for (index, &idea) in family.iter().enumerate() {
+        for entry in &idea.log {
+            let (id, text, event) = match &entry.event {
+                Event::Step { id, text } if index == 0 && idea.closed(id).is_none() => {
+                    (id, text, Event::Done { step: id.clone() })
+                }
+                Event::Blocker { id, text } if idea.closed(id).is_none() => {
+                    (id, text, Event::Unblocked { blocker: id.clone() })
+                }
+                _ => continue,
+            };
+            items.push(OpenItem { idea, id, text, event });
+        }
+    }
+    items
+}
+
+fn resolve(view: &mut WorkspaceView, idea: &str, event: &Event, cx: &mut Context<WorkspaceView>) {
+    if let Err(error) = crate::ideas::record_in(&view.workspace, idea, Actor::User, event.clone(), cx) {
+        crate::actions::alert(&view.workspace, "Idea not updated", error, cx);
+    }
+}
+
 pub enum Kind {
     Plan,
     Done,
@@ -168,18 +200,53 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
         })
         .collect();
     group(note, "Questions", theme.orange, questions, &mut rows, cx);
-    let blockers = family
-        .iter()
-        .flat_map(|member| member.blockers().into_iter().map(move |text| prefixed(idea, member, text)))
-        .map(|text| line(icons::CROSS, theme.orange, text, theme.text))
-        .collect();
+    let mut blockers = Vec::new();
+    let mut steps = Vec::new();
+    for item in open_items(&family) {
+        let owner = item.idea.id.clone();
+        let id = SharedString::from(format!("idea-item-{owner}:{}", item.id));
+        let text = prefixed(idea, item.idea, item.text);
+        let step = matches!(item.event, Event::Done { .. });
+        let click = cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            resolve(view, &owner, &item.event, cx);
+        });
+        let row = div().flex().gap(px(6.0));
+        let label = div().flex_1().min_w_0().text_color(theme.text).child(text);
+        if step {
+            let mark = div()
+                .id(id)
+                .flex_none()
+                .min_w(px(10.0))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.accent))
+                .tooltip(ui::tooltip("Complete step"))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(click)
+                .child("○");
+            steps.push(row.child(mark).child(label).into_any_element());
+        } else {
+            let clear = crate::nucleus_view::hover_action(
+                format!("clear-{id}"),
+                id.clone(),
+                icons::CLOSE,
+                "Clear blocker",
+                &theme,
+            )
+            .cursor_pointer()
+            .on_click(click);
+            blockers.push(
+                row.id(id.clone())
+                    .group(id)
+                    .child(div().flex_none().min_w(px(10.0)).text_color(theme.orange).child(icons::CROSS))
+                    .child(label)
+                    .child(clear)
+                    .into_any_element(),
+            );
+        }
+    }
     group(note, "Blockers", theme.orange, blockers, &mut rows, cx);
-    let steps = idea
-        .steps()
-        .into_iter()
-        .filter(|(_, done)| !done)
-        .map(|(text, _)| line("○", theme.muted, text.into(), theme.text))
-        .collect();
     group(note, "Steps", theme.blue, steps, &mut rows, cx);
     let results =
         idea.results().into_iter().map(|text| line(icons::CHECK, theme.green, text.into(), theme.text)).collect();
@@ -316,7 +383,8 @@ pub fn plan_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
 pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
     let theme = ui::theme(cx);
-    let items: Vec<_> = state
+    let mut actions = Vec::new();
+    let mut items: Vec<_> = state
         .nucleus
         .ideas
         .iter()
@@ -324,7 +392,23 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
         .filter_map(|idea| {
             let name = idea.note.clone().filter(|name| state.nucleus.notes.iter().any(|known| known.name == *name))?;
             let (done, total) = idea.progress();
-            let asks = family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>();
+            let family = family(state, idea);
+            for item in open_items(&family) {
+                let (label, glyph, color) = match item.event {
+                    Event::Done { .. } => ("Complete step", icons::CHECK, theme.green),
+                    _ => ("Clear blocker", icons::CLOSE, theme.orange),
+                };
+                let owner = item.idea.id.clone();
+                let title = format!("{label} · {}", item.text);
+                let detail = format!("{owner} · {}", item.id);
+                actions.push(
+                    palette::Item::new(title, move |view, _, cx| resolve(view, &owner, &item.event, cx))
+                        .glyph(glyph, Some(color))
+                        .detail(detail)
+                        .keywords([item.idea.id.clone(), item.id.to_string()]),
+                );
+            }
+            let asks = family.iter().map(|member| member.pending().len()).sum::<usize>();
             let detail = match asks {
                 0 => format!("{done}/{total}"),
                 asks => format!("{} {asks} · {done}/{total}", icons::QUESTION),
@@ -340,6 +424,15 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
         .collect();
     if items.is_empty() {
         return;
+    }
+    if !actions.is_empty() {
+        items.push(
+            palette::Item::new("Complete a step or clear a blocker…", move |view, window, cx| {
+                let palette = cx.new(|cx| Palette::new("steps and blockers", "pick an item", actions.clone(), 0, cx));
+                view.show_palette(palette, window, cx);
+            })
+            .glyph(icons::CHECK, Some(theme.green)),
+        );
     }
     let palette = cx.new(|cx| Palette::new("show idea", "flashes its note beside the Nucleus chat", items, 0, cx));
     view.show_palette(palette, window, cx);
@@ -506,6 +599,52 @@ pub fn chat_strip(
 mod tests {
     use super::*;
     use crate::ideas::{Entry, Recorded, assign, record};
+
+    #[test]
+    fn resolves_open_items_on_the_owning_idea() {
+        let mut ideas = vec![
+            Idea { id: "feature".into(), tab: "lead".into(), note: None, parent: None, log: Vec::new() },
+            Idea {
+                id: "docs".into(),
+                tab: "helper".into(),
+                note: None,
+                parent: Some("feature".into()),
+                log: Vec::new(),
+            },
+        ];
+        let lead = Actor::Tab("lead".into());
+        let helper = Actor::Tab("helper".into());
+        let step = Event::Step { id: "build".into(), text: "Build".into() };
+        let blocker = Event::Blocker { id: "key".into(), text: "No key".into() };
+        record(&mut ideas, "feature", lead.clone(), step.clone()).unwrap();
+        record(&mut ideas, "feature", lead, blocker.clone()).unwrap();
+        record(&mut ideas, "docs", helper.clone(), step).unwrap();
+        record(&mut ideas, "docs", helper, blocker).unwrap();
+
+        let items = open_items(&[&ideas[0], &ideas[1]]);
+        assert_eq!(items.len(), 3);
+        let actions = items.into_iter().map(|item| (item.idea.id.clone(), item.event)).collect::<Vec<_>>();
+        for (idea, event) in [actions[0].clone(), actions[2].clone()] {
+            let result = record(&mut ideas, &idea, Actor::User, event.clone()).unwrap();
+            let Recorded::New(entry) = result else { panic!() };
+            assert_eq!(entry.by, Actor::User);
+            assert!(matches!(record(&mut ideas, &idea, Actor::User, event), Ok(Recorded::Repeated(_))));
+        }
+        assert_eq!(ideas[0].progress(), (1, 1));
+        assert_eq!(ideas[1].progress(), (0, 1));
+        assert!(ideas[1].blockers().is_empty());
+        let family = [&ideas[0], &ideas[1]];
+        let remaining = open_items(&family);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].idea.id, "feature");
+        assert_eq!(remaining[0].id, "key");
+        let activity: Vec<_> = timeline(&family)
+            .into_iter()
+            .filter(|(_, entry)| entry.by == Actor::User)
+            .map(|(idea, entry)| describe(&family, idea, entry).1)
+            .collect();
+        assert_eq!(activity, ["you did Build", "you cleared No key"]);
+    }
 
     #[test]
     fn orders_the_activity_of_an_idea_and_its_children() {
