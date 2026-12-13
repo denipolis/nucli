@@ -3840,7 +3840,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
-                    cx.listener(|session, _, _, _| session.chat.selection.pressed = None),
+                    cx.listener(|session, event: &gpui::MouseUpEvent, _, cx| {
+                        if session.chat.selection.pressed.is_some() {
+                            session.chat.selection.release(event.position);
+                            cx.notify();
+                        }
+                    }),
                 )
                 .on_action(cx.listener(|session, _: &crate::text_input::Copy, _, cx| session.copy_selection(cx)))
                 .on_action(cx.listener(|session, _: &crate::commands::Copy, _, cx| session.copy_selection(cx)))
