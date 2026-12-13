@@ -747,6 +747,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         }
         lines.extend(crate::idea_view::rows(state, note, cx));
         lines.extend(crate::note_text::rows(view, state, note, cx));
+        lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
     let items = note_menu(note);

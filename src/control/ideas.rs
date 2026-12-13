@@ -10,7 +10,8 @@ use crate::store;
 pub const HELP: &str = "Track the work on an idea and the questions it raises. Replies are JSON.
 
   nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab; its progress shows on
-                                              the note <note>, else <idea> (made when missing)
+                                              the note <note>, else <idea> (made when missing), which the
+                                              plan note lists
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
   nucli idea list                             the ideas you see: progress, blockers, results, open questions
   nucli idea show <idea>                      an idea and its activity, in order
