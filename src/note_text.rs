@@ -80,6 +80,37 @@ pub fn edit(text: &str, edit: &Edit) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+pub fn drop_notes(notes: &mut Vec<Note>, keep: impl Fn(&Note) -> bool) {
+    let gone: Vec<Note> = notes.iter().filter(|note| !keep(note)).cloned().collect();
+    if gone.is_empty() {
+        return;
+    }
+    notes.retain(|note| keep(note));
+    let dead = |name: &str| target(&gone, name).is_some() && target(notes, name).is_none();
+    let texts: Vec<Option<String>> = notes.iter().map(|note| unlink(&note.text, &dead)).collect();
+    for (note, text) in notes.iter_mut().zip(texts) {
+        if let Some(text) = text {
+            note.text = text;
+        }
+    }
+}
+
+fn unlink(text: &str, dead: &impl Fn(&str) -> bool) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let stale: Vec<usize> = blocks(&lines)
+        .filter_map(|(at, block)| match block {
+            Block::Item(_, _, item) => linked(item).1.is_some_and(dead).then_some(at),
+            _ => None,
+        })
+        .collect();
+    for &at in &stale {
+        let Block::Item(_, _, item) = crate::chat_text::block(&lines[at]) else { continue };
+        let head = &lines[at][..lines[at].len() - item.len()];
+        lines[at] = format!("{head}{}", linked(item).0);
+    }
+    (!stale.is_empty()).then(|| lines.join("\n"))
+}
+
 fn move_to(lines: &mut Vec<String>, at: usize, group: &str) -> Result<(), String> {
     let moved: Vec<String> = lines.drain(at..at + span(lines, at)).collect();
     let depth = indent(&moved[0]);
@@ -682,6 +713,25 @@ mod tests {
             "## To Do\n  - [ ] Logout @3f2a"
         );
         assert_eq!(edited("- [ ] Docs @docs", Edit::Link("Docs".into(), "3f2a".into())), "- [ ] Docs @3f2a");
+    }
+
+    #[test]
+    fn drops_the_links_to_removed_notes() {
+        let note = |name: &str, tab: Option<&str>, text: &str| Note {
+            name: name.into(),
+            tab: tab.map(String::from),
+            text: text.into(),
+            ..Default::default()
+        };
+        let mut notes = vec![
+            note("plan", None, "## Working\n- [ ] Form @2b01\n- [ ] Docs @docs\n```\n- [ ] x @2b01\n```"),
+            note("2b019cf8", Some("2b019cf8-aaaa"), "task"),
+            note("docs", None, "- [ ] Write"),
+        ];
+        drop_notes(&mut notes, |note| note.tab.is_none());
+        let names: Vec<&str> = notes.iter().map(|note| note.name.as_str()).collect();
+        assert_eq!(names, ["plan", "docs"]);
+        assert_eq!(notes[0].text, "## Working\n- [ ] Form\n- [ ] Docs @docs\n```\n- [ ] x @2b01\n```");
     }
 
     #[test]

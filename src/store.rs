@@ -964,7 +964,7 @@ impl Store {
         if target.nucleus.watching.as_deref() == Some(id) {
             target.nucleus.watching = None;
         }
-        target.nucleus.notes.retain(|note| note.tab.as_deref() != Some(id));
+        crate::note_text::drop_notes(&mut target.nucleus.notes, |note| note.tab.as_deref() != Some(id));
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {
             target.selected = Some(match next {
@@ -1208,7 +1208,9 @@ impl Store {
                 target.selected = None;
             }
             target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(|tab| valid.contains(tab)));
-            target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(|tab| valid.contains(tab)));
+            crate::note_text::drop_notes(&mut target.nucleus.notes, |note| {
+                note.tab.as_ref().is_none_or(|tab| valid.contains(tab))
+            });
         }
         self.restore_nucleus(workspace, cx);
         cx.notify();

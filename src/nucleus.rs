@@ -420,7 +420,7 @@ impl Store {
     pub fn remove_note(&mut self, workspace: &str, name: &str, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.workspace_mut(workspace) else { return false };
         let before = target.nucleus.notes.len();
-        target.nucleus.notes.retain(|note| note.name != name);
+        crate::note_text::drop_notes(&mut target.nucleus.notes, |note| note.name != name);
         let removed = target.nucleus.notes.len() != before;
         self.changed(cx);
         removed
