@@ -199,8 +199,8 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
             };
         }
     }
-    if let Some(last) = idea.log.last().filter(|last| same(last)) {
-        return Ok(Recorded::Repeated(last.clone()));
+    if let Some(previous) = idea.log.iter().find(|previous| same(previous)) {
+        return Ok(Recorded::Repeated(previous.clone()));
     }
     let entry = Entry { at, by, event };
     idea.log.push(entry.clone());
@@ -326,6 +326,7 @@ mod tests {
         assert!(run(agent(), Event::Unblocked { blocker: "parse".into() }).is_err());
         assert!(run(agent(), Event::Blocker { id: "key".into(), text: "No key".into() }).is_ok());
         assert!(run(agent(), Event::Result { text: "Parser done".into() }).is_ok());
+        assert!(run(agent(), Event::Action { text: "Read the loader".into() }).is_ok());
         assert!(matches!(run(agent(), Event::Result { text: "Parser done".into() }), Ok(Recorded::Repeated(_))));
         assert_eq!(ideas[0].progress(), (1, 2));
         assert_eq!(ideas[0].steps(), [("Parse", true), ("Write", false)]);
