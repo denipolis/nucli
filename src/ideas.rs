@@ -18,21 +18,44 @@ impl Actor {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Report {
-    Step,
-    Progress,
-    Blocker,
-    Result,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Report { id: String, kind: Report, text: String },
+    Step { id: String, text: String },
+    Done { step: String },
+    Action { text: String },
+    Blocker { id: String, text: String },
+    Unblocked { blocker: String },
+    Result { text: String },
     Question { id: String, text: String, options: Vec<String> },
     Answer { question: String, text: String },
     Child { idea: String, tab: String },
+}
+
+impl Event {
+    fn declares(&self) -> Option<&str> {
+        match self {
+            Event::Step { id, .. } | Event::Blocker { id, .. } | Event::Question { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn closes(&self) -> Option<&str> {
+        match self {
+            Event::Done { step: id } | Event::Unblocked { blocker: id } | Event::Answer { question: id, .. } => {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    fn pairs_with(&self, declared: &Event) -> bool {
+        matches!(
+            (self, declared),
+            (Event::Done { .. }, Event::Step { .. })
+                | (Event::Unblocked { .. }, Event::Blocker { .. })
+                | (Event::Answer { .. }, Event::Question { .. })
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -57,21 +80,60 @@ pub struct Idea {
 
 impl Idea {
     pub fn visible_to(&self, actor: &Actor) -> bool {
-        actor.manages() || matches!(actor, Actor::Tab(tab) if *tab == self.tab)
+        actor.manages() || self.assigned_to(actor)
     }
 
-    pub fn question(&self, id: &str) -> Option<&Entry> {
-        self.log.iter().find(|entry| matches!(&entry.event, Event::Question { id: known, .. } if known == id))
+    fn assigned_to(&self, actor: &Actor) -> bool {
+        matches!(actor, Actor::Tab(tab) if *tab == self.tab)
     }
 
-    pub fn answer(&self, id: &str) -> Option<&Entry> {
-        self.log.iter().find(|entry| matches!(&entry.event, Event::Answer { question, .. } if question == id))
+    fn declared(&self, id: &str) -> Option<&Entry> {
+        self.log.iter().find(|entry| entry.event.declares() == Some(id))
+    }
+
+    pub fn closed(&self, id: &str) -> Option<&Entry> {
+        self.log.iter().find(|entry| entry.event.closes() == Some(id))
+    }
+
+    pub fn steps(&self) -> Vec<(&str, bool)> {
+        self.log
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                Event::Step { id, text } => Some((text.as_str(), self.closed(id).is_some())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn progress(&self) -> (usize, usize) {
+        let steps = self.steps();
+        (steps.iter().filter(|(_, done)| *done).count(), steps.len())
+    }
+
+    pub fn blockers(&self) -> Vec<&str> {
+        self.log
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                Event::Blocker { id, text } if self.closed(id).is_none() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn results(&self) -> Vec<&str> {
+        self.log
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                Event::Result { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn pending(&self) -> Vec<&Entry> {
         self.log
             .iter()
-            .filter(|entry| matches!(&entry.event, Event::Question { id, .. } if self.answer(id).is_none()))
+            .filter(|entry| matches!(&entry.event, Event::Question { id, .. } if self.closed(id).is_none()))
             .collect()
     }
 }
@@ -105,33 +167,40 @@ pub fn assign(ideas: &mut Vec<Idea>, idea: Idea, by: Actor) -> Result<bool, Stri
 pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<Recorded, String> {
     let at = next(ideas);
     let idea = ideas.iter_mut().find(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
-    let (previous, conflict) = match &event {
-        Event::Answer { question, .. } => {
-            if !by.manages() {
-                return Err("Only the user or the Nucleus answers a question.".into());
-            }
-            if idea.question(question).is_none() {
-                return Err(format!("No question {question} on idea {id}."));
-            }
-            (idea.answer(question), "That question already has an answer.")
-        }
-        Event::Report { id: entry, .. } | Event::Question { id: entry, .. } => {
-            if !matches!(&by, Actor::Tab(tab) if *tab == idea.tab) {
-                return Err("Only the agent the idea is assigned to reports on it.".into());
-            }
-            let previous = idea.log.iter().find(|known| match &known.event {
-                Event::Report { id, .. } | Event::Question { id, .. } => id == entry,
-                _ => false,
-            });
-            (previous, "That ID is already in use on this idea.")
-        }
+    let allowed = match &event {
+        Event::Answer { .. } => by.manages(),
+        Event::Question { .. } => idea.assigned_to(&by),
         Event::Child { .. } => return Err("Use `nucli idea child` to link a child agent.".into()),
+        _ => by.manages() || idea.assigned_to(&by),
     };
-    if let Some(previous) = previous {
-        return match previous.by == by && previous.event == event {
+    if !allowed {
+        return Err(match event {
+            Event::Answer { .. } => "Only the user or the Nucleus answers a question.".into(),
+            _ => format!("Idea {id} is not assigned to you."),
+        });
+    }
+    let same = |previous: &Entry| previous.by == by && previous.event == event;
+    if let Some(key) = event.declares()
+        && let Some(previous) = idea.declared(key)
+    {
+        return match same(previous) {
             true => Ok(Recorded::Repeated(previous.clone())),
-            false => Err(conflict.into()),
+            false => Err(format!("{key} is already used on idea {id}.")),
         };
+    }
+    if let Some(key) = event.closes() {
+        if !idea.declared(key).is_some_and(|declared| event.pairs_with(&declared.event)) {
+            return Err(format!("Nothing named {key} on idea {id} to close that way."));
+        }
+        if let Some(previous) = idea.closed(key) {
+            return match matches!(event, Event::Answer { .. }) && !same(previous) {
+                true => Err("That question already has an answer.".into()),
+                false => Ok(Recorded::Repeated(previous.clone())),
+            };
+        }
+    }
+    if let Some(last) = idea.log.last().filter(|last| same(last)) {
+        return Ok(Recorded::Repeated(last.clone()));
     }
     let entry = Entry { at, by, event };
     idea.log.push(entry.clone());
@@ -179,6 +248,10 @@ fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
                 let line = format!("[nucli] the user answered question {question} on idea {idea}: {text}");
                 store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
             }
+        }
+        Event::Blocker { text, .. } if entry.by != Actor::Nucleus => {
+            let line = format!("[nucli] idea {idea} is blocked: {text}");
+            store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
         _ => {}
     }
@@ -233,6 +306,29 @@ mod tests {
         assert_eq!(ideas[0].log[0].event, Event::Child { idea: "child".into(), tab: "helper".into() });
         let other = Idea { id: "child".into(), tab: "peer".into(), note: None, parent: None, log: Vec::new() };
         assert!(assign(&mut ideas, other, Actor::Nucleus).is_err());
+    }
+
+    #[test]
+    fn tracks_steps_blockers_and_results() {
+        let mut ideas = ideas();
+        let mut run = |by: Actor, event: Event| record(&mut ideas, "feature", by, event);
+        let step = |id: &str, text: &str| Event::Step { id: id.into(), text: text.into() };
+        assert!(run(agent(), step("parse", "Parse")).is_ok());
+        assert!(run(agent(), step("write", "Write")).is_ok());
+        assert!(run(agent(), step("parse", "Other")).is_err());
+        assert!(run(Actor::Tab("peer".into()), Event::Done { step: "parse".into() }).is_err());
+        assert!(matches!(run(agent(), Event::Done { step: "parse".into() }), Ok(Recorded::New(_))));
+        assert!(matches!(run(Actor::Nucleus, Event::Done { step: "parse".into() }), Ok(Recorded::Repeated(_))));
+        assert!(run(agent(), Event::Unblocked { blocker: "parse".into() }).is_err());
+        assert!(run(agent(), Event::Blocker { id: "key".into(), text: "No key".into() }).is_ok());
+        assert!(run(agent(), Event::Result { text: "Parser done".into() }).is_ok());
+        assert!(matches!(run(agent(), Event::Result { text: "Parser done".into() }), Ok(Recorded::Repeated(_))));
+        assert_eq!(ideas[0].progress(), (1, 2));
+        assert_eq!(ideas[0].steps(), [("Parse", true), ("Write", false)]);
+        assert_eq!(ideas[0].blockers(), ["No key"]);
+        assert_eq!(ideas[0].results(), ["Parser done"]);
+        assert!(record(&mut ideas, "feature", agent(), Event::Unblocked { blocker: "key".into() }).is_ok());
+        assert!(ideas[0].blockers().is_empty());
     }
 
     #[test]

@@ -2,26 +2,31 @@ use gpui::App;
 use serde::Serialize;
 
 use super::{caller_place, find, find_tab_id};
-use crate::ideas::{self, Actor, Event, Idea, Recorded, Report};
+use crate::ideas::{self, Actor, Event, Idea, Recorded};
 use crate::session::Kind;
 use crate::store;
 
-pub const HELP: &str = "Track work on an idea and the questions it raises. Replies are JSON.
+pub const HELP: &str = "Track the work on an idea and the questions it raises. Replies are JSON.
 
   nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab, linking a note by name
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
-  nucli idea list                             the ideas you see, with their pending question IDs
+  nucli idea list                             the ideas you see: progress, blockers, results, open questions
   nucli idea show <idea>                      an idea and its activity, in order
-  nucli idea report <idea> <id> <step|progress|blocker|result> <text>
-                                              record work on your idea
+  nucli idea step <idea> <step> <text>        plan a step
+  nucli idea done <idea> <step>               complete a step
+  nucli idea report <idea> <text>             say in one line what you did
+  nucli idea block <idea> <blocker> <text>    report what blocks you
+  nucli idea unblock <idea> <blocker>         clear a blocker
+  nucli idea result <idea> <text>             report a result
   nucli idea ask <idea> <question> <text> [<option>...]
-                                              ask the user a question, with suggested answers
-  nucli idea answer <idea> <question> <text>  answer a question (the user and the Nucleus)
+                                              ask the user, with suggested answers; the answer is typed
+                                              into your prompt as [nucli] Answer to question ...
+  nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
-The user and the Nucleus assign ideas and answer questions; an agent reports and asks on its own ideas.
-IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces, report and
-question IDs within their idea. Repeating a command with the same IDs and text changes nothing.
-Native permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
+An agent works on the ideas assigned to it; the user and the Nucleus on all of them.
+IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
+and question IDs within their idea. Repeating a command changes nothing.
+Permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
 ";
 
 fn id(value: &str) -> Result<String, String> {
@@ -96,16 +101,16 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             }
             assign(caller, actor, id(idea)?, tab, None, Some(parent.to_string()), cx)
         }
-        ["report", idea, entry, kind, words] => {
-            let kind = match *kind {
-                "step" => Report::Step,
-                "progress" => Report::Progress,
-                "blocker" => Report::Blocker,
-                "result" => Report::Result,
-                _ => return Err("The kind is step, progress, blocker or result.".into()),
-            };
-            record(caller, actor, idea, Event::Report { id: id(entry)?, kind, text: text(words)? }, cx)
+        ["step", idea, step, words] => {
+            record(caller, actor, idea, Event::Step { id: id(step)?, text: text(words)? }, cx)
         }
+        ["done", idea, step] => record(caller, actor, idea, Event::Done { step: id(step)? }, cx),
+        ["report", idea, words] => record(caller, actor, idea, Event::Action { text: text(words)? }, cx),
+        ["block", idea, blocker, words] => {
+            record(caller, actor, idea, Event::Blocker { id: id(blocker)?, text: text(words)? }, cx)
+        }
+        ["unblock", idea, blocker] => record(caller, actor, idea, Event::Unblocked { blocker: id(blocker)? }, cx),
+        ["result", idea, words] => record(caller, actor, idea, Event::Result { text: text(words)? }, cx),
         ["ask", idea, question, words, options @ ..] => {
             let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
             record(caller, actor, idea, Event::Question { id: id(question)?, text: text(words)?, options }, cx)
@@ -124,6 +129,9 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
         tab: &'a str,
         note: Option<&'a str>,
         parent: Option<&'a str>,
+        progress: (usize, usize),
+        blockers: Vec<&'a str>,
+        results: Vec<&'a str>,
         pending: Vec<&'a str>,
     }
     let store = store::store(cx).read(cx);
@@ -139,6 +147,9 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
             tab: crate::control::short(&idea.tab),
             note: idea.note.as_deref(),
             parent: idea.parent.as_deref(),
+            progress: idea.progress(),
+            blockers: idea.blockers(),
+            results: idea.results(),
             pending: idea
                 .pending()
                 .into_iter()
