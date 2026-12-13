@@ -309,15 +309,24 @@ fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
             );
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
+        _ => {
+            if let Some(line) = nucleus_message(idea, entry) {
+                store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
+            }
+        }
+    }
+}
+
+fn nucleus_message(idea: &str, entry: &Entry) -> Option<String> {
+    match &entry.event {
         Event::Answer { question, text } if entry.by == Actor::User => {
-            let line = format!("[nucli] idea {idea}: the user answered question {question}: {text}");
-            store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
+            Some(format!("[nucli] idea {idea}: the user answered question {question}: {text}"))
         }
+        Event::Done { .. } | Event::Unblocked { .. } => agent_message(idea, entry),
         Event::Blocker { text, .. } if entry.by != Actor::Nucleus => {
-            let line = format!("[nucli] idea {idea} is blocked: {text}");
-            store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
+            Some(format!("[nucli] idea {idea} is blocked: {text}"))
         }
-        _ => {}
+        _ => None,
     }
 }
 
@@ -346,6 +355,21 @@ mod tests {
             assert_eq!(agent_message("feature", &entry).as_deref(), Some(message));
             entry.by = agent();
             assert_eq!(agent_message("feature", &entry), None);
+        }
+    }
+
+    #[test]
+    fn tells_the_nucleus_when_the_user_resolves_an_item() {
+        for (event, message) in [
+            (Event::Done { step: "build".into() }, "[nucli] idea feature: the user completed step build"),
+            (Event::Unblocked { blocker: "key".into() }, "[nucli] idea feature: the user cleared blocker key"),
+        ] {
+            let mut entry = Entry { at: 1, by: Actor::User, event };
+            assert_eq!(nucleus_message("feature", &entry).as_deref(), Some(message));
+            for by in [agent(), Actor::Nucleus] {
+                entry.by = by;
+                assert_eq!(nucleus_message("feature", &entry), None);
+            }
         }
     }
 
