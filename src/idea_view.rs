@@ -80,6 +80,7 @@ pub enum Kind {
     Asked,
     Decided,
     Handoff,
+    Message,
 }
 
 pub fn timeline<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a crate::ideas::Entry)> {
@@ -95,11 +96,14 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &crate::ideas::Entry) ->
             _ => None,
         })
     };
-    let who = match &entry.by {
+    let name = |actor: &Actor| match actor {
         Actor::User => "you".to_string(),
         Actor::Nucleus => "nucleus".to_string(),
-        Actor::Tab(_) => member.id.clone(),
+        Actor::Nucli => "nucli".to_string(),
+        Actor::Tab(tab) if *tab == member.tab => member.id.clone(),
+        Actor::Tab(tab) => crate::control::short(tab).to_string(),
     };
+    let who = name(&entry.by);
     let (kind, what) = match &entry.event {
         Event::Step { text, .. } => (Kind::Plan, format!("plans {text}")),
         Event::Done { step } => (Kind::Done, format!("did {}", declared(step).unwrap_or_else(|| step.clone()))),
@@ -115,6 +119,7 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &crate::ideas::Entry) ->
             let child = family.iter().any(|known| known.id == *idea);
             (Kind::Handoff, format!("hands off {idea}{}", if child { "" } else { " (gone)" }))
         }
+        Event::Message { to, text } => (Kind::Message, format!("→ {}: {text}", name(to))),
     };
     (kind, format!("{who} {what}"))
 }
@@ -191,6 +196,7 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
                 Kind::Unblocked => (icons::CHECK, theme.muted),
                 Kind::Decided => (icons::REPLY, theme.accent),
                 Kind::Handoff => (icons::ARROW_RIGHT, theme.blue),
+                Kind::Message => (icons::SEND, theme.faint),
             };
             line(glyph, color, text, theme.muted)
         })
@@ -517,7 +523,8 @@ mod tests {
         assert!(record(&mut ideas, "docs", Actor::Tab("helper".into()), ask).is_ok());
         let answer = Event::Answer { question: "tone".into(), text: "Yes".into() };
         assert!(matches!(record(&mut ideas, "docs", Actor::User, answer), Ok(Recorded::New(_))));
-        assert!(record(&mut ideas, "feature", lead, Event::Done { step: "api".into() }).is_ok());
+        assert!(record(&mut ideas, "feature", lead.clone(), Event::Done { step: "api".into() }).is_ok());
+        assert!(crate::ideas::log(&mut ideas, Actor::Nucleus, lead, "Ship it today."));
         let family: Vec<&Idea> = vec![&ideas[0], &ideas[1]];
         let lines: Vec<String> = timeline(&family)
             .into_iter()
@@ -530,7 +537,8 @@ mod tests {
                 "feature hands off docs",
                 "docs asks: Formal?",
                 "you decided: Yes",
-                "feature did Build the API"
+                "feature did Build the API",
+                "nucleus → feature: Ship it today."
             ]
         );
     }

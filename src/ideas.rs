@@ -8,6 +8,7 @@ use crate::store;
 pub enum Actor {
     User,
     Nucleus,
+    Nucli,
     Tab(String),
 }
 
@@ -29,6 +30,7 @@ pub enum Event {
     Question { id: String, text: String, options: Vec<String> },
     Answer { question: String, text: String },
     Child { idea: String, tab: String },
+    Message { to: Actor, text: String },
 }
 
 impl Event {
@@ -170,7 +172,9 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
     let allowed = match &event {
         Event::Answer { .. } => by.manages(),
         Event::Question { .. } => idea.assigned_to(&by),
-        Event::Child { .. } => return Err("Use `nucli idea child` to link a child agent.".into()),
+        Event::Child { .. } | Event::Message { .. } => {
+            return Err("Use `nucli idea child` to link a child agent.".into());
+        }
         _ => by.manages() || idea.assigned_to(&by),
     };
     if !allowed {
@@ -207,6 +211,53 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
     Ok(Recorded::New(entry))
 }
 
+pub fn log(ideas: &mut [Idea], by: Actor, to: Actor, text: &str) -> bool {
+    if text.starts_with("[nucli] idea ") {
+        return false;
+    }
+    let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else { return false };
+    let line = match line.chars().count() > 160 {
+        true => format!("{}…", line.chars().take(159).collect::<String>()),
+        false => line.to_string(),
+    };
+    let subject = text.strip_prefix("[nucli] tab ").and_then(|rest| rest.split_whitespace().next());
+    let tabs: Vec<String> = [&by, &to]
+        .into_iter()
+        .filter_map(|actor| match actor {
+            Actor::Tab(tab) => Some(tab.clone()),
+            _ => None,
+        })
+        .chain(subject.map(String::from))
+        .collect();
+    let at = next(ideas);
+    let mut logged = false;
+    for idea in ideas.iter_mut().filter(|idea| tabs.iter().any(|tab| idea.tab.starts_with(tab.as_str()))) {
+        let event = Event::Message { to: to.clone(), text: line.clone() };
+        idea.log.push(Entry { at, by: by.clone(), event });
+        logged = true;
+    }
+    logged
+}
+
+pub fn log_message(
+    store: &mut store::Store,
+    recipient: &str,
+    by: Actor,
+    text: &str,
+    cx: &mut gpui::Context<store::Store>,
+) {
+    let Some(workspace) = store.workspace_of(recipient).map(|state| state.id.clone()) else { return };
+    let to = match store.nucleus_of(recipient).is_some() {
+        true => Actor::Nucleus,
+        false => Actor::Tab(recipient.into()),
+    };
+    if let Some(state) = store.workspace_mut(&workspace)
+        && log(&mut state.nucleus.ideas, by, to, text)
+    {
+        store.changed(cx);
+    }
+}
+
 pub fn answer(workspace: &str, idea: &str, question: &str, text: String, cx: &mut App) -> Result<Recorded, String> {
     record_in(workspace, idea, Actor::User, Event::Answer { question: question.into(), text }, cx)
 }
@@ -238,18 +289,18 @@ fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
                 false => format!(" (options: {})", options.join(" | ")),
             };
             let line = format!(
-                "[nucli] tab {} ({title}) asks on idea {idea}: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.",
+                "[nucli] idea {idea}: tab {} ({title}) asks: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.",
                 crate::control::short(tab)
             );
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
         Event::Answer { question, text } => {
             if let Some(session) = store.read(cx).session(tab).cloned() {
-                let line = format!("[nucli] Answer to question {question} on idea {idea}: {text}");
+                let line = format!("[nucli] idea {idea}: answer to question {question}: {text}");
                 session.update(cx, |session, _| session.inbox.push(line));
             }
             if entry.by == Actor::User {
-                let line = format!("[nucli] the user answered question {question} on idea {idea}: {text}");
+                let line = format!("[nucli] idea {idea}: the user answered question {question}: {text}");
                 store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
             }
         }
@@ -334,6 +385,41 @@ mod tests {
         assert_eq!(ideas[0].results(), ["Parser done"]);
         assert!(record(&mut ideas, "feature", agent(), Event::Unblocked { blocker: "key".into() }).is_ok());
         assert!(ideas[0].blockers().is_empty());
+    }
+
+    #[test]
+    fn logs_the_messages_an_idea_agent_sends_and_gets() {
+        let mut ideas = ideas();
+        let worker = Idea { id: "docs".into(), tab: "helper".into(), note: None, parent: None, log: Vec::new() };
+        assert_eq!(assign(&mut ideas, worker, Actor::Nucleus), Ok(true));
+        let helper = Actor::Tab("helper".into());
+        assert!(log(&mut ideas, Actor::Nucleus, agent(), "Use the new schema.\nDetails follow."));
+        assert!(log(&mut ideas, agent(), helper.clone(), "Take the docs."));
+        assert!(log(&mut ideas, Actor::Nucli, Actor::Nucleus, "[nucli] tab helper (docs): finished. See it."));
+        assert!(log(&mut ideas, Actor::Nucli, agent(), "[nucli] review 1 approved by the user: 2 files staged."));
+        assert!(!log(&mut ideas, Actor::Nucli, agent(), "[nucli] idea feature: answer to question q: A"));
+        assert!(!log(&mut ideas, Actor::Nucleus, Actor::Tab("other".into()), "Hello"));
+        let texts = |idea: &Idea| -> Vec<(u64, String)> {
+            idea.log
+                .iter()
+                .filter_map(|entry| match &entry.event {
+                    Event::Message { text, .. } => Some((entry.at, text.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            texts(&ideas[0]),
+            [
+                (1, "Use the new schema.".to_string()),
+                (2, "Take the docs.".to_string()),
+                (4, "[nucli] review 1 approved by the user: 2 files staged.".to_string())
+            ]
+        );
+        assert_eq!(
+            texts(&ideas[1]),
+            [(2, "Take the docs.".to_string()), (3, "[nucli] tab helper (docs): finished. See it.".to_string())]
+        );
     }
 
     #[test]

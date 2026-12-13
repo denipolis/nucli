@@ -504,23 +504,29 @@ impl Store {
     }
 
     pub fn deliver(&mut self, cx: &mut Context<Self>) {
-        for session in self.sessions.values() {
-            session.update(cx, |session, cx| session.flush_inbox(cx));
+        let sessions: Vec<_> = self.sessions.values().cloned().collect();
+        for session in sessions {
+            let Some(text) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
+            let id = session.read(cx).id.clone();
+            for line in text.lines() {
+                crate::ideas::log_message(self, &id, crate::ideas::Actor::Nucli, line, cx);
+            }
         }
     }
 }
 
 impl Session {
-    fn flush_inbox(&mut self, cx: &mut Context<Self>) {
+    fn flush_inbox(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
         if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
-            return;
+            return None;
         }
         if self.activity != Activity::Idle {
-            return;
+            return None;
         }
         let text = std::mem::take(&mut self.inbox).join("\n");
         self.type_message(&text, cx);
+        Some(text)
     }
 }
 

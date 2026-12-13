@@ -23,10 +23,11 @@ pub const HELP: &str = "Track the work on an idea and the questions it raises. R
   nucli idea result <idea> <text>             report a result
   nucli idea ask <idea> <question> <text> [<option>...]
                                               ask the user, with suggested answers; the answer is typed
-                                              into your prompt as [nucli] Answer to question ...
+                                              into your prompt as [nucli] idea <idea>: answer to ...
   nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
 An agent works on the ideas assigned to it; the user and the Nucleus on all of them.
+Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
 IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
 and question IDs within their idea. Repeating a command changes nothing.
 Permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
@@ -53,7 +54,7 @@ fn json(value: impl Serialize) -> Result<String, String> {
     serde_json::to_string(&value).map_err(|error| error.to_string())
 }
 
-fn actor(caller: Option<&str>, cx: &App) -> Actor {
+pub(super) fn actor(caller: Option<&str>, cx: &App) -> Actor {
     match caller {
         None => Actor::User,
         Some(tab) if super::is_nucleus(Some(tab), cx) => Actor::Nucleus,
@@ -217,7 +218,7 @@ fn assign(
         Ok::<_, String>(fresh)
     })?;
     if fresh && let Some(session) = store.read(cx).session(&tab).cloned() {
-        let line = format!("[nucli] Idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
+        let line = format!("[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
         session.update(cx, |session, _| session.inbox.push(line));
     }
     Ok(format!("Idea {idea} is assigned to {}.", crate::control::short(&tab)))

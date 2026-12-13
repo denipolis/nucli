@@ -638,6 +638,8 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         session.supervised |= supervised;
         session.type_message(&text, cx);
     });
+    let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));
+    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &text, cx));
     Ok(Box::new(move || {
         if !checks_delivery(&text) {
             return Ok(format!(
