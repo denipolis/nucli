@@ -750,7 +750,24 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
-    let items = note_menu(note);
+    let mut items = note_menu(note);
+    if state.host.is_none() {
+        let mut own = match &tab {
+            Some(tab) => crate::nucleus_actions::agent_menu(state, tab, Some(&note.name), false, cx),
+            None => Vec::new(),
+        };
+        if note.tab.is_none() && note.changes.is_none() {
+            let (name, group) =
+                (note.name.clone(), crate::nucleus_actions::default_group(&note.text).map(String::from));
+            own.push(menu::action("Add Item…", move |view, window, cx| {
+                crate::nucleus_actions::prompt_item(view, name.clone(), group.clone(), window, cx)
+            }));
+        }
+        if !own.is_empty() {
+            own.push(menu::Item::Separator);
+        }
+        items.splice(0..0, own);
+    }
     frame(id.clone(), tint, watched, &theme)
         .on_drag(DraggedNote { name: name.clone(), grab: Default::default() }, |drag: &DraggedNote, offset, _, cx| {
             drag.grab.set(offset);
@@ -896,6 +913,10 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .filter(|project| !project.is_scratch())
         .map(|project| project.display_name());
     let id = data.id.clone();
+    let actions = view.state(cx).filter(|state| state.host.is_none()).map(|state| {
+        let note = state.nucleus.notes.iter().find(|note| note.tab.as_ref() == Some(&id)).map(|note| note.name.clone());
+        crate::nucleus_actions::agent_menu(state, &id, note.as_deref(), false, cx)
+    });
     div()
         .flex_none()
         .flex()
@@ -925,6 +946,20 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
         .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
         .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(status_text(data)))
+        .when_some(actions, |this, items| {
+            this.child(
+                div()
+                    .id("nucleus-actions")
+                    .flex_none()
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .tooltip(ui::tooltip("Message, land or close the agent"))
+                    .child(format!("{} actions", icons::ELLIPSIS))
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
+                        view.open_menu(event.position(), items.clone(), cx)
+                    })),
+            )
+        })
         .child(
             div()
                 .id("nucleus-open")

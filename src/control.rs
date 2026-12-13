@@ -44,6 +44,21 @@ impl Global for Control {}
 
 type Answer = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
+thread_local! {
+    static SCOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn scope() -> Option<String> {
+    SCOPE.with(|scope| scope.borrow().clone())
+}
+
+pub fn user(workspace: &str, args: Vec<String>, cx: &mut App) -> gpui::Task<Result<String, String>> {
+    SCOPE.with(|scope| *scope.borrow_mut() = Some(workspace.to_string()));
+    let answer = handle(Request { token: String::new(), tab: None, args }, cx);
+    SCOPE.with(|scope| *scope.borrow_mut() = None);
+    cx.background_executor().spawn(async move { answer() })
+}
+
 struct Credentials {
     user: String,
     tabs: hmac::Key,
@@ -372,7 +387,13 @@ fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
     match own {
         Some(place) if place.nucleus => store.workspace(&place.workspace).map(whole).unwrap_or_default(),
         Some(place) => vec![place],
-        None => store.workspaces.iter().filter(|workspace| !workspace.closed).flat_map(whole).collect(),
+        None => {
+            let scope = scope();
+            let open = |workspace: &&crate::store::Workspace| {
+                !workspace.closed && scope.as_ref().is_none_or(|scope| *scope == workspace.id)
+            };
+            store.workspaces.iter().filter(open).flat_map(whole).collect()
+        }
     }
 }
 
@@ -729,6 +750,7 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
     let workspace = caller
         .and_then(|caller| caller_place(&store.read(cx).workspaces, caller))
         .map(|place| place.workspace)
+        .or_else(scope)
         .or_else(|| store.read(cx).last_workspace.clone().filter(|id| store.read(cx).windows.contains_key(id)))
         .or_else(|| places.first().map(|place| place.workspace.clone()))
         .ok_or("No open workspace.")?;

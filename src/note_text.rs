@@ -24,6 +24,7 @@ pub enum Edit {
     Remove(String),
     Close(String),
     Reopen(String),
+    Link(String, String),
 }
 
 pub fn edit(text: &str, edit: &Edit) -> Result<String, String> {
@@ -57,6 +58,14 @@ pub fn edit(text: &str, edit: &Edit) -> Result<String, String> {
         Edit::Close(query) => {
             let at = find(&lines, query)?;
             lines[at] = check(&strike(&lines[at], true), true)?;
+        }
+        Edit::Link(query, name) => {
+            let at = find(&lines, query)?;
+            let Block::Item(_, _, item) = crate::chat_text::block(&lines[at]) else {
+                return Err("Not an item.".into());
+            };
+            let head = lines[at][..lines[at].len() - item.len()].to_string();
+            lines[at] = format!("{head}{} @{name}", linked(item).0);
         }
         Edit::Reopen(query) => {
             let at = find(&lines, query)?;
@@ -106,15 +115,40 @@ pub fn pick(note: &mut Note, item: &str, pick: Pick) -> Result<String, String> {
         Pick::Reopen => note.text = edit(&note.text, &Edit::Reopen(item.to_string()))?,
     }
     prune(note);
-    let (text, link) = linked(item);
-    let link = link.map(|link| format!(" (linked to @{link})")).unwrap_or_default();
-    let about = format!("\"{}\"{link} in the note {}", plain(text), note.name);
+    let about = about(item, &note.name);
     Ok(match pick {
         Pick::Check => format!("[nucli] the user checked {about}{VERIFY}"),
         Pick::Withdraw => format!("[nucli] the user unchecked {about} before you confirmed it: leave it open."),
         Pick::Close => format!("[nucli] the user closed {about} as not needed: stop the work on it."),
         Pick::Reopen => format!("[nucli] the user reopened {about}."),
     })
+}
+
+pub fn about(item: &str, note: &str) -> String {
+    let (text, link) = linked(item);
+    let link = link.map(|link| format!(" (linked to @{link})")).unwrap_or_default();
+    format!("\"{}\"{link} in the note {note}", plain(text))
+}
+
+pub struct Listed {
+    pub group: Option<String>,
+    pub open: bool,
+    pub key: String,
+}
+
+pub fn items(note: &Note) -> Vec<Listed> {
+    let mut items = Vec::new();
+    for group in outline(&note.text) {
+        let mut code = false;
+        for line in &group.lines {
+            code ^= line.trim_start().starts_with("```");
+            if let (false, Block::Item(_, marker @ ("○" | "✓"), item)) = (code, crate::chat_text::block(line)) {
+                let group = group.title.map(String::from);
+                items.push(Listed { group, open: marker == "○", key: item.trim_end().to_string() });
+            }
+        }
+    }
+    items
 }
 
 pub fn reject(note: &mut Note, query: &str, reason: &str) -> Result<(), String> {
@@ -274,12 +308,16 @@ pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Conte
         let folded = group.title.is_some_and(|title| folded(note, title));
         let color = group.title.and_then(|title| status(title, &theme));
         if let Some(title) = group.title {
-            rows.push(heading(note, title, count(&group.lines), folded, color, cx));
+            let row = heading(note, title, count(&group.lines), folded, color, cx);
+            rows.push(match state.host.is_none() && title != DONE {
+                true => with_add(note, title, row, cx),
+                false => row,
+            });
         }
         if folded {
             index += group.lines.len();
         } else {
-            rows.extend(lines(view, state, note, &group.lines, color, &mut index, cx));
+            rows.extend(lines(view, state, note, &group.lines, (group.title, color), &mut index, cx));
         }
     }
     rows
@@ -318,6 +356,36 @@ pub fn heading(
         .into_any_element()
 }
 
+fn with_add(note: &Note, title: &str, row: AnyElement, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = ui::theme(cx);
+    let id = SharedString::from(format!("note-add-row-{}-{title}", note.name));
+    let (name, group) = (note.name.clone(), title.to_string());
+    div()
+        .id(id.clone())
+        .group(id.clone())
+        .relative()
+        .child(row)
+        .child(
+            nucleus_view::hover_action(
+                format!("note-add-{}-{title}", note.name),
+                id,
+                icons::ADD,
+                "Add an item to this group",
+                &theme,
+            )
+            .absolute()
+            .top(px(2.0))
+            .right_0()
+            .pl(px(6.0))
+            .bg(theme.hover)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                crate::nucleus_actions::prompt_item(view, name.clone(), Some(group.clone()), window, cx)
+            })),
+        )
+        .into_any_element()
+}
+
 fn badge(view: &WorkspaceView, state: &Workspace, target: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let tint = color(&state.nucleus.notes, target).map_or(theme.faint, |color| color.color(theme.dark));
@@ -338,7 +406,7 @@ fn lines(
     state: &Workspace,
     note: &Note,
     lines: &[&str],
-    color: Option<Hsla>,
+    (group, color): (Option<&str>, Option<Hsla>),
     index: &mut usize,
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
@@ -362,7 +430,7 @@ fn lines(
         let row = match crate::chat_text::block(line) {
             Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, &theme)),
             Block::Item(depth, marker, item) => {
-                rows.extend(item_rows(view, state, note, (depth, marker, item), color, *index, cx));
+                rows.extend(item_rows(view, state, note, (depth, marker, item), (group, color), *index, cx));
                 continue;
             }
             Block::Quote(quote) => div()
@@ -384,7 +452,7 @@ fn item_rows(
     state: &Workspace,
     note: &Note,
     (depth, marker, item): (usize, &str, &str),
-    color: Option<Hsla>,
+    (group, color): (Option<&str>, Option<Hsla>),
     index: usize,
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
@@ -463,15 +531,34 @@ fn item_rows(
             )
         })
         .children(target.map(|target| badge(view, state, target, cx)));
+    let agent = crate::nucleus_actions::linked_tab(state, &key, cx);
     let row = match target {
         Some(target) => {
             let name = target.name.clone();
-            row.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(move |view, _, _, cx| {
-                cx.stop_propagation();
-                nucleus_view::flash(view, name.clone(), cx);
-            }))
+            row.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(
+                move |view, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    match (&agent, event.click_count()) {
+                        (Some(tab), 2) => crate::nucleus::watch(view, Some(tab.clone()), window, cx),
+                        _ => nucleus_view::flash(view, name.clone(), cx),
+                    }
+                },
+            ))
         }
         None => row,
+    };
+    let row = match state.host.is_none() && matches!(marker, "○" | "✓") {
+        true => {
+            let items = crate::nucleus_actions::item_menu(state, note, group, marker == "○", &key, cx);
+            row.on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.open_menu(event.position, items.clone(), cx);
+                }),
+            )
+        }
+        false => row,
     };
     let reason = reason.map(|reason| {
         div()
@@ -586,6 +673,29 @@ mod tests {
         assert!(removed.starts_with("## Working\n- [ ] Search"));
         assert!(!removed.contains("tests pass"));
         assert_eq!(edited("- [ ] a\n- [ ] b", Edit::Remove("b".into())), "- [ ] a");
+    }
+
+    #[test]
+    fn links_an_item_to_a_tab() {
+        assert_eq!(
+            edited("## To Do\n  - [ ] Logout", Edit::Link("Logout".into(), "3f2a".into())),
+            "## To Do\n  - [ ] Logout @3f2a"
+        );
+        assert_eq!(edited("- [ ] Docs @docs", Edit::Link("Docs".into(), "3f2a".into())), "- [ ] Docs @3f2a");
+    }
+
+    #[test]
+    fn lists_the_items_with_their_group() {
+        let note = Note {
+            text: "## Working\n- [ ] a @x\n```\n- [ ] code\n```\n## To Do\n- [x] b\n- c".into(),
+            ..Default::default()
+        };
+        let listed: Vec<(Option<String>, bool, String)> =
+            items(&note).into_iter().map(|item| (item.group, item.open, item.key)).collect();
+        assert_eq!(
+            listed,
+            vec![(Some("Working".into()), true, "a @x".into()), (Some("Done".into()), false, "b".into())]
+        );
     }
 
     #[test]

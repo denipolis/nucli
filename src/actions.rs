@@ -1445,6 +1445,12 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(
             cx.listener(|view, _: &AnswerIdeaQuestion, window, cx| crate::idea_view::answer_next(view, window, cx)),
         )
+        .on_action(cx.listener(|view, _: &NucleusItemActions, window, cx| {
+            crate::nucleus_actions::item_actions(view, window, cx)
+        }))
+        .on_action(cx.listener(|view, _: &NucleusAgentActions, window, cx| {
+            crate::nucleus_actions::agent_actions(view, window, cx)
+        }))
 }
 
 fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Stateful<gpui::Div> {
