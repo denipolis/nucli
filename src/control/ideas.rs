@@ -2,16 +2,29 @@ use gpui::App;
 use serde::Serialize;
 
 use super::{caller_place, find, find_tab_id};
-use crate::ideas::{self, Actor, Event, Idea, Recorded};
-use crate::persist::{Note, Side};
+use crate::ideas::{self, Actor, Event, Idea, PLAN, Recorded, Status};
 use crate::session::Kind;
-use crate::store;
+use crate::store::{self, Store};
 
-pub const HELP: &str = "Track the work on an idea and the questions it raises. Replies are JSON.
+pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, their steps and the agents on them.
+Replies are JSON, except tree.
 
-  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab; its progress shows on
-                                              the note <note>, else <idea> (made when missing), which the
-                                              plan note lists
+  nucli idea add <idea> <title> [--parent <idea>|-] [--tab <tab>] [--status <status>] [--color <color>]
+                 [--text <text>]             add an idea under <parent>, else under the plan (made when
+                                              missing); --parent - makes it a card of its own
+  nucli idea title <idea> <title>             rename an idea
+  nucli idea text <idea> <text>               set its details (Markdown; \\n starts a new line)
+  nucli idea move <idea> <status>             set its status: todo, working, blocked, review, postponed,
+                                              done or dropped (not needed)
+  nucli idea check <idea>                     mark it done; confirms the user's check of it
+  nucli idea reject <idea> <reason>           refuse the user's check of it: the reason shows on it
+  nucli idea reopen <idea>                    mark it to do again
+  nucli idea parent <idea> <parent>|-         put it under another idea, or - for a card of its own
+  nucli idea color <idea> <color>|-           color it and its children
+  nucli idea remove <idea>... | --all         remove ideas with their children and cards
+  nucli idea tree                             every idea as a tree: status, agent, progress, checks
+  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab; a new idea is a card of
+                                              its own, shown on the note <note>, else <idea>
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
   nucli idea list                             the ideas you see: progress, blockers, results, open questions
   nucli idea show <idea>                      an idea and its activity, in order
@@ -26,7 +39,8 @@ pub const HELP: &str = "Track the work on an idea and the questions it raises. R
                                               into your prompt as [nucli] idea <idea>: answer to ...
   nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
-An agent works on the ideas assigned to it; the user and the Nucleus on all of them.
+The idea plan is the overview: its children are the pieces of work, shown in the plan card and on the Board.
+An agent works on the ideas assigned to it and may move and describe them; the user and the Nucleus on all.
 Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
 IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
 and question IDs within their idea. Repeating a command changes nothing.
@@ -80,6 +94,95 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
         ["list"] => list(caller, &actor, cx),
+        ["tree"] => tree(caller, &actor, cx),
+        ["add", idea, title, rest @ ..] => add(caller, &actor, idea, title, rest, cx),
+        ["title", idea, words] => {
+            let title = text(words)?.trim().to_string();
+            edit(caller, &actor, idea, false, cx, move |_, idea| {
+                idea.title = title;
+                Ok(())
+            })
+        }
+        ["text", idea, words] => {
+            let body = super::unescape(words).trim_end().to_string();
+            edit(caller, &actor, idea, false, cx, move |_, idea| {
+                idea.text = body;
+                Ok(())
+            })
+        }
+        ["move", idea, status] => {
+            let status = status_named(status)?;
+            edit(caller, &actor, idea, false, cx, move |_, idea| {
+                ideas::set_status(idea, status);
+                Ok(())
+            })
+        }
+        ["check", idea] => edit(caller, &actor, idea, true, cx, |_, idea| {
+            ideas::set_status(idea, Status::Done);
+            Ok(())
+        }),
+        ["reopen", idea] => edit(caller, &actor, idea, true, cx, |_, idea| {
+            ideas::set_status(idea, Status::Todo);
+            Ok(())
+        }),
+        ["reject", idea, reason] => {
+            let reason = text(reason)?.split_whitespace().collect::<Vec<_>>().join(" ");
+            edit(caller, &actor, idea, true, cx, move |_, idea| match idea.checking() {
+                true => {
+                    idea.check = Some(crate::persist::Check::Rejected(reason, std::time::Instant::now()));
+                    Ok(())
+                }
+                false => Err(format!("The user did not check idea {}.", idea.id)),
+            })
+        }
+        ["color", idea, color] => {
+            let color = match *color {
+                "-" | "none" => None,
+                name => Some(super::color_named(name)?),
+            };
+            edit(caller, &actor, idea, true, cx, move |_, idea| {
+                idea.color = color;
+                Ok(())
+            })
+        }
+        ["parent", idea, parent] => {
+            let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
+            manages(&actor)?;
+            let parent = (!matches!(*parent, "-" | "none")).then(|| parent.to_string());
+            let id = idea.to_string();
+            ideas::change(&workspace, cx, |nucleus| {
+                ideas::set_parent(&mut nucleus.ideas, &id, parent.as_deref())?;
+                let at = nucleus.ideas.iter().position(|known| known.id == id).ok_or("The idea is gone.")?;
+                let (notes, ideas) = (&mut nucleus.notes, &mut nucleus.ideas);
+                ideas::ensure_note(notes, &mut ideas[at]);
+                Ok(())
+            })?;
+            json(format!("Moved idea {id}."))
+        }
+        ["remove", "--all"] => {
+            manages(&actor)?;
+            let workspace = super::note_workspace(caller, cx)?;
+            ideas::change(&workspace, cx, |nucleus| {
+                let ids: Vec<String> = nucleus.ideas.iter().map(|idea| idea.id.clone()).collect();
+                for id in ids {
+                    ideas::remove(&mut nucleus.notes, &mut nucleus.ideas, &id);
+                }
+                Ok(())
+            })?;
+            json("Removed every idea.")
+        }
+        ["remove", first, rest @ ..] => {
+            manages(&actor)?;
+            let mut removed = Vec::new();
+            for idea in std::iter::once(first).chain(rest) {
+                let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
+                ideas::change(&workspace, cx, |nucleus| {
+                    Ok(ideas::remove(&mut nucleus.notes, &mut nucleus.ideas, idea))
+                })?;
+                removed.push(idea.to_string());
+            }
+            json(format!("Removed {}.", removed.join(", ")))
+        }
         ["show", idea] => {
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
             let store = store::store(cx).read(cx);
@@ -99,7 +202,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 .read(cx)
                 .workspace(&workspace)
                 .and_then(|state| state.nucleus.ideas.iter().find(|known| known.id == *parent))
-                .is_some_and(|known| matches!(&actor, Actor::Tab(tab) if *tab == known.tab));
+                .is_some_and(|known| matches!(&actor, Actor::Tab(tab) if Some(tab) == known.tab.as_ref()));
             if !owns {
                 return Err(format!("Only the agent idea {parent} is assigned to links children to it."));
             }
@@ -126,11 +229,170 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
     }
 }
 
+fn manages(actor: &Actor) -> Result<(), String> {
+    match actor.manages() {
+        true => Ok(()),
+        false => Err("Only the user or the Nucleus does that.".into()),
+    }
+}
+
+fn status_named(name: &str) -> Result<Status, String> {
+    Status::parse(name).ok_or_else(|| {
+        let names: Vec<&str> = Status::ALL.iter().map(|status| status.name()).collect();
+        format!("No status \"{name}\". These exist: {}.", names.join(", "))
+    })
+}
+
+fn edit(
+    caller: Option<&str>,
+    actor: &Actor,
+    idea: &str,
+    managed: bool,
+    cx: &mut App,
+    change: impl FnOnce(&Actor, &mut Idea) -> Result<(), String>,
+) -> Result<String, String> {
+    let workspace = workspace_of_idea(caller, idea, actor, cx)?;
+    if managed {
+        manages(actor)?;
+    }
+    let found = ideas::change(&workspace, cx, |nucleus| {
+        let found = nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or("The idea is gone.")?;
+        change(actor, found)?;
+        Ok(found.clone())
+    })?;
+    json(summary(&found))
+}
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    id: &'a str,
+    title: &'a str,
+    status: &'a str,
+    tab: Option<&'a str>,
+    note: Option<&'a str>,
+    parent: Option<&'a str>,
+    progress: (usize, usize),
+    checking: bool,
+}
+
+fn summary(idea: &Idea) -> Summary<'_> {
+    Summary {
+        id: &idea.id,
+        title: idea.title(),
+        status: idea.status.name(),
+        tab: idea.tab.as_deref().map(crate::control::short),
+        note: idea.note.as_deref(),
+        parent: idea.parent.as_deref(),
+        progress: idea.progress(),
+        checking: idea.checking(),
+    }
+}
+
+fn add(
+    caller: Option<&str>,
+    actor: &Actor,
+    idea: &str,
+    title: &str,
+    rest: &[&str],
+    cx: &mut App,
+) -> Result<String, String> {
+    manages(actor)?;
+    let mut fresh = Idea { id: id(idea)?, title: text(title)?.trim().to_string(), ..Default::default() };
+    let mut parent = (fresh.id != PLAN).then(|| PLAN.to_string());
+    let mut flags = rest.iter();
+    while let Some(flag) = flags.next() {
+        let value = *flags.next().ok_or(format!("{flag} needs a value."))?;
+        match *flag {
+            "--parent" => parent = (!matches!(value, "-" | "none")).then(|| value.to_string()),
+            "--tab" => fresh.tab = Some(find(caller, Some(&value.to_string()), cx)?.read(cx).id.clone()),
+            "--status" => fresh.status = status_named(value)?,
+            "--color" => fresh.color = Some(super::color_named(value)?),
+            "--text" => fresh.text = super::unescape(value).trim_end().to_string(),
+            _ => return Err(format!("Unknown option {flag}. Run `nucli idea help`.")),
+        }
+    }
+    fresh.parent = parent;
+    let workspace = match &fresh.tab {
+        Some(tab) => {
+            store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).ok_or("The tab is gone.")?
+        }
+        None => super::note_workspace(caller, cx)?,
+    };
+    let taken = store::store(cx)
+        .read(cx)
+        .workspaces
+        .iter()
+        .any(|state| state.nucleus.ideas.iter().any(|known| known.id == fresh.id));
+    if taken {
+        return Err(format!("Idea {} exists. Run `nucli idea tree`.", fresh.id));
+    }
+    let (id, tab, by) = (fresh.id.clone(), fresh.tab.clone(), actor.clone());
+    ideas::change(&workspace, cx, |nucleus| {
+        if fresh.parent.as_deref() == Some(PLAN) {
+            ideas::ensure_plan(&mut nucleus.notes, &mut nucleus.ideas);
+        }
+        ideas::ensure_note(&mut nucleus.notes, &mut fresh);
+        ideas::assign(&mut nucleus.ideas, fresh, by)
+    })?;
+    if let Some(tab) = tab {
+        tell_assigned(&id, &tab, cx);
+    }
+    json(format!("Added idea {id}."))
+}
+
+fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
+    if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
+        let line = format!("[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
+        session.update(cx, |session, _| session.inbox.push(line));
+    }
+}
+
+fn tree(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {
+    let store = store::store(cx).read(cx);
+    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+    let mut lines = Vec::new();
+    for workspace in store
+        .workspaces
+        .iter()
+        .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
+    {
+        let ideas = &workspace.nucleus.ideas;
+        let roots = ideas
+            .iter()
+            .filter(|idea| idea.parent.is_none() || !ideas.iter().any(|known| Some(&known.id) == idea.parent.as_ref()));
+        for root in roots {
+            branch(ideas, root, 0, actor, store, &mut lines, cx);
+        }
+    }
+    Ok(if lines.is_empty() { "No ideas.".into() } else { lines.join("\n") })
+}
+
+fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, store: &Store, lines: &mut Vec<String>, cx: &App) {
+    if idea.visible_to(actor) {
+        let mut parts = vec![format!("{}{} · {}", "  ".repeat(depth), idea.id, idea.title())];
+        parts.extend((idea.status != Status::Todo).then(|| idea.status.name().to_string()));
+        parts.extend(idea.tab.as_ref().map(|tab| {
+            let state = store.session(tab).map(|session| super::status(session.read(cx))).unwrap_or("closed".into());
+            format!("tab {} {state}", crate::control::short(tab))
+        }));
+        let (done, total) = ideas::progress(&ideas::family(ideas, idea));
+        parts.extend((total > 0).then(|| format!("{done}/{total}")));
+        parts.extend(idea.checking().then(|| "checking".to_string()));
+        parts.extend(idea.note.as_ref().map(|note| format!("card {note}")));
+        lines.push(parts.join(" · "));
+    }
+    for child in ideas::children(ideas, &idea.id) {
+        branch(ideas, child, depth + 1, actor, store, lines, cx);
+    }
+}
+
 fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {
     #[derive(Serialize)]
     struct Summary<'a> {
         id: &'a str,
-        tab: &'a str,
+        title: &'a str,
+        status: &'a str,
+        tab: Option<&'a str>,
         note: Option<&'a str>,
         parent: Option<&'a str>,
         progress: (usize, usize),
@@ -148,7 +410,9 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
         .filter(|idea| idea.visible_to(actor))
         .map(|idea| Summary {
             id: &idea.id,
-            tab: crate::control::short(&idea.tab),
+            title: idea.title(),
+            status: idea.status.name(),
+            tab: idea.tab.as_deref().map(crate::control::short),
             note: idea.note.as_deref(),
             parent: idea.parent.as_deref(),
             progress: idea.progress(),
@@ -195,7 +459,12 @@ fn assign(
     if elsewhere {
         return Err(format!("Idea {idea} is used in another workspace."));
     }
-    if let Some(note) = &note
+    let known = store
+        .read(cx)
+        .workspace(&workspace)
+        .is_some_and(|state| state.nucleus.ideas.iter().any(|known| known.id == idea));
+    if !known
+        && let Some(note) = &note
         && !store
             .read(cx)
             .workspace(&workspace)
@@ -203,23 +472,19 @@ fn assign(
     {
         return Err(format!("No note {note}. Run `nucli notes`."));
     }
-    let note = parent.is_none().then(|| note.unwrap_or_else(|| idea.clone()));
-    let assigned = Idea { id: idea.clone(), tab: tab.clone(), note: note.clone(), parent, log: Vec::new() };
-    let fresh = store.update(cx, |store, cx| {
-        let state = store.workspace_mut(&workspace).ok_or("The workspace is closed.")?;
-        let fresh = ideas::assign(&mut state.nucleus.ideas, assigned, actor)?;
-        let missing = note.filter(|name| !state.nucleus.notes.iter().any(|known| known.name == *name));
-        if let Some(name) = missing {
-            store.set_note(&workspace, Note { name, side: Side::Left, ..Default::default() }, cx);
+    let note = (parent.is_none() && !known).then(|| note.unwrap_or_else(|| idea.clone()));
+    let mut assigned = Idea { id: idea.clone(), tab: Some(tab.clone()), note, parent, ..Default::default() };
+    let fresh = ideas::change(&workspace, cx, |nucleus| {
+        if !known {
+            ideas::ensure_note(&mut nucleus.notes, &mut assigned);
         }
-        if fresh {
-            store.changed(cx);
+        if let Some(found) = nucleus.ideas.iter().find(|found| found.id == assigned.id) {
+            assigned.parent = found.parent.clone();
         }
-        Ok::<_, String>(fresh)
+        ideas::assign(&mut nucleus.ideas, assigned, actor)
     })?;
-    if fresh && let Some(session) = store.read(cx).session(&tab).cloned() {
-        let line = format!("[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
-        session.update(cx, |session, _| session.inbox.push(line));
+    if fresh {
+        tell_assigned(&idea, &tab, cx);
     }
     Ok(format!("Idea {idea} is assigned to {}.", crate::control::short(&tab)))
 }

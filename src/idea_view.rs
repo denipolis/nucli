@@ -1,5 +1,4 @@
 use gpui::prelude::FluentBuilder;
-use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
@@ -17,21 +16,26 @@ use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, ui};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
-    state.nucleus.ideas.iter().find(|idea| idea.parent.is_none() && idea.note.as_deref() == Some(note.name.as_str()))
+    crate::ideas::of_note(&state.nucleus.ideas, &note.name)
 }
 
 pub fn family<'a>(state: &'a Workspace, idea: &'a Idea) -> Vec<&'a Idea> {
-    let mut found = vec![idea];
+    crate::ideas::family(&state.nucleus.ideas, idea)
+}
+
+fn own<'a>(state: &'a Workspace, card: &'a Idea) -> Vec<&'a Idea> {
+    let mut found = vec![card];
     let mut index = 0;
-    while let Some(parent) = found.get(index).map(|parent| parent.id.clone()) {
-        found.extend(state.nucleus.ideas.iter().filter(|child| child.parent.as_deref() == Some(parent.as_str())));
+    while let Some(parent) = found.get(index).map(|parent| parent.id.as_str()) {
+        let children = crate::ideas::children(&state.nucleus.ideas, parent);
+        found.extend(children.filter(|child| child.note.is_none() || parent == crate::ideas::PLAN));
         index += 1;
     }
     found
 }
 
 pub fn progress_bar(family: &[&Idea], tint: Hsla, theme: &crate::theme::Theme) -> Option<gpui::Div> {
-    let (done, total) = family_progress(family);
+    let (done, total) = crate::ideas::progress(family);
     let fill = if done == total { theme.green } else { tint };
     (total > 0).then(|| {
         div()
@@ -164,7 +168,7 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &Entry) -> (Kind, String
         Actor::Nucli => "nucli".to_string(),
         Actor::Tab(tab) => family
             .iter()
-            .find(|known| known.tab == *tab)
+            .find(|known| known.tab.as_ref() == Some(tab))
             .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone()),
     };
     let who = name(&entry.by);
@@ -282,7 +286,7 @@ fn idea_question_menu(
                 answer_dialog(view, &idea, &question, initial, window, cx)
             }) as menu::Run
         });
-        let agent = view.store(cx).session(&tab).is_some().then(|| tab.clone());
+        let agent = tab.clone().filter(|tab| view.store(cx).session(tab).is_some());
         question_menu(answer, agent, &text)
     }
 }
@@ -457,14 +461,28 @@ fn idea_item_menu(owner: &str, event: &Event, text: &str, quote: Option<String>)
 pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
     let Some(idea) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
-    let family = family(state, idea);
-    rows.extend(summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()));
+    let family = own(state, idea);
+    let plan = idea.id == crate::ideas::PLAN;
+    if !plan {
+        rows.extend(
+            summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()),
+        );
+    }
     let mut needs = Vec::new();
+    let mut asked = std::collections::HashSet::new();
     for member in &family {
         for entry in member.pending() {
             needs.push(question(state, member, entry, cx));
         }
-        needs.extend(waiting_question(state, &member.tab, member.parent.is_some().then(|| member.id.clone()), cx));
+        if let Some(tab) = member.tab.as_ref().filter(|tab| asked.insert(*tab)) {
+            needs.extend(waiting_question(state, tab, (member.id != idea.id).then(|| member.title().to_string()), cx));
+        }
+    }
+    if plan {
+        if section(note, "Needs you", needs.len(), None, rows, cx) {
+            rows.extend(needs);
+        }
+        return;
     }
     let mut steps = Vec::new();
     item_rows(&family, Some(note), &mut needs, &mut steps, cx);
@@ -544,14 +562,18 @@ pub fn rows_bottom(
     rows: &mut Vec<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let Some(idea) = of_note(state, note) else { return };
+    let Some(idea) = of_note(state, note).filter(|idea| idea.id != crate::ideas::PLAN) else { return };
     let theme = ui::theme(cx);
-    let family = family(state, idea);
-    if section(note, "Agents", family.len(), None, rows, cx) {
-        for member in &family {
+    let family = own(state, idea);
+    let mut listed = std::collections::HashSet::new();
+    let agents: Vec<&&Idea> =
+        family.iter().filter(|member| member.tab.as_ref().is_some_and(|tab| listed.insert(tab))).collect();
+    if section(note, "Agents", agents.len(), None, rows, cx) {
+        for member in agents {
+            let Some(tab) = &member.tab else { continue };
             let agent = Agent {
                 key: member.id.clone(),
-                tab: &member.tab,
+                tab,
                 idea: Some(&member.id),
                 progress: member.progress(),
                 depth: ancestors(state, member).count().saturating_sub(1),
@@ -793,63 +815,218 @@ fn status_glyph(status: Status, tick: usize, theme: &crate::theme::Theme) -> (Sh
     }
 }
 
-pub fn shown_agents(state: &Workspace, cx: &App) -> HashSet<String> {
-    state
-        .nucleus
-        .notes
-        .iter()
-        .filter(|note| note.tab.is_none())
-        .flat_map(|note| match of_note(state, note) {
-            Some(idea) => family(state, idea).iter().map(|member| member.tab.clone()).collect(),
-            None => crate::note_text::linked_tabs(state, note, cx),
-        })
-        .collect()
-}
-
-pub fn unlinked_agents(state: &Workspace, cx: &App) -> Vec<String> {
-    let shown = shown_agents(state, cx);
-    state.nucleus.notes.iter().filter_map(|note| note.tab.clone()).filter(|tab| !shown.contains(tab)).collect()
-}
-
-pub fn note_agents(
+pub fn work_rows(
     view: &WorkspaceView,
     state: &Workspace,
     note: &Note,
     rows: &mut Vec<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) {
-    if of_note(state, note).is_some() {
-        return;
-    }
-    let mut tabs = crate::note_text::linked_tabs(state, note, cx);
-    if note.name == "plan" {
-        tabs.extend(unlinked_agents(state, cx).into_iter().filter(|tab| !tabs.contains(tab)).collect::<Vec<_>>());
-    }
-    let store = crate::store::store(cx).read(cx);
-    let titles: Vec<Option<String>> =
-        tabs.iter().map(|tab| store.session(tab).map(|session| session.read(cx).display_title())).collect();
-    let needs: Vec<_> =
-        tabs.iter().zip(titles).filter_map(|(tab, title)| waiting_question(state, tab, title, cx)).collect();
-    if section(note, "Needs you", needs.len(), None, rows, cx) {
-        rows.extend(needs);
-    }
-    if !section(note, "Agents", tabs.len(), None, rows, cx) {
-        return;
-    }
-    for tab in &tabs {
-        let task = state.nucleus.notes.iter().find(|task| task.tab.as_ref() == Some(tab));
-        let agent = Agent {
-            key: format!("{}-{tab}", note.name),
-            tab,
-            idea: None,
-            progress: task.map_or((0, 0), |task| crate::nucleus_view::progress(&task.text)),
-            depth: 0,
-        };
-        rows.extend(agent_rows(view, state, agent, cx));
+    let Some(card) = of_note(state, note) else { return };
+    let theme = ui::theme(cx);
+    rows.extend(card.text.lines().map(|line| text_line(line, 0, &theme)));
+    let items = crate::ideas::shown(&state.nucleus.ideas, &card.id);
+    for status in crate::ideas::Status::GROUPS {
+        let members: Vec<&Idea> = items.iter().copied().filter(|item| item.status.group() == status).collect();
+        let open = status != crate::ideas::Status::Done;
+        if members.is_empty() && (!open || state.host.is_some() || !matches!(status, crate::ideas::Status::Todo)) {
+            continue;
+        }
+        let title = status.title();
+        let folded = crate::note_text::folded(note, title);
+        let color = crate::note_text::status(title, &theme);
+        let add = (state.host.is_none() && open).then(|| add_action(note, &card.id, status, cx));
+        let count = members.len();
+        rows.push(crate::note_text::heading(note, title, count, add, folded, color, cx).into_any_element());
+        if !folded {
+            for member in members {
+                idea_rows(view, state, note, member, color, 0, rows, cx);
+            }
+        }
     }
 }
 
-pub use crate::note_text::idea_rows as plan_rows;
+pub fn detail_rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    id: &str,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
+    let Some(idea) = state.nucleus.ideas.iter().find(|idea| idea.id == id) else { return Vec::new() };
+    let theme = ui::theme(cx);
+    let note = Note { name: format!("board-{id}"), ..Default::default() };
+    let mut rows: Vec<AnyElement> = idea.text.lines().map(|line| text_line(line, 0, &theme)).collect();
+    for child in crate::ideas::children(&state.nucleus.ideas, &idea.id) {
+        idea_rows(view, state, &note, child, None, 0, &mut rows, cx);
+    }
+    rows
+}
+
+fn text_line(line: &str, depth: usize, theme: &crate::theme::Theme) -> AnyElement {
+    div()
+        .pl(note_ui::text_start(depth))
+        .pr(px(note_ui::END))
+        .text_color(theme.muted)
+        .child(crate::chat::inline(line, theme))
+        .into_any_element()
+}
+
+fn add_action(note: &Note, card: &str, status: crate::ideas::Status, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = ui::theme(cx);
+    let title = status.title();
+    let id = SharedString::from(format!("note-group-{}-{title}", note.name));
+    let card = card.to_string();
+    crate::nucleus_view::hover_action(
+        format!("note-add-{}-{title}", note.name),
+        id,
+        icons::ADD,
+        "Add an item to this group",
+        &theme,
+    )
+    .on_click(cx.listener(move |view, _, window, cx| {
+        cx.stop_propagation();
+        crate::nucleus_actions::prompt_item(view, card.clone(), status, window, cx)
+    }))
+    .into_any_element()
+}
+
+pub(crate) fn idea_mark(
+    view: &WorkspaceView,
+    idea: &Idea,
+    color: Option<Hsla>,
+    id: SharedString,
+    cx: &Context<WorkspaceView>,
+) -> gpui::Stateful<gpui::Div> {
+    use crate::ideas::{Pick, Status};
+    let theme = ui::theme(cx);
+    let (glyph, tint, choice) = match idea.status {
+        Status::Dropped => ("×", theme.faint, (Pick::Reopen, "Reopen")),
+        Status::Done => ("✓", theme.green, (Pick::Reopen, "Reopen")),
+        _ if idea.checking() => (icons::CLOCK, theme.accent, (Pick::Withdraw, "Take the check back")),
+        _ => ("○", color.unwrap_or(theme.muted), (Pick::Check, "Done? The Nucleus checks it")),
+    };
+    let owner = idea.id.clone();
+    note_ui::mark(glyph.to_string(), tint).id(id).when(!crate::nucleus::watch_only(view, cx), |this| {
+        let (pick, tip) = choice;
+        this.cursor_pointer()
+            .hover(|style| style.text_color(theme.accent))
+            .tooltip(ui::tooltip(tip))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                crate::nucleus_actions::pick(view, &owner, pick, cx);
+            }))
+    })
+}
+
+fn badge(view: &WorkspaceView, state: &Workspace, idea: &Idea, cx: &Context<WorkspaceView>) -> Option<AnyElement> {
+    let theme = ui::theme(cx);
+    let (done, total) = crate::ideas::progress(&family(state, idea));
+    if total > 0 {
+        return Some(note_ui::count(done, total, &theme).into_any_element());
+    }
+    let session = idea.tab.as_ref().and_then(|tab| view.store(cx).session(tab))?.read(cx);
+    let (glyph, color) = crate::sidebar::status_glyph(session, &theme, view.store(cx).tick_fast)?;
+    Some(div().flex_none().self_center().text_color(color).child(glyph).into_any_element())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn idea_rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    idea: &Idea,
+    color: Option<Hsla>,
+    depth: usize,
+    rows: &mut Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let theme = ui::theme(cx);
+    let id = SharedString::from(format!("idea-line-{}-{}", note.name, idea.id));
+    let mark = idea_mark(view, idea, color, format!("idea-mark-{}-{}", note.name, idea.id).into(), cx);
+    let board = state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board;
+    let open = idea.status.open();
+    let checking = idea.checking().then(|| div().text_color(theme.faint).child("checking"));
+    let value = div().flex().gap(px(note_ui::GAP)).children(checking).children(badge(view, state, idea, cx));
+    let mut actions = Vec::new();
+    if !board {
+        let quote = crate::nucleus::quoted(&note.name, &note.title, idea.title());
+        let mention = crate::nucleus_view::hover_action(
+            format!("mention-{id}"),
+            id.clone(),
+            icons::REPLY,
+            "Mention in the chat",
+            &theme,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            crate::nucleus::attach(view, quote.clone(), window, cx);
+        }));
+        actions.push(mention.into_any_element());
+    }
+    if open && !crate::nucleus::watch_only(view, cx) {
+        let owner = idea.id.clone();
+        let close = crate::nucleus_view::hover_action(
+            format!("idea-close-{}-{}", note.name, idea.id),
+            id.clone(),
+            icons::CLOSE,
+            "Not needed: close it",
+            &theme,
+        )
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            crate::nucleus_actions::pick(view, &owner, crate::ideas::Pick::Close, cx);
+        }));
+        actions.push(close.into_any_element());
+    }
+    let title = div()
+        .flex_1()
+        .min_w_0()
+        .text_color(if open { theme.text } else { theme.faint })
+        .when(idea.checking(), |this| this.text_color(theme.muted))
+        .when(idea.status == crate::ideas::Status::Dropped, |this| this.line_through())
+        .child(crate::chat::inline(idea.title(), &theme));
+    let row = note_ui::row(id.clone(), &theme)
+        .pl(note_ui::indent(depth))
+        .child(mark)
+        .child(title)
+        .child(note_ui::trail_with(id.clone(), Some(value.into_any_element()), actions));
+    let tab = idea.tab.clone().filter(|tab| view.store(cx).session(tab).is_some());
+    let card = idea.note.clone().filter(|name| *name != note.name);
+    let row = match (card, tab) {
+        (None, None) => row,
+        (card, tab) => row.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+            cx.stop_propagation();
+            match (&card, &tab) {
+                (Some(name), Some(_)) if event.click_count() < 2 => crate::nucleus_view::flash(view, name.clone(), cx),
+                (_, Some(tab)) => crate::nucleus::watch(view, Some(tab.clone()), window, cx),
+                (Some(name), None) => crate::nucleus_view::flash(view, name.clone(), cx),
+                _ => {}
+            }
+        })),
+    };
+    let owner = idea.id.clone();
+    let row = row.nucleus_menu(move |view, cx| crate::nucleus_actions::idea_menu(view, &owner, cx));
+    rows.push(row.into_any_element());
+    if let Some(reason) = idea.rejected() {
+        rows.push(
+            div()
+                .pl(note_ui::text_start(depth))
+                .pr(px(note_ui::END))
+                .text_color(theme.orange)
+                .child(crate::chat::inline(reason, &theme))
+                .into_any_element(),
+        );
+    }
+    if idea.note.is_none() {
+        rows.extend(idea.text.lines().map(|line| text_line(line, depth, &theme)));
+        let children: Vec<&Idea> = crate::ideas::children(&state.nucleus.ideas, &idea.id).collect();
+        for child in children {
+            idea_rows(view, state, note, child, None, depth + 1, rows, cx);
+        }
+    }
+}
 
 pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
@@ -923,7 +1100,7 @@ fn asked(state: &Workspace) -> Vec<Asked> {
                 Event::Question { id, text, options } => Some(Asked {
                     idea: idea.id.clone(),
                     question: id.clone(),
-                    tab: idea.tab.clone(),
+                    tab: idea.tab.clone().unwrap_or_default(),
                     text: text.clone(),
                     options: options.clone(),
                 }),
@@ -973,7 +1150,7 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
     let choose = |asked: &Asked, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
         let note = view.state(cx).and_then(|state| {
             let idea = state.nucleus.ideas.iter().find(|idea| idea.id == asked.idea)?;
-            ancestors(state, idea).last().unwrap_or(idea).note.clone()
+            crate::ideas::card(&state.nucleus.ideas, idea).map(String::from)
         });
         if let Some(name) = note {
             crate::nucleus_view::flash(view, name, cx);
@@ -1026,13 +1203,12 @@ mod tests {
     #[test]
     fn resolves_open_items_on_the_owning_idea() {
         let mut ideas = vec![
-            Idea { id: "feature".into(), tab: "lead".into(), note: None, parent: None, log: Vec::new() },
+            Idea { id: "feature".into(), tab: Some("lead".into()), ..Default::default() },
             Idea {
                 id: "docs".into(),
-                tab: "helper".into(),
-                note: None,
+                tab: Some("helper".into()),
                 parent: Some("feature".into()),
-                log: Vec::new(),
+                ..Default::default()
             },
         ];
         let lead = Actor::Tab("lead".into());
@@ -1079,10 +1255,9 @@ mod tests {
         let mut ideas = Vec::new();
         let idea = |id: &str, tab: &str, parent: Option<&str>| Idea {
             id: id.into(),
-            tab: tab.into(),
-            note: None,
+            tab: Some(tab.into()),
             parent: parent.map(String::from),
-            log: Vec::new(),
+            ..Default::default()
         };
         assert!(assign(&mut ideas, idea("feature", "lead", None), Actor::Nucleus).is_ok());
         let lead = Actor::Tab("lead".into());
@@ -1171,7 +1346,7 @@ mod tests {
     fn summary_names_next_step_and_time_left() {
         let entry = |time, event| Entry { at: time, time, by: Actor::User, event };
         let step = |id: &str, text: &str| Event::Step { id: id.into(), text: text.into() };
-        let mut idea = Idea { id: "fees".into(), tab: "lead".into(), note: None, parent: None, log: Vec::new() };
+        let mut idea = Idea { id: "fees".into(), tab: Some("lead".into()), ..Default::default() };
         idea.log = vec![
             entry(1000, step("a", "Parse")),
             entry(1000, step("b", "Round per currency")),

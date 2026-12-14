@@ -1,7 +1,5 @@
 mod detail;
 
-use std::collections::HashSet;
-
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -11,12 +9,11 @@ use gpui::{
 use crate::ideas::{Event, Idea};
 use crate::menu::{self, Item};
 use crate::nucleus_menu::{NucleusMenu, sections};
-use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{idea_view, note_text, note_ui, nucleus, nucleus_view, resize, ui};
+use crate::{idea_view, note_ui, nucleus, nucleus_view, resize, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -65,37 +62,22 @@ impl Status {
 
 #[derive(Default)]
 struct Work {
-    checked: bool,
-    blocked: bool,
-    started: bool,
-    progress: (usize, usize),
+    planned: crate::ideas::Status,
     status: Status,
 }
 
 impl Work {
-    fn group(&mut self, group: Option<&str>) {
-        if let Some(title) = group {
-            self.blocked |= title.eq_ignore_ascii_case("Has Blockers");
-            self.started |= title.eq_ignore_ascii_case("Working");
-        }
-    }
-
     fn column(&self) -> Column {
-        let (done, total) = self.progress;
-        if self.checked {
-            Column::Done
-        } else if self.blocked || matches!(self.status, Status::Waiting | Status::Blocked) {
-            Column::NeedsYou
-        } else if self.status == Status::Review {
-            Column::Review
-        } else if self.status == Status::Working {
-            Column::Working
-        } else if done > 0 && done == total {
-            Column::Done
-        } else if self.started || done > 0 {
-            Column::Working
-        } else {
-            Column::Todo
+        use crate::ideas::Status as Planned;
+        match self.planned {
+            Planned::Done | Planned::Dropped => Column::Done,
+            Planned::Blocked => Column::NeedsYou,
+            _ if matches!(self.status, Status::Waiting | Status::Blocked) => Column::NeedsYou,
+            Planned::Review => Column::Review,
+            _ if self.status == Status::Review => Column::Review,
+            Planned::Working => Column::Working,
+            _ if self.status == Status::Working => Column::Working,
+            Planned::Todo | Planned::Postponed => Column::Todo,
         }
     }
 }
@@ -121,8 +103,7 @@ struct Card {
     project: String,
     color: Option<ItemColor>,
     note: Option<String>,
-    plan: Option<note_text::Listed>,
-    idea: Option<String>,
+    idea: String,
     attention: Option<Attention>,
     tabs: Vec<String>,
     tab: Option<String>,
@@ -130,78 +111,27 @@ struct Card {
     column: Column,
 }
 
-fn label(note: &Note) -> &str {
-    if note.title.is_empty() { &note.name } else { &note.title }
-}
-
-fn card(
-    state: &Workspace,
-    item: Option<note_text::Listed>,
-    note: Option<&Note>,
-    idea: Option<&Idea>,
-    status: &impl Fn(&str) -> Status,
-    agents: &mut HashSet<String>,
-) -> Card {
-    let notes = &state.nucleus.notes;
-    let mut work = Work::default();
-    let mut tabs = Vec::new();
-    let mut title = note.map(label).or_else(|| idea.map(|idea| idea.id.as_str())).unwrap_or_default().to_owned();
-    let mut project = String::new();
-    if let Some(item) = &item {
-        work.checked = !item.open;
-        work.group(item.group.as_deref());
-        let (text, link) = note_text::linked(&item.key);
-        let text = note_text::plain(text);
-        let (name, folder) = text.rsplit_once(" · ").unwrap_or((text, ""));
-        project = folder.to_owned();
-        if !name.is_empty() {
-            title = name.to_owned();
-        } else if title.is_empty() {
-            title = link.unwrap_or_default().to_owned();
-        }
-    }
-    if note.is_none()
-        && let Some(id) = item.as_ref().and_then(|item| note_text::link_tab(state, &item.key))
-    {
-        tabs.push((id.clone(), status(&id), None));
-    }
-    if let Some(note) = note {
-        if let Some(id) = note.tab.as_deref() {
-            tabs.push((id.to_owned(), status(id), None));
-        }
-        let steps = note_text::items(note);
-        work.progress = (steps.iter().filter(|step| !step.open).count(), steps.len());
-        for (id, open) in note_text::tab_links(state, note) {
-            let current = status(&id);
-            tabs.push((id, if open || current == Status::Review { current } else { Status::Idle }, None));
-        }
-        for step in steps {
-            if step.open {
-                work.group(step.group.as_deref());
-            }
-        }
-    }
-    if let Some(idea) = idea {
-        let family = idea_view::family(state, idea);
-        work.progress = idea_view::family_progress(&family);
-        for member in family {
-            tabs.push((member.tab.clone(), status(&member.tab), Attention::for_idea(member)));
-        }
-    }
+fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Card {
+    let ideas = &state.nucleus.ideas;
+    let family = crate::ideas::family(ideas, idea);
+    let mut work = Work { planned: idea.status, ..Default::default() };
+    let (title, project) = idea.title().rsplit_once(" · ").unwrap_or((idea.title(), ""));
+    let mut project = project.to_owned();
     let mut attention = None;
     let mut tab = None;
-    let mut members = Vec::new();
-    for (id, current, need) in tabs {
+    let mut members: Vec<String> = Vec::new();
+    for member in &family {
+        let Some(id) = &member.tab else { continue };
+        let need = Attention::for_idea(member);
         let priority = need.as_ref().map_or(Status::Idle, |(status, _)| *status);
-        let current = current.max(priority);
-        if !members.contains(&id) {
-            agents.insert(id.clone());
+        let current = status(id).max(priority);
+        if !members.contains(id) {
             members.push(id.clone());
         }
         let selected = attention.as_ref().map_or(Status::Idle, |(status, _)| *status);
         if tab.is_none() || (current, priority) > (work.status, selected) {
             work.status = current;
-            tab = Some(id);
+            tab = Some(id.clone());
             attention = need;
         }
     }
@@ -210,57 +140,27 @@ fn card(
     {
         project = source.display_name();
     }
-    let column = work.column();
-    let progress = if work.progress.1 == 0 { (usize::from(work.checked), 1) } else { work.progress };
-    let key = match (&item, idea) {
-        (Some(item), _) => format!("plan:{}", item.key),
-        (_, Some(idea)) => format!("idea:{}", idea.id),
-        _ => format!("task:{}", note.unwrap().name),
-    };
-    let target = note.map(|note| note.name.clone());
+    let note = crate::ideas::card(ideas, idea).map(String::from);
+    let shown = note.as_ref().and_then(|name| state.nucleus.notes.iter().find(|known| known.name == *name));
+    let (done, total) = crate::ideas::progress(&family);
+    let open = idea.status.open();
     Card {
-        key,
-        title,
+        key: format!("idea:{}", idea.id),
+        title: title.to_owned(),
         project,
-        color: note.and_then(|note| note_text::color(notes, note)),
-        note: target.or_else(|| item.as_ref().map(|_| "plan".to_owned())),
-        plan: item,
-        idea: idea.map(|idea| idea.id.clone()),
+        color: crate::ideas::color(ideas, idea).or(shown.and_then(|note| note.color)),
+        note,
+        idea: idea.id.clone(),
         attention: attention.map(|(_, item)| item),
         tabs: members,
         tab,
-        progress,
-        column,
+        progress: if total == 0 { (usize::from(!open), 1) } else { (done, total) },
+        column: work.column(),
     }
 }
 
 fn cards(state: &Workspace, status: impl Fn(&str) -> Status) -> Vec<Card> {
-    let notes = &state.nucleus.notes;
-    let mut cards = Vec::new();
-    let mut represented = HashSet::new();
-    let mut agents = HashSet::new();
-    if let Some(plan) = notes.iter().find(|note| note.name == "plan") {
-        for item in note_text::items(plan) {
-            let note = note_text::linked(&item.key).1.and_then(|link| note_text::target(notes, link));
-            let idea = note.and_then(|note| idea_view::of_note(state, note));
-            if let Some(idea) = idea {
-                represented.insert(&idea.id);
-            }
-            cards.push(card(state, Some(item), note, idea, &status, &mut agents));
-        }
-    }
-    for idea in &state.nucleus.ideas {
-        if idea.parent.is_none() && !represented.contains(&idea.id) {
-            let note = notes.iter().find(|note| Some(&note.name) == idea.note.as_ref());
-            cards.push(card(state, None, note, Some(idea), &status, &mut agents));
-        }
-    }
-    for note in notes {
-        if note.tab.as_ref().is_some_and(|id| !agents.contains(id)) {
-            cards.push(card(state, None, Some(note), None, &status, &mut agents));
-        }
-    }
-    cards
+    crate::ideas::work(&state.nucleus.ideas).into_iter().map(|idea| card(state, idea, &status)).collect()
 }
 
 fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> Status {
@@ -430,11 +330,12 @@ fn tile(
         let owner = card.attention.as_ref().map(|item| item.owner.as_str());
         nucleus_view::agent_actions(view, tab, owner, group.clone(), cx).into_any_element()
     });
-    let mark = card.plan.as_ref().and_then(|item| {
-        let plan = state.nucleus.notes.iter().find(|note| note.name == "plan")?;
-        let marker = if item.open { "○" } else { "✓" };
-        Some(note_text::item_mark(view, plan, &item.key, marker, None, format!("check-{key}").into(), cx))
-    });
+    let mark = state
+        .nucleus
+        .ideas
+        .iter()
+        .find(|idea| idea.id == card.idea)
+        .map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
     div()
         .id(group.clone())
         .group(group.clone())
@@ -520,7 +421,7 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
         let key = key.to_owned();
         nav.push(menu::action("Open Detail", move |view, window, cx| open(view, &key, window, cx)));
     }
-    let chat = card.chat_note(state);
+    let chat = card.chat_note();
     nav.push(menu::action("Open in Chat", move |view, window, cx| {
         nucleus::go_to_chat(view, window, cx);
         nucleus_view::flash(view, chat.clone(), cx);
@@ -533,14 +434,7 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
             Answer::Idea(idea, question) => idea_view::answer_dialog(view, idea, question, 0, window, cx),
         })
     });
-    let plan = state.nucleus.notes.iter().find(|note| note.name == "plan");
-    let own = match (&card.plan, plan, &card.tab) {
-        (Some(item), Some(plan), _) => {
-            crate::nucleus_actions::item_menu(state, plan, item.group.as_deref(), Some(item.open), &item.key, cx)
-        }
-        (_, _, Some(tab)) => crate::nucleus_actions::session_menu(view, tab, true, cx),
-        _ => Vec::new(),
-    };
+    let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
     sections([nav, answer.into_iter().collect(), own, vec![menu::copy("Copy Title", card.title.clone())]])
 }
 
@@ -708,10 +602,36 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ideas::{Actor, Event, record};
+    use crate::ideas::{Actor, Event, PLAN, Status as Planned, record};
+    use crate::persist::Note;
 
     fn note(name: &str, text: &str) -> Note {
         Note { name: name.into(), text: text.into(), ..Default::default() }
+    }
+
+    fn planned(notes: Vec<Note>, tabs: &[&str]) -> Workspace {
+        let mut state = Workspace::new("Test");
+        state.scratch.tabs = tabs.iter().map(|tab| tab.to_string()).collect();
+        state.nucleus.notes = notes;
+        let tabs = state.scratch.tabs.clone();
+        crate::ideas::migrate(&mut state.nucleus.notes, &mut state.nucleus.ideas, &tabs);
+        state
+    }
+
+    fn set(state: &mut Workspace, title: &str, status: Planned) {
+        let idea = state.nucleus.ideas.iter_mut().find(|idea| idea.title() == title).unwrap();
+        crate::ideas::set_status(idea, status);
+    }
+
+    fn panel(state: &Workspace) -> Vec<(String, Planned)> {
+        crate::ideas::shown(&state.nucleus.ideas, PLAN)
+            .iter()
+            .map(|idea| (idea.id.clone(), idea.status.group()))
+            .collect()
+    }
+
+    fn board(state: &Workspace) -> Vec<String> {
+        cards(state, |_| Status::Idle).into_iter().map(|card| card.idea).collect()
     }
 
     #[test]
@@ -732,8 +652,7 @@ mod tests {
 
     #[test]
     fn arrows_skip_empty_columns_and_reach_the_done_header_and_cards() {
-        let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![note("plan", "- [ ] One\n- [ ] Two\n## Has Blockers\n- [ ] Three\n- [x] Four")];
+        let state = planned(vec![note("plan", "- [ ] One\n- [ ] Two\n## Has Blockers\n- [ ] Three\n- [x] Four")], &[]);
         let (folded, count) = grid(cards(&state, |_| Status::Idle), false);
         assert_eq!(count, 1);
         assert_eq!(navigate(&folded, (0, 0), "down"), (0, 1));
@@ -747,12 +666,14 @@ mod tests {
     }
 
     #[test]
-    fn plan_groups_and_checked_items_map_to_columns() {
-        let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![note(
-            "plan",
-            "## To Do\n- [ ] Queue\n## working\n- [ ] Build · app\n## Has Blockers\n- [ ] Decide\n- [x] ~~Skip~~\n```\n- [ ] Example\n```",
-        )];
+    fn statuses_and_checked_items_map_to_columns() {
+        let state = planned(
+            vec![note(
+                "plan",
+                "## To Do\n- [ ] Queue\n## working\n- [ ] Build · app\n## Has Blockers\n- [ ] Decide\n- [x] ~~Skip~~\n```\n- [ ] Example\n```",
+            )],
+            &[],
+        );
         let cards = cards(&state, |_| Status::Idle);
         assert_eq!(
             cards.iter().map(|card| card.column).collect::<Vec<_>>(),
@@ -767,13 +688,18 @@ mod tests {
 
     #[test]
     fn subplan_rolls_up_steps_and_prioritizes_the_waiting_agent() {
-        let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![
-            note("plan", "- [ ] Search @search"),
-            Note { color: Some(ItemColor::Teal), ..note("search", "- [x] Read\n- [ ] Build @abc\n- [ ] Test @tests") },
-            Note { tab: Some("abcdef".into()), ..note("build", "") },
-            Note { tab: Some("helper".into()), ..note("tests", "") },
-        ];
+        let mut state = planned(
+            vec![
+                note("plan", "- [ ] Search @search"),
+                Note {
+                    color: Some(ItemColor::Teal),
+                    ..note("search", "- [x] Read\n- [ ] Build @abc\n- [ ] Test @tests")
+                },
+                Note { tab: Some("abcdef".into()), ..note("build", "") },
+                Note { tab: Some("helper".into()), ..note("tests", "") },
+            ],
+            &["abcdef", "helper"],
+        );
         let visible = cards(&state, |id| if id == "helper" { Status::Waiting } else { Status::Review });
         assert_eq!(visible.len(), 1);
         let card = &visible[0];
@@ -782,59 +708,57 @@ mod tests {
         assert_eq!(card.color, Some(ItemColor::Teal));
         assert_eq!(card.note.as_deref(), Some("search"));
         assert_eq!(card.tab.as_deref(), Some("helper"));
+        assert_eq!(card.tabs, ["abcdef", "helper"]);
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::Review);
-        assert_eq!(cards(&state, |_| Status::Idle)[0].column, Column::Working);
-        state.nucleus.notes[1].text = "- [x] Build @abc\n- [x] Test @tests".into();
-        assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::Review);
-        assert_eq!(cards(&state, |_| Status::Idle)[0].column, Column::Done);
-        state.nucleus.notes[0].text = "- [x] Search @search".into();
+        assert_eq!(cards(&state, |_| Status::Idle)[0].column, Column::Todo);
+        set(&mut state, "Search", Planned::Done);
         assert_eq!(cards(&state, |_| Status::Waiting)[0].column, Column::Done);
     }
 
     #[test]
     fn detail_follows_the_selected_task_into_done_and_handles_removal() {
-        let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![note("plan", "- [x] First\n- [ ] Other\n- [ ] Ship")];
+        let mut state = planned(vec![note("plan", "- [x] First\n- [ ] Other\n- [ ] Ship")], &[]);
         let before = cards(&state, |_| Status::Idle);
-        let selected = Some(before[1].key.as_str());
+        let selected = Some(before[2].key.as_str());
         let (card, row) = locate(&before, selected).unwrap();
         assert_eq!((card.title.as_str(), card.column, row), ("Ship", Column::Todo, 1));
-        state.nucleus.notes[0].text = "- [x] First\n- [ ] Other\n- [x] Ship".into();
+        set(&mut state, "Ship", Planned::Done);
         let after = cards(&state, |_| Status::Idle);
         let (card, row) = locate(&after, selected).unwrap();
         assert_eq!((card.column, row), (Column::Done, 1));
-        assert!(!card.plan.as_ref().unwrap().open);
-        state.nucleus.notes.clear();
-        assert!(locate(&cards(&state, |_| Status::Idle), selected).is_none());
+        let state = &mut state;
+        crate::ideas::remove(&mut state.nucleus.notes, &mut state.nucleus.ideas, "ship");
+        assert!(locate(&cards(state, |_| Status::Idle), selected).is_none());
     }
 
     #[test]
-    fn detail_keeps_distinct_agents_and_routes_chat_to_a_visible_note() {
-        let mut state = Workspace::new("Test");
-        state.scratch.tabs.push("direct".into());
-        state.nucleus.notes = vec![
-            note("plan", "- [ ] Ship @release\n- [ ] Check @dir"),
-            note("release", "- [ ] Package @pack\n- [ ] Verify @pack\n- Review @docs"),
-            Note { tab: Some("builder".into()), ..note("pack", "") },
-            Note { tab: Some("writer".into()), ..note("docs", "") },
-            Note { tab: Some("tester".into()), ..note("tests", "- [ ] Test") },
-        ];
+    fn chat_goes_to_the_card_of_the_idea() {
+        let state = planned(
+            vec![
+                note("plan", "- [ ] Ship @release\n- [ ] Check @dir"),
+                note("release", "- [ ] Package @pack\n- [ ] Verify @pack\n- Review @docs"),
+                Note { tab: Some("builder".into()), ..note("pack", "") },
+                Note { tab: Some("writer".into()), ..note("docs", "") },
+                Note { tab: Some("tester".into()), ..note("tests", "- [ ] Test") },
+            ],
+            &["direct", "builder", "writer", "tester"],
+        );
         let visible = cards(&state, |_| Status::Idle);
-        assert_eq!(visible.len(), 3);
-        assert_eq!(visible[0].tabs, ["builder", "writer"]);
-        assert_eq!(visible[0].chat_note(&state), "release");
+        assert_eq!(visible.len(), 4);
+        assert_eq!(visible[0].tabs, ["builder"]);
+        assert_eq!(visible[0].chat_note(), "release");
         assert_eq!(visible[1].tabs, ["direct"]);
-        assert_eq!(visible[1].chat_note(&state), "plan");
-        assert_eq!(visible[2].source(&state).unwrap().text, "- [ ] Test");
-        assert_eq!(visible[2].chat_note(&state), "plan");
-        state.nucleus.notes.push(note("verification", "- Tests @tests"));
-        assert_eq!(visible[2].chat_note(&state), "verification");
+        assert_eq!(visible[1].chat_note(), "plan");
+        assert_eq!(visible[2].tabs, ["writer"]);
+        assert_eq!(visible[3].tabs, ["tester"]);
+        assert_eq!(visible[3].progress, (0, 1));
+        let release = state.nucleus.ideas.iter().find(|idea| idea.title() == "Ship").unwrap();
+        assert_eq!(release.text, "- Review @docs");
     }
 
     #[test]
     fn reviews_and_landable_branches_follow_agent_activity() {
-        let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![Note { tab: Some("agent".into()), ..note("task", "") }];
+        let state = planned(vec![Note { tab: Some("agent".into()), ..note("task", "") }], &["agent"]);
         for (activity, branch, review, expected) in [
             (Activity::Idle, false, false, Column::Todo),
             (Activity::Working, true, false, Column::Working),
@@ -851,8 +775,13 @@ mod tests {
     #[test]
     fn answers_go_to_a_waiting_agent_or_the_open_idea_question() {
         let mut state = Workspace::new("Test");
-        state.nucleus.ideas =
-            vec![Idea { id: "docs".into(), note: None, tab: "writer".into(), parent: None, log: vec![] }];
+        state.nucleus.notes = vec![note("docs", "")];
+        state.nucleus.ideas = vec![Idea {
+            id: "docs".into(),
+            note: Some("docs".into()),
+            tab: Some("writer".into()),
+            ..Default::default()
+        }];
         let add = |state: &mut Workspace, event| {
             record(&mut state.nucleus.ideas, "docs", Actor::Tab("writer".into()), event).unwrap();
         };
@@ -873,12 +802,12 @@ mod tests {
     }
 
     #[test]
-    fn linked_and_unlinked_ideas_count_family_progress_and_open_decisions_once() {
+    fn child_ideas_count_family_progress_and_open_decisions_once() {
         let mut state = Workspace::new("Test");
-        state.nucleus.notes = vec![note("plan", "- [ ] Ship @release"), note("release", "- [ ] Draft")];
+        state.nucleus.notes = vec![note("release", "")];
         state.nucleus.ideas = vec![
-            Idea { id: "ship".into(), note: Some("release".into()), tab: "lead".into(), parent: None, log: vec![] },
-            Idea { id: "docs".into(), note: None, tab: "writer".into(), parent: Some("ship".into()), log: vec![] },
+            Idea { id: "ship".into(), note: Some("release".into()), tab: Some("lead".into()), ..Default::default() },
+            Idea { id: "docs".into(), tab: Some("writer".into()), parent: Some("ship".into()), ..Default::default() },
         ];
         let add = |state: &mut Workspace, event| {
             record(&mut state.nucleus.ideas, "docs", Actor::Tab("writer".into()), event).unwrap();
@@ -887,8 +816,7 @@ mod tests {
         add(&mut state, Event::Done { step: "publish".into() });
         let visible = cards(&state, |_| Status::Idle);
         assert_eq!(visible.len(), 1);
-        assert_eq!(visible[0].progress, (1, 1));
-        assert_eq!(visible[0].column, Column::Done);
+        assert_eq!(visible[0].progress, (1, 2));
         add(&mut state, Event::Blocker { id: "access".into(), text: "Access".into() });
         let blocked = cards(&state, |_| Status::Idle);
         assert_eq!(blocked[0].attention.as_ref().unwrap().text, "Access");
@@ -897,19 +825,85 @@ mod tests {
         assert!(waiting[0].attention.is_none());
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::NeedsYou);
         add(&mut state, Event::Unblocked { blocker: "access".into() });
-        state.nucleus.notes.remove(0);
         add(&mut state, Event::Question { id: "confirm".into(), text: "Ready?".into(), options: vec![] });
         let visible = cards(&state, |_| Status::Idle);
-        assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].column, Column::NeedsYou);
         assert_eq!(visible[0].tab.as_deref(), Some("writer"));
-        assert_eq!(visible[0].title, "release");
         let question = visible[0].attention.as_ref().unwrap();
         assert_eq!((question.owner.as_str(), question.text.as_str()), ("docs", "Ready?"));
         assert_eq!(visible[0].tabs, ["lead", "writer"]);
-        let family = visible[0].family(&state);
-        assert_eq!(family.len(), 2);
-        assert_eq!(family[1].pending().len(), 1);
-        assert_eq!(visible[0].chat_note(&state), "release");
+        assert_eq!(visible[0].family(&state).len(), 2);
+        assert_eq!(visible[0].chat_note(), "release");
+    }
+
+    #[test]
+    fn board_and_note_panel_list_the_same_ideas() {
+        let mut state = planned(
+            vec![
+                note("plan", "## Working\n- [ ] Fees @fees\n## To Do\n- [ ] Docs\n- [x] Old"),
+                note("fees", "- [ ] Read\n- [ ] Test"),
+                Note { tab: Some("agent".into()), ..note("task", "") },
+            ],
+            &["agent"],
+        );
+        state.nucleus.notes.push(note("banner", ""));
+        let mut banner = Idea { id: "banner".into(), ..Default::default() };
+        crate::ideas::ensure_note(&mut state.nucleus.notes, &mut banner);
+        state.nucleus.ideas.push(banner);
+        let listed: Vec<String> = panel(&state).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(listed, board(&state));
+        assert_eq!(listed, ["fees", "docs", "old", "task", "banner"]);
+    }
+
+    #[test]
+    fn removing_every_note_empties_the_board() {
+        let mut state = planned(
+            vec![
+                note("plan", "- [ ] Fees @fees\n- [ ] Docs"),
+                note("fees", "- [ ] Read"),
+                Note { tab: Some("agent".into()), ..note("task", "") },
+            ],
+            &["agent"],
+        );
+        assert_eq!(board(&state).len(), 3);
+        let names: Vec<String> = state.nucleus.notes.iter().map(|note| note.name.clone()).collect();
+        for name in names {
+            let nucleus = &mut state.nucleus;
+            crate::ideas::remove_note(&mut nucleus.notes, &mut nucleus.ideas, &name);
+        }
+        assert!(board(&state).is_empty() && panel(&state).is_empty() && state.nucleus.ideas.is_empty());
+    }
+
+    #[test]
+    fn removing_an_idea_removes_it_everywhere() {
+        let mut state = planned(vec![note("plan", "- [ ] Fees @fees\n- [ ] Docs"), note("fees", "- [ ] Read")], &[]);
+        let nucleus = &mut state.nucleus;
+        assert!(crate::ideas::remove(&mut nucleus.notes, &mut nucleus.ideas, "fees"));
+        assert_eq!(board(&state), ["docs"]);
+        assert_eq!(panel(&state), [("docs".to_string(), Planned::Todo)]);
+        assert!(!state.nucleus.notes.iter().any(|note| note.name == "fees"));
+        assert!(!state.nucleus.ideas.iter().any(|idea| idea.title() == "Read"));
+    }
+
+    #[test]
+    fn a_move_check_or_postpone_shows_in_both_views() {
+        let mut state = planned(vec![note("plan", "- [ ] Docs\n- [ ] Fees")], &[]);
+        let column = |state: &Workspace| cards(state, |_| Status::Idle)[0].column;
+        for (status, expected) in [
+            (Planned::Working, Column::Working),
+            (Planned::Blocked, Column::NeedsYou),
+            (Planned::Review, Column::Review),
+            (Planned::Postponed, Column::Todo),
+            (Planned::Done, Column::Done),
+            (Planned::Todo, Column::Todo),
+        ] {
+            set(&mut state, "Docs", status);
+            assert_eq!(column(&state), expected);
+            assert_eq!(panel(&state)[0], ("docs".to_string(), status));
+        }
+        let idea = state.nucleus.ideas.iter_mut().find(|idea| idea.id == "docs").unwrap();
+        crate::ideas::pick(idea, crate::ideas::Pick::Check, false);
+        assert_eq!(column(&state), Column::Done);
+        assert_eq!(panel(&state)[0].1, Planned::Done);
     }
 }

@@ -1,7 +1,17 @@
 use gpui::App;
 use serde::{Deserialize, Serialize};
 
+use crate::persist::{Check, Note, Side};
 use crate::store;
+use crate::theme::ItemColor;
+
+mod text;
+
+pub use text::{migrate, project};
+
+pub const PLAN: &str = "plan";
+pub const VERSION: u32 = 1;
+pub const REJECTED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,25 +80,126 @@ pub struct Entry {
     pub event: Event,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Todo,
+    Working,
+    Blocked,
+    Review,
+    Postponed,
+    Done,
+    Dropped,
+}
+
+impl Status {
+    pub const ALL: [Status; 7] = [
+        Status::Todo,
+        Status::Working,
+        Status::Blocked,
+        Status::Review,
+        Status::Postponed,
+        Status::Done,
+        Status::Dropped,
+    ];
+    pub const GROUPS: [Status; 6] =
+        [Status::Working, Status::Blocked, Status::Review, Status::Todo, Status::Postponed, Status::Done];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Todo => "todo",
+            Status::Working => "working",
+            Status::Blocked => "blocked",
+            Status::Review => "review",
+            Status::Postponed => "postponed",
+            Status::Done => "done",
+            Status::Dropped => "dropped",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Status::Todo => "To Do",
+            Status::Working => "Working",
+            Status::Blocked => "Has Blockers",
+            Status::Review => "Review",
+            Status::Postponed => "Postponed",
+            Status::Done => "Done",
+            Status::Dropped => "Not needed",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Status> {
+        let text = text.trim().to_lowercase().replace(['-', '_'], " ");
+        let found = match text.as_str() {
+            "todo" | "to do" => Status::Todo,
+            "blocked" | "has blockers" | "needs you" => Status::Blocked,
+            "later" => Status::Postponed,
+            "not needed" | "closed" => Status::Dropped,
+            _ => *Status::ALL.iter().find(|status| status.name() == text)?,
+        };
+        Some(found)
+    }
+
+    pub fn open(self) -> bool {
+        !matches!(self, Status::Done | Status::Dropped)
+    }
+
+    pub fn group(self) -> Status {
+        if self == Status::Dropped { Status::Done } else { self }
+    }
+
+    fn is_todo(&self) -> bool {
+        *self == Status::Todo
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Idea {
     pub id: String,
-    pub tab: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[serde(default, skip_serializing_if = "Status::is_todo")]
+    pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ItemColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<Entry>,
+    #[serde(skip)]
+    pub check: Option<Check>,
 }
 
 impl Idea {
+    pub fn title(&self) -> &str {
+        if self.title.is_empty() { &self.id } else { &self.title }
+    }
+
+    pub fn checking(&self) -> bool {
+        self.check == Some(Check::Pending)
+    }
+
+    pub fn rejected(&self) -> Option<&str> {
+        match &self.check {
+            Some(Check::Rejected(reason, at)) if at.elapsed() < REJECTED_FOR => Some(reason),
+            _ => None,
+        }
+    }
+
     pub fn visible_to(&self, actor: &Actor) -> bool {
         actor.manages() || self.assigned_to(actor)
     }
 
     fn assigned_to(&self, actor: &Actor) -> bool {
-        matches!(actor, Actor::Tab(tab) if *tab == self.tab)
+        matches!(actor, Actor::Tab(tab) if Some(tab) == self.tab.as_ref())
     }
 
     fn declared(&self, id: &str) -> Option<&Entry> {
@@ -160,20 +271,191 @@ fn next(ideas: &[Idea]) -> u64 {
 }
 
 pub fn assign(ideas: &mut Vec<Idea>, idea: Idea, by: Actor) -> Result<bool, String> {
-    if let Some(known) = ideas.iter().find(|known| known.id == idea.id) {
-        return match known.tab == idea.tab && known.note == idea.note && known.parent == idea.parent {
-            true => Ok(false),
-            false => Err(format!("Idea {} is already assigned.", idea.id)),
+    if let Some(known) = ideas.iter_mut().find(|known| known.id == idea.id) {
+        let same = known.tab == idea.tab && known.parent == idea.parent;
+        return match (same, known.tab.is_none() && by.manages()) {
+            (true, _) => Ok(false),
+            (false, true) => {
+                known.tab = idea.tab;
+                Ok(true)
+            }
+            (false, false) => Err(format!("Idea {} is already assigned.", idea.id)),
         };
     }
     if let Some(parent) = &idea.parent {
-        let event = Event::Child { idea: idea.id.clone(), tab: idea.tab.clone() };
         let at = next(ideas);
         let parent = ideas.iter_mut().find(|known| known.id == *parent).ok_or("No such parent idea.")?;
-        parent.log.push(Entry { at, time: now(), by, event });
+        if let Some(tab) = &idea.tab {
+            let event = Event::Child { idea: idea.id.clone(), tab: tab.clone() };
+            parent.log.push(Entry { at, time: now(), by, event });
+        }
     }
     ideas.push(idea);
     Ok(true)
+}
+
+pub fn family<'a>(ideas: &'a [Idea], root: &'a Idea) -> Vec<&'a Idea> {
+    let mut found = vec![root];
+    let mut index = 0;
+    while let Some(parent) = found.get(index).map(|parent| parent.id.as_str()) {
+        found.extend(ideas.iter().filter(|child| child.parent.as_deref() == Some(parent)));
+        index += 1;
+    }
+    found
+}
+
+pub fn children<'a>(ideas: &'a [Idea], parent: &'a str) -> impl Iterator<Item = &'a Idea> + 'a {
+    ideas.iter().filter(move |idea| idea.parent.as_deref() == Some(parent))
+}
+
+pub fn work(ideas: &[Idea]) -> Vec<&Idea> {
+    ideas.iter().filter(|idea| idea.id != PLAN && idea.parent.as_deref().is_none_or(|parent| parent == PLAN)).collect()
+}
+
+pub fn shown<'a>(ideas: &'a [Idea], card: &'a str) -> Vec<&'a Idea> {
+    match card {
+        PLAN => work(ideas),
+        _ => children(ideas, card).collect(),
+    }
+}
+
+pub fn progress(family: &[&Idea]) -> (usize, usize) {
+    let children = family.iter().skip(1);
+    let (done, total) =
+        children.fold((0, 0), |(done, total), idea| (done + usize::from(!idea.status.open()), total + 1));
+    family
+        .iter()
+        .map(|member| member.progress())
+        .fold((done, total), |(done, total), (steps, count)| (done + steps, total + count))
+}
+
+pub fn card<'a>(ideas: &'a [Idea], idea: &'a Idea) -> Option<&'a str> {
+    std::iter::successors(Some(idea), |member| ideas.iter().find(|known| Some(&known.id) == member.parent.as_ref()))
+        .find_map(|member| member.note.as_deref())
+}
+
+pub fn color(ideas: &[Idea], idea: &Idea) -> Option<ItemColor> {
+    std::iter::successors(Some(idea), |member| ideas.iter().find(|known| Some(&known.id) == member.parent.as_ref()))
+        .find_map(|member| member.color)
+}
+
+pub fn of_note<'a>(ideas: &'a [Idea], note: &str) -> Option<&'a Idea> {
+    ideas.iter().find(|idea| idea.note.as_deref() == Some(note))
+}
+
+pub fn fresh_id(ideas: &[Idea], title: &str) -> String {
+    let base = crate::worktree::slug(title);
+    let base = if base.is_empty() { "item".to_string() } else { base };
+    let taken = |id: &str| ideas.iter().any(|idea| idea.id == id);
+    (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|id| !taken(id)).unwrap_or(base)
+}
+
+pub fn ensure_note(notes: &mut Vec<Note>, idea: &mut Idea) {
+    if idea.parent.is_none() && idea.note.is_none() {
+        idea.note = Some(idea.id.clone());
+    }
+    if let Some(name) = idea.note.as_ref().filter(|name| !notes.iter().any(|note| note.name == **name)) {
+        notes.push(Note { name: name.clone(), side: Side::Left, ..Default::default() });
+    }
+}
+
+pub fn ensure_plan(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>) {
+    if !ideas.iter().any(|idea| idea.id == PLAN) {
+        let mut plan = Idea { id: PLAN.into(), title: "Plan".into(), ..Default::default() };
+        ensure_note(notes, &mut plan);
+        ideas.insert(0, plan);
+    }
+}
+
+pub fn remove(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>, id: &str) -> bool {
+    let Some(root) = ideas.iter().find(|idea| idea.id == id) else { return false };
+    let gone: Vec<(String, Option<String>)> =
+        family(ideas, root).iter().map(|idea| (idea.id.clone(), idea.note.clone())).collect();
+    ideas.retain(|idea| !gone.iter().any(|(id, _)| *id == idea.id));
+    notes.retain(|note| !gone.iter().any(|(_, name)| name.as_ref() == Some(&note.name)));
+    true
+}
+
+pub fn remove_note(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>, name: &str) -> bool {
+    let owners: Vec<String> =
+        ideas.iter().filter(|idea| idea.note.as_deref() == Some(name)).map(|idea| idea.id.clone()).collect();
+    let before = notes.len();
+    notes.retain(|note| note.name != name);
+    let mut removed = notes.len() != before;
+    for id in owners {
+        removed |= remove(notes, ideas, &id);
+    }
+    removed
+}
+
+pub fn set_parent(ideas: &mut Vec<Idea>, id: &str, parent: Option<&str>) -> Result<(), String> {
+    let at = ideas.iter().position(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
+    if let Some(parent) = parent {
+        let target = ideas.iter().find(|idea| idea.id == parent).ok_or_else(|| format!("No idea {parent}."))?;
+        if family(ideas, &ideas[at]).iter().any(|member| member.id == target.id) {
+            return Err(format!("Idea {parent} is {id} or one of its children."));
+        }
+    }
+    let mut idea = ideas.remove(at);
+    idea.parent = parent.map(String::from);
+    ideas.push(idea);
+    Ok(())
+}
+
+pub fn set_status(idea: &mut Idea, status: Status) {
+    idea.status = status;
+    if !status.open() || idea.checking() {
+        idea.check = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Check,
+    Withdraw,
+    Close,
+    Reopen,
+}
+
+const VERIFY: &str = ": verify it, then confirm it with `nucli idea check <idea>` or refuse it with `nucli idea reject <idea> <reason>`.";
+
+pub fn pick(idea: &mut Idea, pick: Pick, verify: bool) -> String {
+    let about = format!("\"{}\" (idea {})", idea.title(), idea.id);
+    match pick {
+        Pick::Check if verify => {
+            idea.check = Some(Check::Pending);
+            format!("[nucli] the user checked {about}{}", VERIFY.replace("<idea>", &idea.id))
+        }
+        Pick::Check => {
+            set_status(idea, Status::Done);
+            format!("[nucli] the user checked {about}; it counts as done.")
+        }
+        Pick::Withdraw => {
+            idea.check = None;
+            format!("[nucli] the user unchecked {about} before you confirmed it: leave it open.")
+        }
+        Pick::Close => {
+            set_status(idea, Status::Dropped);
+            format!("[nucli] the user closed {about} as not needed: stop the work on it.")
+        }
+        Pick::Reopen => {
+            set_status(idea, Status::Todo);
+            format!("[nucli] the user reopened {about}.")
+        }
+    }
+}
+
+pub fn change<T>(
+    workspace: &str,
+    cx: &mut App,
+    run: impl FnOnce(&mut crate::nucleus::Nucleus) -> Result<T, String>,
+) -> Result<T, String> {
+    store::store(cx).update(cx, |store, cx| {
+        let state = store.workspace_mut(workspace).ok_or("The workspace is closed.")?;
+        let done = run(&mut state.nucleus)?;
+        store.changed(cx);
+        Ok(done)
+    })
 }
 
 pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<Recorded, String> {
@@ -241,7 +523,10 @@ pub fn log(ideas: &mut [Idea], by: Actor, to: Actor, text: &str) -> bool {
         .collect();
     let at = next(ideas);
     let mut logged = false;
-    for idea in ideas.iter_mut().filter(|idea| tabs.iter().any(|tab| idea.tab.starts_with(tab.as_str()))) {
+    for idea in ideas
+        .iter_mut()
+        .filter(|idea| idea.tab.as_ref().is_some_and(|known| tabs.iter().any(|tab| known.starts_with(tab.as_str()))))
+    {
         let event = Event::Message { to: to.clone(), text: line.clone() };
         idea.log.push(Entry { at, time: now(), by: by.clone(), event });
         logged = true;
@@ -277,14 +562,14 @@ pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut 
     let (recorded, tab) = store.update(cx, |store, cx| {
         let state = store.workspace_mut(workspace).ok_or("The workspace is closed.")?;
         let recorded = record(&mut state.nucleus.ideas, idea, by.clone(), event)?;
-        let tab = state.nucleus.ideas.iter().find(|known| known.id == idea).map(|known| known.tab.clone());
+        let tab = state.nucleus.ideas.iter().find(|known| known.id == idea).and_then(|known| known.tab.clone());
         if matches!(recorded, Recorded::New(_)) {
             store.changed(cx);
         }
         Ok::<_, String>((recorded, tab))
     })?;
-    if let (Recorded::New(entry), Some(tab)) = (&recorded, tab) {
-        notify(workspace, idea, &tab, entry, cx);
+    if let Recorded::New(entry) = &recorded {
+        notify(workspace, idea, tab.as_deref(), entry, cx);
     }
     Ok(recorded)
 }
@@ -299,15 +584,16 @@ fn agent_message(idea: &str, entry: &Entry) -> Option<String> {
     Some(format!("[nucli] idea {idea}: {message}"))
 }
 
-fn notify(workspace: &str, idea: &str, tab: &str, entry: &Entry, cx: &mut App) {
+fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mut App) {
     let store = store::store(cx);
     if let Some(line) = agent_message(idea, entry)
-        && let Some(session) = store.read(cx).session(tab).cloned()
+        && let Some(session) = tab.and_then(|tab| store.read(cx).session(tab)).cloned()
     {
         session.update(cx, |session, _| session.inbox.push(line));
     }
     match &entry.event {
         Event::Question { id, text, options } => {
+            let tab = tab.unwrap_or_default();
             let title = store.read(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
             let options = match options.is_empty() {
                 true => String::new(),
@@ -346,7 +632,7 @@ mod tests {
 
     fn ideas() -> Vec<Idea> {
         let mut ideas = Vec::new();
-        let idea = Idea { id: "feature".into(), tab: "agent".into(), note: None, parent: None, log: Vec::new() };
+        let idea = Idea { id: "feature".into(), tab: Some("agent".into()), ..Default::default() };
         assert_eq!(assign(&mut ideas, idea, Actor::Nucleus), Ok(true));
         ideas
     }
@@ -407,15 +693,14 @@ mod tests {
         let mut ideas = ideas();
         let child = Idea {
             id: "child".into(),
-            tab: "helper".into(),
-            note: None,
+            tab: Some("helper".into()),
             parent: Some("feature".into()),
-            log: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(assign(&mut ideas, child.clone(), agent()), Ok(true));
         assert_eq!(assign(&mut ideas, child, agent()), Ok(false));
         assert_eq!(ideas[0].log[0].event, Event::Child { idea: "child".into(), tab: "helper".into() });
-        let other = Idea { id: "child".into(), tab: "peer".into(), note: None, parent: None, log: Vec::new() };
+        let other = Idea { id: "child".into(), tab: Some("peer".into()), ..Default::default() };
         assert!(assign(&mut ideas, other, Actor::Nucleus).is_err());
     }
 
@@ -446,7 +731,7 @@ mod tests {
     #[test]
     fn logs_the_messages_an_idea_agent_sends_and_gets() {
         let mut ideas = ideas();
-        let worker = Idea { id: "docs".into(), tab: "helper".into(), note: None, parent: None, log: Vec::new() };
+        let worker = Idea { id: "docs".into(), tab: Some("helper".into()), ..Default::default() };
         assert_eq!(assign(&mut ideas, worker, Actor::Nucleus), Ok(true));
         let helper = Actor::Tab("helper".into());
         assert!(log(&mut ideas, Actor::Nucleus, agent(), "Use the new schema.\nDetails follow."));
@@ -476,6 +761,48 @@ mod tests {
             texts(&ideas[1]),
             [(2, "Take the docs.".to_string()), (3, "[nucli] tab helper (docs): finished. See it.".to_string())]
         );
+    }
+
+    #[test]
+    fn parses_status_names_and_titles() {
+        for status in Status::ALL {
+            assert_eq!(Status::parse(status.name()), Some(status));
+            assert_eq!(Status::parse(status.title()), Some(status));
+        }
+        assert_eq!(Status::parse("Needs you"), Some(Status::Blocked));
+        assert_eq!(Status::parse("later"), Some(Status::Postponed));
+        assert_eq!(Status::parse("Notes"), None);
+    }
+
+    #[test]
+    fn moves_an_idea_under_another_and_refuses_a_cycle() {
+        let mut ideas = vec![
+            Idea { id: "a".into(), note: Some("a".into()), ..Default::default() },
+            Idea { id: "b".into(), parent: Some("a".into()), ..Default::default() },
+            Idea { id: "c".into(), note: Some("c".into()), ..Default::default() },
+        ];
+        assert!(set_parent(&mut ideas, "a", Some("b")).is_err());
+        assert!(set_parent(&mut ideas, "c", Some("b")).is_ok());
+        assert_eq!(family(&ideas, &ideas[0]).len(), 3);
+        let mut notes = vec![Note { name: "a".into(), ..Default::default() }];
+        assert!(remove_note(&mut notes, &mut ideas, "a"));
+        assert!(ideas.is_empty() && notes.is_empty());
+    }
+
+    #[test]
+    fn the_user_check_waits_for_the_nucleus() {
+        let mut idea = Idea { id: "docs".into(), title: "Docs".into(), ..Default::default() };
+        let told = pick(&mut idea, Pick::Check, true);
+        assert!(told.starts_with("[nucli] the user checked \"Docs\" (idea docs): verify it"));
+        assert!(idea.checking() && idea.status == Status::Todo);
+        pick(&mut idea, Pick::Withdraw, true);
+        assert!(!idea.checking());
+        pick(&mut idea, Pick::Check, false);
+        assert_eq!(idea.status, Status::Done);
+        pick(&mut idea, Pick::Reopen, true);
+        assert_eq!(idea.status, Status::Todo);
+        assert!(pick(&mut idea, Pick::Close, true).contains("as not needed"));
+        assert_eq!(idea.status, Status::Dropped);
     }
 
     #[test]

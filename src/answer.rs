@@ -73,7 +73,7 @@ fn screen(lines: &[String], top: usize, last: usize) -> Question {
 }
 
 fn fallback(state: &Workspace, tab: &str, latest: Option<String>) -> Question {
-    for idea in state.nucleus.ideas.iter().filter(|idea| idea.tab == tab) {
+    for idea in state.nucleus.ideas.iter().filter(|idea| idea.tab.as_deref() == Some(tab)) {
         if let Some(Event::Question { text, options, .. }) = idea.pending().first().map(|entry| &entry.event) {
             let mut title = text.clone();
             if let Some(line) = latest.as_ref().filter(|line| line.contains('?')) {
@@ -183,13 +183,7 @@ mod tests {
     #[test]
     fn waiting_questions_are_scoped_to_the_agent() {
         let mut state = Workspace::new("Test");
-        state.nucleus.ideas.push(Idea {
-            id: "banner".into(),
-            tab: "web".into(),
-            note: None,
-            parent: None,
-            log: vec![],
-        });
+        state.nucleus.ideas.push(Idea { id: "banner".into(), tab: Some("web".into()), ..Default::default() });
         let event = Event::Question {
             id: "tone".into(),
             text: "Tone?".into(),

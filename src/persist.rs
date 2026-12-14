@@ -239,6 +239,12 @@ pub struct NucleusFile {
     pub notes: Vec<Note>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ideas: Vec<crate::ideas::Idea>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub version: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]

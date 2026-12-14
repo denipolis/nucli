@@ -477,7 +477,8 @@ impl Workspace {
     }
 
     fn from_file(file: WorkspaceFile) -> Workspace {
-        Workspace {
+        let migrate = file.nucleus.version < crate::ideas::VERSION;
+        let mut workspace = Workspace {
             id: file.id,
             name: file.name,
             host: None,
@@ -491,7 +492,13 @@ impl Workspace {
             notifications: file.notifications,
             uplink: file.uplink,
             nucleus: crate::nucleus::Nucleus::from_file(file.nucleus),
+        };
+        if migrate {
+            let tabs: Vec<String> = workspace.all_projects().flat_map(|project| project.tabs.clone()).collect();
+            let nucleus = &mut workspace.nucleus;
+            crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
         }
+        workspace
     }
 }
 
@@ -966,7 +973,7 @@ impl Store {
         }
         target.forget_tab(id);
         target.nucleus.tabs.close(&crate::nucleus_tabs::Tab::Session(id.to_string()));
-        crate::note_text::drop_notes(&mut target.nucleus.notes, |note| note.tab.as_deref() != Some(id));
+        target.nucleus.notes.retain(|note| note.tab.as_deref() != Some(id));
         crate::splits::remove(&mut target.layouts, id);
         if was_selected {
             target.selected = Some(match next {
@@ -1066,6 +1073,10 @@ impl Store {
                         continuity: workspace.nucleus.continuity.clone(),
                         notes: workspace.nucleus.notes.clone(),
                         ideas: workspace.nucleus.ideas.clone(),
+                        version: match workspace.nucleus.notes.is_empty() && workspace.nucleus.ideas.is_empty() {
+                            true => 0,
+                            false => crate::ideas::VERSION,
+                        },
                     },
                 })
                 .collect(),
@@ -1211,9 +1222,7 @@ impl Store {
                 target.selected = None;
             }
             target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(|tab| valid.contains(tab)));
-            crate::note_text::drop_notes(&mut target.nucleus.notes, |note| {
-                note.tab.as_ref().is_none_or(|tab| valid.contains(tab))
-            });
+            target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(|tab| valid.contains(tab)));
         }
         self.restore_nucleus(workspace, cx);
         cx.notify();

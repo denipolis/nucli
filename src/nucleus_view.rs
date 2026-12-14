@@ -620,8 +620,7 @@ pub fn progress(text: &str) -> (usize, usize) {
 #[test]
 fn multiline_note_round_trips_with_markdown_checklist() {
     let text = "\n## Checklist\n\n- [ ] Open **item**\n    - [x] Nested item\n\n    literal \\n  \n\n";
-    let mut note = Note { text: text.into(), ..Note::default() };
-    crate::note_text::prune(&mut note);
+    let note = Note { text: text.into(), ..Note::default() };
     let json = serde_json::to_string(&note).unwrap();
     let reopened: Note = serde_json::from_str(&json).unwrap();
     assert_eq!(reopened.text, text);
@@ -697,12 +696,15 @@ pub(crate) fn agent_actions(
         return actions;
     }
     let pending = view.state(cx).and_then(|state| {
-        state.nucleus.ideas.iter().filter(|idea| idea.tab == tab && owner.is_none_or(|id| id == idea.id)).find_map(
-            |idea| {
+        state
+            .nucleus
+            .ideas
+            .iter()
+            .filter(|idea| idea.tab.as_deref() == Some(tab) && owner.is_none_or(|id| id == idea.id))
+            .find_map(|idea| {
                 let crate::ideas::Event::Question { id, .. } = &idea.pending().first()?.event else { return None };
                 Some((idea.id.clone(), id.clone()))
-            },
-        )
+            })
     });
     actions.when_some(pending, |this, (idea, question)| {
         this.child(action("answer", icons::REPLY, "Answer").on_click(cx.listener(move |view, _, window, cx| {
@@ -784,11 +786,12 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             theme.cyan,
             format!("changes · {}", state.project(path).map(|project| project.display_name()).unwrap_or_default()),
         ),
-        None if note.name == "plan" => (icons::PLAN.into(), theme.accent, "plan".into()),
+        None if note.name == crate::ideas::PLAN => (icons::PLAN.into(), theme.accent, "plan".into()),
         None => (icons::NOTE.into(), theme.yellow, note.name.clone()),
     };
-    let tint =
-        crate::note_text::color(&state.nucleus.notes, note).map_or(default_tint, |color| color.color(theme.dark));
+    let idea = idea_view::of_note(state, note);
+    let color = note.color.or_else(|| idea.and_then(|idea| crate::ideas::color(&state.nucleus.ideas, idea)));
+    let tint = color.map_or(default_tint, |color| color.color(theme.dark));
     let title = if note.title.is_empty() { title } else { note.title.clone() };
     let id = SharedString::from(format!("note-{}", note.name));
     let (bounds, key) = (view.pane_bounds.clone(), card_key(&note.name));
@@ -796,7 +799,6 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let action = |suffix: &str, label: &'static str, tip: &'static str| {
         hover_action(format!("note-{suffix}-{name}"), id.clone(), label, tip, &theme)
     };
-    let idea = idea_view::of_note(state, note);
     let questions = idea
         .map_or(0, |idea| idea_view::family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>());
     let (done, total) = if idea.is_some() { (0, 0) } else { progress(&note.text) };
@@ -826,18 +828,18 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         }
         crate::idea_view::rows_top(state, note, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, cx));
+        crate::idea_view::work_rows(view, state, note, &mut lines, cx);
         crate::idea_view::rows_bottom(view, state, note, &mut lines, cx);
-        crate::idea_view::note_agents(view, state, note, &mut lines, cx);
-        lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let mut items = note_menu(note);
     let mut own = Vec::new();
     if let Some(path) = &note.changes {
         own = crate::nucleus_menu::project(view, path, cx);
-    } else if state.host.is_none() {
-        let (name, group) = (note.name.clone(), crate::nucleus_actions::default_group(&note.text).map(String::from));
+    } else if state.host.is_none()
+        && let Some(card) = idea.map(|idea| idea.id.clone())
+    {
         own.push(menu::action("Add Item…", move |view, window, cx| {
-            crate::nucleus_actions::prompt_item(view, name.clone(), group.clone(), window, cx)
+            crate::nucleus_actions::prompt_item(view, card.clone(), crate::ideas::Status::Todo, window, cx)
         }));
     }
     if !own.is_empty() {
@@ -944,11 +946,7 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
             .map(|[x, y]| gpui::point(if note.side == Side::Right { area.width - px(x) } else { px(x) }, px(y))),
     };
     let merged = viewport.width - width * 2.0 < px(560.0);
-    let plan = Note { name: "plan".into(), ..Default::default() };
-    let missing = !state.nucleus.notes.iter().any(|note| note.name == plan.name)
-        && !idea_view::unlinked_agents(state, cx).is_empty();
-    let shown: Vec<&Note> =
-        state.nucleus.notes.iter().filter(|note| note.tab.is_none()).chain(missing.then_some(&plan)).collect();
+    let shown: Vec<&Note> = state.nucleus.notes.iter().filter(|note| note.tab.is_none()).collect();
     let docked: Vec<(&Note, bool, f32)> = {
         let measured = view.pane_bounds.borrow();
         shown

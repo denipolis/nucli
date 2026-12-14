@@ -9,10 +9,9 @@ use gpui::{
 use super::{Card, Column};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
-use crate::persist::Note;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_text, note_ui, nucleus, nucleus_view, ui};
+use crate::{icons, idea_view, note_ui, nucleus, nucleus_view, ui};
 
 #[derive(Default)]
 pub(super) struct Detail {
@@ -21,24 +20,8 @@ pub(super) struct Detail {
 }
 
 impl Card {
-    pub(super) fn source<'a>(&self, state: &'a Workspace) -> Option<&'a Note> {
-        state.nucleus.notes.iter().find(|note| Some(&note.name) == self.note.as_ref() && note.name != "plan")
-    }
-
-    pub(super) fn chat_note(&self, state: &Workspace) -> String {
-        if let Some(note) = self.source(state).filter(|note| note.tab.is_none()) {
-            return note.name.clone();
-        }
-        if self.plan.is_none()
-            && let Some(tab) = &self.tab
-        {
-            for note in state.nucleus.notes.iter().filter(|note| note.tab.is_none()) {
-                if note_text::tab_links(state, note).any(|(id, _)| id == *tab) {
-                    return note.name.clone();
-                }
-            }
-        }
-        "plan".into()
+    pub(super) fn chat_note(&self) -> String {
+        self.note.clone().unwrap_or_else(|| crate::ideas::PLAN.into())
     }
 
     pub(super) fn family<'a>(&self, state: &'a Workspace) -> Vec<&'a Idea> {
@@ -46,7 +29,7 @@ impl Card {
             .nucleus
             .ideas
             .iter()
-            .find(|idea| Some(&idea.id) == self.idea.as_ref())
+            .find(|idea| idea.id == self.idea)
             .map(|idea| idea_view::family(state, idea))
             .unwrap_or_default()
     }
@@ -114,26 +97,19 @@ impl Content {
     ) {
         let theme = ui::theme(cx);
         for tab in &card.tabs {
-            let task = state.nucleus.notes.iter().find(|note| note.tab.as_ref() == Some(tab));
-            let member = family.iter().find(|idea| idea.tab == *tab);
+            let member = family.iter().find(|idea| idea.tab.as_ref() == Some(tab));
             let session = view.store(cx).session(tab).map(|session| session.read(cx));
             let title = member.map(|idea| idea.id.clone()).or_else(|| session.map(|session| session.display_title()));
             self.needs.extend(idea_view::waiting_question(state, tab, title.clone(), cx));
             if member.is_none() {
-                let latest = task
-                    .and_then(|note| note.hosted.as_ref())
-                    .and_then(|hosted| hosted.latest.clone())
-                    .or_else(|| session.and_then(nucleus_view::latest));
+                let latest = session.and_then(nucleus_view::latest);
                 if let Some(text) = latest {
                     let who = title.unwrap_or_default();
                     self.activity
                         .push(div().text_color(theme.muted).child(format!("{who} · {text}")).into_any_element());
                 }
             }
-            let progress = member
-                .map(|idea| idea.progress())
-                .or_else(|| task.map(|note| nucleus_view::progress(&note.text)))
-                .unwrap_or_default();
+            let progress = member.map(|idea| idea.progress()).unwrap_or_default();
             let agent = idea_view::Agent {
                 key: format!("board-{tab}"),
                 tab,
@@ -201,7 +177,7 @@ impl Detail {
         let column = card.column;
         let (status, color, _) = column.labels(&theme);
         let tint = card.color.map_or(theme.accent, |color| color.color(theme.dark));
-        let chat = card.chat_note(state);
+        let chat = card.chat_note();
         let action = |id: &'static str, glyph: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -254,13 +230,7 @@ impl Detail {
         let family = card.family(state);
         content.ideas(state, &family, cx);
         content.agents(view, state, card, &family, cx);
-        let mut notes = Vec::new();
-        if let Some(item) = &card.plan {
-            notes.extend(note_text::plan_item_rows(view, state, item, cx));
-        }
-        if let Some(note) = card.source(state) {
-            notes.extend(note_text::rows(view, state, note, cx));
-        }
+        let notes = idea_view::detail_rows(view, state, &card.idea, cx);
         let has_work =
             !content.needs.is_empty() || !content.steps.is_empty() || !notes.is_empty() || !content.results.is_empty();
         let stack = || div().flex().flex_col().min_w_0().gap(px(12.0));

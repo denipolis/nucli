@@ -475,8 +475,7 @@ impl Store {
         }
     }
 
-    pub fn set_note(&mut self, workspace: &str, mut note: Note, cx: &mut Context<Self>) {
-        crate::note_text::prune(&mut note);
+    pub fn set_note(&mut self, workspace: &str, note: Note, cx: &mut Context<Self>) {
         if let Some(path) = &note.changes {
             self.refresh_diffstats(vec![path.clone()], cx);
         }
@@ -501,9 +500,8 @@ impl Store {
 
     pub fn remove_note(&mut self, workspace: &str, name: &str, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.workspace_mut(workspace) else { return false };
-        let before = target.nucleus.notes.len();
-        crate::note_text::drop_notes(&mut target.nucleus.notes, |note| note.name != name);
-        let removed = target.nucleus.notes.len() != before;
+        let nucleus = &mut target.nucleus;
+        let removed = crate::ideas::remove_note(&mut nucleus.notes, &mut nucleus.ideas, name);
         self.changed(cx);
         removed
     }

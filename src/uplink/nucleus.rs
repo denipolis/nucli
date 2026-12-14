@@ -9,7 +9,7 @@ use super::protocol::{
 };
 use super::wire::Key;
 use crate::git::{DiffLine, LineKind};
-use crate::note_text::Pick;
+use crate::ideas::Pick;
 use crate::persist::{Check, Hosted, Note, Side};
 use crate::store::{self, Store, Workspace};
 
@@ -24,7 +24,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         tab,
         profile: nucleus.profile.clone(),
         starting: nucleus.starting,
-        notes: nucleus.notes.iter().map(|note| note_out(note, store, cx)).collect(),
+        notes: nucleus.notes.iter().map(|note| note_out(note, &nucleus.ideas, store, cx)).collect(),
         reviews: store
             .reviews
             .iter()
@@ -34,7 +34,8 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
     }
 }
 
-fn note_out(note: &Note, store: &Store, cx: &App) -> RemoteNote {
+fn note_out(note: &Note, ideas: &[crate::ideas::Idea], store: &Store, cx: &App) -> RemoteNote {
+    let card = crate::ideas::of_note(ideas, &note.name);
     let session = note.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
     let (files, added, removed) = match &note.changes {
         Some(path) => {
@@ -51,21 +52,26 @@ fn note_out(note: &Note, store: &Store, cx: &App) -> RemoteNote {
         }
         None => (Vec::new(), 0, 0),
     };
-    let checks = note
-        .checks
-        .iter()
-        .filter_map(|(item, check)| match check {
-            Check::Pending => Some(RemoteCheck { item: item.clone(), reason: None }),
-            Check::Rejected(reason, at) if at.elapsed() < crate::note_text::REJECTED_FOR => {
-                Some(RemoteCheck { item: item.clone(), reason: Some(reason.clone()) })
-            }
-            Check::Rejected(..) => None,
+    let checks = card
+        .map(|card| crate::ideas::family(ideas, card))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|idea| match &idea.check {
+            Some(Check::Pending) => Some(RemoteCheck { item: idea.title().to_string(), reason: None }),
+            Some(Check::Rejected(..)) => idea
+                .rejected()
+                .map(|reason| RemoteCheck { item: idea.title().to_string(), reason: Some(reason.to_string()) }),
+            None => None,
         })
         .collect();
+    let text = match card {
+        Some(card) => crate::ideas::project(ideas, card),
+        None => note.text.clone(),
+    };
     RemoteNote {
         name: note.name.clone(),
         title: note.title.clone(),
-        text: note.text.clone(),
+        text,
         tab: note.tab.clone(),
         changes: note.changes.as_ref().map(|path| path.to_string_lossy().into_owned()),
         left: note.side == Side::Left,
@@ -161,7 +167,7 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
                 NotePick::Reopen => Pick::Reopen,
                 NotePick::Unknown => return Err("Unsupported action.".into()),
             };
-            crate::note_text::pick_item(&id, &note, &item, pick, cx)
+            pick_item(&id, &note, &item, pick, cx)
         }
         NucleusAction::New { text, position, left } => crate::nucleus::add_note(&id, text, position, side(left), cx),
         NucleusAction::Approve { review, said } => return crate::review::approve(&id, review, said, false, cx),
@@ -172,6 +178,19 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
         NucleusAction::Unknown => return Err("Unsupported action.".into()),
     }
     Ok(())
+}
+
+fn pick_item(workspace: &str, note: &str, item: &str, pick: Pick, cx: &mut App) {
+    let found = store::store(cx).read(cx).workspace(workspace).and_then(|state| {
+        let ideas = &state.nucleus.ideas;
+        let card = crate::ideas::of_note(ideas, note)?;
+        let members = crate::ideas::family(ideas, card);
+        members.into_iter().skip(1).find(|idea| idea.title() == item).map(|idea| idea.id.clone())
+    });
+    match found {
+        Some(idea) => crate::nucleus_actions::pick_idea_in(workspace, &idea, pick, cx),
+        None => crate::note_text::toggle_item(workspace, note, item, matches!(pick, Pick::Check), cx),
+    }
 }
 
 pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) {
@@ -191,6 +210,10 @@ pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) 
     nucleus.starting = shared.starting;
     nucleus.notes = shared.notes.iter().map(|note| note_in(note, key)).collect();
     nucleus.reviews = shared.reviews.clone();
+    nucleus.ideas.clear();
+    let tabs: Vec<String> = remote.all_projects().flat_map(|project| project.tabs.clone()).collect();
+    let nucleus = &mut remote.nucleus;
+    crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
 }
 
 fn note_in(note: &RemoteNote, key: &Key) -> Note {

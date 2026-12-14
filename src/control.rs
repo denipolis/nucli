@@ -287,11 +287,13 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli agents                            agent profiles that `nucli new` can start, with the usage
                                           limits a running tab of the profile reports (for the
                                           Nucleus also its default, allowlists and reported models)
-  nucli new [<agent>] [-p <project>] [--title <title>] [--worktree] [--model <model>] [prompt]
+  nucli new [<agent>] [-p <project>] [--title <title>] [--idea <idea>] [--worktree] [--model <model>]
+            [prompt]
                                           start an agent tab, with a first prompt if given; without
                                           <agent> the Nucleus starts its default agent
                                           (- reads the prompt from stdin); --title titles its
-                                          task note (the Nucleus only); --worktree starts it in a
+                                          task idea (the Nucleus only); --idea puts it on an idea
+                                          instead of a new one; --worktree starts it in a
                                           new git worktree in <project>/.worktrees, on a new branch
                                           named after the title (or the tab id); --model picks the
                                           agent's model where its CLI takes one
@@ -314,24 +316,20 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           review uncommitted changes (all, or these files); --check reports
                                           what was run and its result; --option suggests a next step
   nucli open <folder>                     add a folder to the workspace as a project (the Nucleus only)
-  nucli note <name> [--title <title>] [--tab <tab>] [--changes <project>] [--left|--right]
+  nucli note <name> [--title <title>] [--changes <project>] [--left|--right]
              [--color <color>] [text]     show a note to the user beside the Nucleus chat, or update it
                                           (\\n starts a new line, - reads the text from stdin;
-                                          the Nucleus only)
-  nucli note <name> --done <item>         check an item, named by its text or a unique prefix of it
+                                          the Nucleus only); notes hold free text, not tracked work
+  nucli note <name> --done <item>         check a line of the note's text, named by its text or prefix
   nucli note <name> --add <item> [--group <group>]
-                                          add an item at the end of the note, or of its ## <group>
-                                          (made when missing; --group Done adds it checked)
+                                          add a line at the end of the note, or of its ## <group>
   nucli note <name> --move <item> --group <group>
-                                          move an item and the lines under it to the end of a group
-                                          (unchecked; --group Done checks it in place)
-  nucli note <name> --remove <item>       remove an item and the lines under it
-  nucli note <name> --reject <item> <reason>
-                                          refuse the user's check of an item: the reason shows on it
-  nucli note rm <name>                    remove a note
-  nucli notes                             the notes, with their text; (checking) marks a check of the user
-                                          that waits for --done or --reject
-  nucli idea help                         assign ideas, report work, link child agents, and resolve questions
+                                          move a line and the lines under it to the end of a group
+  nucli note <name> --remove <item>       remove a line and the lines under it
+  nucli note rm <name>... | --all         remove notes, with the ideas they show
+  nucli notes                             the notes, with their text
+  nucli idea help                         track all work as ideas: the plan, pieces of work, steps, statuses,
+                                          checks, agents, questions and results
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
 it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
@@ -811,12 +809,14 @@ struct NewTab {
     prompt: Option<String>,
     worktree: bool,
     model: Option<String>,
+    idea: Option<String>,
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let mut rest = args.iter().peekable();
     let profile = rest.next_if(|first| !first.starts_with('-')).cloned();
     let (mut project, mut title, mut worktree, mut model, mut words) = (None, None, false, None, Vec::new());
+    let mut idea = None;
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
@@ -824,6 +824,9 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
                 title = Some(rest.next().cloned().ok_or("--title needs a value.")?)
             }
             "--worktree" if !worktree && words.is_empty() => worktree = true,
+            "--idea" if idea.is_none() && words.is_empty() => {
+                idea = Some(rest.next().cloned().ok_or("--idea needs a value.")?)
+            }
             "--model" if model.is_none() && words.is_empty() => {
                 model = Some(rest.next().cloned().ok_or("--model needs a value.")?)
             }
@@ -831,7 +834,7 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt, worktree, model })
+    Ok(NewTab { profile, project, title, prompt, worktree, model, idea })
 }
 
 fn pick_model(
@@ -857,10 +860,13 @@ fn pick_model(
 }
 
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let NewTab { profile, project, title, prompt, worktree, model } = new_tab(args)?;
+    let NewTab { profile, project, title, prompt, worktree, model, idea } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
     if title.is_some() && !supervised {
-        return Err("--title titles the task note, which only the Nucleus gets.".into());
+        return Err("--title titles the task idea, which only the Nucleus gets.".into());
+    }
+    if caller.is_some() && !supervised && idea.is_some() {
+        return Err("Only the user and the Nucleus start an agent on an idea.".into());
     }
     let switches = nucleus_settings(caller, cx);
     if worktree && switches.as_ref().is_some_and(|nucleus| !nucleus.on(Feature::Worktrees)) {
@@ -923,11 +929,32 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
                 session.worktree = worktree;
             });
         }
-        if notes {
-            let title = title.unwrap_or_default();
-            let note = Note { name: short(&id).to_string(), title, tab: Some(id.clone()), ..Default::default() };
-            store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
-        }
+        let task = match idea {
+            Some(idea) => crate::ideas::change(&workspace, cx, |nucleus| {
+                let known =
+                    nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or(format!("No idea {idea}."))?;
+                known.tab = Some(id.clone());
+                Ok(Some(idea.clone()))
+            })
+            .unwrap_or(None),
+            None if notes => crate::ideas::change(&workspace, cx, |nucleus| {
+                let task = short(&id).to_string();
+                let title = title.unwrap_or_else(|| task.clone());
+                crate::ideas::ensure_plan(&mut nucleus.notes, &mut nucleus.ideas);
+                let fresh = crate::ideas::Idea {
+                    id: task.clone(),
+                    title,
+                    tab: Some(id.clone()),
+                    status: crate::ideas::Status::Working,
+                    parent: Some(crate::ideas::PLAN.into()),
+                    ..Default::default()
+                };
+                crate::ideas::assign(&mut nucleus.ideas, fresh, crate::ideas::Actor::Nucleus)?;
+                Ok(Some(task))
+            })
+            .unwrap_or(None),
+            None => None,
+        };
         let place = store
             .read(cx)
             .workspace(&workspace)
@@ -935,7 +962,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .filter(|project| !project.is_scratch())
             .map(|project| format!(" in {}", project.display_name()))
             .unwrap_or_default();
-        let note = if notes { format!(", with the task note {}", short(&id)) } else { String::new() };
+        let note = task.map(|task| format!(", on the idea {task}")).unwrap_or_default();
         let model = model.as_ref().map(|model| format!(", model {model}")).unwrap_or_default();
         Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.", short(&id), profile.name))
     };
@@ -1064,20 +1091,30 @@ fn unescape(text: &str) -> String {
     text.replace("\\\\n", "\u{0}").replace("\\n", "\n").replace('\u{0}', "\\n")
 }
 
-pub fn escape(text: &str) -> String {
-    text.replace("\\n", "\\\\n").replace('\n', "\\n")
-}
-
 fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, String> {
     let workspace = note_workspace(caller, cx)?;
     let store = store::store(cx);
-    if let [command, name] = args
+    if let [command, names @ ..] = args
         && command == "rm"
+        && !names.is_empty()
     {
-        return match store.update(cx, |store, cx| store.remove_note(&workspace, name, cx)) {
-            true => Ok(format!("Removed the note {name}.")),
-            false => Err(format!("No note {name}. Run `nucli notes`.")),
+        let known: Vec<String> = store
+            .read(cx)
+            .workspace(&workspace)
+            .map(|state| state.nucleus.notes.iter().map(|note| note.name.clone()).collect())
+            .unwrap_or_default();
+        let names: Vec<String> = match names {
+            [all] if all == "--all" => known.clone(),
+            _ => names.to_vec(),
         };
+        let missing: Vec<&str> = names.iter().filter(|name| !known.contains(name)).map(String::as_str).collect();
+        if !missing.is_empty() {
+            return Err(format!("No note {}. Run `nucli notes`.", missing.join(", ")));
+        }
+        for name in &names {
+            store.update(cx, |store, cx| store.remove_note(&workspace, name, cx));
+        }
+        return Ok(format!("Removed {}.", if names.is_empty() { "no notes".into() } else { names.join(", ") }));
     }
     let mut rest = args.iter();
     let name = rest.next().filter(|name| !name.starts_with("--")).ok_or("Name the note: nucli note <name> [text].")?;
@@ -1088,12 +1125,12 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     let fresh = known.is_none();
     let mut note = known.unwrap_or_else(|| Note { name: name.clone(), ..Default::default() });
     let mut side = None;
-    let (mut words, mut edits, mut rejects) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut words, mut edits) = (Vec::new(), Vec::new());
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value."));
         match arg.as_str() {
             "--done" => edits.push(Edit::Done(value()?)),
-            "--reject" => rejects.push((value()?, value()?)),
+            "--reject" | "--tab" => return Err(format!("{arg}: track work with `nucli idea` (nucli idea help).")),
             "--add" => edits.push(Edit::Add(value()?, None)),
             "--move" => edits.push(Edit::Move(value()?, String::new())),
             "--remove" => edits.push(Edit::Remove(value()?)),
@@ -1103,7 +1140,6 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
                 _ => return Err("--group follows --add or --move.".into()),
             },
             "--title" => note.title = value()?,
-            "--tab" => note.tab = Some(find(caller, Some(&value()?), cx)?.read(cx).id.clone()),
             "--changes" => note.changes = Some(target_project(caller, Some(&value()?), cx)?.1),
             "--color" => note.color = Some(color_named(&value()?)?),
             "--left" => side = Some(Side::Left),
@@ -1111,7 +1147,7 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
             _ => words.push(arg.clone()),
         }
     }
-    let edited = !edits.is_empty() || !rejects.is_empty();
+    let edited = !edits.is_empty();
     if !words.is_empty() && edited {
         return Err("Give the note's whole text or line edits, not both.".into());
     }
@@ -1124,9 +1160,6 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     for change in &edits {
         note.text = crate::note_text::edit(&note.text, change)?;
     }
-    for (item, reason) in &rejects {
-        crate::note_text::reject(&mut note, item, reason)?;
-    }
     if side.is_some() {
         note.position = None;
         note.pinned = true;
@@ -1136,16 +1169,7 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         true => Side::Right,
         false => note.side,
     });
-    store.update(cx, |store, cx| {
-        store.set_note(&workspace, note, cx);
-        if !rejects.is_empty() {
-            cx.spawn(async |store, cx| {
-                cx.background_executor().timer(crate::note_text::REJECTED_FOR).await;
-                let _ = store.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-    });
+    store.update(cx, |store, cx| store.set_note(&workspace, note, cx));
     Ok(format!("{} the note {name}.", if fresh { "Showed" } else { "Updated" }))
 }
 
@@ -1160,6 +1184,9 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
         .map(|note| {
             let mut head = vec![note.name.clone()];
             head.extend(Some(note.title.clone()).filter(|title| !title.is_empty()));
+            if let Some(idea) = crate::ideas::of_note(&state.nucleus.ideas, &note.name) {
+                head.push(format!("card of idea {}", idea.id));
+            }
             if let Some(tab) = &note.tab {
                 let status = store.session(tab).map(|session| status(session.read(cx))).unwrap_or("closed".into());
                 head.push(format!("tab {} {status}", short(tab)));
@@ -1173,10 +1200,7 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
                 (None, Side::Left) => "left".into(),
                 (None, Side::Right) => "right".into(),
             });
-            let body: String = crate::note_text::listed(note)
-                .iter()
-                .map(|line| format!("\n  {line}").trim_end().to_string())
-                .collect();
+            let body: String = note.text.lines().map(|line| format!("\n  {line}").trim_end().to_string()).collect();
             format!("{}{body}", head.join(" · "))
         })
         .collect();
@@ -1295,9 +1319,6 @@ mod tests {
         assert!(shown.contains(&format!("[assistant]\n{long}\n  $ Bash ls")));
         assert_eq!(note_text(&["- [ ] a\\n- [x]".into(), "b ".into()]), "- [ ] a\n- [x] b");
         assert_eq!(note_text(&["a.txt: a\\\\nb".into()]), "a.txt: a\\nb");
-        for text in ["one\ntwo", "a\\nb\nc"] {
-            assert_eq!(unescape(&escape(text)), text);
-        }
     }
 
     #[test]
@@ -1327,6 +1348,7 @@ mod tests {
                 prompt: Some("fix the search".into()),
                 worktree: false,
                 model: None,
+                idea: None,
             }
         );
         let isolated = new_tab(&args("claude --worktree -p app fix --worktree")).unwrap();
