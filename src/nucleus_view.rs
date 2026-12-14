@@ -767,6 +767,11 @@ fn change_lines(
     ]
 }
 
+fn note_watch_tab<'a>(state: &'a Workspace, note: &Note, has_session: impl FnOnce(&str) -> bool) -> Option<&'a str> {
+    let tab = idea_view::of_note(state, note)?.tab.as_deref()?;
+    has_session(tab).then_some(tab)
+}
+
 fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
@@ -792,8 +797,14 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let questions = idea
         .map_or(0, |idea| idea_view::family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>());
     let (done, total) = if idea.is_some() { (0, 0) } else { progress(&note.text) };
+    let tab = note_watch_tab(state, note, |tab| view.store(cx).session(tab).is_some()).map(str::to_string);
     let (fold, remove) = (name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+    let fold_note = cx.listener(move |view, _, _, cx| {
+        cx.stop_propagation();
+        change_note(view, &fold, cx, |note| note.folded = !note.folded);
+    });
+    let chevron = div().flex_none().text_color(if watched { theme.on_accent } else { theme.faint }).child(chevron);
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
@@ -802,15 +813,24 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             (total > 0).then(|| note_ui::count(done, total, &theme).into_any_element()),
             vec![
                 action("remove", icons::CLOSE, "Remove the note")
-                    .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        remove_note(view, &remove, cx);
+                    }))
                     .into_any_element(),
             ],
         ))
-        .child(div().flex_none().text_color(if watched { theme.on_accent } else { theme.faint }).child(chevron))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            cx.stop_propagation();
-            change_note(view, &fold, cx, |note| note.folded = !note.folded)
-        }));
+        .cursor_pointer();
+    let bar = if let Some(tab) = tab {
+        bar.child(chevron.id(SharedString::from(format!("note-fold-{name}"))).on_click(fold_note)).on_click(
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                nucleus::watch(view, Some(tab.clone()), window, cx);
+            }),
+        )
+    } else {
+        bar.child(chevron).on_click(fold_note)
+    };
     let mut lines = Vec::new();
     if !note.folded {
         if let Some(path) = &note.changes {
@@ -1358,6 +1378,22 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
 mod tests {
     use super::*;
     use crate::git::LineKind;
+
+    #[test]
+    fn watches_the_session_assigned_to_a_task_note() {
+        let mut state = Workspace::new("Workspace");
+        state.nucleus.ideas.push(crate::ideas::Idea {
+            id: "task".into(),
+            note: Some("card".into()),
+            tab: Some("agent-tab".into()),
+            ..Default::default()
+        });
+        let note = Note { name: "card".into(), folded: true, ..Default::default() };
+        assert_eq!(note_watch_tab(&state, &note, |tab| tab == "agent-tab"), Some("agent-tab"));
+        assert_eq!(note_watch_tab(&state, &note, |_| false), None);
+        let sticky = Note { name: "sticky".into(), ..Default::default() };
+        assert_eq!(note_watch_tab(&state, &sticky, |_| true), None);
+    }
 
     #[test]
     fn previews_unchanged_files_and_keeps_explicit_diffs() {
