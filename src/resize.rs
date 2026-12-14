@@ -10,6 +10,7 @@ use crate::window::WorkspaceView;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drag {
     Terminal,
+    Board(usize),
     Stack(Dock, usize),
     Panels(Dock, usize, usize),
 }
@@ -26,6 +27,7 @@ pub fn terminal_height(height: f32, window: &Window) -> f32 {
 
 fn start_sizes(view: &WorkspaceView, drag: Drag, window: &Window, cx: &Context<WorkspaceView>) -> (f32, f32) {
     match drag {
+        Drag::Board(index) => view.board.widths.pair(index, window.viewport_size().width.into()),
         Drag::Terminal => {
             let height = view.state(cx).map(|state| state.window.terminal_height).unwrap_or(240.0);
             (if crate::nucleus::shown(view, cx) { terminal_height(height, window) } else { height }, 0.0)
@@ -60,6 +62,7 @@ pub fn start(
 pub fn capture(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let across = match view.resizing.as_ref()?.drag {
         Drag::Terminal => false,
+        Drag::Board(_) => true,
         Drag::Stack(dock, _) => dock.side(),
         Drag::Panels(dock, _, _) => !dock.side(),
     };
@@ -117,9 +120,15 @@ pub fn mouse_move(
     let dy = f32::from(event.position.y - resizing.origin.y);
     let size = window.viewport_size();
     let (width, height) = (f32::from(size.width), f32::from(size.height));
+    if let Drag::Board(index) = drag {
+        view.board.widths.resize(index, start, dx);
+        cx.notify();
+        return;
+    }
     let workspace = view.workspace.clone();
     store::store(cx).update(cx, |store, cx| {
         match drag {
+            Drag::Board(_) => unreachable!(),
             Drag::Terminal => {
                 if let Some(state) = store.workspace_mut(&workspace) {
                     state.window.terminal_height = terminal_height(start.0 - dy, window);
@@ -157,8 +166,10 @@ pub fn mouse_move(
 }
 
 pub fn mouse_up(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
-    if view.resizing.take().is_some() {
-        store::store(cx).update(cx, |store, cx| store.changed(cx));
+    if let Some(resizing) = view.resizing.take() {
+        if !matches!(resizing.drag, Drag::Board(_)) {
+            store::store(cx).update(cx, |store, cx| store.changed(cx));
+        }
         cx.notify();
     }
 }

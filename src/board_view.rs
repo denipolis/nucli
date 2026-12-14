@@ -12,7 +12,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_text, note_ui, nucleus, nucleus_view, ui};
+use crate::{icons, idea_view, note_text, note_ui, nucleus, nucleus_view, resize, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -233,10 +233,41 @@ fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> 
     Status::agent(activity, session.worktree.is_some(), review)
 }
 
+const MIN_WIDTH: f32 = 168.0;
+
+pub(crate) struct Widths([f32; COLUMNS.len()]);
+
+impl Default for Widths {
+    fn default() -> Self {
+        Self([1.0 / COLUMNS.len() as f32; COLUMNS.len()])
+    }
+}
+
+impl Widths {
+    fn extra(&self, index: usize, viewport: f32) -> f32 {
+        let count = COLUMNS.len() as f32;
+        (viewport.max(216.0 * count) - MIN_WIDTH * count) * self.0[index]
+    }
+
+    pub fn pair(&self, index: usize, viewport: f32) -> (f32, f32) {
+        (self.extra(index, viewport), self.extra(index + 1, viewport))
+    }
+
+    pub fn resize(&mut self, index: usize, (left, right): (f32, f32), delta: f32) {
+        if left + right > 0.0 {
+            let weight = self.0[index] + self.0[index + 1];
+            let fraction = ((left + delta) / (left + right)).clamp(0.0, 1.0);
+            self.0[index] = weight * fraction;
+            self.0[index + 1] = weight - self.0[index];
+        }
+    }
+}
+
 pub struct Board {
     pub focus: FocusHandle,
     selected: Option<String>,
     expanded: bool,
+    pub(crate) widths: Widths,
     across: ScrollHandle,
     down: [ScrollHandle; COLUMNS.len()],
 }
@@ -247,6 +278,7 @@ impl Board {
             focus: cx.focus_handle(),
             selected: None,
             expanded: false,
+            widths: Default::default(),
             across: Default::default(),
             down: Default::default(),
         }
@@ -403,7 +435,7 @@ fn key(card: &Option<Card>) -> &str {
     card.as_ref().map_or("done", |card| &card.key)
 }
 
-pub fn render(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let board = &view.board;
     let theme = ui::theme(cx);
     let (grid, count) = grid(cards(state, |id| agent_status(view, state, id, cx)), board.expanded);
@@ -449,8 +481,9 @@ pub fn render(view: &WorkspaceView, state: &Workspace, cx: &mut Context<Workspac
             .flex()
             .flex_col()
             .h_full()
-            .when(folded, |column| column.flex_none().w(px(108.0)))
-            .when(!folded, |column| column.flex_1().min_w(px(216.0)))
+            .relative()
+            .flex_none()
+            .w(px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into())))
             .when(col > 0, |column| column.border_l_1().border_color(theme.border))
             .child(
                 div()
@@ -478,6 +511,22 @@ pub fn render(view: &WorkspaceView, state: &Workspace, cx: &mut Context<Workspac
                             list.child(div().text_color(theme.faint).child(empty))
                         })
                         .children(tiles),
+                )
+            })
+            .when(col > 0, |column| {
+                column.child(
+                    div()
+                        .absolute()
+                        .left(px(-4.0))
+                        .top_0()
+                        .w(px(7.0))
+                        .h_full()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .hover(|style| style.bg(theme.accent.opacity(0.4)))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(resize::start(resize::Drag::Board(col - 1))),
+                        ),
                 )
             })
     });
@@ -523,6 +572,22 @@ mod tests {
 
     fn note(name: &str, text: &str) -> Note {
         Note { name: name.into(), text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn columns_share_space_and_resize_only_the_pair_including_done() {
+        let mut widths = Widths::default();
+        let pixels =
+            |widths: &Widths, viewport| COLUMNS.map(|column| MIN_WIDTH + widths.extra(column as usize, viewport));
+        assert_eq!(pixels(&widths, 800.0), [216.0; 5]);
+        assert_eq!(pixels(&widths, 1400.0), [280.0; 5]);
+        let start = widths.pair(3, 1400.0);
+        widths.resize(3, start, -42.0);
+        assert_eq!(pixels(&widths, 1400.0), [280.0, 280.0, 280.0, 238.0, 322.0]);
+        widths.resize(3, start, 500.0);
+        assert_eq!(pixels(&widths, 1400.0), [280.0, 280.0, 280.0, 392.0, MIN_WIDTH]);
+        widths.resize(3, start, -500.0);
+        assert_eq!(pixels(&widths, 800.0), [216.0, 216.0, 216.0, MIN_WIDTH, 264.0]);
     }
 
     #[test]

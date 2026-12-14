@@ -1162,7 +1162,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         _ => None,
     };
     let main = match active {
-        Tab::Board => crate::board_view::render(view, &state, cx),
+        Tab::Board => crate::board_view::render(view, &state, window, cx),
         Tab::Session(_) if let Some(session) = watched => div()
             .size_full()
             .flex()
