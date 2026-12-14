@@ -8,6 +8,7 @@ use gpui::{
 
 use super::{Card, Column};
 use crate::ideas::Idea;
+use crate::nucleus_menu::NucleusMenu;
 use crate::persist::Note;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
@@ -51,7 +52,13 @@ impl Card {
     }
 }
 
-fn back(view: &mut WorkspaceView, column: Column, row: usize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+pub(super) fn back(
+    view: &mut WorkspaceView,
+    column: Column,
+    row: usize,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     let board = &mut view.board;
     board.detail = None;
     board.expanded |= column == Column::Done;
@@ -277,8 +284,10 @@ impl Detail {
             .when(!wide, |body| body.flex_col())
             .when(has_work, |body| body.child(work.when(wide, |work| work.flex_1())))
             .when(side, |body| body.child(people.when(wide, |people| people.w(gpui::relative(0.4)))));
+        let key = card.key.clone();
         div()
             .id("board-detail")
+            .nucleus_menu(move |view, cx| super::card_menu(view, &key, true, cx))
             .track_focus(&view.board.focus)
             .w_full()
             .flex_1()

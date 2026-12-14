@@ -361,7 +361,10 @@ pub fn item_menu(
     let found = link.and_then(|link| target(&state.nucleus.notes, link));
     if let Some(found) = found {
         let shown = found.name.clone();
-        items.push(menu::action("Open Note", move |view, _, cx| crate::nucleus_view::flash(view, shown.clone(), cx)));
+        items.push(menu::action("Open Note", move |view, window, cx| {
+            nucleus::go_to_chat(view, window, cx);
+            crate::nucleus_view::flash(view, shown.clone(), cx)
+        }));
     }
     match linked_tab(state, key, cx) {
         Some(tab) => items.extend(agent_menu(state, &tab, None, true, cx)),

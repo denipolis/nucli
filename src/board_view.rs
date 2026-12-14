@@ -9,6 +9,8 @@ use gpui::{
 };
 
 use crate::ideas::{Event, Idea};
+use crate::menu::{self, Item};
+use crate::nucleus_menu::{NucleusMenu, sections};
 use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
@@ -493,8 +495,76 @@ fn tile(
                     body.child(div().truncate().text_color(theme.orange).child(item.text.clone()))
                 }),
         )
+        .nucleus_menu({
+            let key = key.clone();
+            move |view, cx| card_menu(view, &key, false, cx)
+        })
         .on_click(cx.listener(move |view, _, window, cx| open(view, &key, window, cx)))
         .into_any_element()
+}
+
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Agent(String),
+    Idea(String, String),
+}
+
+fn answer_target(state: &Workspace, card: &Card, waiting: impl Fn(&str) -> bool) -> Option<Answer> {
+    if let Some(tab) = card.tab.as_ref().filter(|tab| waiting(tab)) {
+        return Some(Answer::Agent(tab.clone()));
+    }
+    let owner = &card.attention.as_ref()?.owner;
+    let idea = state.nucleus.ideas.iter().find(|idea| &idea.id == owner)?;
+    idea.pending().into_iter().find_map(|entry| match &entry.event {
+        Event::Question { id, .. } => Some(Answer::Idea(owner.clone(), id.clone())),
+        _ => None,
+    })
+}
+
+fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Item> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    let cards = cards(state, |id| agent_status(view, state, id, cx));
+    let Some((card, row)) = locate(&cards, Some(key)) else { return Vec::new() };
+    let mut nav = Vec::new();
+    if detail {
+        let column = card.column;
+        nav.push(menu::action("Back to Board", move |view, window, cx| detail::back(view, column, row, window, cx)));
+    } else {
+        let key = key.to_owned();
+        nav.push(menu::action("Open Detail", move |view, window, cx| open(view, &key, window, cx)));
+    }
+    let chat = card.chat_note(state);
+    nav.push(menu::action("Open in Chat", move |view, window, cx| {
+        nucleus::go_to_chat(view, window, cx);
+        nucleus_view::flash(view, chat.clone(), cx);
+    }));
+    let waiting =
+        |tab: &str| view.store(cx).session(tab).is_some_and(|session| session.read(cx).activity == Activity::Waiting);
+    let answer = answer_target(state, card, waiting).filter(|_| !nucleus::watch_only(view, cx)).map(|target| {
+        menu::action("Answer…", move |view, window, cx| match &target {
+            Answer::Agent(tab) => crate::answer::agent(view, tab, 0, window, cx),
+            Answer::Idea(idea, question) => idea_view::answer_dialog(view, idea, question, 0, window, cx),
+        })
+    });
+    let plan = state.nucleus.notes.iter().find(|note| note.name == "plan");
+    let own = match (&card.plan, plan, &card.tab) {
+        (Some(item), Some(plan), _) => {
+            crate::nucleus_actions::item_menu(state, plan, item.group.as_deref(), Some(item.open), &item.key, cx)
+        }
+        (_, _, Some(tab)) => crate::nucleus_actions::session_menu(view, tab, true, cx),
+        _ => Vec::new(),
+    };
+    sections([nav, answer.into_iter().collect(), own, vec![menu::copy("Copy Title", card.title.clone())]])
+}
+
+fn column_menu(column: Column, expanded: bool) -> Vec<Item> {
+    let fold =
+        (column == Column::Done).then(|| menu::action(if expanded { "Fold Done" } else { "Expand Done" }, toggle));
+    let reset = menu::action("Reset Column Widths", |view, _, cx| {
+        view.board.widths = Widths::default();
+        cx.notify();
+    });
+    sections([fold.into_iter().collect(), vec![reset]])
 }
 
 fn key(card: &Option<Card>) -> &str {
@@ -568,6 +638,7 @@ pub fn render(
             .child(
                 div()
                     .flex_none()
+                    .nucleus_menu(move |view, _| column_menu(column, view.board.expanded))
                     .bg(theme.surface)
                     .px(px(10.0))
                     .py(px(8.0))
@@ -786,6 +857,30 @@ mod tests {
             assert_eq!(cards[0].column, expected);
             assert_eq!(cards[0].tab.as_deref(), Some("agent"));
         }
+    }
+
+    #[test]
+    fn answers_go_to_a_waiting_agent_or_the_open_idea_question() {
+        let mut state = Workspace::new("Test");
+        state.nucleus.ideas =
+            vec![Idea { id: "docs".into(), note: None, tab: "writer".into(), parent: None, log: vec![] }];
+        let add = |state: &mut Workspace, event| {
+            record(&mut state.nucleus.ideas, "docs", Actor::Tab("writer".into()), event).unwrap();
+        };
+        add(&mut state, Event::Blocker { id: "access".into(), text: "Access".into() });
+        let card = |state: &Workspace| cards(state, |_| Status::Idle).remove(0);
+        assert_eq!(answer_target(&state, &card(&state), |_| false), None);
+        assert_eq!(answer_target(&state, &card(&state), |_| true), Some(Answer::Agent("writer".into())));
+        add(&mut state, Event::Question { id: "tone".into(), text: "Tone?".into(), options: vec![] });
+        assert_eq!(answer_target(&state, &card(&state), |_| false), Some(Answer::Idea("docs".into(), "tone".into())));
+    }
+
+    #[test]
+    fn column_menus_fold_done_and_reset_widths() {
+        use crate::nucleus_menu::labels;
+        assert_eq!(labels(&column_menu(Column::Done, true)), ["Fold Done", "-", "Reset Column Widths"]);
+        assert_eq!(labels(&column_menu(Column::Done, false)), ["Expand Done", "-", "Reset Column Widths"]);
+        assert_eq!(labels(&column_menu(Column::Todo, true)), ["Reset Column Widths"]);
     }
 
     #[test]
