@@ -71,8 +71,22 @@ pub struct GraphRow {
     pub width: usize,
 }
 
+#[cfg(test)]
+fn clear_git_env(command: &mut Command) {
+    let keys: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .chain(command.get_envs().map(|(key, _)| key.to_os_string()))
+        .filter(|key| key.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+        .collect();
+    for key in keys {
+        command.env_remove(key);
+    }
+}
+
 fn output(dir: &Path, args: &[&str]) -> Option<Output> {
     let mut command = Command::new("git");
+    #[cfg(test)]
+    clear_git_env(&mut command);
     command
         .args(["-c", "core.quotepath=off", "--no-pager"])
         .args(args)
@@ -603,6 +617,23 @@ pub fn tree_status(dir: &Path) -> Option<TreeStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clears_git_environment_from_test_commands() {
+        let mut command = Command::new("git");
+        let keys =
+            ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_AUTHOR_NAME"];
+        for key in keys {
+            command.env(key, "fixture");
+        }
+        command.env("NUCLI_TEST_MARKER", "fixture");
+        clear_git_env(&mut command);
+        let env: HashMap<_, _> = command.get_envs().collect();
+        for key in keys {
+            assert_eq!(env.get(std::ffi::OsStr::new(key)), Some(&None));
+        }
+        assert_eq!(env.get(std::ffi::OsStr::new("NUCLI_TEST_MARKER")), Some(&Some(std::ffi::OsStr::new("fixture"))));
+    }
 
     #[test]
     fn parses_tree_status() {

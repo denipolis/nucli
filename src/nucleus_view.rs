@@ -1363,10 +1363,7 @@ mod tests {
     fn previews_unchanged_files_and_keeps_explicit_diffs() {
         let root = std::env::temp_dir().join(format!("nucli-preview-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        };
+        let git = |args: &[&str]| crate::git::run_checked(&root, args).unwrap();
         git(&["init", "-q"]);
         let text = root.join("sample.txt");
         let png = root.join("sample.png");
