@@ -229,22 +229,17 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
     let Event::Question { id, text, options } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
     let block = ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme);
-    let remote = state.host.is_some();
-    if remote && !crate::uplink::remote_actions::control(&state.id, cx) {
+    if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
     }
     let mut block = block;
     for (index, option) in options.iter().enumerate() {
-        let (idea, question, option) = (member.id.clone(), id.clone(), option.clone());
+        let (idea, question) = (member.id.clone(), id.clone());
         let key = SharedString::from(format!("idea-option-{idea}:{question}:{index}"));
         let row = note_ui::option(key, "○", option.clone(), Some(index + 1), &theme).on_click(cx.listener(
             move |view, _, window, cx| {
                 cx.stop_propagation();
-                if remote {
-                    answer_dialog(view, &idea, &question, window, cx);
-                } else {
-                    answer(view, &idea, &question, option.clone(), cx);
-                }
+                answer_dialog(view, &idea, &question, index, window, cx);
             },
         ));
         block = block.child(row);
@@ -254,7 +249,7 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
     let other =
         note_ui::option(key, icons::EDIT, "Other…", None, &theme).on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
-            answer_dialog(view, &idea, &question, window, cx);
+            answer_dialog(view, &idea, &question, 0, window, cx);
         }));
     block.child(other).into_any_element()
 }
@@ -772,6 +767,7 @@ pub(crate) fn answer_dialog(
     view: &mut WorkspaceView,
     idea: &str,
     question: &str,
+    initial: usize,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
@@ -782,7 +778,7 @@ pub(crate) fn answer_dialog(
         return;
     };
     let title = format!("{} · {}", asked.idea, asked.text);
-    crate::answer::dialog(view, &title, &asked.options, 0, window, cx, move |view, reply, cx| {
+    crate::answer::dialog(view, &title, &asked.options, initial, window, cx, move |view, reply, cx| {
         answer(view, &asked.idea, &asked.question, reply.text, cx);
     });
 }
@@ -803,7 +799,7 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
         if let Some(name) = note {
             crate::nucleus_view::flash(view, name, cx);
         }
-        answer_dialog(view, &asked.idea, &asked.question, window, cx);
+        answer_dialog(view, &asked.idea, &asked.question, 0, window, cx);
     };
     match open.as_slice() {
         [] => {}

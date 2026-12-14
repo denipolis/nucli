@@ -48,12 +48,7 @@ pub fn dialog(
         options.iter().cloned().enumerate().map(|choice| item(Some(choice))).collect()
     };
     view.prompt_text.clear();
-    let palette = cx.new(|cx| {
-        let mut palette = Palette::new(title, "type your own answer", items, initial, cx);
-        palette.set_prompt(cx);
-        palette.choices = true;
-        palette
-    });
+    let palette = cx.new(|cx| Palette::answer(title, items, initial, cx));
     view.show_palette(palette, window, cx);
 }
 

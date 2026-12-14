@@ -294,6 +294,20 @@ fn sections(items: &[Item]) -> Vec<Row> {
     rows
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Choices {
+    None,
+    Immediate,
+    Confirm,
+}
+
+impl Choices {
+    fn click(self, selected: &mut usize, row: usize) -> bool {
+        *selected = row;
+        self != Self::Confirm
+    }
+}
+
 pub struct Palette {
     pub input: Entity<TextInput>,
     pub title: SharedString,
@@ -302,7 +316,7 @@ pub struct Palette {
     selected: usize,
     pub prompt: bool,
     multiline_prompt: bool,
-    pub choices: bool,
+    pub choices: Choices,
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
     pub below: bool,
@@ -332,6 +346,14 @@ impl Palette {
             input.multiline = true;
             cx.notify();
         });
+    }
+
+    pub fn answer(title: &str, items: Vec<Item>, initial: usize, cx: &mut Context<Self>) -> Self {
+        let mut palette = Self::new(title, "type your own answer", items, initial, cx);
+        palette.set_prompt(cx);
+        palette.choices = Choices::Confirm;
+        palette.scroll.scroll_to_item(palette.selected, gpui::ScrollStrategy::Center);
+        palette
     }
 
     pub fn note_editor(title: &str, text: &str, save: Item, cx: &mut Context<Self>) -> Self {
@@ -380,7 +402,7 @@ impl Palette {
             selected: 0,
             prompt: multiline_prompt,
             multiline_prompt,
-            choices: false,
+            choices: Choices::None,
             digits: false,
             anchor: None,
             below: false,
@@ -452,7 +474,7 @@ impl Palette {
         self.scoped = scoped;
         let store = crate::store::store(cx);
         let picks = &store.read(cx).picks;
-        self.rows = if self.prompt && self.choices {
+        self.rows = if self.prompt && self.choices != Choices::None {
             choice_rows(&self.items, !query.is_empty())
         } else if self.prompt && !query.is_empty() {
             Vec::new()
@@ -495,9 +517,17 @@ impl Palette {
         cx.notify();
     }
 
+    fn click(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.choices.click(&mut self.selected, row) {
+            self.confirm(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub fn confirm(&mut self, alternate: bool, cx: &mut Context<Self>) {
         if self.prompt {
-            let typed = !self.choices || matches!(self.rows.get(self.selected), Some(Row::Typed));
+            let typed = self.choices == Choices::None || matches!(self.rows.get(self.selected), Some(Row::Typed));
             let text = if typed { self.input.read(cx).text.clone() } else { String::new() };
             cx.emit(PaletteEvent::Text(text));
             if let Some(item) = self.current().or(self.items.first()).cloned() {
@@ -522,7 +552,9 @@ impl Palette {
         let step = match event.keystroke.key.as_str() {
             "enter" if event.keystroke.modifiers.secondary(cx) => {
                 cx.stop_propagation();
-                self.confirm(true, cx);
+                if self.choices != Choices::Confirm {
+                    self.confirm(true, cx);
+                }
                 return;
             }
             "pageup" => -1,
@@ -573,6 +605,14 @@ impl Palette {
     fn hints(&self, choices: bool, count: usize) -> String {
         let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
         let close = hint(icons::CLOSE, "close", esc);
+        if self.choices == Choices::Confirm {
+            return [
+                hint(icons::KEY_UP_DOWN, "select", ""),
+                hint(icons::REPLY, "send", enter),
+                hint(icons::CLOSE, "cancel", esc),
+            ]
+            .join("  ");
+        }
         if choices && count > 0 {
             return [
                 hint(icons::KEY_UP_DOWN, "move", ""),
@@ -692,10 +732,10 @@ impl Render for Palette {
                                 .when(active, |row| row.bg(theme.accent))
                                 .text_color(if active { theme.on_accent } else { theme.text })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |palette, _, _, cx| {
-                                    palette.selected = row_index;
-                                    palette.confirm(false, cx);
-                                }))
+                                .when(palette.choices == Choices::Confirm, |row| {
+                                    row.cursor_pointer().when(!active, |row| row.hover(|style| style.bg(theme.hover)))
+                                })
+                                .on_click(cx.listener(move |palette, _, _, cx| palette.click(row_index, cx)))
                                 .child(div().w(px(16.0)).flex_none().child(icons::EDIT))
                                 .child(div().flex_1().min_w_0().truncate().child(format!(
                                     "{} {}",
@@ -727,10 +767,10 @@ impl Render for Palette {
                                 .when(active, |row| row.bg(theme.accent))
                                 .text_color(text)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |palette, _, _, cx| {
-                                    palette.selected = row_index;
-                                    palette.confirm(false, cx);
-                                }))
+                                .when(palette.choices == Choices::Confirm, |row| {
+                                    row.cursor_pointer().when(!active, |row| row.hover(|style| style.bg(theme.hover)))
+                                })
+                                .on_click(cx.listener(move |palette, _, _, cx| palette.click(row_index, cx)))
                                 .child(
                                     div()
                                         .w(px(16.0))
@@ -749,7 +789,7 @@ impl Render for Palette {
                                         .min_w_0()
                                         .gap(px(10.0))
                                         .overflow_hidden()
-                                        .child(match palette.choices {
+                                        .child(match palette.choices != Choices::None {
                                             true => div().min_w_0().truncate().child(format!(
                                                 "{} {}",
                                                 index + 1,
@@ -793,7 +833,7 @@ impl Render for Palette {
         )
         .track_scroll(&self.scroll)
         .h(line * (count.clamp(1, 14) as f32));
-        let choices = self.prompt && self.choices;
+        let choices = self.prompt && self.choices != Choices::None;
         let title = if self.scoped { "commands" } else { self.title.as_ref() };
         let width = match (self.anchor.is_some(), self.everything) {
             (true, _) => 520.0,
@@ -819,7 +859,8 @@ impl Render for Palette {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .flex_none()
+                            .when(self.choices == Choices::Confirm, |title| title.min_w_0().flex_1())
+                            .when(self.choices != Choices::Confirm, |title| title.flex_none())
                             .px(px(4.0))
                             .bg(theme.accent)
                             .text_color(theme.on_accent)
@@ -967,6 +1008,17 @@ mod tests {
 
     fn options() -> Vec<Item> {
         ["Yes", "No", "Later"].map(|title| Item::new(title, |_, _, _| {})).into()
+    }
+
+    #[test]
+    fn answer_clicks_select_without_submitting_even_on_the_selected_or_typed_row() {
+        let mut selected = 0;
+        for row in [1, 1, 2, 3] {
+            assert!(!Choices::Confirm.click(&mut selected, row));
+            assert_eq!(selected, row);
+        }
+        assert!(Choices::Immediate.click(&mut selected, 1));
+        assert!(Choices::None.click(&mut selected, 0));
     }
 
     #[test]

@@ -703,7 +703,7 @@ pub(crate) fn agent_actions(
     actions.when_some(pending, |this, (idea, question)| {
         this.child(action("answer", icons::REPLY, "Answer").on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
-            idea_view::answer_dialog(view, &idea, &question, window, cx);
+            idea_view::answer_dialog(view, &idea, &question, 0, window, cx);
         })))
     })
 }

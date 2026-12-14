@@ -340,7 +340,7 @@ fn next_action(view: &mut WorkspaceView, id: u64, stage: bool, window: &mut Wind
     let palette = cx.new(|cx| {
         let mut palette = Palette::new(title, "Type a custom next action", items, 0, cx);
         palette.set_prompt(cx);
-        palette.choices = true;
+        palette.choices = palette::Choices::Immediate;
         palette
     });
     view.show_palette(palette, window, cx);

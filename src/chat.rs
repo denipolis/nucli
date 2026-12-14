@@ -3194,13 +3194,13 @@ fn question(
     };
     let mut paragraph: Option<(usize, String)> = None;
     let mut gap = true;
-    for row in top..=last {
-        let line = &lines[row];
+    for (row, line) in lines.iter().enumerate().take(last + 1).skip(top) {
         if crate::strip::is_rule(line) || (row > end && footer(line)) {
             card = card.children(paragraph.take().map(prose));
             continue;
         }
-        if line.trim().is_empty() || rows.contains(&row) {
+        let option = rows.iter().position(|option| *option == row);
+        if line.trim().is_empty() || option.is_some() {
             card = card.children(paragraph.take().map(prose));
         }
         if line.trim().is_empty() {
@@ -3211,8 +3211,9 @@ fn question(
             continue;
         }
         gap = false;
-        if rows.contains(&row) {
+        if let Some(index) = option {
             let selected = row == current;
+            let entity = cx.entity();
             card = card.child(
                 div()
                     .id(SharedString::from(format!("chat-option-{row}")))
@@ -3220,13 +3221,13 @@ fn question(
                     .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
                     .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
                     .child(crate::strip::label(line))
-                    .on_click(cx.listener(move |session, _, _, cx| {
-                        let lines = session.terminal.screen_lines();
-                        let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
-                        if let Some(bytes) = crate::strip::choose(&lines, top, last, row, application) {
-                            session.input(&bytes, cx);
-                        }
-                    })),
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let Some(view) = window.root::<crate::window::WorkspaceView>().flatten() else { return };
+                        let tab = entity.read(cx).id.clone();
+                        view.update(cx, |view, cx| crate::answer::agent(view, &tab, index, window, cx));
+                    }),
             );
             continue;
         }
@@ -3246,7 +3247,10 @@ fn question(
     card = card.children(paragraph.take().map(prose));
     let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
     let hint = if options.is_some() {
-        format!("{} move  {check} choose {enter}  {close} cancel {esc}  or click an option", icons::KEY_UP_DOWN)
+        format!(
+            "{} move  {check} choose {enter}  {close} cancel {esc}  or click to review an option",
+            icons::KEY_UP_DOWN
+        )
     } else {
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
