@@ -746,19 +746,15 @@ fn change_lines(
     let rows = files.into_iter().enumerate().map(|(index, file)| {
         let open = active_diff(view, cx).is_some_and(|diff| diff.project == path && diff.file == file);
         let (glyph, color) = icons::file(&file);
-        let project = path.to_path_buf();
-        div()
+        let row = div()
             .id(SharedString::from(format!("note-change-{}-{index}", path.display())))
             .flex()
             .gap(px(6.0))
             .when(open, |this| this.bg(theme.selection))
             .hover(|style| style.bg(theme.hover))
             .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
-            .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                open_diff(view, project.clone(), file.clone(), None, window, cx);
-            }))
-            .into_any_element()
+            .child(div().flex_1().min_w_0().truncate().child(file.clone()));
+        crate::nucleus_menu::changed_file(row, path.to_path_buf(), file, None, cx).into_any_element()
     });
     vec![
         total.into_any_element(),

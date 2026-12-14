@@ -49,6 +49,7 @@ pub mod note_ui;
 mod notify;
 mod nucleus;
 mod nucleus_actions;
+mod nucleus_menu;
 mod nucleus_tabs;
 mod nucleus_view;
 mod onboarding;

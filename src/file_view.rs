@@ -941,21 +941,20 @@ pub fn open_with_menu(view: &WorkspaceView, file: PathBuf, cx: &App) -> Vec<Item
     items
 }
 
+pub fn copy_paths(full: &Path, relative: &str) -> Vec<Item> {
+    vec![menu::copy("Copy Path", full.to_string_lossy()), menu::copy("Copy Relative Path", relative)]
+}
+
 pub fn path_menu(full: &Path, relative: &str) -> Vec<Item> {
     let reveal = full.to_path_buf();
-    vec![
-        menu::action(crate::actions::reveal_label(), move |_, _, cx| cx.reveal_path(&reveal)),
-        menu::copy("Copy Path", full.to_string_lossy()),
-        menu::copy("Copy Relative Path", relative),
-    ]
+    let mut items = vec![menu::action(crate::actions::reveal_label(), move |_, _, cx| cx.reveal_path(&reveal))];
+    items.extend(copy_paths(full, relative));
+    items
 }
 
 pub fn file_menu(view: &WorkspaceView, full: &Path, relative: &str, cx: &App) -> Vec<Item> {
     if view.state(cx).is_some_and(|state| state.host.is_some()) {
-        return vec![
-            menu::copy("Copy Path", full.to_string_lossy().into_owned()),
-            menu::copy("Copy Relative Path", relative.to_string()),
-        ];
+        return copy_paths(full, relative);
     }
     let mut items = open_with_menu(view, full.to_path_buf(), cx);
     items.push(Item::Separator);

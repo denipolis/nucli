@@ -1,0 +1,127 @@
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Context, Div, InteractiveElement, MouseButton, Stateful, StatefulInteractiveElement, Window};
+
+use crate::menu::{self, Item};
+use crate::window::WorkspaceView;
+use crate::{actions, file_view, nucleus, nucleus_view, review};
+
+pub trait NucleusMenu: InteractiveElement {
+    fn nucleus_menu(self, build: impl Fn(&WorkspaceView, &App) -> Vec<Item> + 'static) -> Self {
+        self.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            let Some(root) = window.root::<WorkspaceView>().flatten() else { return };
+            root.update(cx, |view, cx| {
+                if !nucleus::shown(view, cx) {
+                    return;
+                }
+                let items = build(view, cx);
+                if !items.is_empty() {
+                    cx.stop_propagation();
+                    view.open_menu(event.position, items, cx);
+                }
+            });
+        })
+    }
+}
+
+impl<T: InteractiveElement> NucleusMenu for T {}
+
+fn reveal(path: &Path, folder: &Path) -> Item {
+    if cfg!(target_os = "macos") {
+        let path = path.to_path_buf();
+        menu::action(actions::reveal_label(), move |_, _, cx| cx.reveal_path(&path))
+    } else {
+        let folder = folder.to_path_buf();
+        menu::action("Open Folder", move |_, _, cx| cx.open_with_system(&folder))
+    }
+}
+
+pub fn file(view: &WorkspaceView, project: &Path, path: &str, deleted: bool, cx: &App) -> Vec<Item> {
+    let local = view.state(cx).is_some_and(|state| state.host.is_none());
+    file_items(project, path, deleted, local, |full| file_view::open_with_menu(view, full, cx))
+}
+
+fn file_items(
+    project: &Path,
+    path: &str,
+    deleted: bool,
+    local: bool,
+    open_with: impl FnOnce(PathBuf) -> Vec<Item>,
+) -> Vec<Item> {
+    let full = project.join(path);
+    let mut items = Vec::new();
+    if !deleted {
+        let (root, path) = (project.to_path_buf(), path.to_string());
+        items.push(menu::action("Open in Editor", move |view, window, cx| {
+            file_view::open_file(view, &root, &path, None, window, cx)
+        }));
+    }
+    if local {
+        if !deleted {
+            items.extend(open_with(full.clone()));
+        }
+        let folder = full.parent().unwrap_or(project);
+        items.push(reveal(if deleted { folder } else { &full }, folder));
+    }
+    if !items.is_empty() {
+        items.push(Item::Separator);
+    }
+    items.extend(file_view::copy_paths(&full, path));
+    items
+}
+
+pub fn changed_file(
+    row: Stateful<Div>,
+    project: PathBuf,
+    path: String,
+    review: Option<(u64, char)>,
+    cx: &Context<WorkspaceView>,
+) -> Stateful<Div> {
+    let (root, file_path) = (project.clone(), path.clone());
+    let show = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        if let Some((id, status)) = review {
+            if review::current_id(view, &root, cx) == Some(id) {
+                nucleus_view::open_review_diff(view, root.clone(), file_path.clone(), id, status == 'U', window, cx);
+            }
+        } else {
+            nucleus_view::open_diff(view, root.clone(), file_path.clone(), None, window, cx);
+        }
+    };
+    let click = show.clone();
+    row.on_click(cx.listener(move |view, _, window, cx| click(view, window, cx))).nucleus_menu(move |view, cx| {
+        let mut items = vec![menu::action("Show Diff", show.clone())];
+        items.extend(file(view, &project, &path, matches!(review, Some((_, 'D'))), cx));
+        items
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_actions_respect_host_and_deletion() {
+        let project = Path::new("project");
+        let labels = |deleted, local| {
+            file_items(project, "src/a b.rs", deleted, local, |full| {
+                assert!(local && !deleted);
+                assert_eq!(full, project.join("src/a b.rs"));
+                vec![menu::action("Open in Default App", |_, _, _| {})]
+            })
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Action { label, .. } => Some(label.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Open Folder" };
+        assert_eq!(
+            labels(false, true),
+            ["Open in Editor", "Open in Default App", reveal, "Copy Path", "Copy Relative Path"]
+        );
+        assert_eq!(labels(true, true), [reveal, "Copy Path", "Copy Relative Path"]);
+        assert_eq!(labels(false, false), ["Open in Editor", "Copy Path", "Copy Relative Path"]);
+        assert_eq!(labels(true, false), ["Copy Path", "Copy Relative Path"]);
+    }
+}

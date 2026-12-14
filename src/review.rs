@@ -444,12 +444,9 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                     .iter()
                     .enumerate()
                     .map(|(index, change)| {
-                        let file = change.path.clone();
-                        let untracked = change.status == 'U';
-                        let project = root.clone();
                         let open = crate::nucleus_view::active_diff(view, cx)
                             .is_some_and(|diff| diff.project == root && diff.file == change.path);
-                        div()
+                        let row = div()
                             .id(SharedString::from(format!("review-{id}-file-{index}")))
                             .flex()
                             .gap(px(6.0))
@@ -458,21 +455,15 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                             .child(div().text_color(theme.muted).child(change.status.to_string()))
                             .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
                             .child(div().text_color(theme.green).child(format!("+{}", change.added)))
-                            .child(div().text_color(theme.red).child(format!("-{}", change.removed)))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if current_id(view, &project, cx) == Some(id) {
-                                    crate::nucleus_view::open_review_diff(
-                                        view,
-                                        project.clone(),
-                                        file.clone(),
-                                        id,
-                                        untracked,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .into_any_element()
+                            .child(div().text_color(theme.red).child(format!("-{}", change.removed)));
+                        crate::nucleus_menu::changed_file(
+                            row,
+                            root.clone(),
+                            change.path.clone(),
+                            Some((id, change.status)),
+                            cx,
+                        )
+                        .into_any_element()
                     })
                     .collect(),
             };
