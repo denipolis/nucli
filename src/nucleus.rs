@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{App, AppContext, Context, Window};
+use gpui::{App, AppContext, Context, Entity, Window};
 
 use crate::agents::{self, AgentProfile};
 use crate::nucleus_tabs::{Tab, Tabs};
@@ -834,16 +834,29 @@ pub fn new_note(
     });
 }
 
-pub fn attach_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(session) = view
-        .shown_tab
+fn chat_session(view: &WorkspaceView, cx: &App) -> Option<Entity<Session>> {
+    view.shown_tab
         .as_ref()
         .and_then(|tab| view.store(cx).session(tab))
         .filter(|session| session.read(cx).chat.capable)
         .cloned()
-    else {
+}
+
+pub fn quoted(name: &str, title: &str, text: &str) -> String {
+    let head = if title.is_empty() { format!("note {name}") } else { format!("note {name}: {title}") };
+    if text.is_empty() { head } else { format!("{head}\n{text}") }
+}
+
+pub fn attach(view: &WorkspaceView, text: String, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if let Some(session) = chat_session(view, cx) {
+        session.update(cx, |session, cx| session.quote(text, window, cx));
+    }
+}
+
+pub fn attach_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if chat_session(view, cx).is_none() {
         return;
-    };
+    }
     let theme = crate::ui::theme(cx);
     let notes: Vec<(String, String, String)> = view
         .state(cx)
@@ -857,14 +870,10 @@ pub fn attach_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
         .map(|(index, (name, title, text))| {
             let (glyph, tint) = if name == "plan" { (icons::PLAN, theme.accent) } else { (icons::NOTE, theme.yellow) };
             let label = if title.is_empty() { name.clone() } else { format!("{name} · {title}") };
-            let session = session.clone();
-            let head = if title.is_empty() { format!("note {name}") } else { format!("note {name}: {title}") };
-            let body = if text.is_empty() { String::new() } else { format!("\n{text}") };
-            let mut item = palette::Item::new(label, move |_, window, cx| {
-                session.update(cx, |session, cx| session.quote(format!("{head}{body}"), window, cx));
-            })
-            .glyph(glyph, Some(tint))
-            .subtitle(if index < 9 { (index + 1).to_string() } else { String::new() });
+            let quote = quoted(&name, &title, &text);
+            let mut item = palette::Item::new(label, move |view, window, cx| attach(view, quote.clone(), window, cx))
+                .glyph(glyph, Some(tint))
+                .subtitle(if index < 9 { (index + 1).to_string() } else { String::new() });
             item.digit = Some(index + 1);
             item
         })
@@ -1039,6 +1048,13 @@ pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_a_note_or_one_of_its_items() {
+        assert_eq!(quoted("plan", "", ""), "note plan");
+        assert_eq!(quoted("fees", "Late fees", "- [ ] Parse"), "note fees: Late fees\n- [ ] Parse");
+        assert_eq!(quoted("plan", "", "Fix search"), "note plan\nFix search");
+    }
 
     #[test]
     fn workspace_selection_stays_in_its_mode() {

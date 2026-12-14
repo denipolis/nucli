@@ -228,53 +228,93 @@ fn section(
 fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
     let Event::Question { id, text, options } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
-    let prompt = div()
-        .flex()
-        .items_start()
-        .gap(px(6.0))
-        .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::QUESTION))
-        .when(member.parent.is_some(), |this| this.child(note_ui::chip("", member.id.clone(), theme.faint)))
-        .child(div().flex_1().min_w_0().text_color(theme.text).child(text.clone()));
-    let block = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .border_l_2()
-        .border_color(theme.orange)
-        .bg(theme.orange.opacity(0.06))
-        .pl(px(8.0))
-        .py(px(4.0))
-        .mb(px(4.0))
-        .child(prompt);
+    let block = ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme);
     let remote = state.host.is_some();
     if remote && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
     }
-    let mut buttons = div().flex().flex_wrap().gap(px(4.0));
+    let mut block = block;
     for (index, option) in options.iter().enumerate() {
         let (idea, question, option) = (member.id.clone(), id.clone(), option.clone());
         let key = SharedString::from(format!("idea-option-{idea}:{question}:{index}"));
-        let button = note_ui::button(key, option.clone(), &theme).child(note_ui::key_hint(index + 1, &theme)).on_click(
-            cx.listener(move |view, _, window, cx| {
+        let row = note_ui::option(key, "○", option.clone(), Some(index + 1), &theme).on_click(cx.listener(
+            move |view, _, window, cx| {
                 cx.stop_propagation();
                 if remote {
                     answer_dialog(view, &idea, &question, window, cx);
                 } else {
                     answer(view, &idea, &question, option.clone(), cx);
                 }
-            }),
-        );
-        buttons = buttons.child(button);
+            },
+        ));
+        block = block.child(row);
     }
     let (idea, question) = (member.id.clone(), id.clone());
     let key = SharedString::from(format!("idea-other-{idea}:{question}"));
-    let other = note_ui::button(key, format!("{} Other…", icons::EDIT), &theme).on_click(cx.listener(
-        move |view, _, window, cx| {
+    let other =
+        note_ui::option(key, icons::EDIT, "Other…", None, &theme).on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
             answer_dialog(view, &idea, &question, window, cx);
+        }));
+    block.child(other).into_any_element()
+}
+
+fn ask_block(text: String, who: Option<String>, theme: &crate::theme::Theme) -> gpui::Div {
+    let prompt = div()
+        .flex()
+        .items_start()
+        .gap(px(6.0))
+        .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::QUESTION))
+        .when_some(who, |this, who| this.child(note_ui::chip("", who, theme.faint)))
+        .child(div().flex_1().min_w_0().text_color(theme.text).child(text));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .border_l_2()
+        .border_color(theme.orange)
+        .bg(theme.orange.opacity(0.06))
+        .pl(px(8.0))
+        .py(px(4.0))
+        .mb(px(4.0))
+        .child(prompt)
+}
+
+fn waiting_question(
+    state: &Workspace,
+    tab: &str,
+    who: Option<String>,
+    cx: &Context<WorkspaceView>,
+) -> Option<AnyElement> {
+    let theme = ui::theme(cx);
+    let session = crate::store::store(cx).read(cx).session(tab)?.read(cx);
+    if session.activity != Activity::Waiting || session.exit.is_some() {
+        return None;
+    }
+    let hosted =
+        state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab)).and_then(|note| note.hosted.as_ref());
+    let text = hosted
+        .map_or_else(|| crate::nucleus_view::latest(session), |hosted| hosted.latest.clone())
+        .unwrap_or_else(|| "waiting for a decision".into());
+    let left =
+        hosted.map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides).map(|left| left.as_secs());
+    let watched = tab.to_string();
+    let key = SharedString::from(format!("idea-waiting-{tab}"));
+    let open = note_ui::option(key, icons::EYE, "Answer in the agent", None, &theme).on_click(cx.listener(
+        move |view, _, window, cx| {
+            cx.stop_propagation();
+            crate::nucleus::watch(view, Some(watched.clone()), window, cx);
         },
     ));
-    block.child(buttons.child(other)).into_any_element()
+    let block = ask_block(text, who, &theme).child(open).when_some(left, |this, left| {
+        this.child(div().pl(px(18.0)).text_color(theme.orange).child(format!(
+            "{} {}:{:02}",
+            icons::CLOCK,
+            left / 60,
+            left % 60
+        )))
+    });
+    Some(block.into_any_element())
 }
 
 pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
@@ -287,6 +327,7 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
         for entry in member.pending() {
             needs.push(question(state, member, entry, cx));
         }
+        needs.extend(waiting_question(state, &member.tab, member.parent.is_some().then(|| member.id.clone()), cx));
     }
     let mut steps = Vec::new();
     for item in open_items(&family) {
@@ -298,11 +339,11 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
             cx.stop_propagation();
             resolve(view, &owner, &item.event, cx);
         });
-        let row = div().flex().gap(px(6.0)).hover(|style| style.bg(theme.hover));
-        let label = div().flex_1().min_w_0().text_color(theme.text).child(text);
+        let row = note_ui::row(format!("idea-row-{id}"), &theme);
+        let label = div().flex_1().min_w_0().text_color(theme.text).child(text.clone());
         if step {
             let mark = div()
-                .id(id)
+                .id(id.clone())
                 .flex_none()
                 .w(px(12.0))
                 .text_color(theme.muted)
@@ -312,16 +353,32 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(click)
                 .child("○");
-            steps.push(row.child(mark).child(label).into_any_element());
+            let quote = crate::nucleus::quoted(&note.name, &note.title, &text);
+            let reply = crate::nucleus_view::hover_action(
+                format!("mention-{id}"),
+                format!("idea-row-{id}"),
+                icons::REPLY,
+                "Mention in the chat",
+                &theme,
+            )
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                crate::nucleus::attach(view, quote.clone(), window, cx);
+            }));
+            steps.push(row.child(mark).child(label).child(reply).into_any_element());
         } else {
-            let clear =
-                crate::nucleus_view::hover_action(format!("clear-{id}"), id.clone(), "clear", "Clear blocker", &theme)
-                    .cursor_pointer()
-                    .on_click(click);
+            let clear = crate::nucleus_view::hover_action(
+                format!("clear-{id}"),
+                format!("idea-row-{id}"),
+                icons::CHECK,
+                "Clear blocker",
+                &theme,
+            )
+            .cursor_pointer()
+            .on_click(click);
             needs.push(
-                row.id(id.clone())
-                    .group(id)
-                    .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::CROSS))
+                row.child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::CROSS))
                     .child(label)
                     .child(clear)
                     .into_any_element(),
@@ -454,20 +511,17 @@ pub fn agent_rows(
     let store = crate::store::store(cx).read(cx);
     let entity = store.session(agent.tab).cloned();
     let session = entity.as_ref().map(|session| session.read(cx));
-    let (glyph, color): (SharedString, Hsla) = match session {
-        Some(session) => {
-            let (kind, color) = crate::sidebar::tab_glyph(session);
-            (kind.into(), color.map_or(theme.blue, |color| color.color(theme.dark)))
-        }
-        None => (icons::AGENT.into(), theme.faint),
-    };
+    let tick = view.store(cx).tick_fast;
+    let (glyph, color) = status_glyph(
+        session.map_or(Status::Idle, |session| status(session.exit, session.activity, session.attention)),
+        tick,
+        &theme,
+    );
     let title = session.map_or_else(|| "closed tab".to_string(), |session| session.display_title());
-    let waiting = session.is_some_and(|session| session.activity == Activity::Waiting && session.exit.is_none());
     let status = session.map_or_else(|| "closed".to_string(), crate::nucleus_view::short_status);
     let project =
         state.project_of(agent.tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
     let branch = session.and_then(|session| session.worktree.as_ref()).map(|tree| tree.branch.clone());
-    let place = branch.as_ref().map(|branch| format!("{} {branch}", icons::BRANCH)).or(project.clone());
     let details: Vec<String> = [
         ("profile", session.and_then(|session| session.profile.clone())),
         ("model", session.and_then(|session| session.model.clone())),
@@ -483,40 +537,52 @@ pub fn agent_rows(
     let (done, total) = agent.progress;
     let tab = session.is_some().then(|| agent.tab.to_string());
     let indent = px(agent.depth as f32 * 8.0);
-    let first = div()
-        .flex()
+    let group = SharedString::from(format!("idea-agent-{}", agent.key));
+    let actions = tab.clone().map(|tab| crate::nucleus_view::agent_actions(view, &tab, group.clone(), cx));
+    let row = note_ui::row(group, &theme)
         .items_center()
-        .gap(px(6.0))
+        .pl(indent)
+        .tooltip(ui::tooltip(details.join("\n")))
         .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(note_ui::count(done, total, &theme));
-    let second = div()
-        .pl(px(18.0))
-        .truncate()
-        .text_color(theme.muted)
-        .child(place.map_or(status.clone(), |place| format!("{status} · {place}")));
-    let row = div()
-        .id(SharedString::from(format!("idea-agent-{}", agent.key)))
-        .flex()
-        .flex_col()
-        .pl(indent)
-        .hover(|style| style.bg(theme.hover))
-        .tooltip(ui::tooltip(details.join("\n")))
-        .child(first)
-        .child(second)
+        .child(note_ui::count(done, total, &theme))
+        .children(actions)
         .when_some(tab, |this, tab| {
             this.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 crate::nucleus::watch(view, Some(tab.clone()), window, cx);
             }))
         });
-    let mut rows = vec![row.into_any_element()];
-    if let Some(session) = entity.filter(|_| waiting) {
-        let hosted = state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(agent.tab));
-        let lines = crate::nucleus_view::task_lines(view, &session, hosted.and_then(|note| note.hosted.as_ref()), cx);
-        rows.push(div().flex().flex_col().gap(px(2.0)).pl(indent).children(lines).into_any_element());
+    vec![row.into_any_element()]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Status {
+    Working,
+    Exited,
+    Waiting,
+    Done,
+    Idle,
+}
+
+fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool) -> Status {
+    match (exit, activity) {
+        (Some(_), _) => Status::Exited,
+        (_, Activity::Waiting) => Status::Waiting,
+        (_, Activity::Working) => Status::Working,
+        _ if attention => Status::Done,
+        _ => Status::Idle,
     }
-    rows
+}
+
+fn status_glyph(status: Status, tick: usize, theme: &crate::theme::Theme) -> (SharedString, Hsla) {
+    match status {
+        Status::Working => (icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent),
+        Status::Exited => (icons::STOP.into(), theme.red),
+        Status::Waiting => (icons::QUESTION.into(), theme.orange),
+        Status::Done => (icons::CHECK.into(), theme.green),
+        Status::Idle => (icons::DOT.into(), theme.muted),
+    }
 }
 
 pub fn shown_agents(state: &Workspace, cx: &App) -> HashSet<String> {
@@ -550,6 +616,14 @@ pub fn note_agents(
     let mut tabs = crate::note_text::linked_tabs(state, note, cx);
     if note.name == "plan" {
         tabs.extend(unlinked_agents(state, cx).into_iter().filter(|tab| !tabs.contains(tab)).collect::<Vec<_>>());
+    }
+    let store = crate::store::store(cx).read(cx);
+    let titles: Vec<Option<String>> =
+        tabs.iter().map(|tab| store.session(tab).map(|session| session.read(cx).display_title())).collect();
+    let needs: Vec<_> =
+        tabs.iter().zip(titles).filter_map(|(tab, title)| waiting_question(state, tab, title, cx)).collect();
+    if section(note, "Needs you", needs.len(), None, rows, cx) {
+        rows.extend(needs);
     }
     if !section(note, "Agents", tabs.len(), None, rows, cx) {
         return;
@@ -838,6 +912,16 @@ mod tests {
         ];
         assert_eq!(lines(false), expected[1..]);
         assert_eq!(lines(true), expected);
+    }
+
+    #[test]
+    fn one_status_per_agent() {
+        assert_eq!(status(Some(Some(1)), Activity::Working, true), Status::Exited);
+        assert_eq!(status(Some(None), Activity::Idle, false), Status::Exited);
+        assert_eq!(status(None, Activity::Waiting, true), Status::Waiting);
+        assert_eq!(status(None, Activity::Working, false), Status::Working);
+        assert_eq!(status(None, Activity::Idle, true), Status::Done);
+        assert_eq!(status(None, Activity::Idle, false), Status::Idle);
     }
 
     #[test]

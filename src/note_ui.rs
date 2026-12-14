@@ -1,13 +1,10 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Div, ElementId, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Stateful, Styled,
-    div, px,
+    Div, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Stateful, Styled, div, px,
 };
 
 use crate::icons;
 use crate::theme::Theme;
-
-const BUTTON_GROUP: &str = "note-button";
 
 fn chip_label(glyph: &str, text: SharedString) -> SharedString {
     if glyph.is_empty() {
@@ -24,11 +21,20 @@ pub fn chip(glyph: &str, text: impl Into<SharedString>, color: Hsla) -> Div {
 }
 
 pub fn count(done: usize, total: usize, theme: &Theme) -> Div {
-    div().flex_none().text_color(theme.faint).when(total > 0, |this| this.child(format!("{done}/{total}")))
+    div()
+        .flex_none()
+        .self_center()
+        .text_color(theme.faint)
+        .when(total > 0, |this| this.child(format!("{done}/{total}")))
+}
+
+pub fn row(id: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let id = id.into();
+    div().id(id.clone()).group(id).flex().gap(px(6.0)).pr(px(4.0)).hover(|style| style.bg(theme.hover))
 }
 
 pub fn section(
-    id: impl Into<ElementId>,
+    id: impl Into<SharedString>,
     label: &str,
     count: Option<usize>,
     folded: bool,
@@ -37,42 +43,39 @@ pub fn section(
 ) -> Stateful<Div> {
     let color = color.unwrap_or(theme.faint);
     let chevron = if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
-    div()
-        .id(id)
-        .flex()
+    row(id, theme)
         .items_center()
-        .gap(px(6.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(theme.muted)
-        .hover(|style| style.bg(theme.hover))
         .child(div().flex_none().w(px(10.0)).text_color(color).child(chevron))
         .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
         .when_some(count, |this, count| this.child(div().flex_none().text_color(color).child(count.to_string())))
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(BUTTON_GROUP)
-        .flex()
-        .flex_row_reverse()
-        .items_center()
-        .px(px(6.0))
-        .border_1()
-        .border_color(theme.border)
-        .text_color(theme.text)
-        .hover(|style| style.bg(theme.accent).text_color(theme.on_accent).border_color(theme.accent))
+pub fn option(
+    id: impl Into<SharedString>,
+    glyph: &'static str,
+    text: impl Into<SharedString>,
+    key: Option<usize>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let id = id.into();
+    let accent = theme.accent;
+    row(id.clone(), theme)
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(label.into())
-}
-
-pub fn key_hint(n: usize, theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .text_color(theme.faint)
-        .group_hover(BUTTON_GROUP, |style| style.text_color(theme.on_accent))
-        .child(format!("{n} "))
+        .child(
+            div()
+                .flex_none()
+                .w(px(12.0))
+                .text_color(theme.muted)
+                .group_hover(id, move |style| style.text_color(accent))
+                .child(glyph),
+        )
+        .child(div().flex_1().min_w_0().text_color(theme.text).child(text.into()))
+        .when_some(key, |this, key| {
+            this.child(div().flex_none().self_center().text_color(theme.faint).child(key.to_string()))
+        })
 }
 
 #[cfg(test)]

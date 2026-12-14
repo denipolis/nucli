@@ -401,17 +401,6 @@ pub(crate) fn short_status(session: &Session) -> String {
     }
 }
 
-fn context(session: &Session, theme: &crate::theme::Theme) -> Option<(String, Hsla)> {
-    let info = session.agent_info.as_ref()?;
-    let percent = info.tokens? * 100 / info.window.filter(|window| *window > 0)?;
-    let color = match percent {
-        80.. => theme.red,
-        60.. => theme.orange,
-        _ => theme.faint,
-    };
-    Some((format!("{percent}%"), color))
-}
-
 fn glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> (SharedString, Hsla) {
     crate::sidebar::status_glyph(session, theme, tick).unwrap_or_else(|| ("·".into(), theme.faint))
 }
@@ -470,6 +459,7 @@ pub fn hover_action(
     div()
         .id(id.into())
         .flex_none()
+        .self_center()
         .invisible()
         .group_hover(group.into(), |style| style.visible())
         .text_color(theme.faint)
@@ -682,18 +672,17 @@ pub fn edit_note(workspace: &str, name: &str, cx: &mut App, change: impl FnOnce(
     store.update(cx, |store, cx| store.set_note(workspace, note, cx));
 }
 
-fn task_actions(view: &WorkspaceView, tab: &str, cx: &Context<WorkspaceView>) -> Div {
+pub(crate) fn agent_actions(view: &WorkspaceView, tab: &str, group: SharedString, cx: &Context<WorkspaceView>) -> Div {
     let theme = ui::theme(cx);
-    let group = SharedString::from(format!("task-{tab}"));
     let action = |id: &str, label: &'static str, tip: &'static str| {
-        hover_action(format!("task-{id}-{tab}"), group.clone(), label, tip, &theme).visible().cursor_pointer()
+        hover_action(format!("agent-{id}-{group}"), group.clone(), label, tip, &theme).cursor_pointer()
     };
     let watched = tab.to_owned();
     let show = action("show", icons::EYE, "Show agent").on_click(cx.listener(move |view, _, window, cx| {
         cx.stop_propagation();
         nucleus::watch(view, Some(watched.clone()), window, cx);
     }));
-    let actions = div().flex_none().flex().gap(px(6.0)).child(show);
+    let actions = div().flex_none().self_center().flex().gap(px(6.0)).child(show);
     if nucleus::watch_only(view, cx) {
         return actions;
     }
@@ -709,63 +698,6 @@ fn task_actions(view: &WorkspaceView, tab: &str, cx: &Context<WorkspaceView>) ->
             idea_view::answer_dialog(view, &idea, &question, window, cx);
         })))
     })
-}
-
-fn distinct_message(status: &str, message: &str) -> bool {
-    let message = message.trim_end_matches('.');
-    !(message.eq_ignore_ascii_case(status.trim_end_matches('.'))
-        || status == "working" && message.eq_ignore_ascii_case("working on it"))
-}
-
-pub(crate) fn task_lines(
-    view: &WorkspaceView,
-    session: &Entity<Session>,
-    hosted: Option<&Hosted>,
-    cx: &Context<WorkspaceView>,
-) -> Vec<AnyElement> {
-    let theme = ui::theme(cx);
-    let tick = view.store(cx).tick_fast;
-    let data = session.read(cx);
-    let (status, color) = glyph(data, &theme, tick);
-    let waiting = data.activity == Activity::Waiting && data.exit.is_none();
-    let label = if waiting { "needs a decision".into() } else { short_status(data) };
-    let latest = hosted
-        .map_or_else(|| latest(data), |hosted| hosted.latest.clone())
-        .filter(|text| waiting || distinct_message(&label, text));
-    let line = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(div().flex_none().w(px(12.0)).text_color(color).child(status))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(if waiting { theme.orange } else { theme.text })
-                .child(label),
-        )
-        .when(waiting, |this| {
-            let remaining = hosted.map_or_else(|| nucleus::decides_in(data), |hosted| hosted.decides);
-            this.when_some(remaining, |this, left| {
-                let left = left.as_secs();
-                this.child(note_ui::chip(icons::CLOCK, format!("{}:{:02}", left / 60, left % 60), theme.orange))
-            })
-            .child(task_actions(view, &data.id, cx))
-        })
-        .when(!waiting, |this| {
-            let project =
-                view.state(cx).and_then(|state| state.project_of(&data.id)).filter(|project| !project.is_scratch());
-            let meta = |text| div().max_w(gpui::relative(0.3)).truncate().text_color(theme.faint).child(text);
-            this.children(project.map(|project| meta(project.display_name())))
-                .children(data.worktree.as_ref().map(|tree| meta(format!("{} {}", icons::BRANCH, tree.branch))))
-                .children(context(data, &theme).map(|(text, color)| div().flex_none().text_color(color).child(text)))
-        });
-    let mut lines = vec![line.into_any_element()];
-    if let Some(text) = latest {
-        lines.push(div().truncate().text_color(theme.faint).child(text).into_any_element());
-    }
-    lines
 }
 
 fn change_lines(
@@ -1469,13 +1401,5 @@ mod tests {
     fn counts_the_checklist() {
         assert_eq!(super::progress("# goal\n- [x] a\n  - [ ] b\n- c\n- [X] d"), (2, 3));
         assert_eq!(super::progress("plain"), (0, 0));
-    }
-
-    #[test]
-    fn task_messages_skip_repeated_status() {
-        assert!(!distinct_message("idle", "Idle."));
-        assert!(!distinct_message("working", "Working on it."));
-        assert!(distinct_message("working", "Working on rounding per currency."));
-        assert!(distinct_message("idle", "Working on it."));
     }
 }
