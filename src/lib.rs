@@ -43,6 +43,7 @@ mod menu;
 mod messages;
 mod navigate;
 mod note_text;
+pub mod note_ui;
 mod notify;
 mod nucleus;
 mod nucleus_actions;
