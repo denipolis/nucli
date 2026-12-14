@@ -306,14 +306,16 @@ fn agent_line(
         return row.child("Closed tab").into_any_element();
     }
     let shown = idea_view::described(view, state, id, None, cx);
-    let (status, color) = shown.status;
-    let trail = note_ui::trail(div().text_color(color).child(status));
+    let (glyph, color) = shown.status;
+    let trail = note_ui::trail(
+        div().flex().items_center().gap(px(note_ui::GAP)).text_color(color).children(shown.status_time).child(glyph),
+    );
     let size = crate::settings::get(cx).ui_font_size();
     div()
         .id(SharedString::from(format!("board-agent-{}", card.key)))
         .pr(px(note_ui::END))
         .tooltip(ui::tooltip(shown.tooltip))
-        .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.second, size, theme))
+        .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.details, size, theme))
         .into_any_element()
 }
 

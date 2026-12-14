@@ -618,6 +618,8 @@ pub struct Described {
     pub title: String,
     pub status: (SharedString, Hsla),
     pub second: String,
+    pub details: String,
+    pub status_time: Option<String>,
     pub tooltip: String,
 }
 
@@ -634,6 +636,8 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
             title: "closed tab".into(),
             status: status_glyph(Status::Idle, tick, &theme),
             second: "closed".into(),
+            details: String::new(),
+            status_time: None,
             tooltip: tooltip.join("\n"),
         };
     };
@@ -646,7 +650,7 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
                 .map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides)
         })
         .flatten();
-    let words = status_words(&Moment {
+    let moment = Moment {
         exit: session.exit,
         activity: session.activity,
         attention: session.attention,
@@ -655,14 +659,17 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
         worked: session.since.elapsed().unwrap_or_default(),
         countdown,
         finished: session.notice.as_ref().map(|(_, time)| *time),
-    });
+    };
+    let words = status_words(&moment);
+    let status_time = status_time(&moment);
     let info = session.agent_info.as_ref();
     let program = session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string()));
     let profile = session.profile.clone().or(program);
     let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
     let project = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
     let branch = session.worktree.as_ref().map(|tree| tree.branch.clone());
-    let second = second_line(profile.as_deref(), model.as_deref(), &words, branch.as_deref());
+    let details = second_line(profile.as_deref(), model.as_deref(), None, branch.as_deref());
+    let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), branch.as_deref());
     let started = info.and_then(|info| info.started).unwrap_or(session.started);
     let context = info.and_then(|info| {
         let used = nucli_core::chips::tokens(info.tokens?);
@@ -698,6 +705,8 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
             &theme,
         ),
         second,
+        details,
+        status_time,
         tooltip: tooltip.join("\n"),
     }
 }
@@ -717,10 +726,9 @@ fn status_words(moment: &Moment) -> String {
     match (moment.exit, moment.activity) {
         (Some(Some(code)), _) if code != 0 => format!("exited with code {code}"),
         (Some(_), _) => "exited".into(),
-        (_, Activity::Waiting) => moment.countdown.map_or_else(
-            || "waiting".into(),
-            |left| format!("waiting {}:{:02}", left.as_secs() / 60, left.as_secs() % 60),
-        ),
+        (_, Activity::Waiting) => {
+            moment.countdown.map_or_else(|| "waiting".into(), |left| format!("waiting {}", decision_time(left)))
+        }
         (_, Activity::Working) => format!("working {}", nucli_core::chips::duration(moment.worked.as_secs())),
         _ if let Some(at) = moment.limited => crate::limit::status(at),
         _ if moment.background => "background tasks running".into(),
@@ -728,6 +736,18 @@ fn status_words(moment: &Moment) -> String {
             moment.finished.map_or_else(|| "done".into(), |time| format!("done {}", crate::history::relative_age(time)))
         }
         _ => "idle".into(),
+    }
+}
+
+fn decision_time(left: Duration) -> String {
+    format!("{}:{:02}", left.as_secs() / 60, left.as_secs() % 60)
+}
+
+fn status_time(moment: &Moment) -> Option<String> {
+    match status(moment.exit, moment.activity, moment.attention, moment.limited.is_some()) {
+        Status::Waiting => moment.countdown.map(decision_time),
+        Status::Limited => moment.limited.map(crate::limit::until),
+        _ => None,
     }
 }
 
@@ -739,8 +759,8 @@ fn short_model(model: &str) -> &str {
     }
 }
 
-fn second_line(profile: Option<&str>, model: Option<&str>, status: &str, branch: Option<&str>) -> String {
-    [profile, model.map(short_model), Some(status), branch].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+fn second_line(profile: Option<&str>, model: Option<&str>, status: Option<&str>, branch: Option<&str>) -> String {
+    [profile, model.map(short_model), status, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 pub fn agent_rows(
@@ -1340,11 +1360,11 @@ mod tests {
     #[test]
     fn second_line_names_the_agent_its_status_and_branch() {
         assert_eq!(
-            second_line(Some("claude-personal"), Some("claude-opus-20250805"), "working 4m", Some("fees")),
+            second_line(Some("claude-personal"), Some("claude-opus-20250805"), Some("working 4m"), Some("fees")),
             "claude-personal · opus · working 4m · fees"
         );
-        assert_eq!(second_line(Some("codex"), None, "idle", None), "codex · idle");
-        assert_eq!(second_line(None, Some("gpt-5-codex"), "idle", None), "gpt-5-codex · idle");
+        assert_eq!(second_line(Some("codex"), None, Some("idle"), None), "codex · idle");
+        assert_eq!(second_line(None, Some("gpt-5-codex"), Some("idle"), None), "gpt-5-codex · idle");
     }
 
     #[test]
@@ -1389,5 +1409,32 @@ mod tests {
         assert_eq!(summary(&[&idea]).as_deref(), Some("1 of 4 steps · next: Round per currency · ~30 min left"));
         idea.log.push(entry(4600, Event::Done { step: "b".into() }));
         assert_eq!(summary(&[&idea]).as_deref(), Some("2 of 4 steps · next: Ship · ~1 h left"));
+    }
+    #[test]
+    fn board_status_text_shows_only_waiting_and_limit_times() {
+        let reset = SystemTime::UNIX_EPOCH + Duration::from_secs(3600);
+        let mut moment = Moment {
+            exit: None,
+            activity: Activity::Waiting,
+            attention: false,
+            background: false,
+            limited: Some(reset),
+            worked: Duration::ZERO,
+            countdown: Some(Duration::from_secs(82)),
+            finished: None,
+        };
+        assert_eq!(status_time(&moment).as_deref(), Some("1:22"));
+        moment.activity = Activity::Working;
+        assert_eq!(status_time(&moment), None);
+        moment.activity = Activity::Idle;
+        assert_eq!(status_time(&moment), Some(crate::limit::until(reset)));
+        moment.limited = None;
+        assert_eq!(status_time(&moment), None);
+        moment.attention = true;
+        assert_eq!(status_time(&moment), None);
+        assert_eq!(
+            second_line(Some("profile"), Some("model"), None, Some("task-branch")),
+            "profile · model · task-branch",
+        );
     }
 }
