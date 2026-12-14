@@ -994,8 +994,9 @@ impl Store {
         if with_output {
             let _ = std::fs::create_dir_all(paths::scrollback_dir());
         }
-        let taken: std::collections::HashSet<String> =
-            self.sessions.values().filter_map(|session| session.read(cx).conversation.clone()).collect();
+        let taken = std::cell::RefCell::new(
+            self.sessions.values().filter_map(|session| session.read(cx).conversation.clone()).collect::<Vec<_>>(),
+        );
         let saved = |ids: &[String], fallback: &[SavedTab], restore: bool| -> Vec<SavedTab> {
             if ids.is_empty() && !fallback.is_empty() {
                 return fallback.to_vec();
@@ -1020,7 +1021,8 @@ impl Store {
                         })
                         && tab.conversation.is_none()
                     {
-                        tab.conversation = codex_conversation(session, &taken, cx);
+                        tab.conversation = codex_conversation(session, &taken.borrow(), cx);
+                        taken.borrow_mut().extend(tab.conversation.clone());
                     }
                     tab
                 })
@@ -1367,11 +1369,12 @@ pub fn spec(
     }
 }
 
-fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {
+fn codex_conversation(session: &Session, taken: &[String], cx: &App) -> Option<String> {
     let name = session.profile.as_ref()?;
     let profile = settings::get(cx).agents.iter().find(|profile| &profile.name == name)?;
     let cwd = session.worktree.as_ref().map_or(&session.project, |worktree| &worktree.path);
-    crate::history::newest_codex_conversation(&profile.data_dir()?, cwd, session.started, taken)
+    let screen = session.terminal.screen_lines().join("\n");
+    crate::agent_info::codex_conversation(&profile.data_dir()?, cwd, session.started, taken, &screen)
 }
 
 fn restored_input(

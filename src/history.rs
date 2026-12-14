@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -178,19 +178,6 @@ pub fn nucleus_transcript(
     let (id, modified, _) =
         if since.is_some() { matching.max_by_key(|(_, _, created)| *created)? } else { matching.next()? };
     Some((id, modified))
-}
-
-pub fn newest_codex_conversation(
-    dir: &Path,
-    cwd: &Path,
-    started_after: SystemTime,
-    excluding: &HashSet<String>,
-) -> Option<String> {
-    codex_files(dir).into_iter().take_while(|(_, modified)| *modified >= started_after).find_map(|(path, modified)| {
-        let meta = cached(&path, modified, codex_meta);
-        let id = meta.id?;
-        (meta.cwd.as_deref() == Some(cwd) && !excluding.contains(&id)).then_some(id)
-    })
 }
 
 pub fn relative_age(time: SystemTime) -> String {
@@ -541,12 +528,6 @@ mod tests {
         assert!(claude_conversation_exists(&claude, cwd, "named"));
         assert!(!claude_conversation_exists(&claude, cwd, "missing"));
 
-        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        let none = HashSet::new();
-        assert_eq!(newest_codex_conversation(&codex, cwd, hour_ago, &none).as_deref(), Some("codex-a"));
-        let taken = HashSet::from(["codex-a".into()]);
-        assert_eq!(newest_codex_conversation(&codex, cwd, hour_ago, &taken).as_deref(), Some("codex-c"));
-        assert_eq!(newest_codex_conversation(&codex, cwd, SystemTime::now(), &none), None);
         fs::remove_dir_all(root).unwrap();
     }
 

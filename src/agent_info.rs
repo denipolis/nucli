@@ -648,6 +648,26 @@ fn shown(screen: &str, prompt: &str) -> bool {
     !prompt.is_empty() && words(screen).contains(&prompt)
 }
 
+fn codex_screen_id(screen: &str) -> Option<&str> {
+    let lines = || screen.lines().map(|line| line.trim().trim_matches('│').trim());
+    lines().any(|line| line == ">_ Session status" || line.starts_with(">_ OpenAI Codex (")).then_some(())?;
+    lines().find_map(|line| {
+        let id = line.strip_prefix("Session ID:").or_else(|| line.strip_prefix("Session:"))?.trim();
+        uuid::Uuid::try_parse(id).ok().map(|_| id)
+    })
+}
+
+pub fn codex_conversation(
+    dir: &Path,
+    cwd: &Path,
+    started: SystemTime,
+    taken: &[String],
+    screen: &str,
+) -> Option<String> {
+    let path = codex_rollout(dir, cwd, None, started - Duration::from_secs(5), taken, Some(screen))?;
+    transcript::read(&path, Format::Codex)?.conversation
+}
+
 fn codex_rollout(
     dir: &Path,
     cwd: &Path,
@@ -656,6 +676,10 @@ fn codex_rollout(
     taken: &[String],
     screen: Option<&str>,
 ) -> Option<PathBuf> {
+    let screen_id = screen.and_then(codex_screen_id).filter(|_| id.is_none());
+    if screen_id.is_some_and(|id| taken.iter().any(|taken| taken == id)) {
+        return None;
+    }
     let day = |time: SystemTime| time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 / 86400;
     let (first, last) = (day(since) - 1, day(SystemTime::now()) + 1);
     let mut files: Vec<(SystemTime, PathBuf)> = (first..=last)
@@ -672,18 +696,28 @@ fn codex_rollout(
         .collect();
     files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     let named = |path: &Path, id: &str| path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id));
-    if let Some(id) = id {
+    if let Some(id) = id.or(screen_id) {
         return files
-            .iter()
-            .map(|(_, path)| path.clone())
+            .into_iter()
+            .map(|(_, path)| path)
             .find(|path| named(path, id))
-            .or_else(|| history::codex_files(dir).into_iter().map(|(path, _)| path).find(|path| named(path, id)));
+            .or_else(|| history::codex_files(dir).into_iter().map(|(path, _)| path).find(|path| named(path, id)))
+            .filter(|path| screen_id.is_none() || history::codex_thread(path).0.as_deref() == Some(cwd));
     }
-    files.into_iter().map(|(_, path)| path).filter(|path| !claimed(path, taken)).find(|path| {
-        let (folder, prompt) = history::codex_thread(path);
-        folder.as_deref() == Some(cwd)
-            && screen.is_none_or(|screen| prompt.is_some_and(|prompt| shown(screen, &prompt)))
-    })
+    let mut empty = Vec::new();
+    for (modified, path) in files.into_iter().filter(|(_, path)| !claimed(path, taken)) {
+        let (folder, prompt) = history::codex_thread(&path);
+        if folder.as_deref() != Some(cwd) {
+            continue;
+        }
+        match (screen, prompt) {
+            (None, _) => return Some(path),
+            (Some(screen), Some(prompt)) if shown(screen, &prompt) => return Some(path),
+            (Some(_), None) if modified <= since + Duration::from_secs(30) => empty.push(path),
+            _ => {}
+        }
+    }
+    if empty.len() == 1 { empty.pop() } else { None }
 }
 
 #[cfg(test)]
@@ -812,6 +846,40 @@ mod tests {
         assert_eq!(on("  >_ Codex\n› Rename the parser\nmodule\n").as_deref(), Some("rollout-x-older.jsonl"));
         assert_eq!(on("› Add a test for the totals").as_deref(), Some("rollout-y-newer.jsonl"));
         assert_eq!(on("› Ask Codex to do anything"), None);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn matches_an_empty_codex_tab_when_the_rollout_is_unambiguous() {
+        let home = temp_dir("codex-empty");
+        let now = SystemTime::now();
+        let (year, month, day) = civil(now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86400);
+        let folder = home.join(format!("sessions/{year:04}/{month:02}/{day:02}"));
+        let id = "01900000-0000-7000-8000-000000000001";
+        let empty = folder.join(format!("rollout-a-{id}.jsonl"));
+        let other = folder.join("rollout-b-other.jsonl");
+        let meta = r#"{"type":"session_meta","payload":{"cwd":"/work"}}"#;
+        let since = now - Duration::from_secs(5);
+        let search =
+            |screen: &str, taken: &[String]| codex_rollout(&home, Path::new("/work"), None, since, taken, Some(screen));
+        let composer = "› Ask anything";
+        assert_eq!(search(composer, &[]), None);
+        write(&empty, meta);
+        write(
+            &other,
+            &format!(
+                "{meta}\n{}",
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Run the fixtures"}}"#
+            ),
+        );
+        assert_eq!(search(composer, &[]), Some(empty.clone()));
+        assert_eq!(search("› Run the fixtures", &[]), Some(other.clone()));
+        write(&other, meta);
+        assert_eq!(search(composer, &[]), None);
+        assert_eq!(search(composer, &["other".into()]), Some(empty.clone()));
+        let status = format!("│ >_ Session status │\n│ Session: {id} │");
+        assert_eq!(search(&status, &[]), Some(empty));
+        assert_eq!(search(&status, &[id.into()]), None);
         fs::remove_dir_all(home).unwrap();
     }
 
