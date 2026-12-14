@@ -940,18 +940,40 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
         && !idea_view::unlinked_agents(state, cx).is_empty();
     let shown: Vec<&Note> =
         state.nucleus.notes.iter().filter(|note| note.tab.is_none()).chain(missing.then_some(&plan)).collect();
-    let docked: Vec<(Option<Side>, f32)> = {
+    let docked: Vec<(&Note, bool, f32)> = {
         let measured = view.pane_bounds.borrow();
         shown
             .iter()
             .filter(|note| position(note).is_none())
             .map(|note| {
-                let height = measured.get(&card_key(&note.name)).map_or(120.0, |card| f32::from(card.size.height));
-                (note.pinned.then_some(note.side), height + 8.0)
+                let height = measured.get(&card_key(&note.name)).map(|card| f32::from(card.size.height));
+                (*note, height.is_some(), height.unwrap_or(120.0) + 8.0)
             })
             .collect()
     };
-    let mut sides = columns(&docked, f32::from(area.height) - 16.0).into_iter();
+    let cards: Vec<(Option<Side>, f32)> =
+        docked.iter().map(|(note, _, height)| (note.pinned.then_some(note.side), *height)).collect();
+    let sides = columns(&cards, f32::from(area.height) - 16.0);
+    let fresh: Vec<(String, Side)> = docked
+        .iter()
+        .zip(&sides)
+        .filter(|((note, measured, _), _)| !note.pinned && *measured)
+        .map(|((note, _, _), side)| (note.name.clone(), *side))
+        .collect();
+    if !fresh.is_empty() {
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            this.update(cx, |view, cx| {
+                for (name, side) in fresh {
+                    change_note(view, &name, cx, |note| {
+                        note.side = side;
+                        note.pinned = true;
+                    });
+                }
+            })
+        });
+    }
+    let mut sides = sides.into_iter();
     let mut left = Vec::new();
     let mut right = crate::review::cards(view, cx);
     let mut placed = Vec::new();
@@ -1389,6 +1411,20 @@ mod tests {
     fn keeps_a_card_on_the_side_the_user_chose() {
         let cards = [(Some(Side::Right), 10.0), (None, 10.0), (None, 10.0), (Some(Side::Left), 10.0)];
         assert_eq!(columns(&cards, 100.0), [Side::Right, Side::Left, Side::Right, Side::Left]);
+    }
+
+    #[test]
+    fn folding_does_not_move_cards() {
+        let mut cards = vec![(None, 40.0), (None, 40.0), (None, 40.0)];
+        let sides = columns(&cards, 100.0);
+        for (card, side) in cards.iter_mut().zip(&sides) {
+            card.0 = Some(*side);
+        }
+        cards[0].1 = 8.0;
+        cards[1].1 = 300.0;
+        assert_eq!(columns(&cards, 100.0), sides);
+        cards.push((None, 10.0));
+        assert_eq!(columns(&cards, 100.0)[..3], sides[..]);
     }
 
     #[test]

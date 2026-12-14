@@ -1129,6 +1129,7 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
     }
     if side.is_some() {
         note.position = None;
+        note.pinned = true;
     }
     note.side = side.unwrap_or(match fresh {
         true if note.tab.is_none() && note.changes.is_none() => Side::Left,
