@@ -28,6 +28,10 @@ pub struct AgentInfo {
     pub models: Vec<Entry>,
     pub replied: Option<SystemTime>,
     pub cache_ttl: Option<u64>,
+    #[serde(skip)]
+    pub turn: Option<bool>,
+    #[serde(skip)]
+    pub turns: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

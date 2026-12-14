@@ -500,6 +500,16 @@ impl Session {
             self.terminal.write(&keys);
         }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
+        let unseen_turn = self.agent_info.as_ref().zip(info.as_ref()).is_some_and(|(old, new)| {
+            let before = if old.transcript == new.transcript {
+                old.turns
+            } else if old.transcript.is_none() {
+                0
+            } else {
+                new.turns
+            };
+            new.turn == Some(false) && new.turns > before
+        });
         let changed = self.foreground != name
             || self.subagents != subagents
             || self.agent_info != info
@@ -551,7 +561,18 @@ impl Session {
         } else if agent_running && !self.nucleus && self.asks_trust() {
             self.activity = Activity::Waiting;
             self.pending = self.argument.take().or(self.pending.take());
+        } else if agent_running && self.codex_asks(&lines) {
+            self.activity = Activity::Waiting;
+        } else if let Some(info) = self
+            .agent_info
+            .as_ref()
+            .filter(|info| agent_running && AgentKind::from_executable(&info.agent) == Some(AgentKind::Codex))
+        {
+            self.activity = if info.turn == Some(true) { Activity::Working } else { Activity::Idle };
         } else if agent_running {
+            if previous == Activity::Waiting {
+                self.activity = Activity::Idle;
+            }
             let last = self.terminal.activity.last_output.load(Ordering::Acquire);
             let since = self.terminal.activity.busy_since.load(Ordering::Acquire);
             let busy = now.saturating_sub(last) < 1500;
@@ -577,6 +598,7 @@ impl Session {
             cx.notify();
         }
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
+        let previous = if unseen_turn && self.activity == Activity::Idle { Activity::Working } else { previous };
         match (change(previous, self.activity)?, self.limited_until()) {
             (Activity::Waiting, _) => Some(format!("{agent} is waiting for input")),
             (_, Some(at)) => Some(format!("{agent} hit its usage limit, {}", crate::limit::status(at))),

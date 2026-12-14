@@ -4,6 +4,17 @@ pub(super) fn status_panel(line: &str) -> bool {
     screen_text(line) == ">_ Session status"
 }
 
+pub(super) fn nudges(lines: &[String]) -> bool {
+    lines.iter().any(|line| screen_text(line) == "Approaching rate limits")
+}
+
+pub(super) fn confirms(lines: &[String]) -> bool {
+    lines.iter().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| {
+        let text = screen_text(line).to_lowercase();
+        text.contains("enter") && text.contains("esc") && !text.contains("interrupt")
+    })
+}
+
 pub(super) fn screen_text(line: &str) -> &str {
     line.trim().trim_matches('│').trim()
 }

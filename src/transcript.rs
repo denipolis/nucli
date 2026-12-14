@@ -35,6 +35,8 @@ pub struct Parsed {
     pub limits: Vec<crate::usage::Limit>,
     pub replied: Option<std::time::SystemTime>,
     pub cache_ttl: Option<u64>,
+    pub turn: Option<bool>,
+    pub turns: usize,
 }
 
 #[derive(Default)]
@@ -333,6 +335,13 @@ fn codex(json: &Value, parsed: &mut Parsed) {
             parsed.effort = payload["effort"].as_str().map(String::from);
         }
         "compacted" => parsed.compactions += 1,
+        "event_msg" if matches!(payload["type"].as_str(), Some("task_started" | "turn_started")) => {
+            parsed.turn = Some(true);
+        }
+        "event_msg" if matches!(payload["type"].as_str(), Some("task_complete" | "turn_complete" | "turn_aborted")) => {
+            parsed.turn = Some(false);
+            parsed.turns += 1;
+        }
         "event_msg" if payload["type"] == "token_count" => {
             let info = &payload["info"];
             let last = &info["last_token_usage"];
@@ -604,6 +613,16 @@ mod tests {
         assert_eq!(parsed.calls.keys().collect::<Vec<_>>(), ["github", "linear"]);
         assert_eq!(parsed.used_skills[0].name, "pdf");
         assert_eq!(parsed.compactions, 1);
+        assert_eq!(parsed.turn, None);
+        let turn = |lines: &[&str]| parse(Format::Codex, lines).turn;
+        let started = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-1"}}"#;
+        let complete = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t-1"}}"#;
+        let aborted = r#"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#;
+        assert_eq!(turn(&[started]), Some(true));
+        assert_eq!(turn(&[started, complete]), Some(false));
+        assert_eq!(turn(&[started, complete, started]), Some(true));
+        assert_eq!(turn(&[started, aborted]), Some(false));
+        assert_eq!(parse(Format::Codex, &[started, complete, started, aborted]).turns, 2);
     }
 
     #[test]

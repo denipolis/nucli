@@ -1378,6 +1378,14 @@ impl Session {
         running.or(self.agent).map(crate::agents::AgentKind::agent)
     }
 
+    pub fn codex_asks(&self, lines: &[String]) -> bool {
+        self.is_codex() && !codex::nudges(lines) && codex::confirms(lines) && self.asked(lines).is_some()
+    }
+
+    pub fn codex_nudges(&self, lines: &[String]) -> bool {
+        self.is_codex() && codex::nudges(lines)
+    }
+
     fn is_codex(&self) -> bool {
         self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Codex))
     }
@@ -4391,6 +4399,25 @@ mod tests {
         assert!(chat.codex_error.as_deref().unwrap().starts_with("Unrecognized command '/missing'."));
         assert_eq!(chat.outgoing.len(), 2);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_dialogs_wait_for_an_answer() {
+        let screen = |text: &str| text.lines().map(String::from).collect::<Vec<String>>();
+        let approval = screen(
+            "• Ran tests\n\n  Would you like to run the following command?\n\n  $ touch ../outside\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+        );
+        let nudge = screen(
+            "  Approaching rate limits\n  Switch to model-small for lower credit usage?\n\n› 1. Switch to model-small\n  2. Keep current model\n\n  enter select · esc back\n",
+        );
+        let working =
+            screen("• Working (12s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  model low · ~/demo\n");
+        let idle = screen("› Ask Codex to do anything\n\n  model low · ~/demo\n  ← for agents · ? for shortcuts\n");
+        assert!(codex::confirms(&approval) && !codex::nudges(&approval));
+        assert!(codex::confirms(&nudge) && codex::nudges(&nudge));
+        assert!(!codex::confirms(&working) && !codex::confirms(&idle));
+        let (top, last) = crate::strip::strip(&approval, None).unwrap();
+        assert!(crate::strip::dialog(&approval, top, last));
     }
 
     #[test]
