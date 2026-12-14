@@ -684,14 +684,16 @@ pub fn edit_note(workspace: &str, name: &str, cx: &mut App, change: impl FnOnce(
 
 fn task_actions(view: &WorkspaceView, tab: &str, cx: &Context<WorkspaceView>) -> Div {
     let theme = ui::theme(cx);
+    let group = SharedString::from(format!("task-{tab}"));
+    let action = |id: &str, label: &'static str, tip: &'static str| {
+        hover_action(format!("task-{id}-{tab}"), group.clone(), label, tip, &theme).visible().cursor_pointer()
+    };
     let watched = tab.to_owned();
-    let show = note_ui::button(SharedString::from(format!("task-show-{tab}")), "show", &theme).on_click(cx.listener(
-        move |view, _, window, cx| {
-            cx.stop_propagation();
-            nucleus::watch(view, Some(watched.clone()), window, cx);
-        },
-    ));
-    let actions = div().flex().gap(px(4.0)).child(show);
+    let show = action("show", icons::EYE, "Show agent").on_click(cx.listener(move |view, _, window, cx| {
+        cx.stop_propagation();
+        nucleus::watch(view, Some(watched.clone()), window, cx);
+    }));
+    let actions = div().flex_none().flex().gap(px(6.0)).child(show);
     if nucleus::watch_only(view, cx) {
         return actions;
     }
@@ -702,12 +704,10 @@ fn task_actions(view: &WorkspaceView, tab: &str, cx: &Context<WorkspaceView>) ->
         })
     });
     actions.when_some(pending, |this, (idea, question)| {
-        this.child(note_ui::button(SharedString::from(format!("task-answer-{tab}")), "answer", &theme).on_click(
-            cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                idea_view::answer_dialog(view, &idea, &question, window, cx);
-            }),
-        ))
+        this.child(action("answer", icons::REPLY, "Answer").on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            idea_view::answer_dialog(view, &idea, &question, window, cx);
+        })))
     })
 }
 
@@ -751,6 +751,7 @@ pub(crate) fn task_lines(
                 let left = left.as_secs();
                 this.child(note_ui::chip(icons::CLOCK, format!("{}:{:02}", left / 60, left % 60), theme.orange))
             })
+            .child(task_actions(view, &data.id, cx))
         })
         .when(!waiting, |this| {
             let project =
@@ -763,9 +764,6 @@ pub(crate) fn task_lines(
     let mut lines = vec![line.into_any_element()];
     if let Some(text) = latest {
         lines.push(div().truncate().text_color(theme.faint).child(text).into_any_element());
-    }
-    if waiting {
-        lines.push(task_actions(view, &data.id, cx).into_any_element());
     }
     lines
 }
