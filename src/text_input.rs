@@ -842,18 +842,25 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
     }
     let mut shown = String::new();
     let mut swaps = Swaps::new();
+    let mut chips = Vec::new();
     let mut at = 0;
     for atom in input.atoms() {
         shown.push_str(&input.text[at..atom.range.start]);
         let start = shown.len();
-        shown.push_str(&atom.label);
+        let label = match input.text[atom.range.clone()].starts_with('@') {
+            true => atom.label.to_string(),
+            false => crate::chat_text::padded(&shown, &atom.label, &input.text[atom.range.end..]),
+        };
+        let chip = start + label.len() - label.trim_start().len();
+        chips.push(chip..chip + atom.label.len());
+        shown.push_str(&label);
         swaps.push((atom.range.clone(), start..shown.len()));
         at = atom.range.end;
     }
     shown.push_str(&input.text[at..]);
     let marked = input.marked.as_ref().map(|marked| to_shown(marked.start, &swaps)..to_shown(marked.end, &swaps));
     let mut points = vec![0, shown.len()];
-    points.extend(swaps.iter().flat_map(|(_, label)| [label.start, label.end]));
+    points.extend(chips.iter().flat_map(|chip| [chip.start, chip.end]));
     points.extend(marked.iter().flat_map(|marked| [marked.start, marked.end]));
     points.sort();
     points.dedup();
@@ -861,7 +868,7 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
         .windows(2)
         .map(|pair| {
             let within = |range: &Range<usize>| range.start <= pair[0] && pair[1] <= range.end;
-            let atom = swaps.iter().any(|(_, label)| within(label));
+            let atom = chips.iter().any(within);
             let underline = match (atom, marked.as_ref().is_some_and(within)) {
                 (true, _) => Some(theme.accent.opacity(0.6)),
                 (false, true) => Some(theme.text),

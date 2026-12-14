@@ -168,6 +168,11 @@ pub struct Swap {
     pub image: Option<usize>,
 }
 
+pub fn padded(before: &str, label: &str, after: &str) -> String {
+    let touches = |side: Option<char>| if side.is_some_and(|side| !side.is_whitespace()) { " " } else { "" };
+    format!("{}{label}{}", touches(before.chars().next_back()), touches(after.chars().next()))
+}
+
 pub fn display(text: &str, links: &HashMap<String, Target>) -> (String, Vec<Swap>) {
     let mut found: Vec<(Range<usize>, String, Option<usize>)> = tokens(text)
         .into_iter()
@@ -188,6 +193,7 @@ pub fn display(text: &str, links: &HashMap<String, Target>) -> (String, Vec<Swap
     for (range, label, image) in found {
         shown.push_str(&text[at..range.start]);
         let start = shown.len();
+        let label = if image.is_some() { padded(&shown, &label, &text[range.end..]) } else { label };
         shown.push_str(&label);
         swaps.push(Swap {
             raw: range.clone(),
@@ -573,7 +579,9 @@ fn draw(
     targets.extend(swaps.iter().filter_map(|swap| {
         let number = swap.image?;
         let picture = paint.images.iter().find(|(known, _)| *known == number).map(|(_, picture)| picture.clone());
-        Some((swap.shown.clone(), Hit::Image(picture)))
+        let label = &shown[swap.shown.clone()];
+        let start = swap.shown.start + label.len() - label.trim_start().len();
+        Some((start..start + label.trim().len(), Hit::Image(picture)))
     }));
     targets.extend(
         raw_tokens.iter().filter(|(range, token)| !overlaps(range) && !paint.links.contains_key(*token)).filter_map(
@@ -870,6 +878,9 @@ mod tests {
         assert_eq!(&shown[swaps[1].shown.clone()], "@ui.rs");
         assert_eq!(expand(&shown, &swaps, 0..shown.len()), text);
         assert_eq!(expand(&shown, &swaps, 4..8), "inde");
+        let (glued, glued_swaps) = display("see[Image #3]also [Image #4]", &links);
+        assert_eq!(glued, format!("see {image} Image #3 also {image} Image #4"));
+        assert_eq!(expand(&glued, &glued_swaps, 0..glued.len()), "see[Image #3]also [Image #4]");
         let (shown, swaps) = display("look [Image #3] and [Image #x]", &links);
         assert_eq!(shown, format!("look {image} Image #3 and [Image #x]"));
         assert_eq!((swaps[0].image, swaps[0].text.as_str()), (Some(3), "[Image #3]"));
