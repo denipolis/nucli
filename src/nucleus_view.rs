@@ -672,7 +672,13 @@ pub fn edit_note(workspace: &str, name: &str, cx: &mut App, change: impl FnOnce(
     store.update(cx, |store, cx| store.set_note(workspace, note, cx));
 }
 
-pub(crate) fn agent_actions(view: &WorkspaceView, tab: &str, group: SharedString, cx: &Context<WorkspaceView>) -> Div {
+pub(crate) fn agent_actions(
+    view: &WorkspaceView,
+    tab: &str,
+    owner: Option<&str>,
+    group: SharedString,
+    cx: &Context<WorkspaceView>,
+) -> Div {
     let theme = ui::theme(cx);
     let action = |id: &str, label: &'static str, tip: &'static str| {
         hover_action(format!("agent-{id}-{group}"), group.clone(), label, tip, &theme).cursor_pointer()
@@ -687,10 +693,12 @@ pub(crate) fn agent_actions(view: &WorkspaceView, tab: &str, group: SharedString
         return actions;
     }
     let pending = view.state(cx).and_then(|state| {
-        state.nucleus.ideas.iter().filter(|idea| idea.tab == tab).find_map(|idea| {
-            let crate::ideas::Event::Question { id, .. } = &idea.pending().first()?.event else { return None };
-            Some((idea.id.clone(), id.clone()))
-        })
+        state.nucleus.ideas.iter().filter(|idea| idea.tab == tab && owner.is_none_or(|id| id == idea.id)).find_map(
+            |idea| {
+                let crate::ideas::Event::Question { id, .. } = &idea.pending().first()?.event else { return None };
+                Some((idea.id.clone(), id.clone()))
+            },
+        )
     });
     actions.when_some(pending, |this, (idea, question)| {
         this.child(action("answer", icons::REPLY, "Answer").on_click(cx.listener(move |view, _, window, cx| {

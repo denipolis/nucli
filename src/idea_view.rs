@@ -75,7 +75,7 @@ pub fn family_progress(family: &[&Idea]) -> (usize, usize) {
         .fold((0, 0), |(done, total), (steps, count)| (done + steps, total + count))
 }
 
-fn checked_line(text: &str, color: Hsla, theme: &crate::theme::Theme) -> AnyElement {
+pub(crate) fn checked_line(text: &str, color: Hsla, theme: &crate::theme::Theme) -> AnyElement {
     div()
         .flex()
         .gap(px(6.0))
@@ -93,7 +93,7 @@ fn ancestors<'a>(state: &'a Workspace, idea: &'a Idea) -> impl Iterator<Item = &
     .skip(1)
 }
 
-fn prefixed(root: &Idea, member: &Idea, text: &str) -> String {
+pub(crate) fn prefixed(root: &Idea, member: &Idea, text: &str) -> String {
     match member.id == root.id {
         true => text.to_string(),
         false => format!("{}: {text}", member.id),
@@ -107,12 +107,12 @@ struct OpenItem<'a> {
     event: Event,
 }
 
-fn open_items<'a>(family: &[&'a Idea]) -> Vec<OpenItem<'a>> {
+fn open_items<'a>(family: &[&'a Idea], include_children: bool) -> Vec<OpenItem<'a>> {
     let mut items = Vec::new();
     for (index, &idea) in family.iter().enumerate() {
         for entry in &idea.log {
             let (id, text, event) = match &entry.event {
-                Event::Step { id, text } if index == 0 && idea.closed(id).is_none() => {
+                Event::Step { id, text } if (include_children || index == 0) && idea.closed(id).is_none() => {
                     (id, text, Event::Done { step: id.clone() })
                 }
                 Event::Blocker { id, text } if idea.closed(id).is_none() => {
@@ -225,7 +225,7 @@ fn section(
     !folded
 }
 
-fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
+pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
     let Event::Question { id, text, options } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
     let block = ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme);
@@ -280,7 +280,7 @@ fn ask_block(text: String, who: Option<String>, theme: &crate::theme::Theme) -> 
         .child(prompt)
 }
 
-fn waiting_question(
+pub(crate) fn waiting_question(
     state: &Workspace,
     tab: &str,
     who: Option<String>,
@@ -317,20 +317,16 @@ fn waiting_question(
     Some(block.into_any_element())
 }
 
-pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
-    let Some(idea) = of_note(state, note) else { return };
+pub(crate) fn item_rows(
+    family: &[&Idea],
+    note: Option<&Note>,
+    needs: &mut Vec<AnyElement>,
+    steps: &mut Vec<AnyElement>,
+    cx: &Context<WorkspaceView>,
+) {
+    let Some(idea) = family.first() else { return };
     let theme = ui::theme(cx);
-    let family = family(state, idea);
-    rows.extend(summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()));
-    let mut needs = Vec::new();
-    for member in &family {
-        for entry in member.pending() {
-            needs.push(question(state, member, entry, cx));
-        }
-        needs.extend(waiting_question(state, &member.tab, member.parent.is_some().then(|| member.id.clone()), cx));
-    }
-    let mut steps = Vec::new();
-    for item in open_items(&family) {
+    for item in open_items(family, note.is_none()) {
         let owner = item.idea.id.clone();
         let id = SharedString::from(format!("idea-item-{owner}:{}", item.id));
         let text = prefixed(idea, item.idea, item.text);
@@ -353,20 +349,22 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(click)
                 .child("○");
-            let quote = crate::nucleus::quoted(&note.name, &note.title, &text);
-            let reply = crate::nucleus_view::hover_action(
-                format!("mention-{id}"),
-                format!("idea-row-{id}"),
-                icons::REPLY,
-                "Mention in the chat",
-                &theme,
-            )
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                crate::nucleus::attach(view, quote.clone(), window, cx);
-            }));
-            steps.push(row.child(mark).child(label).child(reply).into_any_element());
+            let reply = note.map(|note| {
+                let quote = crate::nucleus::quoted(&note.name, &note.title, &text);
+                crate::nucleus_view::hover_action(
+                    format!("mention-{id}"),
+                    format!("idea-row-{id}"),
+                    icons::REPLY,
+                    "Mention in the chat",
+                    &theme,
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    crate::nucleus::attach(view, quote.clone(), window, cx);
+                }))
+            });
+            steps.push(row.child(mark).child(label).children(reply).into_any_element());
         } else {
             let clear = crate::nucleus_view::hover_action(
                 format!("clear-{id}"),
@@ -385,6 +383,22 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
             );
         }
     }
+}
+
+pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
+    let Some(idea) = of_note(state, note) else { return };
+    let theme = ui::theme(cx);
+    let family = family(state, idea);
+    rows.extend(summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()));
+    let mut needs = Vec::new();
+    for member in &family {
+        for entry in member.pending() {
+            needs.push(question(state, member, entry, cx));
+        }
+        needs.extend(waiting_question(state, &member.tab, member.parent.is_some().then(|| member.id.clone()), cx));
+    }
+    let mut steps = Vec::new();
+    item_rows(&family, Some(note), &mut needs, &mut steps, cx);
     if section(note, "Needs you", needs.len(), None, rows, cx) {
         rows.extend(needs);
     }
@@ -410,7 +424,7 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
     }
 }
 
-fn activity<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
+pub(crate) fn activity<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
     timeline(family)
         .into_iter()
         .filter(|(_, entry)| match &entry.event {
@@ -423,6 +437,37 @@ fn activity<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
 
 fn visible_activity<T>(entries: &[T], all: bool) -> &[T] {
     if all { entries } else { &entries[entries.len().saturating_sub(6)..] }
+}
+
+pub(crate) fn activity_rows(
+    family: &[&Idea],
+    entries: &[(&Idea, &Entry)],
+    rows: &mut Vec<AnyElement>,
+    theme: &crate::theme::Theme,
+) {
+    for (member, entry) in entries {
+        let (kind, text) = describe(family, member, entry);
+        let (glyph, color) = match kind {
+            Kind::Plan => continue,
+            Kind::Done | Kind::Result => (icons::CHECK, theme.green),
+            Kind::Action => (icons::DOT, theme.faint),
+            Kind::Blocked => (icons::CROSS, theme.orange),
+            Kind::Asked => (icons::QUESTION, theme.orange),
+            Kind::Unblocked => (icons::CHECK, theme.muted),
+            Kind::Decided => (icons::REPLY, theme.accent),
+            Kind::Handoff => (icons::ARROW_RIGHT, theme.blue),
+            Kind::Message => (icons::SEND, theme.faint),
+        };
+        let row = div()
+            .id(SharedString::from(format!("idea-activity-{}-{}", member.id, entry.at)))
+            .flex()
+            .gap(px(6.0))
+            .hover(|style| style.bg(theme.hover))
+            .tooltip(ui::tooltip(text.clone()))
+            .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
+            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(text.replace(['\n', '\r'], " ")));
+        rows.push(row.into_any_element());
+    }
 }
 
 pub fn rows_bottom(
@@ -455,31 +500,7 @@ pub fn rows_bottom(
     if section(note, "Activity", entries.len(), None, rows, cx) {
         let all = !note.groups.get("Activity all").copied().unwrap_or(true);
         let visible = visible_activity(&entries, all);
-        for (member, entry) in visible {
-            let (kind, text) = describe(&family, member, entry);
-            let (glyph, color) = match kind {
-                Kind::Plan => continue,
-                Kind::Done | Kind::Result => (icons::CHECK, theme.green),
-                Kind::Action => (icons::DOT, theme.faint),
-                Kind::Blocked => (icons::CROSS, theme.orange),
-                Kind::Asked => (icons::QUESTION, theme.orange),
-                Kind::Unblocked => (icons::CHECK, theme.muted),
-                Kind::Decided => (icons::REPLY, theme.accent),
-                Kind::Handoff => (icons::ARROW_RIGHT, theme.blue),
-                Kind::Message => (icons::SEND, theme.faint),
-            };
-            let row = div()
-                .id(SharedString::from(format!("idea-activity-{}-{}", idea.id, entry.at)))
-                .flex()
-                .gap(px(6.0))
-                .hover(|style| style.bg(theme.hover))
-                .tooltip(ui::tooltip(text.clone()))
-                .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
-                .child(
-                    div().flex_1().min_w_0().truncate().text_color(theme.muted).child(text.replace(['\n', '\r'], " ")),
-                );
-            rows.push(row.into_any_element());
-        }
+        activity_rows(&family, visible, rows, &theme);
         if visible.len() < entries.len() {
             let show = div()
                 .id(SharedString::from(format!("idea-all-{}", idea.id)))
@@ -538,13 +559,16 @@ pub fn agent_rows(
     let tab = session.is_some().then(|| agent.tab.to_string());
     let indent = px(agent.depth as f32 * 8.0);
     let group = SharedString::from(format!("idea-agent-{}", agent.key));
-    let actions = tab.clone().map(|tab| crate::nucleus_view::agent_actions(view, &tab, group.clone(), cx));
+    let actions = tab.clone().map(|tab| crate::nucleus_view::agent_actions(view, &tab, agent.idea, group.clone(), cx));
     let row = note_ui::row(group, &theme)
         .items_center()
         .pl(indent)
         .tooltip(ui::tooltip(details.join("\n")))
         .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
+        .when(state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board, |row| {
+            row.child(div().max_w(gpui::relative(0.4)).truncate().text_color(theme.muted).child(status))
+        })
         .child(note_ui::count(done, total, &theme))
         .children(actions)
         .when_some(tab, |this, tab| {
@@ -656,7 +680,7 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
             let name = idea.note.clone().filter(|name| state.nucleus.notes.iter().any(|known| known.name == *name))?;
             let (done, total) = idea.progress();
             let family = family(state, idea);
-            for item in open_items(&family) {
+            for item in open_items(&family, false) {
                 let (label, glyph, color) = match item.event {
                     Event::Done { .. } => ("Complete step", icons::CHECK, theme.green),
                     _ => ("Clear blocker", icons::CLOSE, theme.orange),
@@ -843,7 +867,12 @@ mod tests {
         record(&mut ideas, "docs", helper.clone(), step).unwrap();
         record(&mut ideas, "docs", helper, blocker).unwrap();
 
-        let items = open_items(&[&ideas[0], &ideas[1]]);
+        let family = [&ideas[0], &ideas[1]];
+        let all = open_items(&family, true);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[2].idea.id, "docs");
+        assert_eq!(all[2].event, Event::Done { step: "build".into() });
+        let items = open_items(&family, false);
         assert_eq!(items.len(), 3);
         let actions = items.into_iter().map(|item| (item.idea.id.clone(), item.event)).collect::<Vec<_>>();
         for (idea, event) in [actions[0].clone(), actions[2].clone()] {
@@ -856,7 +885,7 @@ mod tests {
         assert_eq!(ideas[1].progress(), (0, 1));
         assert!(ideas[1].blockers().is_empty());
         let family = [&ideas[0], &ideas[1]];
-        let remaining = open_items(&family);
+        let remaining = open_items(&family, false);
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].idea.id, "feature");
         assert_eq!(remaining[0].id, "key");

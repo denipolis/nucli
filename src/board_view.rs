@@ -1,3 +1,5 @@
+mod detail;
+
 use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder;
@@ -6,7 +8,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::ideas::Idea;
+use crate::ideas::{Event, Idea};
 use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
@@ -21,6 +23,18 @@ enum Column {
     NeedsYou,
     Review,
     Done,
+}
+
+impl Column {
+    fn labels(self, theme: &Theme) -> (&'static str, gpui::Hsla, &'static str) {
+        match self {
+            Column::Todo => ("To Do", theme.muted, "Nothing queued"),
+            Column::Working => ("Working", theme.blue, "No work in progress"),
+            Column::NeedsYou => ("Needs you", theme.orange, "Nothing waiting"),
+            Column::Review => ("Review", theme.cyan, "Nothing to review"),
+            Column::Done => ("Done", theme.green, "Nothing completed"),
+        }
+    }
 }
 
 const COLUMNS: [Column; 5] = [Column::Todo, Column::Working, Column::NeedsYou, Column::Review, Column::Done];
@@ -84,13 +98,31 @@ impl Work {
     }
 }
 
-#[derive(Clone)]
+struct Attention {
+    owner: String,
+    text: String,
+}
+
+impl Attention {
+    fn for_idea(idea: &Idea) -> Option<(Status, Self)> {
+        let (status, text) = match idea.pending().first().map(|entry| &entry.event) {
+            Some(Event::Question { text, .. }) => (Status::Waiting, text.as_str()),
+            _ => (Status::Blocked, *idea.blockers().first()?),
+        };
+        Some((status, Self { owner: idea.id.clone(), text: text.to_owned() }))
+    }
+}
+
 struct Card {
     key: String,
     title: String,
     project: String,
     color: Option<ItemColor>,
     note: Option<String>,
+    plan: Option<note_text::Listed>,
+    idea: Option<String>,
+    attention: Option<Attention>,
+    tabs: Vec<String>,
     tab: Option<String>,
     progress: (usize, usize),
     column: Column,
@@ -126,18 +158,22 @@ fn card(
             title = link.unwrap_or_default().to_owned();
         }
     }
+    if note.is_none()
+        && let Some(id) = item.as_ref().and_then(|item| note_text::link_tab(state, &item.key))
+    {
+        tabs.push((id.clone(), status(&id), None));
+    }
     if let Some(note) = note {
         if let Some(id) = note.tab.as_deref() {
-            tabs.push((id, status(id)));
+            tabs.push((id.to_owned(), status(id), None));
         }
         let steps = note_text::items(note);
         work.progress = (steps.iter().filter(|step| !step.open).count(), steps.len());
+        for (id, open) in note_text::tab_links(state, note) {
+            let current = status(&id);
+            tabs.push((id, if open || current == Status::Review { current } else { Status::Idle }, None));
+        }
         for step in steps {
-            let target = note_text::linked(&step.key).1.and_then(|name| note_text::target(notes, name));
-            if let Some(id) = target.and_then(|note| note.tab.as_deref()) {
-                let current = status(id);
-                tabs.push((id, if step.open || current == Status::Review { current } else { Status::Idle }));
-            }
             if step.open {
                 work.group(step.group.as_deref());
             }
@@ -147,17 +183,24 @@ fn card(
         let family = idea_view::family(state, idea);
         work.progress = idea_view::family_progress(&family);
         for member in family {
-            let current = status(&member.tab);
-            let blocked = !member.pending().is_empty() || !member.blockers().is_empty();
-            tabs.push((&member.tab, if blocked { current.max(Status::Blocked) } else { current }));
+            tabs.push((member.tab.clone(), status(&member.tab), Attention::for_idea(member)));
         }
     }
+    let mut attention = None;
     let mut tab = None;
-    for (id, current) in tabs {
-        agents.insert(id.to_owned());
-        if tab.is_none() || current > work.status {
+    let mut members = Vec::new();
+    for (id, current, need) in tabs {
+        let priority = need.as_ref().map_or(Status::Idle, |(status, _)| *status);
+        let current = current.max(priority);
+        if !members.contains(&id) {
+            agents.insert(id.clone());
+            members.push(id.clone());
+        }
+        let selected = attention.as_ref().map_or(Status::Idle, |(status, _)| *status);
+        if tab.is_none() || (current, priority) > (work.status, selected) {
             work.status = current;
-            tab = Some(id.to_owned());
+            tab = Some(id);
+            attention = need;
         }
     }
     if project.is_empty()
@@ -172,13 +215,17 @@ fn card(
         (_, Some(idea)) => format!("idea:{}", idea.id),
         _ => format!("task:{}", note.unwrap().name),
     };
-    let target = note.filter(|note| note.tab.is_none()).map(|note| note.name.clone());
+    let target = note.map(|note| note.name.clone());
     Card {
         key,
         title,
         project,
         color: note.and_then(|note| note_text::color(notes, note)),
-        note: target.or_else(|| (tab.is_none() && item.is_some()).then(|| "plan".to_owned())),
+        note: target.or_else(|| item.as_ref().map(|_| "plan".to_owned())),
+        plan: item,
+        idea: idea.map(|idea| idea.id.clone()),
+        attention: attention.map(|(_, item)| item),
+        tabs: members,
         tab,
         progress,
         column,
@@ -266,6 +313,7 @@ impl Widths {
 pub struct Board {
     pub focus: FocusHandle,
     selected: Option<String>,
+    detail: Option<detail::Detail>,
     expanded: bool,
     pub(crate) widths: Widths,
     across: ScrollHandle,
@@ -277,7 +325,8 @@ impl Board {
         Self {
             focus: cx.focus_handle(),
             selected: None,
-            expanded: false,
+            detail: None,
+            expanded: true,
             widths: Default::default(),
             across: Default::default(),
             down: Default::default(),
@@ -285,18 +334,11 @@ impl Board {
     }
 }
 
-fn open(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    view.board.selected = Some(card.key.clone());
-    if let Some(name) = &card.note {
-        nucleus::go_to_chat(view, window, cx);
-        nucleus_view::flash(view, name.clone(), cx);
-    } else if let Some(id) = &card.tab
-        && view.store(cx).session(id).is_some()
-    {
-        nucleus::watch(view, Some(id.clone()), window, cx);
-    } else {
-        nucleus::go_to_chat(view, window, cx);
-    }
+fn open(view: &mut WorkspaceView, key: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    view.board.selected = Some(key.to_owned());
+    view.board.detail = Some(detail::Detail::default());
+    window.focus(&view.board.focus, cx);
+    cx.notify();
 }
 
 fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -396,9 +438,20 @@ fn tile(
     let (done, total) = card.progress;
     let project = div().flex_1().min_w_0().truncate().text_color(theme.muted).child(card.project.clone());
     let agent = agent_line(view, state, card, theme, cx);
-    let card = card.clone();
+    let key = card.key.clone();
+    let group = SharedString::from(format!("board-{key}"));
+    let actions = card.tab.as_ref().filter(|tab| view.store(cx).session(tab).is_some()).map(|tab| {
+        let owner = card.attention.as_ref().map(|item| item.owner.as_str());
+        nucleus_view::agent_actions(view, tab, owner, group.clone(), cx)
+    });
+    let mark = card.plan.as_ref().and_then(|item| {
+        let plan = state.nucleus.notes.iter().find(|note| note.name == "plan")?;
+        let marker = if item.open { "○" } else { "✓" };
+        Some(note_text::item_mark(view, plan, &item.key, marker, None, format!("check-{key}").into(), cx))
+    });
     div()
-        .id(SharedString::from(format!("board-{}", card.key)))
+        .id(group.clone())
+        .group(group)
         .flex_none()
         .flex()
         .flex_col()
@@ -416,7 +469,17 @@ fn tile(
                 .border_color(tint)
                 .gap(px(3.0))
                 .p(px(8.0))
-                .child(div().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(mark)
+                        .child(
+                            div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()),
+                        )
+                        .children(actions),
+                )
                 .child(
                     div()
                         .flex()
@@ -425,9 +488,12 @@ fn tile(
                         .child(project)
                         .child(note_ui::meter(done, total, tint, theme)),
                 )
-                .child(agent),
+                .child(agent)
+                .when_some(card.attention.as_ref(), |body, item| {
+                    body.child(div().truncate().text_color(theme.orange).child(item.text.clone()))
+                }),
         )
-        .on_click(cx.listener(move |view, _, window, cx| open(view, &card, window, cx)))
+        .on_click(cx.listener(move |view, _, window, cx| open(view, &key, window, cx)))
         .into_any_element()
 }
 
@@ -435,10 +501,30 @@ fn key(card: &Option<Card>) -> &str {
     card.as_ref().map_or("done", |card| &card.key)
 }
 
-pub fn render(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn locate<'a>(cards: &'a [Card], selected: Option<&str>) -> Option<(&'a Card, usize)> {
+    let key = selected?;
+    let index = cards.iter().position(|card| card.key == key)?;
+    let card = &cards[index];
+    let row = cards[..index].iter().filter(|other| other.column == card.column).count();
+    Some((card, row))
+}
+
+pub fn render(
+    view: &mut WorkspaceView,
+    state: &Workspace,
+    window: &Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let cards = cards(state, |id| agent_status(view, state, id, cx));
+    if let Some(detail) = &view.board.detail {
+        if let Some((card, row)) = locate(&cards, view.board.selected.as_deref()) {
+            return detail.render(view, state, card, row, window, cx);
+        }
+        view.board.detail = None;
+    }
     let board = &view.board;
     let theme = ui::theme(cx);
-    let (grid, count) = grid(cards(state, |id| agent_status(view, state, id, cx)), board.expanded);
+    let (grid, count) = grid(cards, board.expanded);
     let selected = grid
         .iter()
         .enumerate()
@@ -450,13 +536,7 @@ pub fn render(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut
     let columns = COLUMNS.into_iter().map(|column| {
         let col = column as usize;
         let entries = &grid[col];
-        let (title, color, empty) = match column {
-            Column::Todo => ("To Do", theme.muted, "Nothing queued"),
-            Column::Working => ("Working", theme.blue, "No work in progress"),
-            Column::NeedsYou => ("Needs you", theme.orange, "Nothing waiting"),
-            Column::Review => ("Review", theme.cyan, "Nothing to review"),
-            Column::Done => ("Done", theme.green, "Nothing completed"),
-        };
+        let (title, color, empty) = column.labels(&theme);
         let folded = column == Column::Done && !board.expanded;
         let heading = if column == Column::Done {
             note_ui::section("board-done", title, Some(count), folded, Some(color), &theme)
@@ -547,7 +627,7 @@ pub fn render(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut
             }
             match stroke.key.as_str() {
                 "enter" => match &grid[selected.0][selected.1] {
-                    Some(card) => open(view, card, window, cx),
+                    Some(card) => open(view, &card.key, window, cx),
                     None => toggle(view, window, cx),
                 },
                 direction @ ("up" | "down" | "left" | "right") => {
@@ -652,6 +732,46 @@ mod tests {
     }
 
     #[test]
+    fn detail_follows_the_selected_task_into_done_and_handles_removal() {
+        let mut state = Workspace::new("Test");
+        state.nucleus.notes = vec![note("plan", "- [x] First\n- [ ] Other\n- [ ] Ship")];
+        let before = cards(&state, |_| Status::Idle);
+        let selected = Some(before[1].key.as_str());
+        let (card, row) = locate(&before, selected).unwrap();
+        assert_eq!((card.title.as_str(), card.column, row), ("Ship", Column::Todo, 1));
+        state.nucleus.notes[0].text = "- [x] First\n- [ ] Other\n- [x] Ship".into();
+        let after = cards(&state, |_| Status::Idle);
+        let (card, row) = locate(&after, selected).unwrap();
+        assert_eq!((card.column, row), (Column::Done, 1));
+        assert!(!card.plan.as_ref().unwrap().open);
+        state.nucleus.notes.clear();
+        assert!(locate(&cards(&state, |_| Status::Idle), selected).is_none());
+    }
+
+    #[test]
+    fn detail_keeps_distinct_agents_and_routes_chat_to_a_visible_note() {
+        let mut state = Workspace::new("Test");
+        state.scratch.tabs.push("direct".into());
+        state.nucleus.notes = vec![
+            note("plan", "- [ ] Ship @release\n- [ ] Check @dir"),
+            note("release", "- [ ] Package @pack\n- [ ] Verify @pack\n- Review @docs"),
+            Note { tab: Some("builder".into()), ..note("pack", "") },
+            Note { tab: Some("writer".into()), ..note("docs", "") },
+            Note { tab: Some("tester".into()), ..note("tests", "- [ ] Test") },
+        ];
+        let visible = cards(&state, |_| Status::Idle);
+        assert_eq!(visible.len(), 3);
+        assert_eq!(visible[0].tabs, ["builder", "writer"]);
+        assert_eq!(visible[0].chat_note(&state), "release");
+        assert_eq!(visible[1].tabs, ["direct"]);
+        assert_eq!(visible[1].chat_note(&state), "plan");
+        assert_eq!(visible[2].source(&state).unwrap().text, "- [ ] Test");
+        assert_eq!(visible[2].chat_note(&state), "plan");
+        state.nucleus.notes.push(note("verification", "- Tests @tests"));
+        assert_eq!(visible[2].chat_note(&state), "verification");
+    }
+
+    #[test]
     fn reviews_and_landable_branches_follow_agent_activity() {
         let mut state = Workspace::new("Test");
         state.nucleus.notes = vec![Note { tab: Some("agent".into()), ..note("task", "") }];
@@ -686,6 +806,11 @@ mod tests {
         assert_eq!(visible[0].progress, (1, 1));
         assert_eq!(visible[0].column, Column::Done);
         add(&mut state, Event::Blocker { id: "access".into(), text: "Access".into() });
+        let blocked = cards(&state, |_| Status::Idle);
+        assert_eq!(blocked[0].attention.as_ref().unwrap().text, "Access");
+        let waiting = cards(&state, |id| if id == "lead" { Status::Waiting } else { Status::Idle });
+        assert_eq!(waiting[0].tab.as_deref(), Some("lead"));
+        assert!(waiting[0].attention.is_none());
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::NeedsYou);
         add(&mut state, Event::Unblocked { blocker: "access".into() });
         state.nucleus.notes.remove(0);
@@ -695,5 +820,12 @@ mod tests {
         assert_eq!(visible[0].column, Column::NeedsYou);
         assert_eq!(visible[0].tab.as_deref(), Some("writer"));
         assert_eq!(visible[0].title, "release");
+        let question = visible[0].attention.as_ref().unwrap();
+        assert_eq!((question.owner.as_str(), question.text.as_str()), ("docs", "Ready?"));
+        assert_eq!(visible[0].tabs, ["lead", "writer"]);
+        let family = visible[0].family(&state);
+        assert_eq!(family.len(), 2);
+        assert_eq!(family[1].pending().len(), 1);
+        assert_eq!(visible[0].chat_note(&state), "release");
     }
 }

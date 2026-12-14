@@ -322,15 +322,18 @@ pub fn link_tab(state: &Workspace, item: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn tab_links<'a>(state: &'a Workspace, note: &'a Note) -> impl Iterator<Item = (String, bool)> + 'a {
+    parsed_lines(note.text.lines()).filter_map(move |(_, block)| match block {
+        Block::Item(_, marker, item) => Some((link_tab(state, item)?, marker != "✓")),
+        _ => None,
+    })
+}
+
 pub fn linked_tabs(state: &Workspace, note: &Note, cx: &App) -> Vec<String> {
     let store = crate::store::store(cx).read(cx);
     let mut tabs = Vec::new();
-    for (_, block) in parsed_lines(note.text.lines()) {
-        if let Block::Item(_, _, item) = block
-            && let Some(tab) = link_tab(state, item)
-            && store.session(&tab).is_some()
-            && !tabs.contains(&tab)
-        {
+    for (tab, _) in tab_links(state, note) {
+        if store.session(&tab).is_some() && !tabs.contains(&tab) {
             tabs.push(tab);
         }
     }
@@ -555,6 +558,36 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
     rows
 }
 
+fn item_lines<'a>(plan: &'a Note, key: &str) -> Vec<&'a str> {
+    let mut lines = plan.text.lines();
+    let mut code = false;
+    while let Some(line) = lines.next() {
+        code ^= line.trim_start().starts_with("```");
+        if !code
+            && let Block::Item(depth, "○" | "✓", item) = crate::chat_text::block(line)
+            && item.trim_end() == key
+        {
+            return std::iter::once(line)
+                .chain(lines.take_while(|line| !line.trim().is_empty() && indent(line) > depth))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+pub(crate) fn plan_item_rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    item: &Listed,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
+    let Some(plan) = state.nucleus.notes.iter().find(|note| note.name == "plan") else { return Vec::new() };
+    let block = item_lines(plan, &item.key);
+    let group = item.group.as_deref();
+    let color = group.and_then(|title| status(title, &ui::theme(cx)));
+    lines(view, state, plan, &block, (group, color), &mut 0, cx)
+}
+
 fn lines(
     view: &WorkspaceView,
     state: &Workspace,
@@ -601,6 +634,46 @@ fn lines(
     rows
 }
 
+pub(crate) fn item_mark(
+    view: &WorkspaceView,
+    note: &Note,
+    key: &str,
+    marker: &str,
+    color: Option<Hsla>,
+    id: SharedString,
+    cx: &Context<WorkspaceView>,
+) -> Stateful<Div> {
+    let theme = ui::theme(cx);
+    let pending = marker == "○" && note.checks.get(key) == Some(&Check::Pending);
+    let (glyph, tint) = match marker {
+        "○" if pending => (icons::CLOCK, theme.accent),
+        "✓" if closed(key) => ("×", theme.faint),
+        "✓" => (marker, theme.green),
+        "○" => (marker, color.unwrap_or(theme.muted)),
+        _ => (marker, theme.faint),
+    };
+    let choice = match marker {
+        "○" if pending => Some((Pick::Withdraw, "Take the check back")),
+        "○" => Some((Pick::Check, "Done? The Nucleus checks it")),
+        "✓" => Some((Pick::Reopen, "Reopen")),
+        _ => None,
+    };
+    let (name, picked_key) = (note.name.clone(), key.to_owned());
+    div().id(id).flex_none().min_w(px(12.0)).text_color(tint).child(glyph.to_string()).when_some(
+        choice.filter(|_| !crate::nucleus::watch_only(view, cx)),
+        |this, (choice, tip)| {
+            this.cursor_pointer()
+                .hover(|style| style.text_color(theme.accent))
+                .tooltip(ui::tooltip(tip))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    picked(view, &name, &picked_key, choice, cx);
+                }))
+        },
+    )
+}
+
 fn item_rows(
     view: &WorkspaceView,
     state: &Workspace,
@@ -621,37 +694,9 @@ fn item_rows(
         Some(Check::Rejected(reason, at)) if at.elapsed() < REJECTED_FOR => Some(reason.clone()),
         _ => None,
     };
-    let (glyph, tint) = match marker {
-        "○" if pending => (icons::CLOCK, theme.accent),
-        "✓" if closed(&key) => ("×", theme.faint),
-        "✓" => (marker, theme.green),
-        "○" => (marker, color.unwrap_or(theme.muted)),
-        _ => (marker, theme.faint),
-    };
-    let choice = match marker {
-        "○" if pending => Some((Pick::Withdraw, "Take the check back")),
-        "○" => Some((Pick::Check, "Done? The Nucleus checks it")),
-        "✓" => Some((Pick::Reopen, "Reopen")),
-        _ => None,
-    };
     let id = SharedString::from(format!("note-line-{}-{index}", note.name));
-    let (name, picked_key) = (note.name.clone(), key.clone());
-    let mark = div()
-        .id(SharedString::from(format!("note-mark-{}-{index}", note.name)))
-        .flex_none()
-        .min_w(px(12.0))
-        .text_color(tint)
-        .child(glyph.to_string())
-        .when_some(choice, |this, (choice, tip)| {
-            this.cursor_pointer()
-                .hover(|style| style.text_color(theme.accent))
-                .tooltip(ui::tooltip(tip))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    cx.stop_propagation();
-                    picked(view, &name, &picked_key, choice, cx);
-                }))
-        });
+    let mark = item_mark(view, note, &key, marker, color, format!("note-mark-{}-{index}", note.name).into(), cx);
+    let board = state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board;
     let (name, closed_key) = (note.name.clone(), key.clone());
     let row = note_ui::row(id.clone(), &theme)
         .pl(px(depth as f32 * 8.0))
@@ -667,8 +712,8 @@ fn item_rows(
         )
         .when(pending, |this| this.child(div().flex_none().self_center().text_color(theme.faint).child("checking")))
         .children(target.map(|target| badge(view, state, target, cx)))
-        .when(matches!(marker, "○" | "✓"), |this| this.child(mention(note, id.to_string(), shown, cx)))
-        .when(marker == "○", |this| {
+        .when(!board && matches!(marker, "○" | "✓"), |this| this.child(mention(note, id.to_string(), shown, cx)))
+        .when(marker == "○" && !crate::nucleus::watch_only(view, cx), |this| {
             this.child(
                 nucleus_view::hover_action(
                     format!("note-close-{}-{index}", note.name),
@@ -684,7 +729,7 @@ fn item_rows(
             )
         });
     let agent = crate::nucleus_actions::linked_tab(state, &key, cx);
-    let row = match target {
+    let row = match target.filter(|_| !board || agent.is_some()) {
         Some(target) => {
             let (name, task) = (target.name.clone(), target.tab.is_some());
             row.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
@@ -919,6 +964,16 @@ mod tests {
         let names: Vec<&str> = notes.iter().map(|note| note.name.as_str()).collect();
         assert_eq!(names, ["plan", "docs"]);
         assert_eq!(notes[0].text, "## Working\n- [ ] Form\n- [ ] Docs @docs\n```\n- [ ] x @2b01\n```");
+    }
+
+    #[test]
+    fn board_detail_includes_only_the_selected_plan_item_and_its_indented_lines() {
+        let plan = Note {
+            text: "```\n- [ ] Ship @release\n```\n- [ ] Ship @release\n  - Notes\n  - [x] Test\n- [ ] Other".into(),
+            ..Default::default()
+        };
+        assert_eq!(item_lines(&plan, "Ship @release"), ["- [ ] Ship @release", "  - Notes", "  - [x] Test"]);
+        assert!(item_lines(&plan, "Ship").is_empty());
     }
 
     #[test]
