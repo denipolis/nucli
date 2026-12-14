@@ -402,7 +402,6 @@ fn agent_row(state: &Workspace, child: &Idea, tint: Hsla, cx: &mut Context<Works
         .unwrap_or_else(|| (icons::AGENT.into(), theme.faint));
     let title = session.map_or_else(|| "closed tab".to_string(), |session| session.display_title());
     let (done, total) = child.progress();
-    let asks = child.pending().len();
     let tab = session.is_some().then(|| child.tab.clone());
     div()
         .id(SharedString::from(format!("idea-agent-{}", child.id)))
@@ -413,7 +412,6 @@ fn agent_row(state: &Workspace, child: &Idea, tint: Hsla, cx: &mut Context<Works
         .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
         .child(div().flex_none().text_color(theme.faint).child(child.id.clone()))
-        .when(asks > 0, |this| this.child(note_ui::chip(icons::QUESTION, asks.to_string(), theme.orange)))
         .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
         .when_some(tab, |this, tab| {
             this.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(

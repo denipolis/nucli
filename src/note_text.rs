@@ -444,8 +444,6 @@ impl IdeaBadge {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .when(self.asks > 0, |row| row.child(note_ui::chip(icons::QUESTION, self.asks.to_string(), theme.orange)))
-            .when(self.blocked, |row| row.child(note_ui::chip(icons::CROSS, "", theme.orange)))
             .when(total > 0, |row| row.child(note_ui::meter(done, total, tint, theme)))
             .into_any_element()
     }

@@ -870,14 +870,13 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         hover_action(format!("note-{suffix}-{name}"), id.clone(), label, tip, &theme)
     };
     let working = session.as_ref().is_some_and(|session| session.read(cx).activity == Activity::Working);
-    let (questions, blockers, (done, total)) = match idea_view::of_note(state, note) {
+    let (questions, (done, total)) = match idea_view::of_note(state, note) {
         Some(idea) => {
             let family = idea_view::family(state, idea);
             let questions = family.iter().map(|member| member.pending().len()).sum::<usize>();
-            let blockers = family.iter().map(|member| member.blockers().len()).sum::<usize>();
-            (questions, blockers, idea_view::progress(state, note))
+            (questions, idea_view::progress(state, note))
         }
-        None => (0, 0, progress(&note.text)),
+        None => (0, progress(&note.text)),
     };
     let stop = session.clone();
     let (fold, remove) = (name.clone(), name.clone());
@@ -885,8 +884,6 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
-        .when(questions > 0, |this| this.child(note_ui::chip(icons::QUESTION, questions.to_string(), theme.orange)))
-        .when(blockers > 0, |this| this.child(note_ui::chip(icons::CROSS, blockers.to_string(), theme.orange)))
         .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
         .when(working, |this| {
             this.child(action("stop", icons::STOP, "Interrupt the agent").on_click(move |_, _, cx| {
