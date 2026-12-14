@@ -5,8 +5,8 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WrappedLine, actions, div, fill, point, px, relative, size,
+    Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, px, relative, size,
 };
 
 use gpui::prelude::FluentBuilder;
@@ -186,6 +186,8 @@ pub struct TextInput {
     pub menu: bool,
     layout: Option<Layout>,
     bounds: Option<Bounds<Pixels>>,
+    scroll: Pixels,
+    reveal: bool,
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     typing: bool,
@@ -194,6 +196,11 @@ pub struct TextInput {
 }
 
 const MAX_LINES: f32 = 10.0;
+
+fn scrolled(scroll: Pixels, height: Pixels, content: Pixels, caret: Option<Range<Pixels>>) -> Pixels {
+    let scroll = caret.map_or(scroll, |caret| scroll.min(caret.start).max(caret.end - height));
+    scroll.min(content - height).max(px(0.0))
+}
 
 struct Layout {
     lines: Vec<(usize, WrappedLine)>,
@@ -288,6 +295,8 @@ impl TextInput {
             menu: false,
             layout: None,
             bounds: None,
+            scroll: px(0.0),
+            reveal: true,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
@@ -382,6 +391,7 @@ impl TextInput {
         self.reversed = false;
         self.marked = None;
         self.typing = false;
+        self.reveal = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -392,6 +402,7 @@ impl TextInput {
         self.selected = 0..self.text.len();
         self.reversed = false;
         self.marked = None;
+        self.reveal = true;
         cx.notify();
     }
 
@@ -402,6 +413,7 @@ impl TextInput {
         self.typing = false;
         self.selected = 0..0;
         self.marked = None;
+        self.reveal = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -427,12 +439,14 @@ impl TextInput {
         self.selected = offset..offset;
         self.reversed = false;
         self.typing = false;
+        self.reveal = true;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = self.snap(self.boundary(offset), offset < self.cursor());
         self.typing = false;
+        self.reveal = true;
         if self.reversed {
             self.selected.start = offset
         } else {
@@ -485,6 +499,7 @@ impl TextInput {
         self.selected = end..end;
         self.reversed = false;
         self.marked = None;
+        self.reveal = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -606,6 +621,7 @@ impl TextInput {
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selected = 0..self.text.len();
         self.reversed = false;
+        self.reveal = true;
         cx.notify();
     }
 
@@ -636,6 +652,21 @@ impl TextInput {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
             self.replace(self.selected.clone(), "", cx);
+        }
+    }
+
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return };
+        let (height, content) = (bounds.size.height, layout.height());
+        if content <= height {
+            return;
+        }
+        cx.stop_propagation();
+        let delta = event.delta.pixel_delta(layout.line_height).y;
+        let scroll = scrolled(self.scroll - delta, height, content, None);
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            cx.notify();
         }
     }
 
@@ -734,6 +765,7 @@ impl EntityInputHandler for TextInput {
             .map(|selected| self.range_from_utf16(&selected))
             .map(|selected| range.start + selected.start..range.start + selected.end)
             .unwrap_or(range.start + text.len()..range.start + text.len());
+        self.reveal = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -929,7 +961,9 @@ impl Element for InputElement {
         let mut layout = Layout { lines, line_height, scroll: px(0.0), swaps };
         let cursor_index = if input.text.is_empty() { 0 } else { input.cursor() };
         let at = layout.position(cursor_index);
-        layout.scroll = (at.y + line_height - bounds.size.height).max(px(0.0));
+        let reveal = input.reveal || input.bounds.is_none_or(|old| old.size != bounds.size);
+        let caret = reveal.then(|| at.y..at.y + line_height);
+        layout.scroll = scrolled(input.scroll, bounds.size.height, layout.height(), caret);
         let origin = bounds.origin - point(px(0.0), layout.scroll);
         let (selection, cursor) = if input.selected.is_empty() || input.text.is_empty() {
             (Vec::new(), Some(fill(Bounds::new(origin + at, size(px(2.0), line_height)), theme.accent)))
@@ -980,6 +1014,8 @@ impl Element for InputElement {
             if !input.atoms().is_empty() && (input.layout.as_ref().is_none_or(moved) || input.bounds != Some(bounds)) {
                 cx.notify();
             }
+            input.scroll = layout.scroll;
+            input.reveal = false;
             input.layout = Some(layout);
             input.bounds = Some(bounds);
         });
@@ -1091,6 +1127,7 @@ impl Render for TextInput {
             }))
             .on_action(cx.listener(|_, _: &NextField, _, cx| cx.emit(InputEvent::NextField)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(InputElement { input: cx.entity() })
             .children(self.tips())
     }
@@ -1106,6 +1143,20 @@ mod tests {
         assert_eq!(word_start("a×b", 4), 3);
         assert_eq!(word_start("привіт світ", "привіт світ".len()), "привіт ".len());
         assert_eq!(word_start("word", 4), 0);
+    }
+
+    #[test]
+    fn scrolls_within_content_and_follows_the_caret() {
+        let at = |scroll: f32, caret: Option<Range<f32>>| {
+            scrolled(px(scroll), px(100.0), px(300.0), caret.map(|caret| px(caret.start)..px(caret.end)))
+        };
+        assert_eq!(at(50.0, None), px(50.0));
+        assert_eq!(at(-30.0, None), px(0.0));
+        assert_eq!(at(500.0, None), px(200.0));
+        assert_eq!(at(150.0, Some(40.0..60.0)), px(40.0));
+        assert_eq!(at(0.0, Some(280.0..300.0)), px(200.0));
+        assert_eq!(at(30.0, Some(60.0..80.0)), px(30.0));
+        assert_eq!(scrolled(px(40.0), px(100.0), px(60.0), None), px(0.0));
     }
 
     #[test]
