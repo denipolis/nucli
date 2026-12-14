@@ -245,6 +245,7 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
             .occlude()
             .flex()
             .items_center()
+            .justify_center()
             .gap(px(5.0))
             .h_full()
             .px(px(7.0))
@@ -255,12 +256,10 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
     };
     Some(
         div()
-            .flex()
+            .grid()
+            .grid_cols(2)
             .flex_none()
             .h(height - px(10.0))
-            .when(cfg!(target_os = "macos"), |this| {
-                this.relative().top(px(TRAFFIC_LIGHT_CENTER) - (height - px(1.0)) / 2.0)
-            })
             .border_1()
             .border_color(if on { theme.accent } else { theme.border })
             .child(
@@ -423,7 +422,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
     let height = px((settings::get(cx).ui_font_size() * 2.4).round());
     let client_decorated = matches!(window.window_decorations(), gpui::Decorations::Client { .. });
     let status = status(view, cx);
-    let menus = (!cfg!(target_os = "macos")).then(|| menu_bar(view, cx));
+    let menus = (!cfg!(target_os = "macos")).then(|| menu_bar(view, cx).when(cfg!(windows), |this| this.ml(px(8.0))));
     div()
         .id("titlebar")
         .occlude()
@@ -432,8 +431,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .items_center()
         .justify_end()
         .h(height)
-        .pl(px(if cfg!(target_os = "macos") { 78.0 } else { 8.0 }))
-        .pr(px(if cfg!(windows) { 0.0 } else { 8.0 }))
+        .px(px(if cfg!(windows) { 0.0 } else { 8.0 }))
         .gap(px(10.0))
         .when(cfg!(windows), |this| this.window_control_area(WindowControlArea::Drag))
         .bg(theme.surface)
@@ -462,9 +460,10 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                     div()
                         .id("workspace-name")
                         .occlude()
-                        .flex_none()
+                        .min_w_0()
+                        .truncate()
                         .when(cfg!(target_os = "macos"), |this| {
-                            this.relative().top(px(TRAFFIC_LIGHT_CENTER) - (height - px(1.0)) / 2.0)
+                            this.ml(px(70.0)).relative().top(px(TRAFFIC_LIGHT_CENTER) - (height - px(1.0)) / 2.0)
                         })
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.text)
