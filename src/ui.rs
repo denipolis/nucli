@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, AppContext, Context, Global, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    px,
+    AnyView, App, AppContext, Context, Div, ElementId, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Stateful, Styled, Window, div, px,
 };
 
 use crate::settings::{self, Appearance, FONT, Settings};
@@ -80,4 +81,54 @@ impl Render for Tooltip {
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
+pub fn tab_strip(id: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .min_h(px((settings::get(cx).ui_font_size() * 1.5).round()))
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+}
+
+pub fn tab(
+    id: impl Into<ElementId>,
+    (glyph, color): (&'static str, Hsla),
+    label: impl IntoElement,
+    selected: bool,
+    focused: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let (fill, text) = match (selected, focused) {
+        (true, true) => (Some(theme.accent), theme.on_accent),
+        (true, false) => (Some(theme.selection), theme.text),
+        _ => (None, theme.muted),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .border_l_1()
+        .border_color(theme.border)
+        .text_color(text)
+        .when_some(fill, |this, fill| this.bg(fill))
+        .when(fill.is_none(), |this| this.hover(|style| style.bg(theme.hover)))
+        .child(div().text_color(if selected && focused { theme.on_accent } else { color }).child(glyph))
+        .child(label)
+}
+
+pub fn tab_close(id: impl Into<ElementId>, active: bool, dirty: bool, theme: &Theme) -> Stateful<Div> {
+    div().id(id).text_color(if active { theme.on_accent } else { theme.faint }).child(if dirty {
+        crate::icons::DOT
+    } else {
+        crate::icons::CLOSE
+    })
 }

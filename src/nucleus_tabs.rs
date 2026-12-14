@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px,
 };
 
 use crate::persist::View;
@@ -85,66 +85,59 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     let Some(tabs) = view.state(cx).map(|state| state.nucleus.tabs.clone()) else { return div().into_any_element() };
     let theme = ui::theme(cx);
     let tab_button = |tab: &Tab, cx: &mut Context<WorkspaceView>| {
-        let (glyph, title) = match tab {
-            Tab::Chat => (icons::NUCLEUS, "Chat".into()),
-            Tab::Session(id) => view.store(cx).session(id).map_or((icons::TERMINAL, id.clone()), |session| {
-                let session = session.read(cx);
-                (crate::sidebar::tab_glyph(session).0, session.display_title())
-            }),
-            Tab::File(_, file) => (icons::file(file).0, filename(file).into()),
-            Tab::Diff(_, file) => (icons::CHANGES, format!("{} diff", filename(file))),
+        let (glyph, color, title) = match tab {
+            Tab::Chat => (icons::NUCLEUS, theme.muted, "Chat".into()),
+            Tab::Session(id) => {
+                view.store(cx).session(id).map_or((icons::TERMINAL, theme.muted, id.clone()), |session| {
+                    let session = session.read(cx);
+                    let (glyph, color) = crate::sidebar::tab_glyph(session);
+                    (glyph, color.map_or(theme.muted, |color| color.color(theme.dark)), session.display_title())
+                })
+            }
+            Tab::File(_, file) => {
+                let name = filename(file);
+                let (glyph, color) = icons::file(name);
+                (glyph, color.color(theme.dark), name.into())
+            }
+            Tab::Diff(_, file) => (icons::CHANGES, theme.muted, format!("{} diff", filename(file))),
             Tab::Project(path) => (
                 icons::FOLDER,
+                theme.muted,
                 view.state(cx)
                     .and_then(|state| state.project(path))
                     .map(|project| project.display_name())
                     .unwrap_or_default(),
             ),
-            Tab::View(View::Commits, _) => (icons::COMMIT, "Commits".into()),
-            Tab::View(kind, _) => (kind.glyph(), kind.title().into()),
+            Tab::View(View::Commits, _) => (icons::COMMIT, theme.muted, "Commits".into()),
+            Tab::View(kind, _) => (kind.glyph(), theme.muted, kind.title().into()),
         };
         let active = tab == tabs.active();
         let close = tab.clone();
         let target = tab.clone();
-        div()
-            .id(SharedString::from(format!("nucleus-tab-{tab:?}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(3.0))
-            .border_r_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-            .when(!active, |this| this.hover(|style| style.bg(theme.hover)))
-            .child(glyph)
-            .child(div().max_w(px(180.0)).truncate().child(title))
-            .on_click(cx.listener(move |view, _, window, cx| nucleus::select_tab(view, target.clone(), window, cx)))
-            .when(tab.closable(), |this| {
-                this.child(
-                    div()
-                        .id("close")
-                        .hover(|style| style.bg(theme.hover).text_color(theme.text))
-                        .tooltip(ui::tooltip("Close tab"))
-                        .child(icons::CLOSE)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            cx.stop_propagation();
-                            nucleus::close_tab(view, &close, window, cx);
-                        })),
-                )
-            })
+        ui::tab(
+            SharedString::from(format!("nucleus-tab-{tab:?}")),
+            (glyph, color),
+            div().max_w(px(180.0)).truncate().child(title),
+            active,
+            true,
+            &theme,
+        )
+        .on_click(cx.listener(move |view, _, window, cx| nucleus::select_tab(view, target.clone(), window, cx)))
+        .when(tab.closable(), |this| {
+            let dirty = match tab {
+                Tab::File(project, file) => crate::file_view::is_dirty(view, project, file, cx),
+                _ => false,
+            };
+            this.child(ui::tab_close("close", active, dirty, &theme).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    nucleus::close_tab(view, &close, window, cx);
+                },
+            )))
+        })
     };
     let open = tabs.open.iter().map(|tab| tab_button(tab, cx)).collect::<Vec<_>>();
-    div()
-        .id("nucleus-tabs")
-        .flex()
-        .flex_none()
-        .bg(theme.surface)
-        .border_b_1()
-        .border_color(theme.border)
+    ui::tab_strip("nucleus-tabs", cx)
         .child(tab_button(&Tab::Chat, cx))
         .child(
             div()

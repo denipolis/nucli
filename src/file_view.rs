@@ -1054,17 +1054,9 @@ fn tab_strip(
     }
     let handle = handle.clone();
     let (drop_project, drop_group, hover) = (project.to_path_buf(), group.to_string(), theme.hover);
-    let mut strip = div()
-        .id("file-tabs")
-        .flex()
-        .flex_none()
-        .items_center()
-        .min_h(px((crate::settings::get(cx).ui_font_size() * 1.5).round()))
+    let mut strip = ui::tab_strip("file-tabs", cx)
         .track_scroll(&handle)
         .overflow_x_scroll()
-        .border_b_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
         .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(hover))
         .on_drop(cx.listener(move |view, drag: &DraggedFile, window, cx| {
             move_file(view, &drop_project, &drag.file, &drop_group, FilePlace::Zone(Zone::Center), window, cx);
@@ -1098,12 +1090,7 @@ fn tab_strip(
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
         let (glyph, color) = icons::file(&name);
         let selected = active == Some(file.as_str());
-        let (fill, text) = match (selected, focused) {
-            (true, true) => (Some(theme.accent), theme.on_accent),
-            (true, false) => (Some(theme.selection), theme.text),
-            _ => (None, theme.muted),
-        };
-        let dirty = view.files.open.get(&key(project, file)).is_some_and(|editor| editor.read(cx).dirty);
+        let dirty = is_dirty(view, project, file, cx);
         let (select_project, select_file) = (project.to_path_buf(), file.clone());
         let (close_project, close_file) = (project.to_path_buf(), file.clone());
         let (middle_project, middle_file) = (project.to_path_buf(), file.clone());
@@ -1116,58 +1103,44 @@ fn tab_strip(
         let dragged = DraggedFile { file: file.clone(), title: label.clone() };
         let accent = theme.accent;
         strip = strip.child(
-            div()
-                .id(("file-tab", index))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .border_l_1()
-                .border_color(theme.border)
-                .text_color(text)
-                .when_some(fill, |this, fill| this.bg(fill))
-                .when(fill.is_none(), |this| this.hover(|style| style.bg(theme.hover)))
-                .child(
-                    div()
-                        .text_color(if selected && focused { theme.on_accent } else { color.color(theme.dark) })
-                        .child(glyph),
-                )
-                .child(SharedString::from(label))
-                .child(
-                    div()
-                        .id(("file-close", index))
-                        .text_color(if selected && focused { theme.on_accent } else { theme.faint })
-                        .child(if dirty { icons::DOT } else { icons::CLOSE })
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            close_tab(view, &close_project, &close_file, window, cx);
-                            cx.stop_propagation();
-                        })),
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    open_file(view, &select_project, &select_file, None, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |view, _, window, cx| {
-                        close_tab(view, &middle_project, &middle_file, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                        let items = tab_menu(view, &menu_project, &menu_files, index, cx);
-                        view.open_menu(event.position, items, cx);
-                    }),
-                )
-                .on_drag(dragged, |drag: &DraggedFile, _, _, cx| {
-                    cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
-                })
-                .drag_over::<DraggedFile>(move |style, _, _, _| style.border_l_2().border_color(accent))
-                .on_drop(cx.listener(move |view, drag: &DraggedFile, window, cx| {
-                    let place = FilePlace::Before(drop_file.clone());
-                    move_file(view, &drop_project, &drag.file, &tab_group, place, window, cx);
-                })),
+            ui::tab(
+                ("file-tab", index),
+                (glyph, color.color(theme.dark)),
+                SharedString::from(label),
+                selected,
+                focused,
+                &theme,
+            )
+            .child(ui::tab_close(("file-close", index), selected && focused, dirty, &theme).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    close_tab(view, &close_project, &close_file, window, cx);
+                    cx.stop_propagation();
+                },
+            )))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                open_file(view, &select_project, &select_file, None, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |view, _, window, cx| {
+                    close_tab(view, &middle_project, &middle_file, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    let items = tab_menu(view, &menu_project, &menu_files, index, cx);
+                    view.open_menu(event.position, items, cx);
+                }),
+            )
+            .on_drag(dragged, |drag: &DraggedFile, _, _, cx| {
+                cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
+            })
+            .drag_over::<DraggedFile>(move |style, _, _, _| style.border_l_2().border_color(accent))
+            .on_drop(cx.listener(move |view, drag: &DraggedFile, window, cx| {
+                let place = FilePlace::Before(drop_file.clone());
+                move_file(view, &drop_project, &drag.file, &tab_group, place, window, cx);
+            })),
         );
     }
     strip.into_any_element()
