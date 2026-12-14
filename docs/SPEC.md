@@ -112,6 +112,7 @@ An agent profile is `{name, executable, arguments, config_dir, env, theme}` in `
 
 - Resuming a conversation that a running tab of the window already runs selects that tab instead of opening a second one. This applies to every resume entry point: pickers, palette, project overview and History.
 - New Claude and pi tabs get a fresh `--session-id <uuid>`; resuming passes `--resume <id>` (Claude), `--session-id <id>` (pi), `resume <id>` (Codex) or `--conversation <id>` (Antigravity CLI). The id of a new Codex tab is taken from the newest Codex session file for the project when the tab is saved.
+- A restored Codex task without a resumable session opens a fresh session. The first prompt of a supervised task is available as a draft when there is no saved draft.
 - History is read from the agents' own files, never written: Claude `<config>/projects/<encoded cwd>/*.jsonl`, Codex `<config>/sessions/**/*.jsonl`, pi `<config>/sessions/--<cwd>--/*.jsonl`, Antigravity CLI `<config>/cache/conversation_metadata.json`. Titles: Claude's custom title, else its AI title, else the first user prompt; Codex the first user prompt (its review subagent sessions are not listed); pi its session name (`/name`, `--name`), else the first user prompt; Antigravity CLI its own title.
 - Titles, ids and folders are cached by path and modification time in the cache folder, so only new files are read.
 - While Claude or Antigravity CLI runs in a tab, Nucli follows its conversation (`/clear` and `/resume` change what the tab resumes after a restart).

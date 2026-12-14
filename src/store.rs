@@ -1167,6 +1167,7 @@ impl Store {
             };
             let kind = tab.kind.unwrap_or(if panel { Kind::Terminal } else { Kind::Shell });
             let worktree = tab.worktree.clone().filter(|worktree| worktree.path.is_dir());
+            let mut draft = tab.draft.clone();
             let mut spec = match kind {
                 Kind::Agent => {
                     let Some(profile) = tab.profile.as_ref().and_then(|name| profiles.iter().find(|p| &p.name == name))
@@ -1176,7 +1177,9 @@ impl Store {
                     let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
                     let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
                     let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
-                    spec.prompt = tab.task.clone().filter(|_| tab.supervised && !resume);
+                    let (prompt, restored_draft) = restored_input(&tab, profile.kind(), resume);
+                    spec.prompt = prompt;
+                    draft = restored_draft;
                     spec.model = tab.model.clone();
                     spec
                 }
@@ -1199,7 +1202,7 @@ impl Store {
                     session.launched_by = tab.launched_by.clone();
                     session.task = tab.task.clone();
                     session.worktree = worktree;
-                    session.chat.draft = tab.draft.clone().unwrap_or_default();
+                    session.chat.draft = draft.unwrap_or_default();
                 });
             }
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {
@@ -1371,6 +1374,19 @@ fn codex_conversation(session: &Session, taken: &std::collections::HashSet<Strin
     crate::history::newest_codex_conversation(&profile.data_dir()?, cwd, session.started, taken)
 }
 
+fn restored_input(
+    tab: &SavedTab,
+    agent: Option<crate::agents::AgentKind>,
+    resume: bool,
+) -> (Option<String>, Option<String>) {
+    let task = tab.task.clone().filter(|_| tab.supervised && !resume);
+    if agent == Some(crate::agents::AgentKind::Codex) {
+        (None, tab.draft.clone().or(task))
+    } else {
+        (task, tab.draft.clone())
+    }
+}
+
 pub fn resume_target(profile: &AgentProfile, cwd: &Path, conversation: Option<String>) -> (Option<String>, bool) {
     use crate::agents::AgentKind;
     match (profile.kind(), conversation) {
@@ -1394,6 +1410,18 @@ pub fn init(cx: &mut App) -> Entity<Store> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restores_a_codex_task_without_resubmitting_the_first_prompt() {
+        use crate::agents::AgentKind;
+
+        let mut tab: SavedTab = serde_json::from_str(r#"{"task":"Run the fixtures","supervised":true}"#).unwrap();
+        assert_eq!(restored_input(&tab, Some(AgentKind::Codex), false), (None, tab.task.clone()));
+        assert_eq!(restored_input(&tab, Some(AgentKind::Codex), true), (None, None));
+        tab.draft = Some("Follow up".into());
+        assert_eq!(restored_input(&tab, Some(AgentKind::Codex), false), (None, tab.draft.clone()));
+        assert_eq!(restored_input(&tab, Some(AgentKind::Claude), false), (tab.task.clone(), tab.draft.clone()));
+    }
 
     #[test]
     fn nucleus_terminal_visibility_keeps_the_session_and_top_selection() {
