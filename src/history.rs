@@ -302,7 +302,7 @@ fn save_cache() {
 }
 
 fn cache_file() -> PathBuf {
-    paths::cache_dir().join("history.json")
+    paths::cache_dir().join("history-2.json")
 }
 
 fn read_prefix(path: &Path, limit: u64) -> String {
@@ -342,16 +342,20 @@ fn claude_meta(path: &Path, modified: SystemTime) -> Meta {
 
 fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
     let mut meta = Meta { modified, id: None, cwd: None, title: None };
-    for line in read_prefix(path, 262144).lines() {
+    for line in read_prefix(path, 524288).lines() {
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
         let payload = &json["payload"];
         match json["type"].as_str() {
+            Some("session_meta") if payload["source"]["subagent"].is_object() => return meta,
             Some("session_meta") => {
                 meta.id = payload["id"].as_str().map(String::from);
                 meta.cwd = payload["cwd"].as_str().map(PathBuf::from);
             }
             Some("event_msg") if meta.title.is_none() && payload["type"] == "user_message" => {
                 meta.title = prompt_text(&payload["message"]);
+            }
+            Some("event_msg") if meta.title.is_none() && payload["item"]["type"] == "UserMessage" => {
+                meta.title = prompt_text(&payload["item"]["content"]);
             }
             _ => {}
         }
@@ -477,6 +481,23 @@ mod tests {
             40,
         );
         write(
+            &codex.join("sessions/2026/11/05/rollout-c.jsonl"),
+            &[
+                r#"{"type":"session_meta","payload":{"id":"codex-c","cwd":"/work/app","source":"cli"}}"#,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context></environment_context>"}]}}"#,
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Fix the parser"}]}}}"#,
+            ],
+            45,
+        );
+        write(
+            &codex.join("sessions/2026/11/05/rollout-review.jsonl"),
+            &[
+                r#"{"type":"session_meta","payload":{"id":"codex-review","cwd":"/work/app","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Assess the action"}}"#,
+            ],
+            30,
+        );
+        write(
             &codex.join("sessions/2026/11/04/rollout-b.jsonl"),
             &[r#"{"type":"session_meta","payload":{"id":"codex-b","cwd":"/elsewhere"}}"#],
             50,
@@ -503,13 +524,14 @@ mod tests {
                 ("prompt".into(), "é".repeat(12)),
                 ("named".into(), "Renamed".into()),
                 ("codex-a".into(), "Add tests".into()),
+                ("codex-c".into(), "Fix the pars".into()),
             ]
         );
         assert_eq!(list(cwd, &sources, 10)[1].title.chars().count(), 200);
         let everything = all(&sources, 10);
-        assert_eq!(everything.len(), 5);
-        assert_eq!(everything[4].title, "Codex session");
-        assert_eq!(everything[4].cwd, Path::new("/elsewhere"));
+        assert_eq!(everything.len(), 6);
+        assert_eq!(everything[5].title, "Codex session");
+        assert_eq!(everything[5].cwd, Path::new("/elsewhere"));
         assert_eq!(all(&sources, 2).len(), 2);
         assert!(claude_conversation_exists(&claude, cwd, "named"));
         assert!(!claude_conversation_exists(&claude, cwd, "missing"));
@@ -517,7 +539,8 @@ mod tests {
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
         let none = HashSet::new();
         assert_eq!(newest_codex_conversation(&codex, cwd, hour_ago, &none).as_deref(), Some("codex-a"));
-        assert_eq!(newest_codex_conversation(&codex, cwd, hour_ago, &HashSet::from(["codex-a".into()])), None);
+        let taken = HashSet::from(["codex-a".into()]);
+        assert_eq!(newest_codex_conversation(&codex, cwd, hour_ago, &taken).as_deref(), Some("codex-c"));
         assert_eq!(newest_codex_conversation(&codex, cwd, SystemTime::now(), &none), None);
         fs::remove_dir_all(root).unwrap();
     }
