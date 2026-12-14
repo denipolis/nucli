@@ -168,8 +168,8 @@ fn text(feature: Feature) -> (&'static str, &'static str) {
         ),
         Feature::Reviews => ("Ask for reviews", "Show a review card with the changes when work is ready"),
         Feature::CloseFinished => ("Close finished agents", "Close an agent's tab once its work is done and reported"),
-        Feature::Plan => ("Plan notes", "Keep the plan and a note per piece of work beside the chat"),
-        Feature::TaskNotes => ("Task notes", "Add a note with the live status of every agent it starts"),
+        Feature::Plan => ("Plan", "Keep the plan and its pieces of work as ideas beside the chat"),
+        Feature::TaskNotes => ("Task ideas", "Add an idea with the live status of every agent it starts"),
         Feature::VerifyChecks => {
             ("Verify your checks", "Check an item you tick in a note before it counts; off, a tick counts at once")
         }
