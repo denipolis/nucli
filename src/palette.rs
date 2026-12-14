@@ -825,25 +825,25 @@ impl Render for Palette {
                             .text_color(theme.on_accent)
                             .child(ui::title(title)),
                     )
-                    .when(!choices, |this| this.child(self.input.clone())),
+                    .when(!self.prompt, |this| this.child(self.input.clone())),
             );
-        if count > 0 {
-            body = body.child(list);
-        }
-        if choices {
+        if self.prompt {
             body = body.child(
                 div()
+                    .w_full()
                     .flex()
                     .items_start()
                     .gap(px(8.0))
                     .min_h(line)
                     .px(px(10.0))
-                    .py(px(3.0))
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .py(px(5.0))
+                    .when(count > 0, |row| row.border_b_1().border_color(theme.border))
                     .child(div().w(px(16.0)).flex_none().text_color(theme.muted).child(icons::EDIT))
-                    .child(self.input.clone()),
+                    .child(div().flex_1().min_w_0().child(self.input.clone())),
             );
+        }
+        if count > 0 {
+            body = body.child(list);
         }
         let hints = self.hints(choices, count);
         body.child(
