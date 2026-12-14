@@ -542,7 +542,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
             crate::nucleus_view::frame(frame, theme.orange, false, &theme)
                 .nucleus_menu(move |view, cx| card_menu(view, &root, id, cx))
                 .child(crate::nucleus_view::title_bar(
-                    icons::REVIEW,
+                    crate::note_ui::mark(icons::REVIEW, theme.orange),
                     format!("review · {project_name}{from}"),
                     theme.orange,
                     false,

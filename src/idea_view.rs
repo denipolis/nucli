@@ -835,6 +835,72 @@ fn status_glyph(status: Status, tick: usize, theme: &crate::theme::Theme) -> (Sh
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CardState {
+    Done,
+    Idle,
+    Working,
+    Limited(SystemTime),
+    NeedsYou,
+}
+
+fn card_state(members: &[(&Idea, Option<CardState>)]) -> CardState {
+    let own = match members.first() {
+        Some((root, _)) if !root.status.open() => CardState::Done,
+        _ => CardState::Idle,
+    };
+    members
+        .iter()
+        .flat_map(|(idea, agent)| {
+            let needs = idea.status == crate::ideas::Status::Blocked
+                || !idea.pending().is_empty()
+                || (idea.status.open() && !idea.blockers().is_empty());
+            [needs.then_some(CardState::NeedsYou), *agent]
+        })
+        .flatten()
+        .fold(own, Ord::max)
+}
+
+pub(crate) fn card_mark(
+    view: &WorkspaceView,
+    state: &Workspace,
+    idea: &Idea,
+    cx: &App,
+) -> (CardState, SharedString, Hsla, String) {
+    use crate::ideas::Status as Planned;
+    let store = view.store(cx);
+    let members: Vec<(&Idea, Option<CardState>)> = family(state, idea)
+        .into_iter()
+        .map(|member| {
+            let session = member.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
+            let agent = session.filter(|session| session.exit.is_none()).and_then(|session| match session.activity {
+                Activity::Waiting => Some(CardState::NeedsYou),
+                Activity::Working => Some(CardState::Working),
+                Activity::Idle => session.limited_until().map(CardState::Limited),
+            });
+            (member, agent)
+        })
+        .collect();
+    let theme = ui::theme(cx);
+    let card = card_state(&members);
+    let (glyph, color, words): (&str, Hsla, String) = match card {
+        CardState::NeedsYou => (icons::QUESTION, theme.orange, "needs you".into()),
+        CardState::Limited(at) => (icons::LIMITS, theme.orange, crate::limit::status(at)),
+        CardState::Working => (icons::SPINNER[store.tick_fast % icons::SPINNER.len()], theme.accent, "working".into()),
+        CardState::Done => ("✓", theme.green, "done".into()),
+        CardState::Idle => {
+            let words = match idea.status {
+                Planned::Todo => "to do",
+                Planned::Postponed => "postponed",
+                Planned::Review => "ready for review",
+                _ => "idle",
+            };
+            ("○", theme.muted, words.into())
+        }
+    };
+    (card, glyph.into(), color, words)
+}
+
 pub fn work_rows(
     view: &WorkspaceView,
     state: &Workspace,
@@ -1224,6 +1290,22 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card_status_takes_the_most_urgent_signal() {
+        use crate::ideas::Status as Planned;
+        let idea = |status| Idea { status, ..Default::default() };
+        let (todo, done, blocked) = (idea(Planned::Todo), idea(Planned::Done), idea(Planned::Blocked));
+        let reset = SystemTime::UNIX_EPOCH;
+        let working = Some(CardState::Working);
+        let limited = Some(CardState::Limited(reset));
+        assert_eq!(card_state(&[(&todo, None)]), CardState::Idle);
+        assert_eq!(card_state(&[(&done, None), (&todo, None)]), CardState::Done);
+        assert_eq!(card_state(&[(&done, None), (&todo, working)]), CardState::Working);
+        assert_eq!(card_state(&[(&todo, working), (&todo, limited)]), CardState::Limited(reset));
+        assert_eq!(card_state(&[(&todo, working), (&blocked, limited)]), CardState::NeedsYou);
+        assert_eq!(card_state(&[(&todo, Some(CardState::NeedsYou)), (&todo, working)]), CardState::NeedsYou);
+    }
+
     #[test]
     fn mentions_an_idea_by_its_id_and_full_title() {
         let idea = super::Idea { id: "ship".into(), title: "Ship the release · App".into(), ..Default::default() };

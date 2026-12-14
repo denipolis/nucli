@@ -434,7 +434,7 @@ pub fn frame(id: impl Into<SharedString>, tint: Hsla, selected: bool, theme: &cr
 }
 
 pub fn title_bar(
-    glyph: impl Into<SharedString>,
+    mark: impl IntoElement,
     title: impl Into<SharedString>,
     tint: Hsla,
     selected: bool,
@@ -449,7 +449,7 @@ pub fn title_bar(
         .pr(note_ui::inset())
         .py(px(2.0))
         .bg(if selected { theme.accent } else { tint.opacity(0.14) })
-        .child(note_ui::mark(glyph.into(), if selected { text } else { tint }))
+        .child(mark)
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(text).child(title.into()))
 }
 
@@ -808,12 +808,34 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         change_note(view, &fold, cx, |note| note.folded = !note.folded);
     });
     let chevron = div().flex_none().text_color(if watched { theme.on_accent } else { theme.faint }).child(chevron);
-    let bar = title_bar(glyph, title, tint, watched, &theme)
+    let own = idea.filter(|idea| note.changes.is_none() && idea.id != crate::ideas::PLAN);
+    let status = own.map(|idea| idea_view::card_mark(view, state, idea, cx));
+    let reset = match &status {
+        Some((idea_view::CardState::Limited(at), ..)) => Some(crate::limit::until(*at)),
+        _ => None,
+    };
+    let (glyph, glyph_tint, words) = match status {
+        Some((_, glyph, color, words)) => (glyph, color, Some(words)),
+        None => (glyph, tint, None),
+    };
+    let mark = note_ui::mark(glyph, if watched { theme.on_accent } else { glyph_tint })
+        .id(SharedString::from(format!("note-status-{name}")))
+        .when_some(words, |this, words| this.tooltip(ui::tooltip(words)));
+    let value = (reset.is_some() || total > 0).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(note_ui::GAP))
+            .children(reset.map(|at| div().text_color(if watched { theme.on_accent } else { theme.orange }).child(at)))
+            .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
+            .into_any_element()
+    });
+    let bar = title_bar(mark, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
         .child(note_ui::trail_with(
             id.clone(),
-            (total > 0).then(|| note_ui::count(done, total, &theme).into_any_element()),
+            value,
             vec![
                 action("remove", icons::CLOSE, "Remove the note")
                     .on_click(cx.listener(move |view, _, _, cx| {
