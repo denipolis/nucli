@@ -165,6 +165,27 @@ fn send(workspace: &str, tab: &str, text: String, cx: &mut App) {
     run(workspace, vec!["send".into(), tab.clone(), text.clone()], cx, move |_, _| Some(sent(&tab, &title, &text)));
 }
 
+pub(crate) fn message_agent(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let title = format!("message {}", title_of(tab, cx));
+    let tab = tab.to_owned();
+    crate::actions::prompt(view, &title, "", window, cx, move |text, view, _, cx| {
+        if view.state(cx).is_some_and(|state| state.host.is_none()) {
+            send(&view.workspace, &tab, text, cx);
+        } else if !text.is_empty()
+            && let Some(entity) = view.store(cx).session(&tab).cloned()
+        {
+            entity.update(cx, |session, cx| {
+                if crate::answer::can_answer(session)
+                    && session.activity != Activity::Waiting
+                    && session.asked(&session.terminal.screen_lines()).is_none()
+                {
+                    session.say(&text, cx);
+                }
+            });
+        }
+    });
+}
+
 fn close(workspace: &str, tab: &str, cx: &mut App) {
     let title = title_of(tab, cx);
     let tab = tab.to_string();
@@ -327,11 +348,7 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
     }
     let message = id.clone();
     items.push(menu::action("Message Agent…", move |view, window, cx| {
-        let tab = message.clone();
-        let title = format!("message {}", title_of(&tab, cx));
-        crate::actions::prompt(view, &title, "", window, cx, move |text, view, _, cx| {
-            send(&view.workspace, &tab, text, cx)
-        });
+        message_agent(view, &message, window, cx);
     }));
     let (idea, note) = (id.clone(), note.map(String::from));
     items.push(menu::action("Assign Idea…", move |view, window, cx| {

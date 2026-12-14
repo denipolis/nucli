@@ -55,7 +55,7 @@ pub fn dialog(
 #[derive(Debug, PartialEq)]
 pub struct Question {
     pub text: String,
-    options: Vec<String>,
+    pub(crate) options: Vec<String>,
     rows: Vec<usize>,
 }
 
@@ -89,12 +89,15 @@ fn fallback(state: &Workspace, tab: &str, latest: Option<String>) -> Question {
 }
 
 pub fn question(state: &Workspace, session: &Session) -> Option<Question> {
+    question_on_screen(state, session, &session.terminal.screen_lines())
+}
+
+pub(crate) fn question_on_screen(state: &Workspace, session: &Session, lines: &[String]) -> Option<Question> {
     if session.exit.is_some() {
         return None;
     }
-    let lines = session.terminal.screen_lines();
-    if let Some((top, last)) = session.asked(&lines) {
-        let mut question = screen(&lines, top, last);
+    if let Some((top, last)) = session.asked(lines) {
+        let mut question = screen(lines, top, last);
         if question.text.is_empty() {
             question.text = nucleus_view::latest(session).unwrap_or_else(|| "Choose an option".into());
         }
@@ -113,7 +116,7 @@ pub fn question(state: &Workspace, session: &Session) -> Option<Question> {
     Some(fallback(state, &session.id, latest))
 }
 
-fn can_answer(session: &Session) -> bool {
+pub(crate) fn can_answer(session: &Session) -> bool {
     session.is_running() && session.remote.as_ref().is_none_or(|remote| remote.control && remote.online)
 }
 

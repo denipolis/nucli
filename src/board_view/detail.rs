@@ -1,3 +1,5 @@
+mod preview;
+
 use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder;
@@ -95,29 +97,14 @@ impl Content {
         family: &[&Idea],
         cx: &mut Context<WorkspaceView>,
     ) {
-        let theme = ui::theme(cx);
         for tab in &card.tabs {
-            let member = family.iter().find(|idea| idea.tab.as_ref() == Some(tab));
+            let member = family.iter().copied().find(|idea| idea.tab.as_ref() == Some(tab));
             let session = view.store(cx).session(tab).map(|session| session.read(cx));
-            let title = member.map(|idea| idea.id.clone()).or_else(|| session.map(|session| session.display_title()));
-            self.needs.extend(idea_view::waiting_question(state, tab, title.clone(), cx));
-            if member.is_none() {
-                let latest = session.and_then(nucleus_view::latest);
-                if let Some(text) = latest {
-                    let who = title.unwrap_or_default();
-                    self.activity
-                        .push(div().text_color(theme.muted).child(format!("{who} · {text}")).into_any_element());
-                }
-            }
+            let title =
+                member.map(|idea| idea.title().to_owned()).or_else(|| session.map(|session| session.display_title()));
+            self.needs.extend(idea_view::waiting_question(state, tab, title, cx));
             let progress = member.map(|idea| idea.progress()).unwrap_or_default();
-            let agent = idea_view::Agent {
-                key: format!("board-{tab}"),
-                tab,
-                idea: member.map(|idea| idea.id.as_str()),
-                progress,
-                depth: 0,
-            };
-            self.agents.extend(idea_view::agent_rows(view, state, agent, cx));
+            self.agents.push(preview::render(view, state, tab, member, progress, cx));
         }
     }
 }

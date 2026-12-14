@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    SharedString, Stateful, Styled, div, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::icons;
@@ -145,6 +145,23 @@ pub fn section(
         .child(mark(chevron, color))
         .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
         .when(count.is_some() || !actions.is_empty(), |this| this.child(trail_with(id, count, actions)))
+}
+
+pub fn icon_action(
+    id: impl Into<SharedString>,
+    glyph: &'static str,
+    tip: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .self_center()
+        .text_color(theme.faint)
+        .hover(|style| style.text_color(theme.accent))
+        .tooltip(crate::ui::tooltip(tip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(glyph)
 }
 
 pub fn option(

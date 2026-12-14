@@ -460,17 +460,7 @@ pub fn hover_action(
     tip: &'static str,
     theme: &crate::theme::Theme,
 ) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .self_center()
-        .invisible()
-        .group_hover(group.into(), |style| style.visible())
-        .text_color(theme.faint)
-        .hover(|style| style.text_color(theme.accent))
-        .tooltip(ui::tooltip(tip))
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(label)
+    note_ui::icon_action(id, label, tip, theme).invisible().group_hover(group.into(), |style| style.visible())
 }
 
 #[derive(Clone)]

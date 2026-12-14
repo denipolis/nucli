@@ -695,7 +695,7 @@ impl Session {
         cx.notify();
     }
 
-    fn show_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.chat.shown {
             self.toggle_chat(window, cx);
         }
