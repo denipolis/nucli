@@ -19,6 +19,7 @@ use crate::{icons, note_ui, nucleus, nucleus_actions, palette, review, ui};
 struct State {
     editable: bool,
     checked: bool,
+    postponed: bool,
     working: bool,
     agent: bool,
     start: bool,
@@ -31,6 +32,7 @@ struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Queue,
+    Postpone,
     Block,
     Check,
     Reopen,
@@ -69,8 +71,10 @@ fn decision(state: State, source: Column, target: Column) -> Decision {
             Now(Reopen)
         }
         (Done, _) => Refuse,
-        (NeedsYou, Working) if state.answer => Ask(Answer),
-        (NeedsYou, Working) if state.blocker => Ask(Unblock),
+        (NeedsYou, Todo) => Now(Postpone),
+        (NeedsYou | Todo, Working) if state.answer => Ask(Answer),
+        (NeedsYou | Todo, Working) if state.blocker => Ask(Unblock),
+        (Todo, Done | Review) if state.postponed && (state.answer || state.blocker) => Refuse,
         (NeedsYou, _) if state.answer || state.blocker => Refuse,
         (NeedsYou, Working) if state.agent => Ask(Resume),
         (NeedsYou, Done) if !state.working && !state.branch && !state.review => Ask(FinishBlocked),
@@ -137,6 +141,7 @@ impl Actions {
             state: State {
                 editable,
                 checked,
+                postponed: card.postponed,
                 working,
                 agent: agent.is_some(),
                 start,
@@ -284,6 +289,14 @@ pub(super) fn drop_card(
     }
 }
 
+pub(super) fn postpone(view: &mut WorkspaceView, key: &str, cx: &mut Context<WorkspaceView>) {
+    if let Some((card, actions)) = current(view, key, cx)
+        && decision(actions.state, card.column, Column::Todo) == Decision::Now(Action::Postpone)
+    {
+        apply(view, &card, Action::Postpone, cx);
+    }
+}
+
 fn move_idea(workspace: &str, id: &str, status: IdeaStatus, cx: &mut App) {
     let idea = crate::store::store(cx)
         .read(cx)
@@ -298,6 +311,7 @@ fn move_idea(workspace: &str, id: &str, status: IdeaStatus, cx: &mut App) {
 fn apply(view: &mut WorkspaceView, card: &Card, action: Action, cx: &mut Context<WorkspaceView>) {
     let status = match action {
         Action::Queue => IdeaStatus::Todo,
+        Action::Postpone => IdeaStatus::Postponed,
         Action::Block => IdeaStatus::Blocked,
         Action::MoveToReview => IdeaStatus::Review,
         Action::Check | Action::FinishWhileWorking | Action::FinishBlocked => IdeaStatus::Done,
@@ -524,7 +538,7 @@ mod tests {
         let expected = [
             [Refuse, Ask(Start), Now(Block), Refuse, Now(Check)],
             [Refuse, Refuse, Now(Block), Ask(RequestReview), Ask(FinishWhileWorking)],
-            [Refuse, Ask(Answer), Refuse, Refuse, Refuse],
+            [Now(Postpone), Ask(Answer), Refuse, Refuse, Refuse],
             [Refuse, Ask(RequestChanges), Refuse, Refuse, Ask(Approve)],
             [Now(Reopen), Refuse, Refuse, Refuse, Refuse],
         ];
@@ -539,6 +553,19 @@ mod tests {
                 assert_eq!(decision(readonly, source, target), Refuse);
             }
         }
+    }
+
+    #[test]
+    fn postpones_without_answering_and_requires_attention_to_resume() {
+        use Column::*;
+        let waiting = State { editable: true, answer: true, ..Default::default() };
+        assert_eq!(decision(waiting, NeedsYou, Todo), Now(Postpone));
+        let blocked = State { blocker: true, answer: false, ..waiting };
+        assert_eq!(decision(blocked, NeedsYou, Todo), Now(Postpone));
+        let postponed = State { postponed: true, ..waiting };
+        assert_eq!(decision(postponed, Todo, Working), Ask(Answer));
+        assert_eq!(decision(postponed, Todo, Done), Refuse);
+        assert_eq!(decision(postponed, Todo, NeedsYou), Now(Block));
     }
 
     #[test]

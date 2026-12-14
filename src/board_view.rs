@@ -75,13 +75,14 @@ impl Work {
         use crate::ideas::Status as Planned;
         match self.planned {
             Planned::Done | Planned::Dropped => Column::Done,
+            Planned::Postponed => Column::Todo,
             Planned::Blocked => Column::NeedsYou,
             _ if matches!(self.status, Status::Waiting | Status::Blocked) => Column::NeedsYou,
             Planned::Review => Column::Review,
             _ if self.status == Status::Review => Column::Review,
             Planned::Working => Column::Working,
             _ if self.status == Status::Working => Column::Working,
-            Planned::Todo | Planned::Postponed => Column::Todo,
+            Planned::Todo => Column::Todo,
         }
     }
 }
@@ -108,6 +109,7 @@ struct Card {
     color: Option<ItemColor>,
     note: Option<String>,
     idea: String,
+    postponed: bool,
     attention: Option<Attention>,
     tabs: Vec<String>,
     tab: Option<String>,
@@ -156,6 +158,7 @@ fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Car
         color: crate::ideas::color(ideas, idea).or(shown.and_then(|note| note.color)),
         note,
         idea: idea.id.clone(),
+        postponed: idea.status == crate::ideas::Status::Postponed,
         attention: attention.map(|(_, item)| item),
         tabs: members,
         tab,
@@ -331,6 +334,17 @@ fn tile(
         let owner = card.attention.as_ref().map(|item| item.owner.as_str());
         nucleus_view::agent_actions(view, tab, owner, group.clone(), cx).into_any_element()
     });
+    let attention = card.attention.as_ref().map(|item| item.text.clone()).or_else(|| {
+        if !card.postponed {
+            return None;
+        }
+        let question = card
+            .tab
+            .as_ref()
+            .and_then(|tab| view.store(cx).session(tab))
+            .and_then(|session| crate::answer::question(state, session.read(cx)));
+        Some(question.map_or_else(|| "Postponed".into(), |question| question.text))
+    });
     let mark = state
         .nucleus
         .ideas
@@ -380,8 +394,13 @@ fn tile(
                         .child(note_ui::meter(done, total, tint, theme)),
                 )
                 .child(agent)
-                .when_some(card.attention.as_ref(), |body, item| {
-                    body.child(div().truncate().text_color(theme.orange).child(item.text.clone()))
+                .when_some(attention, |body, text| {
+                    body.child(
+                        div()
+                            .truncate()
+                            .text_color(if card.postponed { theme.muted } else { theme.orange })
+                            .child(text),
+                    )
                 }),
         )
         .nucleus_menu({
@@ -434,8 +453,19 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
             Answer::Idea(idea, question) => idea_view::answer_dialog(view, idea, question, 0, window, cx),
         })
     });
+    let already_grouped =
+        state.nucleus.ideas.iter().any(|idea| idea.id == card.idea && idea.status == crate::ideas::Status::Todo);
+    let postpone = (already_grouped && state.host.is_none() && card.column == Column::NeedsYou).then(|| {
+        let key = card.key.clone();
+        menu::action("Move to To Do", move |view, _, cx| drag::postpone(view, &key, cx))
+    });
     let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
-    sections([nav, answer.into_iter().collect(), own, vec![menu::copy("Copy Title", card.title.clone())]])
+    sections([
+        nav,
+        answer.into_iter().chain(postpone).collect(),
+        own,
+        vec![menu::copy("Copy Title", card.title.clone())],
+    ])
 }
 
 fn column_menu(column: Column, expanded: bool) -> Vec<Item> {
@@ -965,5 +995,27 @@ mod tests {
         crate::ideas::pick(idea, crate::ideas::Pick::Check, false);
         assert_eq!(column(&state), Column::Done);
         assert_eq!(panel(&state)[0].1, Planned::Done);
+    }
+    #[test]
+    fn postponed_work_keeps_its_question_until_resumed() {
+        let mut state = Workspace::new("Test");
+        state.nucleus.ideas.push(Idea { id: "docs".into(), tab: Some("writer".into()), ..Default::default() });
+        record(
+            &mut state.nucleus.ideas,
+            "docs",
+            Actor::Tab("writer".into()),
+            Event::Question { id: "tone".into(), text: "Which tone?".into(), options: vec!["Formal".into()] },
+        )
+        .unwrap();
+        let card = |state: &Workspace| cards(state, |_| Status::Waiting).remove(0);
+        assert_eq!(card(&state).column, Column::NeedsYou);
+        crate::ideas::set_status(&mut state.nucleus.ideas[0], Planned::Postponed);
+        let postponed = card(&state);
+        assert_eq!(postponed.column, Column::Todo);
+        assert!(postponed.postponed);
+        assert_eq!(postponed.attention.unwrap().text, "Which tone?");
+        assert_eq!(state.nucleus.ideas[0].pending().len(), 1);
+        crate::ideas::set_status(&mut state.nucleus.ideas[0], Planned::Working);
+        assert_eq!(card(&state).column, Column::NeedsYou);
     }
 }

@@ -110,13 +110,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 Ok(())
             })
         }
-        ["move", idea, status] => {
-            let status = status_named(status)?;
-            edit(caller, &actor, idea, false, cx, move |_, idea| {
-                ideas::set_status(idea, status);
-                Ok(())
-            })
-        }
+        ["move", idea, status] => move_idea(caller, &actor, idea, status_named(status)?, cx),
         ["check", idea] => edit(caller, &actor, idea, true, cx, |_, idea| {
             ideas::set_status(idea, Status::Done);
             Ok(())
@@ -241,6 +235,42 @@ fn status_named(name: &str) -> Result<Status, String> {
         let names: Vec<&str> = Status::ALL.iter().map(|status| status.name()).collect();
         format!("No status \"{name}\". These exist: {}.", names.join(", "))
     })
+}
+
+fn move_idea(caller: Option<&str>, actor: &Actor, id: &str, target: Status, cx: &mut App) -> Result<String, String> {
+    let workspace = workspace_of_idea(caller, id, actor, cx)?;
+    let store = store::store(cx).read(cx);
+    let state = store.workspace(&workspace).ok_or("The workspace is closed.")?;
+    let idea = state.nucleus.ideas.iter().find(|idea| idea.id == id).ok_or("The idea is gone.")?;
+    let status = if target == Status::Todo && actor.manages() {
+        let waiting = |tab: &str| {
+            store.session(tab).is_some_and(|session| {
+                let session = session.read(cx);
+                session.exit.is_none() && session.activity == crate::session::Activity::Waiting
+            })
+        };
+        todo_status(&state.nucleus.ideas, idea, waiting)
+    } else {
+        target
+    };
+    let found = ideas::change(&workspace, cx, |nucleus| {
+        let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == id).ok_or("The idea is gone.")?;
+        ideas::set_status(idea, status);
+        Ok(idea.clone())
+    })?;
+    json(summary(&found))
+}
+
+fn todo_status(ideas: &[Idea], root: &Idea, waiting: impl Fn(&str) -> bool) -> Status {
+    if root.status == Status::Blocked
+        || ideas::family(ideas, root).into_iter().any(|idea| {
+            !idea.pending().is_empty() || !idea.blockers().is_empty() || idea.tab.as_deref().is_some_and(&waiting)
+        })
+    {
+        Status::Postponed
+    } else {
+        Status::Todo
+    }
 }
 
 fn edit(
@@ -505,5 +535,31 @@ fn record(caller: Option<&str>, actor: Actor, idea: &str, event: Event, cx: &mut
     let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
     match ideas::record_in(&workspace, idea, actor, event, cx)? {
         Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    #[test]
+    fn moving_to_todo_preserves_unresolved_attention() {
+        let root = Idea { id: "work".into(), tab: Some("agent".into()), ..Default::default() };
+        assert_eq!(todo_status(std::slice::from_ref(&root), &root, |_| false), Status::Todo);
+        assert_eq!(todo_status(std::slice::from_ref(&root), &root, |tab| tab == "agent"), Status::Postponed);
+        let child = Idea {
+            id: "child".into(),
+            parent: Some(root.id.clone()),
+            tab: Some("child-agent".into()),
+            ..Default::default()
+        };
+        for event in [
+            Event::Question { id: "ask".into(), text: "Choose".into(), options: vec![] },
+            Event::Blocker { id: "access".into(), text: "Access".into() },
+        ] {
+            let mut family = vec![root.clone(), child.clone()];
+            ideas::record(&mut family, "child", Actor::Tab("child-agent".into()), event).unwrap();
+            assert_eq!(todo_status(&family, &family[0], |_| false), Status::Postponed);
+        }
     }
 }
