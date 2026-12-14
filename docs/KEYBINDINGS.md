@@ -23,7 +23,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | New tab in another folder | `new_tab_in_folder` | `cmd-alt-shift-t` | `ctrl-alt-shift-t` |
 | New tab without project | `new_tab_without_project` | | |
 | Move tab or panel terminal out of its project | `move_out_of_project` | | |
-| Nucleus mode on or off | `toggle_nucleus` | `cmd-j` | `ctrl-j` |
+| Go to Nucleus Chat | `toggle_nucleus` | `cmd-j` | `ctrl-j` |
 | Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-shift-j` |
 | Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-e` |
 | Add the file or its selected lines, or a terminal's selected text, to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-l` |
@@ -44,7 +44,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Split right / down (file view: active file into a new group) | `split_right` / `split_down` | `cmd-d` / `cmd-shift-d` | `ctrl-d` / `ctrl-shift-d` |
 | Close split (file view: merge the group) | `close_split` | `cmd-alt-w` | `ctrl-alt-w` |
 | Focus split left / right / up / down | `focus_left` … | `cmd-alt-left` … | `ctrl-alt-left` … |
-| Terminal panel: show and focus, hide when focused | `toggle_terminal` | ``ctrl-` `` | ``ctrl-` `` |
+| Terminal panel: show and focus or hide | `toggle_terminal` | ``ctrl-` `` | ``ctrl-` `` |
 | New terminal in the panel | `new_terminal` | ``ctrl-shift-` `` | ``ctrl-shift-` `` |
 | Tab switcher (hold the modifier, release to switch) | `tab_switcher` / `tab_switcher_back` | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
 | Next / previous tab | `next_tab` / `previous_tab` | `cmd-shift-]` / `cmd-shift-[` | `ctrl-shift-]` / `ctrl-shift-[` |
@@ -86,9 +86,11 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Turn keep awake on or off | `toggle_keep_awake` | | |
 | Quit | `quit` | `cmd-q` | `ctrl-q` |
 
-While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab` and `previous_tab` act on the panel's shells instead of the tabs.
+In Direct, ``ctrl-` `` hides the terminal panel when focused. While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab` and `previous_tab` act on the panel's shells instead of the tabs.
 
-In Nucleus mode `next_tab` and `previous_tab` walk the task notes, and `close` goes back to the Nucleus chat.
+In Nucleus mode, `next_tab` and `tab_switcher` cycle forward through the open tabs, including the pinned Chat tab. `previous_tab` and `tab_switcher_back` cycle backward. `close` closes the active view and leaves a watched session running. Chat stays pinned. `toggle_nucleus` selects Chat from either mode. `toggle_terminal` hides the panel whenever it is visible.
+
+For idea questions, `answer_idea_question` offers a picker when several are pending, then flashes the idea note and opens the answer dialog. Use `up` and `down` to choose a suggestion or type an answer. `enter` sends and `esc` cancels.
 
 Terminal keys on macOS (fixed): `cmd-left` / `cmd-right` line start / end, `cmd-backspace` delete to line start, `alt-left` / `alt-right` word back / forward, `alt-backspace` delete word back, `alt` + key sends Meta (`ESC` prefix).
 
