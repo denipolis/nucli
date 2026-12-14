@@ -2,9 +2,9 @@ use gpui::{App, AppContext, Context, Window};
 
 use crate::control::{escape, short};
 use crate::menu;
-use crate::note_text::{DONE, Edit, about, linked, plain, target};
+use crate::note_text::{DONE, Edit, Pick, about, linked, plain, target};
 use crate::palette::{self, Palette};
-use crate::persist::Note;
+use crate::persist::{Check, Note};
 use crate::session::Activity;
 use crate::store::{self, Workspace};
 use crate::window::WorkspaceView;
@@ -338,19 +338,34 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
     items
 }
 
+pub fn picks(open: bool, pending: bool) -> Vec<(Pick, &'static str)> {
+    match (open, pending) {
+        (true, true) => vec![(Pick::Withdraw, "Take Check Back")],
+        (true, false) => vec![(Pick::Check, "Check"), (Pick::Close, "Close as Not Needed")],
+        (false, _) => vec![(Pick::Reopen, "Reopen")],
+    }
+}
+
 pub fn item_menu(
     state: &Workspace,
     note: &Note,
     group: Option<&str>,
-    open: bool,
+    open: Option<bool>,
     key: &str,
     cx: &App,
 ) -> Vec<menu::Item> {
     let mut items = Vec::new();
     let name = note.name.clone();
+    let local = state.host.is_none();
+    let (text, link) = linked(key);
+    let found = link.and_then(|link| target(&state.nucleus.notes, link));
+    if let Some(found) = found {
+        let shown = found.name.clone();
+        items.push(menu::action("Open Note", move |view, _, cx| crate::nucleus_view::flash(view, shown.clone(), cx)));
+    }
     match linked_tab(state, key, cx) {
         Some(tab) => items.extend(agent_menu(state, &tab, None, true, cx)),
-        None if open && linked(key).1.and_then(|link| target(&state.nucleus.notes, link)).is_none() => {
+        None if local && open == Some(true) && found.is_none() => {
             let (note, item) = (name.clone(), key.to_string());
             items.push(menu::action("Start Agent…", move |view, window, cx| {
                 pick_start(view, note.clone(), item.clone(), window, cx)
@@ -361,16 +376,27 @@ pub fn item_menu(
     if !items.is_empty() {
         items.push(menu::Item::Separator);
     }
-    if open {
-        for group in GROUPS.into_iter().filter(|known| Some(*known) != group) {
+    if let Some(open) = open {
+        let pending = note.checks.get(key) == Some(&Check::Pending);
+        for (pick, label) in picks(open, pending) {
             let (note, item) = (name.clone(), key.to_string());
-            items.push(menu::action(format!("Move to {group}"), move |view, _, cx| {
-                move_item(&view.workspace, &note, &item, group, cx)
-            }));
+            items.push(menu::action(label, move |view, _, cx| crate::note_text::picked(view, &note, &item, pick, cx)));
         }
+        if local && open {
+            for group in GROUPS.into_iter().filter(|known| Some(*known) != group) {
+                let (note, item) = (name.clone(), key.to_string());
+                items.push(menu::action(format!("Move to {group}"), move |view, _, cx| {
+                    move_item(&view.workspace, &note, &item, group, cx)
+                }));
+            }
+        }
+        if local {
+            let item = key.to_string();
+            items.push(menu::action("Remove Item", move |view, _, cx| remove_item(&view.workspace, &name, &item, cx)));
+        }
+        items.push(menu::Item::Separator);
     }
-    let item = key.to_string();
-    items.push(menu::action("Remove Item", move |view, _, cx| remove_item(&view.workspace, &name, &item, cx)));
+    items.push(menu::copy("Copy Text", plain(text)));
     items
 }
 
@@ -414,7 +440,7 @@ pub fn item_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                     let Some(found) = crate::note_text::items(note).into_iter().find(|item| item.key == key) else {
                         return;
                     };
-                    let items = item_menu(state, note, found.group.as_deref(), found.open, &key, cx);
+                    let items = item_menu(state, note, found.group.as_deref(), Some(found.open), &key, cx);
                     as_palette(&text, items, window, view, cx);
                 })
                 .glyph(glyph, Some(color))
@@ -467,6 +493,16 @@ pub fn agent_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Con
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_picks_follow_the_check_state() {
+        let labels = |open, pending| picks(open, pending).into_iter().map(|(_, label)| label).collect::<Vec<_>>();
+        assert_eq!(labels(true, false), ["Check", "Close as Not Needed"]);
+        assert_eq!(labels(true, true), ["Take Check Back"]);
+        assert_eq!(labels(false, false), ["Reopen"]);
+        assert_eq!(picks(true, false)[0].0, Pick::Check);
+        assert_eq!(picks(true, true)[0].0, Pick::Withdraw);
+    }
 
     #[test]
     fn tells_the_nucleus_what_the_user_did() {

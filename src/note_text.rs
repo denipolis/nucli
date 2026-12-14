@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::chat_text::Block;
 use crate::ideas::Idea;
+use crate::nucleus_menu::NucleusMenu;
 use crate::persist::{Check, Note};
 use crate::store::Workspace;
 use crate::theme::Theme;
@@ -744,19 +745,17 @@ fn item_rows(
         }
         None => row,
     };
-    let row = match state.host.is_none() && matches!(marker, "○" | "✓") {
-        true => {
-            let items = crate::nucleus_actions::item_menu(state, note, group, marker == "○", &key, cx);
-            row.on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.open_menu(event.position, items.clone(), cx);
-                }),
-            )
-        }
-        false => row,
+    let open = match marker {
+        "○" => Some(true),
+        "✓" => Some(false),
+        _ => None,
     };
+    let (menu_note, menu_group) = (note.name.clone(), group.map(String::from));
+    let row = row.nucleus_menu(move |view, cx| {
+        let Some(state) = view.state(cx) else { return Vec::new() };
+        let Some(note) = state.nucleus.notes.iter().find(|note| note.name == menu_note) else { return Vec::new() };
+        crate::nucleus_actions::item_menu(state, note, menu_group.as_deref(), open, &key, cx)
+    });
     let reason = reason.map(|reason| {
         div()
             .pl(px(depth as f32 * 8.0 + 18.0))
@@ -767,7 +766,7 @@ fn item_rows(
     std::iter::once(row.into_any_element()).chain(reason).collect()
 }
 
-fn picked(view: &mut WorkspaceView, name: &str, item: &str, choice: Pick, cx: &mut Context<WorkspaceView>) {
+pub fn picked(view: &mut WorkspaceView, name: &str, item: &str, choice: Pick, cx: &mut Context<WorkspaceView>) {
     if view.state(cx).is_none_or(|state| state.host.is_none()) {
         pick_item(&view.workspace, name, item, choice, cx);
         return;
