@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, Div, InteractiveElement, MouseButton, Stateful, StatefulInteractiveElement, Window};
+use gpui::{App, Context, Div, Entity, InteractiveElement, MouseButton, Stateful, StatefulInteractiveElement, Window};
 
+use crate::chat_text::Spot;
 use crate::menu::{self, Item};
+use crate::nucleus_tabs::Tab;
+use crate::session::Session;
 use crate::window::WorkspaceView;
 use crate::{actions, file_view, nucleus, nucleus_view, review};
 
@@ -119,6 +122,40 @@ pub fn changed_file(
     })
 }
 
+fn whole(index: usize) -> (Spot, Spot) {
+    let from = Spot { message: index, line: 0, cell: 0, offset: 0 };
+    (from, Spot { message: index, line: usize::MAX, cell: usize::MAX, offset: usize::MAX })
+}
+
+pub fn message(view: &WorkspaceView, session: &Entity<Session>, index: usize, cx: &App) -> Vec<Item> {
+    let data = session.read(cx);
+    let Some(message) = data.chat.messages.get(index) else { return Vec::new() };
+    let (from, to) = whole(index);
+    let text = crate::chat_text::copied(&data.chat.messages, &data.chat.links, from, to);
+    let mut items = vec![
+        menu::copy("Copy Text", text.clone()),
+        menu::copy("Copy as Markdown", crate::chat::message_markdown(message)),
+    ];
+    if nucleus::watch_only(view, cx) {
+        return items;
+    }
+    items.push(Item::Separator);
+    let reply = session.clone();
+    items.push(menu::action("Reply", move |_, window, cx| {
+        reply.update(cx, |session, cx| session.reply_to(index, window, cx))
+    }));
+    if !data.nucleus && nucleus::session(view, cx).is_some() {
+        let quote = format!("tab {} ({})\n{text}", crate::uplink::plain_id(&data.id), data.display_title());
+        items.push(menu::action("Mention in Nucleus", move |view, window, cx| {
+            nucleus::select_tab(view, Tab::Chat, window, cx);
+            if let Some(chat) = nucleus::session(view, cx) {
+                chat.update(cx, |chat, cx| chat.quote(quote.clone(), window, cx));
+            }
+        }));
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +184,24 @@ mod tests {
         assert_eq!(labels(true, true), [reveal, "Copy Path", "Copy Relative Path"]);
         assert_eq!(labels(false, false), ["Open in Editor", "Copy Path", "Copy Relative Path"]);
         assert_eq!(labels(true, false), ["Copy Path", "Copy Relative Path"]);
+    }
+
+    #[test]
+    fn message_copies_cover_the_whole_message() {
+        use crate::messages::{Message, Role};
+        let messages = [
+            Message::new(Role::User, "before"),
+            Message::new(Role::Assistant, "**Done** with `x`\n\n- first\n- second"),
+            Message::new(Role::User, "after"),
+        ];
+        let (from, to) = whole(1);
+        let text = crate::chat_text::copied(&messages, &Default::default(), from, to);
+        assert_eq!(text, "Done with x\nfirst\nsecond");
+        let mut command = Message::new(Role::User, "! ls");
+        command.output = "a\nb".into();
+        assert_eq!(crate::chat::message_markdown(&command), "! ls\n\n```\na\nb\n```");
+        command.text = "/cost".into();
+        assert_eq!(crate::chat::message_markdown(&command), "/cost\n\na\nb");
+        assert_eq!(crate::chat::message_markdown(&messages[1]), messages[1].text);
     }
 }

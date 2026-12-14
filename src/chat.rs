@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
+use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
@@ -438,12 +439,7 @@ impl Chat {
             let (role, text) = match *row {
                 Row::Message(at) if !marker(&self.messages[at].text) && !self.messages[at].text.is_empty() => {
                     let message = &self.messages[at];
-                    let text = match (message.output.is_empty(), command(&message.text)) {
-                        (true, _) => message.text.clone(),
-                        (false, Some(Command::Slash)) => format!("{}\n\n{}", message.text, plain(&message.output)),
-                        (false, _) => format!("{}\n\n```\n{}\n```", message.text, plain(&message.output)),
-                    };
-                    (message.role, text)
+                    (message.role, message_markdown(message))
                 }
                 Row::Tools(start, end) => {
                     let calls: Vec<&Call> =
@@ -1195,7 +1191,7 @@ impl Session {
         }
     }
 
-    fn reply_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reply_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let inside = self.chat.selection.ordered().filter(|(from, to)| from.message == index && to.message == index);
         let text = match inside {
             Some(_) => self.selected_text(),
@@ -2840,6 +2836,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                         .children(lines)
                         .children(fold),
                 )
+                .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
                 .into_any_element()
         }
         Role::Assistant => {
@@ -2863,8 +2860,26 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                         .children(turn_footer(message, index, look)),
                 )
                 .child(actions(message, index, true, group, look))
+                .nucleus_menu(message_menu(index, look.paint.session.clone()))
                 .into_any_element()
         }
+    }
+}
+
+pub fn message_markdown(message: &Message) -> String {
+    match (message.output.is_empty(), command(&message.text)) {
+        (true, _) => message.text.clone(),
+        (false, Some(Command::Slash)) => format!("{}\n\n{}", message.text, plain(&message.output)),
+        (false, _) => format!("{}\n\n```\n{}\n```", message.text, plain(&message.output)),
+    }
+}
+
+fn message_menu(
+    index: usize,
+    session: gpui::WeakEntity<Session>,
+) -> impl Fn(&crate::window::WorkspaceView, &App) -> Vec<crate::menu::Item> + 'static {
+    move |view, cx| {
+        session.upgrade().map(|session| crate::nucleus_menu::message(view, &session, index, cx)).unwrap_or_default()
     }
 }
 
@@ -2928,6 +2943,7 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
         .group(group)
         .child(line)
         .children(output)
+        .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
 }
 
