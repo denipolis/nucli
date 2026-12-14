@@ -273,7 +273,7 @@ fn next(ideas: &[Idea]) -> u64 {
 pub fn assign(ideas: &mut Vec<Idea>, idea: Idea, by: Actor) -> Result<bool, String> {
     if let Some(known) = ideas.iter_mut().find(|known| known.id == idea.id) {
         let same = known.tab == idea.tab && known.parent == idea.parent;
-        return match (same, known.tab.is_none() && by.manages()) {
+        return match (same, known.parent == idea.parent && by.manages()) {
             (true, _) => Ok(false),
             (false, true) => {
                 known.tab = idea.tab;
@@ -686,6 +686,27 @@ mod tests {
         );
         assert!(ideas[0].pending().is_empty());
         assert_eq!(ideas[0].log.iter().map(|entry| entry.at).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn reporting_follows_the_tab_assigned_by_a_manager() {
+        let mut ideas = vec![Idea { id: "feature".into(), ..Default::default() }];
+        let assignment = |tab: &str| Idea { id: "feature".into(), tab: Some(tab.into()), ..Default::default() };
+        let report = || Event::Action { text: "Ran the fixtures".into() };
+        let first = Actor::Tab("first-agent-tab".into());
+        let next = Actor::Tab("next-agent-tab".into());
+        assert_eq!(assign(&mut ideas, assignment("first-agent-tab"), Actor::User), Ok(true));
+        assert!(ideas[0].visible_to(&first));
+        assert!(record(&mut ideas, "feature", first.clone(), report()).is_ok());
+        assert!(assign(&mut ideas, assignment("next-agent-tab"), first.clone()).is_err());
+        assert!(!ideas[0].visible_to(&next));
+
+        assert_eq!(assign(&mut ideas, assignment("next-agent-tab"), Actor::Nucleus), Ok(true));
+        assert_eq!(assign(&mut ideas, assignment("next-agent-tab"), Actor::Nucleus), Ok(false));
+        assert!(ideas[0].visible_to(&next));
+        assert!(record(&mut ideas, "feature", next, report()).is_ok());
+        assert!(!ideas[0].visible_to(&first));
+        assert!(record(&mut ideas, "feature", first, report()).is_err());
     }
 
     #[test]

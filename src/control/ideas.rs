@@ -23,7 +23,7 @@ Replies are JSON, except tree.
   nucli idea color <idea> <color>|-           color it and its children
   nucli idea remove <idea>... | --all         remove ideas with their children and cards
   nucli idea tree                             every idea as a tree: status, agent, progress, checks
-  nucli idea assign <idea> <tab> [<note>]     assign an idea to an agent tab; a new idea is a card of
+  nucli idea assign <idea> <tab> [<note>]     assign or reassign an idea to an agent tab; a new idea is a card of
                                               its own, shown on the note <note>, else <idea>
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
   nucli idea list                             the ideas you see: progress, blockers, results, open questions
