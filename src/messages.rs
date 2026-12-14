@@ -371,6 +371,7 @@ struct Log {
     pictures: std::collections::VecDeque<usize>,
     codex_ids: HashMap<String, usize>,
     codex_previous: Option<(usize, CodexSource, bool)>,
+    codex_exec: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1043,7 +1044,7 @@ fn codex_event(payload: &Value, log: &mut Log) {
                         .join("\n");
                     (Role::Assistant, text)
                 }
-                _ => return,
+                _ => return codex_item(item, log),
             };
             codex_message(log, role, &text, item["id"].as_str(), CodexSource::Completed);
         }
@@ -1074,6 +1075,57 @@ fn codex_event(payload: &Value, log: &mut Log) {
     }
 }
 
+fn exec_command(script: &str) -> Option<String> {
+    let start = script.find("cmd:").or_else(|| script.find("\"cmd\":"))?;
+    let rest = script[start..].split_once(':')?.1.trim_start();
+    serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()
+}
+
+fn codex_item(item: &Value, log: &mut Log) {
+    let Some(id) = item["id"].as_str() else { return };
+    let (name, input) = match item["type"].as_str() {
+        Some("CommandExecution") => {
+            let parts: Vec<&str> = item["command"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let command = match parts.as_slice() {
+                [_, flag, script] if flag.starts_with('-') && flag.ends_with('c') => script.to_string(),
+                _ => parts.join(" "),
+            };
+            ("exec_command", serde_json::json!({ "command": command }))
+        }
+        Some("FileChange") => ("apply_patch", Value::Null),
+        Some("ImageView") => {
+            let path = item["path"].as_str().unwrap_or_default();
+            ("view_image", serde_json::json!({ "path": path.strip_prefix("file://").unwrap_or(path) }))
+        }
+        Some("Extension") if item["kind"] == "web.search" => {
+            ("web_search", serde_json::json!({ "query": item["query"] }))
+        }
+        _ => return,
+    };
+    if let Some(exec) = log.codex_exec.take()
+        && let Some(&index) = log.calls.get(&exec)
+        && index + 1 == log.messages.len()
+        && log.messages[index].call.as_ref().is_some_and(|call| call.name == "exec" && call.done == 0)
+    {
+        log.messages.pop();
+        log.calls.remove(&exec);
+    }
+    let Some(call) = log.call(Some(id), name, &input) else { return };
+    if let Some(changes) = item["changes"].as_object() {
+        call.detail = changes.keys().next().cloned().unwrap_or_default();
+        for change in changes.values() {
+            let diff = change["unified_diff"].as_str().unwrap_or_default();
+            call.patch(diff.lines().filter(|line| {
+                (line.starts_with('+') || line.starts_with('-')) && !line.starts_with("+++") && !line.starts_with("---")
+            }));
+        }
+    }
+    let output = item["aggregated_output"].as_str().or(item["stdout"].as_str()).unwrap_or_default().to_string();
+    let failed = item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0);
+    let text = if output.trim().is_empty() && !failed { "Done".to_string() } else { summary(&output) };
+    log.result(id, text, &output, failed);
+}
+
 fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
     match json["type"].as_str() {
@@ -1091,6 +1143,7 @@ fn codex(json: &Value, log: &mut Log) {
                     log.say(Role::User, &format!("!{}", tag(record, "command").unwrap_or_default()));
                     log.attach(Command::Shell, result.split_once("Output:").map_or("", |(_, output)| output));
                 }
+                None if text.starts_with("# AGENTS.md instructions for ") => {}
                 None => codex_message(log, Role::User, &text, id, CodexSource::Response),
             }
         }
@@ -1120,6 +1173,18 @@ fn codex(json: &Value, log: &mut Log) {
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
             let name = payload["name"].as_str().unwrap_or("tool");
+            if name == "exec" && payload["type"] == "custom_tool_call" {
+                log.codex_exec = payload["call_id"].as_str().map(String::from);
+                let script = input.as_str().unwrap_or_default();
+                let command = exec_command(script)
+                    .or_else(|| script.split('`').nth(1).filter(|_| script.contains('`')).map(String::from))
+                    .unwrap_or_else(|| script.to_string());
+                let shown = serde_json::json!({ "command": command });
+                if let Some(call) = log.call(payload["call_id"].as_str(), name, &shown) {
+                    call.input = capped(script);
+                }
+                return;
+            }
             let call = log.call(payload["call_id"].as_str(), name, input);
             if let (Some(call), Some(patch)) = (call, input.as_str().filter(|_| name == "apply_patch")) {
                 let file = patch.lines().find_map(|line| {
@@ -1866,6 +1931,60 @@ mod tests {
         assert!(taken("! ls", &pi[0]));
         assert!(taken("!! pwd", &pi[1]));
         assert!(taken("!git status", &codex[0]));
+    }
+
+    #[test]
+    fn shows_codex_code_mode_actions_as_calls() {
+        let item =
+            |item: &str| format!(r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{item}}}}}"#);
+        let exec = |id: &str, script: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"custom_tool_call","name":"exec","call_id":"{id}","input":{script:?}}}}}"#
+            )
+        };
+        let output = |id: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"{id}","output":"Script completed"}}}}"#
+            )
+        };
+        let lines = [
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /work\n\nBe brief."}]}}"##.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix it"}]}}"#.to_string(),
+            exec("e1", "await run(`ls -la`)"),
+            item(r#"{"type":"CommandExecution","id":"x1","command":["/bin/zsh","-lc","ls -la"],"status":"completed","aggregated_output":"a.rs\nb.rs\n","exit_code":0}"#),
+            item(r#"{"type":"CommandExecution","id":"x2","command":["/bin/zsh","-lc","false"],"status":"failed","aggregated_output":"","exit_code":1}"#),
+            output("e1"),
+            exec("e2", "await patch()"),
+            item(r#"{"type":"FileChange","id":"x3","changes":{"/work/a.rs":{"type":"update","unified_diff":"@@ -1 +1 @@\n-old\n+new\n+more"}},"status":"completed","stdout":"Success. Updated the following files:\nM a.rs\n"}"#),
+            item(r#"{"type":"ImageView","id":"x4","path":"file:///work/shot.png"}"#),
+            item(r#"{"type":"Extension","kind":"web.search","id":"x5","query":"rust enums"}"#),
+            output("e2"),
+            exec("e3", "text(await tools.write_stdin({session_id:1}))"),
+            output("e3"),
+            exec("e4", r#"text(await tools.exec_command({cmd:"touch a.txt",sandbox_permissions:"require_escalated"}))"#),
+        ];
+        let messages = parse(Format::Codex, lines.iter().map(String::as_str));
+        assert_eq!(
+            roles(&messages),
+            vec![
+                (Role::User, "fix it"),
+                (Role::Tool, "exec_command ls -la"),
+                (Role::Tool, "exec_command false"),
+                (Role::Tool, "apply_patch"),
+                (Role::Tool, "view_image /work/shot.png"),
+                (Role::Tool, "web_search rust enums"),
+                (Role::Tool, "exec text(await tools.write_stdin({session_id:1}))"),
+                (Role::Tool, "exec touch a.txt"),
+            ]
+        );
+        let calls: Vec<&Call> = messages.iter().filter_map(|message| message.call.as_ref()).collect();
+        assert_eq!(
+            (calls[0].result.as_deref(), calls[0].failed, &*calls[0].output),
+            (Some("a.rs  +1 line"), false, "a.rs\nb.rs")
+        );
+        assert!(calls[1].failed);
+        assert_eq!((calls[2].detail.as_str(), calls[2].added, calls[2].removed), ("/work/a.rs", 2, 1));
+        assert_eq!(calls[5].result.as_deref(), Some("Script completed"));
     }
 
     #[test]

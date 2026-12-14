@@ -2602,7 +2602,7 @@ fn tally(call: &Call) -> Tally {
         "Bash" | "bash" | "shell" | "exec_command" | "local_shell" | "run_shell_command" => {
             Tally::Count("ran", "command")
         }
-        "Read" | "read" | "read_file" | "read_many_files" => Tally::Count("read", "file"),
+        "Read" | "read" | "read_file" | "read_many_files" | "view_image" => Tally::Count("read", "file"),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "write" | "write_file" | "replace"
         | "apply_patch" => Tally::Count("edited", "file"),
         "Grep" | "Glob" | "grep" | "glob" | "find" | "ls" | "search_file_content" | "list_directory" => {
