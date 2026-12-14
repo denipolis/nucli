@@ -98,6 +98,8 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.cache_ttl = parsed.cache_ttl;
     info.turn = parsed.turn;
     info.turns = parsed.turns;
+    info.turn = parsed.turn;
+    info.turns = parsed.turns;
     if request.usage {
         info.limits = agent.limits.map_or_else(|| parsed.limits.clone(), |limits| limits(&config, &parsed));
     }
@@ -306,6 +308,7 @@ fn scan(agent: &Agent, config: &Path, cwd: &Path) -> Found {
         AgentKind::Pi => {
             pi_windows(config, &mut found);
             pi_models(config, &mut found);
+        AgentKind::Codex => codex_models(config, &mut found),
         }
         AgentKind::Agy => found.models = crate::antigravity::models(),
         _ => {}
@@ -435,6 +438,30 @@ fn claude_servers(config: &Path, cwd: &Path, root: &Path, servers: &mut Vec<(Str
             }
         }
     }
+fn codex_models(config: &Path, found: &mut Found) {
+    let json = read_json(&config.join("models_cache.json"));
+    let mut models: Vec<&Value> =
+        json["models"].as_array().into_iter().flatten().filter(|model| model["visibility"] == "list").collect();
+    models.sort_by_key(|model| model["priority"].as_i64().unwrap_or(i64::MAX));
+    for model in models {
+        let Some(id) = model["slug"].as_str() else { continue };
+        if let Some(window) = model["context_window"].as_u64() {
+            let percent = model["effective_context_window_percent"].as_u64().unwrap_or(100);
+            found.windows.insert(id.to_string(), window * percent / 100);
+        }
+        let levels = model["supported_reasoning_levels"].as_array().into_iter().flatten();
+        found
+            .efforts
+            .insert(id.to_string(), levels.filter_map(|level| level["effort"].as_str()).map(String::from).collect());
+        found.models.push(Entry {
+            name: id.to_string(),
+            detail: model["display_name"].as_str().unwrap_or(id).to_string(),
+            description: model["description"].as_str().unwrap_or_default().to_string(),
+            ..Default::default()
+        });
+    }
+}
+
 }
 
 fn claude_windows(config: &Path, found: &mut Found) {
@@ -686,6 +713,14 @@ mod tests {
         write(&repo.join("AGENTS.md"), "repo");
         write(&cwd.join("AGENTS.override.md"), "override");
         write(&cwd.join("AGENTS.md"), "ignored");
+        write(
+            &home.join("models_cache.json"),
+            concat!(
+                r#"{"models":[{"slug":"model-b","display_name":"Model B","description":"Second","visibility":"list","priority":2,"context_window":100000,"effective_context_window_percent":95,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},"#,
+                r#"{"slug":"model-hidden","visibility":"hide","priority":0},"#,
+                r#"{"slug":"model-a","display_name":"Model A","visibility":"list","priority":1}]}"#,
+            ),
+        );
         write(&repo.join(".agents/skills/pdf/SKILL.md"), "---\nname: pdf\ndescription: PDFs\n---");
         write(&home.join("config.toml"), "[mcp_servers.github]\ncommand = \"gh\"");
         let started = SystemTime::now() - Duration::from_secs(60);
@@ -715,6 +750,11 @@ mod tests {
         assert_eq!(memory, [home.join("AGENTS.md"), repo.join("AGENTS.md"), cwd.join("AGENTS.override.md")]);
         assert_eq!(info.skills[0].name, "pdf");
         assert_eq!(info.mcp[0].name, "github");
+        let models: Vec<_> = info.models.iter().map(|model| (model.name.as_str(), model.detail.as_str())).collect();
+        assert_eq!(models, [("model-a", "Model A"), ("model-b", "Model B")]);
+        let found = discover(AgentKind::Codex.agent(), &home, &cwd);
+        assert_eq!(found.windows.get("model-b"), Some(&95000));
+        assert_eq!(found.efforts["model-b"], ["low", "high"]);
         assert_eq!(info.mcp[0].detail, "1 call");
         assert!(info.mcp[0].used);
         fs::remove_dir_all(root).unwrap();

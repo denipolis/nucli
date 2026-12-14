@@ -142,7 +142,7 @@ const CLAUDE: Agent = Agent {
     queue_key: Some(claude_queue),
     send_now: Some(SendNow::Key(b"\x18\x13")),
     compact: Some("/compact"),
-    effort: Some(Effort { command: "/effort", levels: &["low", "medium", "high", "xhigh", "max"] }),
+    effort: Some(Effort { command: "/effort {level}", levels: &["low", "medium", "high", "xhigh", "max"] }),
     model_flag: Some("--model"),
 };
 
@@ -186,7 +186,7 @@ const CODEX: Agent = Agent {
     queue_key: None,
     send_now: Some(SendNow::Interrupt),
     compact: Some("/compact"),
-    effort: None,
+    effort: Some(Effort { command: "/model {model} --reasoning={level}", levels: &["low", "medium", "high", "xhigh"] }),
     model_flag: Some("--model"),
 };
 
@@ -369,7 +369,7 @@ const PI: Agent = Agent {
     queue_key: Some(pi_queue),
     send_now: Some(SendNow::Interrupt),
     compact: Some("/compact"),
-    effort: Some(Effort { command: "/thinking", levels: &["off", "minimal", "low", "medium", "high"] }),
+    effort: Some(Effort { command: "/thinking {level}", levels: &["off", "minimal", "low", "medium", "high"] }),
     model_flag: Some("--model"),
 };
 

@@ -3498,11 +3498,15 @@ pub fn model_menu(
         items.push(crate::menu::Item::Separator);
     }
     let effort = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().effort.as_ref());
-    if let Some(effort) = effort.filter(|_| !info.efforts.is_empty()) {
+    if let Some(effort) = effort
+        .filter(|effort| !info.efforts.is_empty() && (info.model.is_some() || !effort.command.contains("{model}")))
+    {
         items.push(crate::menu::Item::Header("effort".into()));
         for level in &info.efforts {
             let current = info.effort.as_deref() == Some(level.as_str());
-            let (session, command) = (session.clone(), format!("{} {level}", effort.command));
+            let model = info.model.as_deref().unwrap_or_default();
+            let command = effort.command.replace("{model}", model).replace("{level}", level);
+            let session = session.clone();
             items.push(crate::menu::action(
                 format!("{} {level}", if current { "✓" } else { " " }),
                 move |_, _, cx| {
