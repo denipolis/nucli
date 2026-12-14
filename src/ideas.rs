@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::App;
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +172,8 @@ pub struct Idea {
     pub color: Option<ItemColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parked_note: Option<Note>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -359,6 +363,38 @@ pub fn ensure_note(notes: &mut Vec<Note>, idea: &mut Idea) {
     }
 }
 
+pub fn sync_notes(notes: &mut Vec<Note>, ideas: &mut [Idea]) {
+    let parents: HashSet<String> = ideas.iter().filter_map(|idea| idea.parent.clone()).collect();
+    for idea in ideas {
+        let piece = idea.parent.as_deref() == Some(PLAN)
+            && (parents.contains(&idea.id)
+                || idea.tab.is_some()
+                || idea.log.iter().any(|entry| matches!(entry.event, Event::Step { .. })));
+        let root = idea.parent.is_none();
+        if let Some(at) = notes.iter().position(|note| Some(&note.name) == idea.note.as_ref()) {
+            if !root && !piece && notes[at].automatic {
+                idea.parked_note = Some(notes.remove(at));
+                idea.note = None;
+            }
+        } else if piece || root {
+            let mut note = idea.parked_note.take().unwrap_or_else(|| Note {
+                name: idea.note.clone().unwrap_or_else(|| idea.id.clone()),
+                side: Side::Left,
+                ..Default::default()
+            });
+            let base = note.name.clone();
+            let mut suffix = 2;
+            while notes.iter().any(|existing| existing.name == note.name) {
+                note.name = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            note.automatic = true;
+            idea.note = Some(note.name.clone());
+            notes.push(note);
+        }
+    }
+}
+
 pub fn ensure_plan(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>) {
     if !ideas.iter().any(|idea| idea.id == PLAN) {
         let mut plan = Idea { id: PLAN.into(), title: "Plan".into(), ..Default::default() };
@@ -390,6 +426,9 @@ pub fn remove_note(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>, name: &str) -> 
 
 pub fn set_parent(ideas: &mut Vec<Idea>, id: &str, parent: Option<&str>) -> Result<(), String> {
     let at = ideas.iter().position(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
+    if ideas[at].parent.as_deref() == parent {
+        return Ok(());
+    }
     if let Some(parent) = parent {
         let target = ideas.iter().find(|idea| idea.id == parent).ok_or_else(|| format!("No idea {parent}."))?;
         if family(ideas, &ideas[at]).iter().any(|member| member.id == target.id) {
@@ -453,6 +492,7 @@ pub fn change<T>(
     store::store(cx).update(cx, |store, cx| {
         let state = store.workspace_mut(workspace).ok_or("The workspace is closed.")?;
         let done = run(&mut state.nucleus)?;
+        sync_notes(&mut state.nucleus.notes, &mut state.nucleus.ideas);
         store.changed(cx);
         Ok(done)
     })
@@ -564,6 +604,7 @@ pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut 
         let recorded = record(&mut state.nucleus.ideas, idea, by.clone(), event)?;
         let tab = state.nucleus.ideas.iter().find(|known| known.id == idea).and_then(|known| known.tab.clone());
         if matches!(recorded, Recorded::New(_)) {
+            sync_notes(&mut state.nucleus.notes, &mut state.nucleus.ideas);
             store.changed(cx);
         }
         Ok::<_, String>((recorded, tab))
@@ -834,5 +875,67 @@ mod tests {
         let file = crate::persist::NucleusFile { ideas: ideas.clone(), ..Default::default() };
         let back: crate::persist::NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(back.ideas, ideas);
+    }
+
+    #[test]
+    fn gives_saved_work_with_steps_or_an_agent_cards() {
+        let mut file: crate::persist::NucleusFile = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "notes": [{"name": "plan"}, {"name": "legacy", "folded": true}],
+                "ideas": [
+                    {"id": "plan", "note": "plan"},
+                    {"id": "alpha", "parent": "plan"},
+                    {"id": "beta", "parent": "plan", "tab": "agent"},
+                    {"id": "gamma", "parent": "plan"},
+                    {"id": "delta", "parent": "plan"},
+                    {"id": "step", "parent": "delta"},
+                    {"id": "legacy", "parent": "delta", "note": "legacy"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let step = Event::Step { id: "sample".into(), text: "Check sample".into() };
+        record(&mut file.ideas, "alpha", Actor::User, step).unwrap();
+        sync_notes(&mut file.notes, &mut file.ideas);
+        assert_eq!(
+            file.ideas.iter().map(|idea| idea.note.as_deref()).collect::<Vec<_>>(),
+            [Some("plan"), Some("alpha"), Some("beta"), None, Some("delta"), None, Some("legacy")]
+        );
+        assert!(file.notes[1].folded);
+        let saved = file.notes.clone();
+        sync_notes(&mut file.notes, &mut file.ideas);
+        assert_eq!(file.notes, saved);
+    }
+
+    #[test]
+    fn keeps_an_automatic_cards_layout_when_the_idea_moves() {
+        let (mut ideas, mut notes) = (Vec::new(), Vec::new());
+        ensure_plan(&mut notes, &mut ideas);
+        for (id, tab) in [("alpha", None), ("beta", Some("agent".into()))] {
+            assign(
+                &mut ideas,
+                Idea { id: id.into(), tab, parent: Some(PLAN.into()), ..Default::default() },
+                Actor::Nucleus,
+            )
+            .unwrap();
+        }
+        sync_notes(&mut notes, &mut ideas);
+        let note = notes.iter_mut().find(|note| note.name == "beta").unwrap();
+        note.folded = true;
+        note.side = Side::Right;
+        note.pinned = true;
+        note.position = Some([40.0, 60.0]);
+        let layout = note.clone();
+        set_parent(&mut ideas, "beta", Some("alpha")).unwrap();
+        sync_notes(&mut notes, &mut ideas);
+        assert_eq!(card(&ideas, &ideas[2]), Some("alpha"));
+        assert!(notes.iter().all(|note| note.name != "beta"));
+        let saved = serde_json::to_string(&ideas).unwrap();
+        let mut ideas = serde_json::from_str(&saved).unwrap();
+        set_parent(&mut ideas, "beta", Some(PLAN)).unwrap();
+        sync_notes(&mut notes, &mut ideas);
+        assert_eq!(notes.iter().find(|note| note.name == "beta"), Some(&layout));
+        assert!(notes.iter().all(|note| note.name != "alpha"));
     }
 }

@@ -70,7 +70,10 @@ fn note_out(note: &Note, ideas: &[crate::ideas::Idea], store: &Store, cx: &App) 
     };
     RemoteNote {
         name: note.name.clone(),
-        title: note.title.clone(),
+        title: match card {
+            Some(idea) if note.title.is_empty() && idea.id != crate::ideas::PLAN => idea.title().to_string(),
+            _ => note.title.clone(),
+        },
         text,
         tab: note.tab.clone(),
         changes: note.changes.as_ref().map(|path| path.to_string_lossy().into_owned()),
@@ -241,6 +244,7 @@ fn note_in(note: &RemoteNote, key: &Key) -> Note {
         groups: note.groups.clone(),
         position: note.position,
         checks,
+        automatic: false,
         hosted: Some(Hosted {
             latest: note.latest.clone(),
             decides: note.decides.map(Duration::from_secs),

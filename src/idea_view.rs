@@ -853,7 +853,7 @@ pub fn work_rows(
             continue;
         }
         let title = status.title();
-        let folded = crate::note_text::folded(note, title);
+        let folded = note.groups.get(title).copied().unwrap_or(!open && card.id != crate::ideas::PLAN);
         let color = crate::note_text::status(title, &theme);
         let add = (state.host.is_none() && open).then(|| add_action(note, &card.id, status, cx));
         let count = members.len();
@@ -1033,6 +1033,9 @@ fn idea_rows(
     let owner = idea.id.clone();
     let row = row.nucleus_menu(move |view, cx| crate::nucleus_actions::idea_menu(view, &owner, cx));
     rows.push(row.into_any_element());
+    if depth == 0 && of_note(state, note).is_some_and(|card| card.id == crate::ideas::PLAN) {
+        return;
+    }
     if let Some(reason) = idea.rejected() {
         rows.push(
             div()
@@ -1060,7 +1063,6 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
         .nucleus
         .ideas
         .iter()
-        .filter(|idea| idea.parent.is_none())
         .filter_map(|idea| {
             let name = idea.note.clone().filter(|name| state.nucleus.notes.iter().any(|known| known.name == *name))?;
             let (done, total) = idea.progress();

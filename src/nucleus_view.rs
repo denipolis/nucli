@@ -782,7 +782,10 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             format!("changes · {}", state.project(path).map(|project| project.display_name()).unwrap_or_default()),
         ),
         None if note.name == crate::ideas::PLAN => (icons::PLAN.into(), theme.accent, "plan".into()),
-        None => (icons::NOTE.into(), theme.yellow, note.name.clone()),
+        None => {
+            let title = idea_view::of_note(state, note).map_or(note.name.as_str(), |idea| idea.title());
+            (icons::NOTE.into(), theme.yellow, title.to_string())
+        }
     };
     let idea = idea_view::of_note(state, note);
     let color = note.color.or_else(|| idea.and_then(|idea| crate::ideas::color(&state.nucleus.ideas, idea)));

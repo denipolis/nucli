@@ -500,6 +500,8 @@ impl Workspace {
             let nucleus = &mut workspace.nucleus;
             crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
         }
+        let nucleus = &mut workspace.nucleus;
+        crate::ideas::sync_notes(&mut nucleus.notes, &mut nucleus.ideas);
         workspace
     }
 }

@@ -276,6 +276,8 @@ pub struct Note {
     pub color: Option<ItemColor>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub groups: std::collections::BTreeMap<String, bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

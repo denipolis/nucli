@@ -19,7 +19,8 @@ Replies are JSON, except tree.
   nucli idea check <idea>                     mark it done; confirms the user's check of it
   nucli idea reject <idea> <reason>           refuse the user's check of it: the reason shows on it
   nucli idea reopen <idea>                    mark it to do again
-  nucli idea parent <idea> <parent>|-         put it under another idea, or - for a card of its own
+  nucli idea parent <idea> <parent>           put it under another idea
+  nucli idea parent <idea> --none             make it top-level with its own card (- also works)
   nucli idea color <idea> <color>|-           color it and its children
   nucli idea remove <idea>... | --all         remove ideas with their children and cards
   nucli idea tree                             every idea as a tree: status, agent, progress, checks
@@ -39,7 +40,8 @@ Replies are JSON, except tree.
                                               into your prompt as [nucli] idea <idea>: answer to ...
   nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
-The idea plan is the overview: its children are the pieces of work, shown in the plan card and on the Board.
+The plan card lists each piece of work by status. A direct child with steps or an agent also gets its own
+card beside the chat. Click its line in the plan to find it. The Board shows all pieces of work.
 An agent works on the ideas assigned to it and may move and describe them; the user and the Nucleus on all.
 Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
 IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
@@ -73,6 +75,17 @@ pub(super) fn actor(caller: Option<&str>, cx: &App) -> Actor {
         None => Actor::User,
         Some(tab) if super::is_nucleus(Some(tab), cx) => Actor::Nucleus,
         Some(tab) => Actor::Tab(tab.into()),
+    }
+}
+
+fn parent_id(value: &str) -> Option<&str> {
+    (!matches!(value, "" | "-" | "none" | "--none")).then_some(value)
+}
+
+fn parent_target<'a>(args: &[&'a str]) -> Result<Option<&'a str>, String> {
+    match args {
+        [value] | ["--parent", value] => Ok(parent_id(value)),
+        _ => Err("Run `nucli idea parent <idea> <parent>|--none`.".into()),
     }
 }
 
@@ -139,18 +152,12 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 Ok(())
             })
         }
-        ["parent", idea, parent] => {
+        ["parent", idea, args @ ..] => {
+            let parent = parent_target(args)?;
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
             manages(&actor)?;
-            let parent = (!matches!(*parent, "-" | "none")).then(|| parent.to_string());
             let id = idea.to_string();
-            ideas::change(&workspace, cx, |nucleus| {
-                ideas::set_parent(&mut nucleus.ideas, &id, parent.as_deref())?;
-                let at = nucleus.ideas.iter().position(|known| known.id == id).ok_or("The idea is gone.")?;
-                let (notes, ideas) = (&mut nucleus.notes, &mut nucleus.ideas);
-                ideas::ensure_note(notes, &mut ideas[at]);
-                Ok(())
-            })?;
+            ideas::change(&workspace, cx, |nucleus| ideas::set_parent(&mut nucleus.ideas, &id, parent))?;
             json(format!("Moved idea {id}."))
         }
         ["remove", "--all"] => {
@@ -333,7 +340,7 @@ fn add(
     while let Some(flag) = flags.next() {
         let value = *flags.next().ok_or(format!("{flag} needs a value."))?;
         match *flag {
-            "--parent" => parent = (!matches!(value, "-" | "none")).then(|| value.to_string()),
+            "--parent" => parent = parent_id(value).map(String::from),
             "--tab" => fresh.tab = Some(find(caller, Some(&value.to_string()), cx)?.read(cx).id.clone()),
             "--status" => fresh.status = status_named(value)?,
             "--color" => fresh.color = Some(super::color_named(value)?),
@@ -361,7 +368,6 @@ fn add(
         if fresh.parent.as_deref() == Some(PLAN) {
             ideas::ensure_plan(&mut nucleus.notes, &mut nucleus.ideas);
         }
-        ideas::ensure_note(&mut nucleus.notes, &mut fresh);
         ideas::assign(&mut nucleus.ideas, fresh, by)
     })?;
     if let Some(tab) = tab {
@@ -502,12 +508,9 @@ fn assign(
     {
         return Err(format!("No note {note}. Run `nucli notes`."));
     }
-    let note = (parent.is_none() && !known).then(|| note.unwrap_or_else(|| idea.clone()));
+    let note = note.filter(|_| parent.is_none() && !known);
     let mut assigned = Idea { id: idea.clone(), tab: Some(tab.clone()), note, parent, ..Default::default() };
     let fresh = ideas::change(&workspace, cx, |nucleus| {
-        if !known {
-            ideas::ensure_note(&mut nucleus.notes, &mut assigned);
-        }
         if let Some(found) = nucleus.ideas.iter().find(|found| found.id == assigned.id) {
             assigned.parent = found.parent.clone();
         }
@@ -541,6 +544,16 @@ fn record(caller: Option<&str>, actor: Actor, idea: &str, event: Event, cx: &mut
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    #[test]
+    fn parent_accepts_each_form_for_a_top_level_idea() {
+        for args in [&["-"][..], &["--none"], &[""], &["none"], &["--parent", "-"], &["--parent", ""]] {
+            assert_eq!(parent_target(args), Ok(None));
+        }
+        assert_eq!(parent_target(&["sample"]), Ok(Some("sample")));
+        assert_eq!(parent_target(&["--parent", "sample"]), Ok(Some("sample")));
+        assert!(parent_target(&[]).is_err());
+    }
 
     #[test]
     fn moving_to_todo_preserves_unresolved_attention() {
