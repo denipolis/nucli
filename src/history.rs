@@ -340,6 +340,11 @@ fn claude_meta(path: &Path, modified: SystemTime) -> Meta {
     Meta { modified, id: None, cwd, title: custom.or(generated).or(prompt) }
 }
 
+pub fn codex_thread(path: &Path) -> (Option<PathBuf>, Option<String>) {
+    let meta = codex_meta(path, SystemTime::UNIX_EPOCH);
+    (meta.cwd, meta.title)
+}
+
 fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
     let mut meta = Meta { modified, id: None, cwd: None, title: None };
     for line in read_prefix(path, 524288).lines() {

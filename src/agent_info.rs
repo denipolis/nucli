@@ -21,6 +21,8 @@ pub struct Request {
     pub cwd: PathBuf,
     pub started: Option<SystemTime>,
     pub conversation: Option<String>,
+    pub taken: Vec<String>,
+    pub screen: Option<String>,
     pub dirs: Vec<PathBuf>,
     pub usage: bool,
 }
@@ -96,8 +98,6 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.models = found.models.clone();
     info.replied = parsed.replied;
     info.cache_ttl = parsed.cache_ttl;
-    info.turn = parsed.turn;
-    info.turns = parsed.turns;
     info.turn = parsed.turn;
     info.turns = parsed.turns;
     if request.usage {
@@ -308,9 +308,9 @@ fn scan(agent: &Agent, config: &Path, cwd: &Path) -> Found {
         AgentKind::Pi => {
             pi_windows(config, &mut found);
             pi_models(config, &mut found);
-        AgentKind::Codex => codex_models(config, &mut found),
         }
         AgentKind::Agy => found.models = crate::antigravity::models(),
+        AgentKind::Codex => codex_models(config, &mut found),
         _ => {}
     }
     for (template, key) in agent.mcp {
@@ -438,6 +438,8 @@ fn claude_servers(config: &Path, cwd: &Path, root: &Path, servers: &mut Vec<(Str
             }
         }
     }
+}
+
 fn codex_models(config: &Path, found: &mut Found) {
     let json = read_json(&config.join("models_cache.json"));
     let mut models: Vec<&Value> =
@@ -460,8 +462,6 @@ fn codex_models(config: &Path, found: &mut Found) {
             ..Default::default()
         });
     }
-}
-
 }
 
 fn claude_windows(config: &Path, found: &mut Found) {
@@ -581,13 +581,13 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
         .get(&key)
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && !claimed(path, &request.taken))
         .cloned();
     if cached.is_some() {
         return cached;
     }
     let found = dirs.iter().find_map(|dir| match format {
-        Format::Codex => codex_rollout(dir, &request.cwd, id, since),
+        Format::Codex => codex_rollout(dir, &request.cwd, id, since, &request.taken, request.screen.as_deref()),
         Format::Pi => {
             let folder = history::pi_session_dir(dir, &request.cwd);
             match id {
@@ -637,7 +637,24 @@ pub fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-fn codex_rollout(dir: &Path, cwd: &Path, id: Option<&str>, since: SystemTime) -> Option<PathBuf> {
+fn claimed(path: &Path, taken: &[String]) -> bool {
+    path.file_stem().is_some_and(|stem| taken.iter().any(|id| stem.to_string_lossy().ends_with(id.as_str())))
+}
+
+fn shown(screen: &str, prompt: &str) -> bool {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt: String = words(prompt).chars().take(40).collect();
+    !prompt.is_empty() && words(screen).contains(&prompt)
+}
+
+fn codex_rollout(
+    dir: &Path,
+    cwd: &Path,
+    id: Option<&str>,
+    since: SystemTime,
+    taken: &[String],
+    screen: Option<&str>,
+) -> Option<PathBuf> {
     let day = |time: SystemTime| time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 / 86400;
     let (first, last) = (day(since) - 1, day(SystemTime::now()) + 1);
     let mut files: Vec<(SystemTime, PathBuf)> = (first..=last)
@@ -661,13 +678,10 @@ fn codex_rollout(dir: &Path, cwd: &Path, id: Option<&str>, since: SystemTime) ->
             .find(|path| named(path, id))
             .or_else(|| history::codex_files(dir).into_iter().map(|(path, _)| path).find(|path| named(path, id)));
     }
-    files.into_iter().map(|(_, path)| path).find(|path| {
-        let mut head = String::new();
-        if let Ok(file) = File::open(path) {
-            let _ = file.take(262144).read_to_string(&mut head);
-        }
-        let first = head.lines().next().and_then(|line| serde_json::from_str::<Value>(line).ok()).unwrap_or_default();
-        first["payload"]["cwd"].as_str().map(Path::new) == Some(cwd)
+    files.into_iter().map(|(_, path)| path).filter(|path| !claimed(path, taken)).find(|path| {
+        let (folder, prompt) = history::codex_thread(path);
+        folder.as_deref() == Some(cwd)
+            && screen.is_none_or(|screen| prompt.is_some_and(|prompt| shown(screen, &prompt)))
     })
 }
 
@@ -713,6 +727,8 @@ mod tests {
         write(&repo.join("AGENTS.md"), "repo");
         write(&cwd.join("AGENTS.override.md"), "override");
         write(&cwd.join("AGENTS.md"), "ignored");
+        write(&repo.join(".agents/skills/pdf/SKILL.md"), "---\nname: pdf\ndescription: PDFs\n---");
+        write(&home.join("config.toml"), "[mcp_servers.github]\ncommand = \"gh\"");
         write(
             &home.join("models_cache.json"),
             concat!(
@@ -721,8 +737,6 @@ mod tests {
                 r#"{"slug":"model-a","display_name":"Model A","visibility":"list","priority":1}]}"#,
             ),
         );
-        write(&repo.join(".agents/skills/pdf/SKILL.md"), "---\nname: pdf\ndescription: PDFs\n---");
-        write(&home.join("config.toml"), "[mcp_servers.github]\ncommand = \"gh\"");
         let started = SystemTime::now() - Duration::from_secs(60);
         let (year, month, day) = civil(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86400);
         let rollout = home.join(format!("sessions/{year:04}/{month:02}/{day:02}/rollout-2025-c-9.jsonl"));
@@ -739,6 +753,8 @@ mod tests {
             cwd: cwd.clone(),
             started: Some(started),
             conversation: None,
+            taken: Vec::new(),
+            screen: None,
             dirs: vec![home.clone()],
             usage: false,
         };
@@ -750,14 +766,52 @@ mod tests {
         assert_eq!(memory, [home.join("AGENTS.md"), repo.join("AGENTS.md"), cwd.join("AGENTS.override.md")]);
         assert_eq!(info.skills[0].name, "pdf");
         assert_eq!(info.mcp[0].name, "github");
+        assert_eq!(info.mcp[0].detail, "1 call");
+        assert!(info.mcp[0].used);
         let models: Vec<_> = info.models.iter().map(|model| (model.name.as_str(), model.detail.as_str())).collect();
         assert_eq!(models, [("model-a", "Model A"), ("model-b", "Model B")]);
         let found = discover(AgentKind::Codex.agent(), &home, &cwd);
         assert_eq!(found.windows.get("model-b"), Some(&95000));
         assert_eq!(found.efforts["model-b"], ["low", "high"]);
-        assert_eq!(info.mcp[0].detail, "1 call");
-        assert!(info.mcp[0].used);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn skips_codex_rollouts_other_tabs_claimed() {
+        let home = temp_dir("codex-claimed");
+        let now = SystemTime::now();
+        let (year, month, day) = civil(now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86400);
+        let folder = home.join(format!("sessions/{year:04}/{month:02}/{day:02}"));
+        let meta = r#"{"type":"session_meta","payload":{"cwd":"/work"}}"#;
+        write(&folder.join("rollout-x-older.jsonl"), meta);
+        write(&folder.join("rollout-y-newer.jsonl"), meta);
+        let since = now - Duration::from_secs(60);
+        let found = |taken: &[String]| {
+            codex_rollout(&home, Path::new("/work"), None, since, taken, None)
+                .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        };
+        assert!(found(&[]).is_some());
+        let one = found(&[]).unwrap();
+        let other = if one.contains("older") { "newer" } else { "older" };
+        let id = one.trim_end_matches(".jsonl").rsplit('-').next().unwrap().to_string();
+        assert!(found(std::slice::from_ref(&id)).is_some_and(|name| name.contains(other)));
+        assert_eq!(found(&["older".into(), "newer".into()]), None);
+        let prompted = |prompt: &str| {
+            format!(
+                r#"{meta}
+{{"type":"event_msg","payload":{{"type":"user_message","message":"{prompt}"}}}}"#
+            )
+        };
+        write(&folder.join("rollout-x-older.jsonl"), &prompted("Rename the parser module"));
+        write(&folder.join("rollout-y-newer.jsonl"), &prompted("Add a test for the totals"));
+        let on = |screen: &str| {
+            codex_rollout(&home, Path::new("/work"), None, since, &[], Some(screen))
+                .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        };
+        assert_eq!(on("  >_ Codex\n› Rename the parser\nmodule\n").as_deref(), Some("rollout-x-older.jsonl"));
+        assert_eq!(on("› Add a test for the totals").as_deref(), Some("rollout-y-newer.jsonl"));
+        assert_eq!(on("› Ask Codex to do anything"), None);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -790,6 +844,8 @@ mod tests {
             cwd: cwd.clone(),
             started: None,
             conversation: Some("s-1".into()),
+            taken: Vec::new(),
+            screen: None,
             dirs: vec![config.clone()],
             usage: false,
         };
@@ -840,6 +896,8 @@ mod tests {
             cwd,
             started: Some(SystemTime::now() - Duration::from_secs(60)),
             conversation: None,
+            taken: Vec::new(),
+            screen: None,
             dirs: vec![home.clone()],
             usage: false,
         };

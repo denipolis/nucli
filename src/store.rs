@@ -1367,7 +1367,8 @@ pub fn spec(
 fn codex_conversation(session: &Session, taken: &std::collections::HashSet<String>, cx: &App) -> Option<String> {
     let name = session.profile.as_ref()?;
     let profile = settings::get(cx).agents.iter().find(|profile| &profile.name == name)?;
-    crate::history::newest_codex_conversation(&profile.data_dir()?, &session.project, session.started, taken)
+    let cwd = session.worktree.as_ref().map_or(&session.project, |worktree| &worktree.path);
+    crate::history::newest_codex_conversation(&profile.data_dir()?, cwd, session.started, taken)
 }
 
 pub fn resume_target(profile: &AgentProfile, cwd: &Path, conversation: Option<String>) -> (Option<String>, bool) {

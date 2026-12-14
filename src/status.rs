@@ -21,6 +21,8 @@ struct Job {
     root: Option<u32>,
     own: Option<AgentProfile>,
     conversation: Option<String>,
+    taken: Vec<String>,
+    screen: Option<String>,
     nucleus: Option<(AgentKind, PathBuf, PathBuf)>,
     chat: Option<Option<u64>>,
     outputs: Vec<PathBuf>,
@@ -92,6 +94,8 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
             cwd,
             started: info.started,
             conversation,
+            taken: job.taken.clone(),
+            screen: job.screen.clone(),
             dirs: dirs.clone(),
             usage: usage
                 && !(kind == Some(AgentKind::Claude)
@@ -113,7 +117,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         }
         let id = match agent {
             AgentKind::Claude => &claude.as_ref()?.session_id,
-            AgentKind::Agy => {
+            AgentKind::Agy | AgentKind::Codex => {
                 let info = info.as_ref()?;
                 info.transcript.as_ref()?;
                 info.conversation.as_ref()?
@@ -282,6 +286,14 @@ impl Store {
         }
         let profiles = settings::get(cx).agents.clone();
         let usage = settings::get(cx).usage_limits;
+        let conversations: Vec<(String, String)> = self
+            .sessions
+            .values()
+            .filter_map(|entity| {
+                let session = entity.read(cx);
+                Some((session.id.clone(), session.conversation.clone()?))
+            })
+            .collect();
         let jobs: Vec<Job> = self
             .sessions
             .values()
@@ -298,6 +310,13 @@ impl Store {
                     root: session.terminal.pid,
                     own: own.cloned(),
                     conversation: session.conversation.clone(),
+                    taken: conversations
+                        .iter()
+                        .filter(|(id, _)| *id != session.id)
+                        .map(|(_, conversation)| conversation.clone())
+                        .collect(),
+                    screen: (session.conversation.is_none() && session.kind == Kind::Agent)
+                        .then(|| session.terminal.screen_lines().join("\n")),
                     nucleus: self
                         .nucleus_scope(&session.id)
                         .map(|(kind, dir)| (kind, dir.to_path_buf(), session.project.clone())),
@@ -328,7 +347,15 @@ impl Store {
             let results: Vec<(String, Probe)> = cx
                 .background_executor()
                 .spawn(async move {
-                    jobs.iter().map(|job| (job.id.clone(), probe(job, &profiles, &known, usage))).collect()
+                    let mut claimed: Vec<String> = Vec::new();
+                    jobs.into_iter()
+                        .map(|mut job| {
+                            job.taken.extend(claimed.iter().cloned());
+                            let probe = probe(&job, &profiles, &known, usage);
+                            claimed.extend(probe.info.as_ref().and_then(|info| info.conversation.clone()));
+                            (job.id, probe)
+                        })
+                        .collect()
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
@@ -539,7 +566,9 @@ impl Session {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();
         }
-        let reported = self.agent.filter(|kind| kind.agent().conversation == ConversationId::Reported);
+        let reported = self
+            .agent
+            .filter(|kind| matches!(kind.agent().conversation, ConversationId::Reported | ConversationId::LookedUp));
         if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
             && reported.is_some()
             && AgentKind::from_executable(&info.agent) == reported

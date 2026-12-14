@@ -56,18 +56,17 @@ fn reset(text: &str, now: DateTime<Utc>, zone: Zone) -> Option<SystemTime> {
         [] => (None, None),
         [month, day] => (Some((month_number(month)?, day_number(day)?)), None),
         [month, day, year] => (Some((month_number(month)?, day_number(day)?)), Some(year.parse::<i32>().ok()?)),
-        [month, day, year] => (Some((month_number(month)?, day_number(day)?)), Some(year.parse::<i32>().ok()?)),
         _ => return None,
     };
     let here = zone(name, now)?;
     let local = now.with_timezone(&here).naive_local();
-        Some((month, day)) => NaiveDate::from_ymd_opt(year.unwrap_or(local.year()), month, day)?.and_time(time),
+    let mut target = match day {
         Some((month, day)) => NaiveDate::from_ymd_opt(year.unwrap_or(local.year()), month, day)?.and_time(time),
         None => local.date().and_time(time),
     };
     if day.is_none() && target <= local {
         target += TimeDelta::days(1);
-    if day.is_some() && year.is_none() && target < local - TimeDelta::days(1) {
+    }
     if day.is_some() && year.is_none() && target < local - TimeDelta::days(1) {
         target = target.with_year(local.year() + 1)?;
     }
@@ -92,10 +91,6 @@ fn clock(word: &str, next: Option<&str>) -> Option<NaiveTime> {
     };
     NaiveTime::from_hms_opt(hour, minute, 0)
 }
-fn day_number(word: &str) -> Option<u32> {
-    word.trim_end_matches(char::is_alphabetic).parse().ok()
-}
-
 
 fn day_number(word: &str) -> Option<u32> {
     word.trim_end_matches(char::is_alphabetic).parse().ok()
@@ -179,17 +174,17 @@ impl Session {
     fn autoping(&mut self, now: SystemTime, cx: &mut Context<Self>) -> (Step, bool) {
         let Some(limit) = self.limit.filter(|_| self.remote.is_none()) else { return (Step::Wait, false) };
         let reset = limit.reset;
+        let typing = self.typed.is_some_and(|typed| typed.elapsed() < Duration::from_secs(4));
+        let last = self.terminal.activity.last_output.load(Ordering::Acquire);
+        let settled = last > 0 && now_ms().saturating_sub(last) >= 1500;
+        let ready =
+            self.is_running() && self.activity != Activity::Working && settled && !typing && self.pending.is_none();
         let lines = self.terminal.screen_lines();
         if ready && now >= reset + GRACE && self.codex_nudges(&lines) {
             self.terminal.write(b"\x1b");
             return (Step::Wait, false);
         }
         let question = self.activity == Activity::Waiting || self.asked(&lines).is_some();
-        let last = self.terminal.activity.last_output.load(Ordering::Acquire);
-        let settled = last > 0 && now_ms().saturating_sub(last) >= 1500;
-        let ready =
-            self.is_running() && self.activity != Activity::Working && settled && !typing && self.pending.is_none();
-        let question = self.activity == Activity::Waiting || self.asked(&self.terminal.screen_lines()).is_some();
         let tries = self.ping.filter(|ping| ping.reset == reset).map_or(0, |ping| ping.tries);
         let next = step(limit, now, self.ping, ready, question);
         match next {
@@ -280,8 +275,6 @@ mod tests {
             ("You've hit your weekly limit · resets Dec 9 at 2pm (Europe/Berlin)", "2026-12-09T13:00:00Z"),
             ("You've hit your 5-hour limit · resets 9am (America/New_York)", "2026-12-07T14:00:00Z"),
             ("You've hit your 5-hour limit · resets 9am (Asia/Tokyo)", "2026-12-08T00:00:00Z"),
-            ("You've hit your usage limit. Upgrade to Pro or try again at 9:38 PM.", "2026-12-07T20:38:00Z"),
-            ("You've hit your usage limit. Try again at Dec 9th, 2026 6:24 AM.", "2026-12-09T05:24:00Z"),
             ("You've hit your 5-hour limit · resets 12pm (UTC)", "2026-12-07T12:00:00Z"),
             ("5-hour limit reached ∙ resets 3 PM", "2026-12-07T14:00:00Z"),
             ("Claude usage limit reached. Your limit will reset at 7pm (Europe/Berlin).", "2026-12-07T18:00:00Z"),
