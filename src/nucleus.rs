@@ -204,7 +204,7 @@ const LINES: [(Feature, &str, &str); 11] = [
     (Feature::DecideUnanswered, "- On [nucli] ... the user did not answer:", ""),
     (
         Feature::Reviews,
-        "- When work is ready for the user, ask for a review",
+        "- Ask for a review with",
         "- When work is ready for the user, tell them in a line or two what changed and where.",
     ),
     (
