@@ -26,7 +26,14 @@ pub fn family<'a>(state: &'a Workspace, idea: &'a Idea) -> Vec<&'a Idea> {
 }
 
 pub fn progress(state: &Workspace, note: &Note) -> (usize, usize) {
-    of_note(state, note).map_or((0, 0), Idea::progress)
+    of_note(state, note).map_or((0, 0), |idea| family_progress(&family(state, idea)))
+}
+
+pub fn family_progress(family: &[&Idea]) -> (usize, usize) {
+    family
+        .iter()
+        .map(|member| member.progress())
+        .fold((0, 0), |(done, total), (steps, count)| (done + steps, total + count))
 }
 
 fn line(glyph: &'static str, color: Hsla, text: String, muted: Hsla) -> AnyElement {
@@ -312,73 +319,7 @@ fn agent_row(state: &Workspace, child: &Idea, cx: &mut Context<WorkspaceView>) -
         .into_any_element()
 }
 
-pub fn plan_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
-    if note.name != "plan" {
-        return Vec::new();
-    }
-    let theme = ui::theme(cx);
-    let lines = state
-        .nucleus
-        .ideas
-        .iter()
-        .filter(|idea| idea.parent.is_none())
-        .map(|idea| {
-            let family = family(state, idea);
-            let asks = family.iter().map(|member| member.pending().len()).sum::<usize>();
-            let blocked = family.iter().any(|member| !member.blockers().is_empty());
-            let (done, total) = idea.progress();
-            let finished = total > 0 && done == total && asks == 0 && !blocked;
-            let linked =
-                idea.note.as_ref().and_then(|name| state.nucleus.notes.iter().find(|known| known.name == *name));
-            let title = linked
-                .map(|linked| if linked.title.is_empty() { linked.name.clone() } else { linked.title.clone() })
-                .unwrap_or_else(|| idea.id.clone());
-            let badge = match (asks, blocked) {
-                (0, false) => None,
-                (0, true) => Some((icons::CROSS.to_string(), theme.orange)),
-                (asks, _) => Some((format!("{} {asks}", icons::QUESTION), theme.orange)),
-            };
-            let row = div()
-                .id(SharedString::from(format!("plan-idea-{}", idea.id)))
-                .flex()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(10.0))
-                        .text_color(if finished { theme.green } else { theme.muted })
-                        .child(if finished { "✓" } else { "○" }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(finished, |this| this.text_color(theme.faint))
-                        .child(title),
-                )
-                .children(badge.map(|(text, color)| div().flex_none().text_color(color).child(text)))
-                .when(total > 0, |this| {
-                    let color = if done == total { theme.green } else { theme.faint };
-                    this.child(div().flex_none().text_color(color).child(format!("{done}/{total}")))
-                });
-            match linked.map(|linked| linked.name.clone()) {
-                Some(name) => row
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.stop_propagation();
-                        crate::nucleus_view::flash(view, name.clone(), cx);
-                    }))
-                    .into_any_element(),
-                None => row.into_any_element(),
-            }
-        })
-        .collect();
-    let mut rows = Vec::new();
-    group(note, "Ideas", theme.accent, lines, &mut rows, cx);
-    rows
-}
+pub use crate::note_text::idea_rows as plan_rows;
 
 pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -5,11 +7,13 @@ use gpui::{
 };
 
 use crate::chat_text::Block;
+use crate::ideas::Idea;
 use crate::persist::{Check, Note};
 use crate::store::Workspace;
+use crate::theme::Theme;
 use crate::uplink::protocol::{NotePick, NucleusAction};
 use crate::window::WorkspaceView;
-use crate::{icons, nucleus_view, ui};
+use crate::{icons, idea_view, note_ui, nucleus_view, ui};
 use nucli_core::notes::count;
 pub use nucli_core::notes::{DONE, closed, linked, outline, plain, status};
 
@@ -227,8 +231,12 @@ fn indent(line: &str) -> usize {
 }
 
 fn blocks(lines: &[String]) -> impl Iterator<Item = (usize, Block<'_>)> {
+    parsed_lines(lines.iter().map(String::as_str))
+}
+
+fn parsed_lines<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = (usize, Block<'a>)> {
     let mut code = false;
-    lines.iter().enumerate().filter_map(move |(index, line)| {
+    lines.enumerate().filter_map(move |(index, line)| {
         let fence = line.trim_start().starts_with("```");
         code ^= fence;
         (!fence && !code).then(|| (index, crate::chat_text::block(line)))
@@ -364,20 +372,11 @@ pub fn heading(
 ) -> AnyElement {
     let theme = ui::theme(cx);
     let (name, key) = (note.name.clone(), title.to_string());
-    let chevron = if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
-    div()
-        .id(SharedString::from(format!("note-group-{}-{title}", note.name)))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .mt(px(2.0))
-        .text_color(color.unwrap_or(theme.muted))
-        .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().min_w(px(10.0)).text_color(theme.faint).child(chevron))
-        .child(
-            div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(crate::chat::inline(title, &theme)),
-        )
-        .when(count > 0, |this| this.child(div().flex_none().text_color(theme.faint).child(count.to_string())))
+    let id = SharedString::from(format!("note-group-{}-{title}", note.name));
+    let done = (title == DONE).then(|| format!("{count} done"));
+    let count = (count > 0 && done.is_none()).then_some(count);
+    note_ui::section(id, done.as_deref().unwrap_or(title), count, folded, color, &theme)
+        .mt(px(6.0))
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             nucleus_view::change_note(view, &name, cx, |note| {
@@ -405,7 +404,7 @@ fn with_add(note: &Note, title: &str, row: AnyElement, cx: &mut Context<Workspac
                 &theme,
             )
             .absolute()
-            .top(px(2.0))
+            .top(px(6.0))
             .right_0()
             .pl(px(6.0))
             .bg(theme.hover)
@@ -417,19 +416,132 @@ fn with_add(note: &Note, title: &str, row: AnyElement, cx: &mut Context<Workspac
         .into_any_element()
 }
 
+struct IdeaBadge {
+    progress: (usize, usize),
+    asks: usize,
+    blocked: bool,
+}
+
+impl IdeaBadge {
+    fn new(state: &Workspace, idea: &Idea) -> Self {
+        let family = idea_view::family(state, idea);
+        Self {
+            progress: idea_view::family_progress(&family),
+            asks: family.iter().map(|member| member.pending().len()).sum(),
+            blocked: family.iter().any(|member| !member.blockers().is_empty()),
+        }
+    }
+
+    fn finished(&self) -> bool {
+        let (done, total) = self.progress;
+        total > 0 && done == total && self.asks == 0 && !self.blocked
+    }
+
+    fn render(&self, tint: Hsla, theme: &Theme) -> AnyElement {
+        let (done, total) = self.progress;
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .when(self.asks > 0, |row| row.child(note_ui::chip(icons::QUESTION, self.asks.to_string(), theme.orange)))
+            .when(self.blocked, |row| row.child(note_ui::chip(icons::CROSS, "", theme.orange)))
+            .when(total > 0, |row| row.child(note_ui::meter(done, total, tint, theme)))
+            .into_any_element()
+    }
+}
+
+fn note_tint(state: &Workspace, note: &Note, theme: &Theme) -> Hsla {
+    color(&state.nucleus.notes, note).map_or(theme.yellow, |color| color.color(theme.dark))
+}
+
 fn badge(view: &WorkspaceView, state: &Workspace, target: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
-    let tint = color(&state.nucleus.notes, target).map_or(theme.faint, |color| color.color(theme.dark));
+    let tint = note_tint(state, target, &theme);
+    if let Some(idea) = idea_view::of_note(state, target) {
+        return IdeaBadge::new(state, idea).render(tint, &theme);
+    }
     let session = target.tab.as_ref().and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
-    let (glyph, color): (SharedString, _) = match session {
+    let (glyph, color) = match session {
         Some(session) => crate::sidebar::status_glyph(session, &theme, view.store(cx).tick_fast)
             .unwrap_or_else(|| (icons::LINK.into(), theme.faint)),
         None => match nucleus_view::progress(&target.text) {
             (_, 0) => (icons::LINK.into(), tint),
-            (done, total) => (format!("{done}/{total}").into(), if done == total { theme.green } else { tint }),
+            (done, total) => return note_ui::meter(done, total, tint, &theme).into_any_element(),
         },
     };
     div().flex_none().text_color(color).child(glyph).into_any_element()
+}
+
+fn unlinked_ideas<'a>(state: &'a Workspace, plan: &Note) -> Vec<&'a Idea> {
+    let links: HashSet<_> = parsed_lines(plan.text.lines())
+        .filter_map(|(_, block)| match block {
+            Block::Item(_, _, item) => target(&state.nucleus.notes, linked(item).1?).map(|note| note.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    state
+        .nucleus
+        .ideas
+        .iter()
+        .filter(|idea| idea.parent.is_none() && idea.note.as_deref().is_none_or(|name| !links.contains(name)))
+        .collect()
+}
+
+pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    if note.name != "plan" || state.nucleus.ideas.is_empty() {
+        return Vec::new();
+    }
+    let ideas = unlinked_ideas(state, note);
+    if ideas.is_empty() {
+        return Vec::new();
+    }
+    let folded = folded(note, "Ideas");
+    let mut rows = vec![heading(note, "Ideas", ideas.len(), folded, None, cx)];
+    if folded {
+        return rows;
+    }
+    let theme = ui::theme(cx);
+    for idea in ideas {
+        let linked = idea.note.as_ref().and_then(|name| state.nucleus.notes.iter().find(|note| note.name == *name));
+        let title = match linked {
+            Some(note) if note.title.is_empty() => &note.name,
+            Some(note) => &note.title,
+            None => &idea.id,
+        };
+        let tint = linked.map_or(theme.accent, |note| note_tint(state, note, &theme));
+        let badge = IdeaBadge::new(state, idea);
+        let finished = badge.finished();
+        let row = div()
+            .id(SharedString::from(format!("plan-idea-{}", idea.id)))
+            .flex()
+            .gap(px(6.0))
+            .hover(|style| style.bg(theme.hover))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(12.0))
+                    .text_color(if finished { theme.green } else { theme.muted })
+                    .child(if finished { "✓" } else { "○" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(if finished { theme.faint } else { theme.text })
+                    .child(title.clone()),
+            )
+            .child(badge.render(tint, &theme))
+            .when_some(linked, |row, note| {
+                let name = note.name.clone();
+                row.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    nucleus_view::flash(view, name.clone(), cx);
+                }))
+            });
+        rows.push(row.into_any_element());
+    }
+    rows
 }
 
 fn lines(
@@ -516,7 +628,7 @@ fn item_rows(
     let mark = div()
         .id(SharedString::from(format!("note-mark-{}-{index}", note.name)))
         .flex_none()
-        .min_w(px(10.0))
+        .min_w(px(12.0))
         .text_color(tint)
         .child(glyph.to_string())
         .when_some(choice, |this, (choice, tip)| {
@@ -536,11 +648,13 @@ fn item_rows(
         .flex()
         .gap(px(6.0))
         .pl(px(depth as f32 * 8.0))
+        .hover(|style| style.bg(theme.hover))
         .child(mark)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .text_color(theme.text)
                 .when(marker == "✓", |this| this.text_color(theme.faint))
                 .when(pending, |this| this.text_color(theme.muted))
                 .child(crate::chat::inline(shown, &theme)),
@@ -566,15 +680,13 @@ fn item_rows(
     let row = match target {
         Some(target) => {
             let name = target.name.clone();
-            row.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(
-                move |view, event: &gpui::ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    match (&agent, event.click_count()) {
-                        (Some(tab), 2) => crate::nucleus::watch(view, Some(tab.clone()), window, cx),
-                        _ => nucleus_view::flash(view, name.clone(), cx),
-                    }
-                },
-            ))
+            row.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                match (&agent, event.click_count()) {
+                    (Some(tab), 2) => crate::nucleus::watch(view, Some(tab.clone()), window, cx),
+                    _ => nucleus_view::flash(view, name.clone(), cx),
+                }
+            }))
         }
         None => row,
     };
@@ -593,7 +705,7 @@ fn item_rows(
     };
     let reason = reason.map(|reason| {
         div()
-            .pl(px(depth as f32 * 8.0 + 16.0))
+            .pl(px(depth as f32 * 8.0 + 18.0))
             .text_color(theme.orange)
             .child(crate::chat::inline(&reason, &theme))
             .into_any_element()
@@ -635,7 +747,74 @@ pub fn pick_item(workspace: &str, name: &str, item: &str, choice: Pick, cx: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ideas::{Actor, Event, record};
     use nucli_core::notes::Group;
+
+    fn idea_plan() -> (Workspace, Note) {
+        let mut state = Workspace::new("Test");
+        let plan =
+            Note { name: "plan".into(), text: "## Working\n- [ ] Late fees · api @fees".into(), ..Default::default() };
+        state.nucleus.notes = vec![
+            Note {
+                name: "fees".into(),
+                title: "Late fees".into(),
+                text: "- [x] Read\n- [ ] Test".into(),
+                ..Default::default()
+            },
+            Note { name: "banner".into(), title: "Banner".into(), ..Default::default() },
+        ];
+        let idea = |id: &str, note: Option<&str>, parent: Option<&str>| Idea {
+            id: id.into(),
+            tab: id.into(),
+            note: note.map(String::from),
+            parent: parent.map(String::from),
+            log: Vec::new(),
+        };
+        state.nucleus.ideas = vec![
+            idea("late-fees", Some("fees"), None),
+            idea("fees-tests", None, Some("late-fees")),
+            idea("banner", Some("banner"), None),
+        ];
+        (state, plan)
+    }
+
+    #[test]
+    fn plan_badge_counts_the_linked_idea_and_its_children() {
+        let (mut state, plan) = idea_plan();
+        let mut add = |idea: &str, event| {
+            record(&mut state.nucleus.ideas, idea, Actor::Tab(idea.into()), event).unwrap();
+        };
+        for (idea, total) in [("late-fees", 4), ("fees-tests", 2)] {
+            for step in 0..total {
+                let id = step.to_string();
+                add(idea, Event::Step { id: id.clone(), text: format!("Step {step}") });
+                if step < total / 2 {
+                    add(idea, Event::Done { step: id });
+                }
+            }
+            add(idea, Event::Question { id: "cap".into(), text: "Cap?".into(), options: Vec::new() });
+        }
+        add("late-fees", Event::Blocker { id: "rates".into(), text: "Missing rates".into() });
+        let item = &items(&plan)[0].key;
+        let fees = target(&state.nucleus.notes, linked(item).1.unwrap()).unwrap();
+        let badge = IdeaBadge::new(&state, idea_view::of_note(&state, fees).unwrap());
+        assert_eq!(badge.progress, (3, 6));
+        assert_eq!(badge.progress, idea_view::progress(&state, fees));
+        assert_eq!(badge.asks, 2);
+        assert!(badge.blocked);
+    }
+
+    #[test]
+    fn lists_only_root_ideas_without_a_plan_link() {
+        let (state, mut plan) = idea_plan();
+        plan.text.push_str("\nMention @banner\n```\n- [ ] Example @banner\n```");
+        plan.groups.insert("Working".into(), true);
+        assert_eq!(unlinked_ideas(&state, &plan), [&state.nucleus.ideas[2]]);
+        plan.text.push_str("\n- [ ] Banner · web @banner");
+        assert!(unlinked_ideas(&state, &plan).is_empty());
+        plan.text = edited(&plan.text, Edit::Done("Banner".into()));
+        assert!(unlinked_ideas(&state, &plan).is_empty());
+    }
 
     fn group<'a>(title: Option<&'a str>, lines: &[&'a str]) -> Group<'a> {
         Group { title, lines: lines.to_vec() }
