@@ -30,7 +30,7 @@ struct State {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     Queue,
     Postpone,
     Block,
@@ -51,7 +51,7 @@ enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Decision {
+pub(super) enum Decision {
     Now(Action),
     Ask(Action),
     Refuse,
@@ -278,11 +278,27 @@ pub(super) fn drop_card(
 ) {
     view.board.dragging = None;
     cx.notify();
-    let Some((card, actions)) = current(view, &drag.key, cx).filter(|(card, _)| card.column == drag.source) else {
-        hint(view, "This card changed while you were dragging it.", cx);
+    transition(view, &drag.key, drag.source, target, window, cx);
+}
+
+pub(super) fn choices(view: &WorkspaceView, state: &Workspace, card: &Card, cx: &App) -> [Decision; 5] {
+    let actions = Actions::for_card(view, state, card, cx);
+    super::COLUMNS.map(|target| decision(actions.state, card.column, target))
+}
+
+pub(super) fn transition(
+    view: &mut WorkspaceView,
+    key: &str,
+    source: Column,
+    target: Column,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Some((card, actions)) = current(view, key, cx).filter(|(card, _)| card.column == source) else {
+        hint(view, "This card changed.", cx);
         return;
     };
-    match decision(actions.state, drag.source, target) {
+    match decision(actions.state, source, target) {
         Decision::Refuse => hint(view, "This card cannot move there.", cx),
         Decision::Now(action) => apply(view, &card, action, cx),
         Decision::Ask(action) => ask(view, card, actions, action, target, window, cx),

@@ -1,6 +1,7 @@
 mod composer;
 mod detail;
 mod drag;
+mod quick;
 
 pub(crate) use composer::LeaveInput;
 
@@ -330,10 +331,7 @@ fn tile(
     let agent = agent_line(view, state, card, theme, cx);
     let key = card.key.clone();
     let group = SharedString::from(format!("board-{key}"));
-    let actions = card.tab.as_ref().filter(|tab| view.store(cx).session(tab).is_some()).map(|tab| {
-        let owner = card.attention.as_ref().map(|item| item.owner.as_str());
-        nucleus_view::agent_actions(view, tab, owner, group.clone(), cx).into_any_element()
-    });
+    let actions = quick::row(view, state, card, &group, theme, cx);
     let attention = card.attention.as_ref().map(|item| item.text.clone()).or_else(|| {
         if !card.postponed {
             return None;
@@ -373,16 +371,9 @@ fn tile(
                 .px(px(note_ui::PAD))
                 .py(px(8.0))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(note_ui::GAP))
-                        .pr(px(note_ui::END))
-                        .children(mark)
-                        .child(
-                            div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()),
-                        )
-                        .child(note_ui::trail_with(group.clone(), None, actions.into_iter().collect())),
+                    div().flex().items_center().gap(px(note_ui::GAP)).pr(px(note_ui::END)).children(mark).child(
+                        div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()),
+                    ),
                 )
                 .child(
                     div()
@@ -401,7 +392,8 @@ fn tile(
                             .text_color(if card.postponed { theme.muted } else { theme.orange })
                             .child(text),
                     )
-                }),
+                })
+                .children(actions),
         )
         .nucleus_menu({
             let key = key.clone();
