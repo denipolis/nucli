@@ -466,7 +466,7 @@ fn asked(state: &Workspace) -> Vec<Asked> {
         .collect()
 }
 
-fn answer_dialog(
+pub(crate) fn answer_dialog(
     view: &mut WorkspaceView,
     idea: &str,
     question: &str,
