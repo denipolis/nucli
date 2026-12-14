@@ -5,6 +5,7 @@ mod agents;
 mod antigravity;
 mod awake;
 mod backend;
+mod board_view;
 mod cache;
 mod changes;
 mod chat;

@@ -14,12 +14,15 @@ use crate::{icons, nucleus, ui};
 pub enum Tab {
     #[default]
     Chat,
+    Board,
     Session(String),
     File(PathBuf, String),
     Diff(PathBuf, String),
     Project(PathBuf),
     View(View, PathBuf),
 }
+
+const PINNED: [Tab; 2] = [Tab::Chat, Tab::Board];
 
 impl Tab {
     pub fn file(project: &Path, spec: &str) -> Self {
@@ -35,12 +38,12 @@ impl Tab {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::File(path, _) | Self::Diff(path, _) | Self::Project(path) | Self::View(_, path) => Some(path),
-            Self::Chat | Self::Session(_) => None,
+            Self::Chat | Self::Board | Self::Session(_) => None,
         }
     }
 
     pub fn closable(&self) -> bool {
-        *self != Self::Chat
+        !PINNED.contains(self)
     }
 }
 
@@ -71,9 +74,10 @@ impl Tabs {
     }
 
     pub fn step(&self, offset: isize) -> Tab {
-        let index = self.active_index().map_or(0, |index| index + 1);
-        let next = (index as isize + offset).rem_euclid(self.open.len() as isize + 1) as usize;
-        self.open.get(next.wrapping_sub(1)).cloned().unwrap_or_default()
+        let mut tabs = PINNED.iter().chain(&self.open);
+        let index = tabs.clone().position(|tab| tab == &self.active).unwrap_or_default();
+        let next = (index as isize + offset).rem_euclid((PINNED.len() + self.open.len()) as isize);
+        tabs.nth(next as usize).cloned().unwrap_or_default()
     }
 
     pub fn active_index(&self) -> Option<usize> {
@@ -87,6 +91,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     let tab_button = |tab: &Tab, cx: &mut Context<WorkspaceView>| {
         let (glyph, color, title) = match tab {
             Tab::Chat => (icons::NUCLEUS, theme.muted, "Chat".into()),
+            Tab::Board => (icons::PLAN, theme.muted, "Board".into()),
             Tab::Session(id) => {
                 view.store(cx).session(id).map_or((icons::TERMINAL, theme.muted, id.clone()), |session| {
                     let session = session.read(cx);
@@ -138,7 +143,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     };
     let open = tabs.open.iter().map(|tab| tab_button(tab, cx)).collect::<Vec<_>>();
     ui::tab_strip("nucleus-tabs", cx)
-        .child(tab_button(&Tab::Chat, cx))
+        .children(PINNED.iter().map(|tab| tab_button(tab, cx)))
         .child(
             div()
                 .id("nucleus-open-tabs")
@@ -161,18 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_is_pinned_and_secondary_tabs_keep_open_order() {
+    fn chat_and_board_are_pinned_and_secondary_tabs_keep_open_order() {
         let mut tabs = Tabs::default();
         let agent = Tab::Session("agent".into());
         let file = Tab::file(Path::new("/repo"), "lib.rs");
         assert_eq!(tabs.active(), &Tab::Chat);
         assert!(!Tab::Chat.closable());
         tabs.close(&Tab::Chat);
+        assert_eq!(tabs.step(1), Tab::Board);
+        assert_eq!(tabs.step(-1), Tab::Board);
+        assert!(!Tab::Board.closable());
+        tabs.open(Tab::Board);
+        tabs.close(&Tab::Board);
+        assert_eq!(tabs.active(), &Tab::Board);
+        assert_eq!(tabs.step(1), Tab::Chat);
+        assert_eq!(tabs.step(-1), Tab::Chat);
         tabs.open(agent.clone());
         tabs.open(file.clone());
         tabs.open(agent.clone());
         assert_eq!(tabs.open, [agent.clone(), file.clone()]);
-        assert_eq!(tabs.step(-1), Tab::Chat);
+        assert_eq!(tabs.step(-1), Tab::Board);
         assert_eq!(tabs.step(1), file);
         tabs.close(&file);
         assert_eq!(tabs.active(), &agent);

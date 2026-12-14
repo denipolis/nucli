@@ -51,6 +51,7 @@ pub struct WorkspaceView {
     pub settings: Option<crate::settings_view::SettingsPage>,
     pub nucleus_diffs: HashMap<crate::nucleus_tabs::Tab, crate::nucleus_view::Diff>,
     pub nucleus_strip: gpui::ScrollHandle,
+    pub board: crate::board_view::Board,
     pub flash: crate::nucleus_view::Flash,
     _subscriptions: Vec<Subscription>,
 }
@@ -235,6 +236,7 @@ impl WorkspaceView {
             settings: None,
             nucleus_diffs: HashMap::new(),
             nucleus_strip: Default::default(),
+            board: crate::board_view::Board::new(cx),
             flash: Default::default(),
             _subscriptions: subscriptions,
         }
@@ -286,6 +288,10 @@ impl WorkspaceView {
             }
             let tab = self.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
             self.shown_tab = tab.clone();
+            if self.state(cx).is_some_and(|state| state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board) {
+                window.focus(&self.board.focus, cx);
+                return;
+            }
             if crate::file_view::nucleus_editor(self, cx).is_some() {
                 crate::file_view::focus_active(self, window, cx);
                 return;

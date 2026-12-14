@@ -1162,6 +1162,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         _ => None,
     };
     let main = match active {
+        Tab::Board => crate::board_view::render(view, &state, cx),
         Tab::Session(_) if let Some(session) = watched => div()
             .size_full()
             .flex()
@@ -1200,6 +1201,17 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         });
         crate::chat::column(fresh).flex_none().child(panel)
     });
+    if *active == Tab::Board {
+        return div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_1()
+            .min_h_0()
+            .child(main)
+            .children(terminal)
+            .into_any_element();
+    }
     let Notes { left, right, placed } = notes(view, &state, window, cx);
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
