@@ -99,6 +99,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.replied = parsed.replied;
     info.cache_ttl = parsed.cache_ttl;
     info.turn = parsed.turn;
+    info.codex_background = !parsed.codex_agents.is_empty();
     info.turns = parsed.turns;
     if request.usage {
         info.limits = agent.limits.map_or_else(|| parsed.limits.clone(), |limits| limits(&config, &parsed));

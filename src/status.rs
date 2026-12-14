@@ -129,6 +129,18 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     Probe { process, claude, subagents, branch, info, nucleus_conversation, messages, outputs, nested, viewed }
 }
 
+fn codex_background(lines: &[String], agents: bool) -> bool {
+    agents
+        || lines.iter().rev().take(12).any(|line| {
+            let Some((count, _)) = line.trim().split_once(" background terminal") else { return false };
+            count
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|count| count.parse::<usize>().is_ok_and(|count| count > 0))
+                && line.contains("/ps to view")
+        })
+}
+
 fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -512,8 +524,12 @@ impl Session {
         self.chat.tasks.note_stopped(&probe.subagents, &lines);
         let subagents: Vec<Subagent> =
             probe.subagents.into_iter().filter(|subagent| !self.chat.tasks.stopped.contains(&subagent.id)).collect();
-        self.background =
-            agent_running && crate::strip::background(&lines, !subagents.is_empty()).unwrap_or(self.background);
+        let background = agent_running
+            && if name.as_deref().and_then(AgentKind::from_executable) == Some(AgentKind::Codex) {
+                codex_background(&lines, probe.info.as_ref().is_some_and(|info| info.codex_background))
+            } else {
+                crate::strip::background(&lines, !subagents.is_empty()).unwrap_or(self.background)
+            };
         if self.nucleus
             && agent_running
             && !self.trusted
@@ -538,11 +554,13 @@ impl Session {
             new.turn == Some(false) && new.turns > before
         });
         let changed = self.foreground != name
+            || self.background != background
             || self.subagents != subagents
             || self.agent_info != info
             || self.outputs != probe.outputs
             || self.chat.tasks.nested != probe.nested
             || probe.viewed.is_some();
+        self.background = background;
         self.foreground = name.clone();
         self.running_agent = agent_running.then(|| name.clone().unwrap_or_default());
         self.cwd = probe.process.as_ref().and_then(|info| info.cwd.clone()).or(self.cwd.take());
@@ -648,6 +666,31 @@ fn change(previous: Activity, activity: Activity) -> Option<Activity> {
 mod tests {
     use super::{asks_trust, change, compacting, trust_keys};
     use crate::session::Activity;
+
+    #[test]
+    fn shows_codex_background_work_after_the_turn_finishes() {
+        use crate::transcript::{Format, Parsed, parse_line};
+
+        let mut parsed = Parsed::default();
+        for line in [
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"sub_agent_activity","kind":"started","agent_thread_id":"worker"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#,
+        ] {
+            parse_line(Format::Codex, line, &mut parsed);
+        }
+        assert_eq!(parsed.turn, Some(false));
+        assert!(super::codex_background(&["› ".into()], !parsed.codex_agents.is_empty()));
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"completed","agent_thread_id":"worker"}}}"#,
+            &mut parsed,
+        );
+        assert!(parsed.codex_agents.is_empty());
+        let shell = "2 background terminals running · /ps to view · /stop to close";
+        assert!(super::codex_background(&[shell.into(), "› ".into()], false));
+        assert!(!super::codex_background(&["› ".into()], false));
+    }
 
     #[test]
     fn nucleus_notification_titles() {

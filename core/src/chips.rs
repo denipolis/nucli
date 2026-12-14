@@ -32,6 +32,8 @@ pub struct AgentInfo {
     pub turn: Option<bool>,
     #[serde(skip)]
     pub turns: usize,
+    #[serde(skip)]
+    pub codex_background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

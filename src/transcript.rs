@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -37,6 +37,7 @@ pub struct Parsed {
     pub cache_ttl: Option<u64>,
     pub turn: Option<bool>,
     pub turns: usize,
+    pub codex_agents: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -324,6 +325,19 @@ fn claude_attachment(attachment: &Value, parsed: &mut Parsed) {
     }
 }
 
+fn codex_agent_activity(payload: &Value, parsed: &mut Parsed) {
+    let Some(id) = payload["agent_thread_id"].as_str() else { return };
+    match payload["kind"].as_str() {
+        Some("started" | "interacted") => {
+            parsed.codex_agents.insert(id.to_string());
+        }
+        Some("completed" | "interrupted") => {
+            parsed.codex_agents.remove(id);
+        }
+        _ => {}
+    }
+}
+
 fn codex(json: &Value, parsed: &mut Parsed) {
     let payload = &json["payload"];
     match json["type"].as_str().unwrap_or_default() {
@@ -341,6 +355,10 @@ fn codex(json: &Value, parsed: &mut Parsed) {
         "event_msg" if matches!(payload["type"].as_str(), Some("task_complete" | "turn_complete" | "turn_aborted")) => {
             parsed.turn = Some(false);
             parsed.turns += 1;
+        }
+        "event_msg" if payload["type"] == "sub_agent_activity" => codex_agent_activity(payload, parsed),
+        "event_msg" if payload["type"] == "item_completed" && payload["item"]["type"] == "SubAgentActivity" => {
+            codex_agent_activity(&payload["item"], parsed);
         }
         "event_msg" if payload["type"] == "token_count" => {
             let info = &payload["info"];
