@@ -4,12 +4,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::ideas::{Actor, Event, Idea};
+use crate::ideas::{Actor, Entry, Event, Idea};
 use crate::palette::{self, Palette};
 use crate::persist::Note;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, ui};
+use crate::{icons, note_ui, ui};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
     state.nucleus.ideas.iter().find(|idea| idea.parent.is_none() && idea.note.as_deref() == Some(note.name.as_str()))
@@ -36,38 +36,22 @@ pub fn family_progress(family: &[&Idea]) -> (usize, usize) {
         .fold((0, 0), |(done, total), (steps, count)| (done + steps, total + count))
 }
 
-fn line(glyph: &'static str, color: Hsla, text: String, muted: Hsla) -> AnyElement {
+fn checked_line(text: &str, color: Hsla, theme: &crate::theme::Theme) -> AnyElement {
     div()
         .flex()
         .gap(px(6.0))
-        .child(div().flex_none().min_w(px(10.0)).text_color(color).child(glyph))
-        .child(div().flex_1().min_w_0().text_color(muted).child(text))
+        .hover(|style| style.bg(theme.hover))
+        .child(div().flex_none().w(px(12.0)).text_color(theme.green).child(icons::CHECK))
+        .child(div().flex_1().min_w_0().text_color(color).child(text.to_owned()))
         .into_any_element()
 }
 
-fn group(
-    note: &Note,
-    title: &str,
-    color: Hsla,
-    lines: Vec<AnyElement>,
-    rows: &mut Vec<AnyElement>,
-    cx: &mut Context<WorkspaceView>,
-) {
-    if lines.is_empty() {
-        return;
-    }
-    let folded = crate::note_text::folded(note, title);
-    rows.push(crate::note_text::heading(note, title, lines.len(), folded, Some(color), cx));
-    if !folded {
-        rows.extend(lines);
-    }
-}
-
-fn depth(state: &Workspace, idea: &Idea) -> usize {
-    std::iter::successors(idea.parent.as_deref(), |parent| {
-        state.nucleus.ideas.iter().find(|known| known.id == *parent).and_then(|known| known.parent.as_deref())
+fn ancestors<'a>(state: &'a Workspace, idea: &'a Idea) -> impl Iterator<Item = &'a Idea> {
+    std::iter::successors(Some(idea), |member| {
+        let parent = member.parent.as_ref()?;
+        state.nucleus.ideas.iter().find(|known| known.id == *parent)
     })
-    .count()
+    .skip(1)
 }
 
 fn prefixed(root: &Idea, member: &Idea, text: &str) -> String {
@@ -122,14 +106,14 @@ pub enum Kind {
     Message,
 }
 
-pub fn timeline<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a crate::ideas::Entry)> {
+pub fn timeline<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
     let mut entries: Vec<_> = family.iter().flat_map(|idea| idea.log.iter().map(move |entry| (*idea, entry))).collect();
     entries.sort_by_key(|(_, entry)| entry.at);
     entries.dedup_by_key(|(_, entry)| entry.at);
     entries
 }
 
-pub fn describe(family: &[&Idea], member: &Idea, entry: &crate::ideas::Entry) -> (Kind, String) {
+pub fn describe(family: &[&Idea], member: &Idea, entry: &Entry) -> (Kind, String) {
     let declared = |id: &str| {
         member.log.iter().find_map(|known| match &known.event {
             Event::Step { id: key, text } | Event::Blocker { id: key, text } if key == id => Some(text.clone()),
@@ -166,48 +150,110 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &crate::ideas::Entry) ->
     (kind, format!("{who} {what}"))
 }
 
-pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
-    let Some(idea) = of_note(state, note) else { return Vec::new() };
+fn toggle(
+    note: &Note,
+    key: &'static str,
+    folded: bool,
+    cx: &Context<WorkspaceView>,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let name = note.name.clone();
+    cx.listener(move |view, _, _, cx| {
+        cx.stop_propagation();
+        crate::nucleus_view::change_note(view, &name, cx, |note| {
+            note.groups.insert(key.into(), !folded);
+        });
+    })
+}
+
+fn section(
+    note: &Note,
+    title: &'static str,
+    count: usize,
+    meter: Option<gpui::Div>,
+    rows: &mut Vec<AnyElement>,
+    cx: &Context<WorkspaceView>,
+) -> bool {
+    if count == 0 {
+        return false;
+    }
+    let folded = note.groups.get(title).copied().unwrap_or(title == "Activity");
+    let id = SharedString::from(format!("idea-section-{}-{title}", note.name));
+    let heading = note_ui::section(id, title, meter.is_none().then_some(count), folded, None, &ui::theme(cx))
+        .when(!rows.is_empty(), |this| this.mt(px(6.0)))
+        .children(meter)
+        .on_click(toggle(note, title, folded, cx));
+    rows.push(heading.into_any_element());
+    !folded
+}
+
+fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
+    let Event::Question { id, text, options } = &entry.event else { unreachable!() };
+    let theme = ui::theme(cx);
+    let prompt = div()
+        .flex()
+        .items_start()
+        .gap(px(6.0))
+        .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::QUESTION))
+        .when(member.parent.is_some(), |this| this.child(note_ui::chip("", member.id.clone(), theme.faint)))
+        .child(div().flex_1().min_w_0().text_color(theme.text).child(text.clone()));
+    let block = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .border_l_2()
+        .border_color(theme.orange)
+        .bg(theme.orange.opacity(0.06))
+        .pl(px(8.0))
+        .py(px(4.0))
+        .mb(px(4.0))
+        .child(prompt);
+    let remote = state.host.is_some();
+    if remote && !crate::uplink::remote_actions::control(&state.id, cx) {
+        return block.into_any_element();
+    }
+    let mut buttons = div().flex().flex_wrap().gap(px(4.0));
+    for (index, option) in options.iter().enumerate() {
+        let (idea, question, option) = (member.id.clone(), id.clone(), option.clone());
+        let key = SharedString::from(format!("idea-option-{idea}:{question}:{index}"));
+        let button = note_ui::button(key, option.clone(), &theme).child(note_ui::key_hint(index + 1, &theme)).on_click(
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                if remote {
+                    answer_dialog(view, &idea, &question, window, cx);
+                } else {
+                    answer(view, &idea, &question, option.clone(), cx);
+                }
+            }),
+        );
+        buttons = buttons.child(button);
+    }
+    let (idea, question) = (member.id.clone(), id.clone());
+    let key = SharedString::from(format!("idea-other-{idea}:{question}"));
+    let other = note_ui::button(key, format!("{} Other…", icons::EDIT), &theme).on_click(cx.listener(
+        move |view, _, window, cx| {
+            cx.stop_propagation();
+            answer_dialog(view, &idea, &question, window, cx);
+        },
+    ));
+    block.child(buttons.child(other)).into_any_element()
+}
+
+pub fn rows_top(
+    state: &Workspace,
+    note: &Note,
+    tint: Hsla,
+    rows: &mut Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Some(idea) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
     let family = family(state, idea);
-    let mut rows = Vec::new();
-    let questions = family
-        .iter()
-        .flat_map(|member| member.pending().into_iter().map(move |entry| (*member, entry)))
-        .filter_map(|(member, entry)| match &entry.event {
-            Event::Question { id, text, options } => {
-                let options = match options.is_empty() {
-                    true => String::new(),
-                    false => format!(" · {}", options.join(" · ")),
-                };
-                let text = prefixed(idea, member, &format!("{text}{options}"));
-                let (idea, question) = (member.id.clone(), id.clone());
-                let button = div()
-                    .id(SharedString::from(format!("idea-answer-{idea}-{question}")))
-                    .flex_none()
-                    .text_color(theme.accent)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .child(format!("{} answer", icons::REPLY))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        answer_dialog(view, &idea, &question, window, cx);
-                    }));
-                Some(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(div().flex_none().min_w(px(10.0)).text_color(theme.orange).child(icons::QUESTION))
-                        .child(div().flex_1().min_w_0().child(text))
-                        .child(button)
-                        .into_any_element(),
-                )
-            }
-            _ => None,
-        })
-        .collect();
-    group(note, "Questions", theme.orange, questions, &mut rows, cx);
-    let mut blockers = Vec::new();
+    let mut needs = Vec::new();
+    for member in &family {
+        for entry in member.pending() {
+            needs.push(question(state, member, entry, cx));
+        }
+    }
     let mut steps = Vec::new();
     for item in open_items(&family) {
         let owner = item.idea.id.clone();
@@ -218,13 +264,13 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
             cx.stop_propagation();
             resolve(view, &owner, &item.event, cx);
         });
-        let row = div().flex().gap(px(6.0));
+        let row = div().flex().gap(px(6.0)).hover(|style| style.bg(theme.hover));
         let label = div().flex_1().min_w_0().text_color(theme.text).child(text);
         if step {
             let mark = div()
                 .id(id)
                 .flex_none()
-                .min_w(px(10.0))
+                .w(px(12.0))
                 .text_color(theme.muted)
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme.accent))
@@ -234,38 +280,85 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
                 .child("○");
             steps.push(row.child(mark).child(label).into_any_element());
         } else {
-            let clear = crate::nucleus_view::hover_action(
-                format!("clear-{id}"),
-                id.clone(),
-                icons::CLOSE,
-                "Clear blocker",
-                &theme,
-            )
-            .cursor_pointer()
-            .on_click(click);
-            blockers.push(
+            let clear =
+                crate::nucleus_view::hover_action(format!("clear-{id}"), id.clone(), "clear", "Clear blocker", &theme)
+                    .cursor_pointer()
+                    .on_click(click);
+            needs.push(
                 row.id(id.clone())
                     .group(id)
-                    .child(div().flex_none().min_w(px(10.0)).text_color(theme.orange).child(icons::CROSS))
+                    .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::CROSS))
                     .child(label)
                     .child(clear)
                     .into_any_element(),
             );
         }
     }
-    group(note, "Blockers", theme.orange, blockers, &mut rows, cx);
-    group(note, "Steps", theme.blue, steps, &mut rows, cx);
-    let results =
-        idea.results().into_iter().map(|text| line(icons::CHECK, theme.green, text.into(), theme.text)).collect();
-    group(note, "Results", theme.green, results, &mut rows, cx);
-    let agents = family.iter().skip(1).map(|child| agent_row(state, child, cx)).collect();
-    group(note, "Agents", theme.blue, agents, &mut rows, cx);
-    let activity = timeline(&family)
+    if section(note, "Needs you", needs.len(), None, rows, cx) {
+        rows.extend(needs);
+    }
+    let done: Vec<_> = idea.steps().into_iter().filter_map(|(text, done)| done.then_some(text)).collect();
+    let total = steps.len() + done.len();
+    let meter = note_ui::meter(done.len(), total, tint, &theme);
+    if section(note, "Steps", total, Some(meter), rows, cx) {
+        rows.extend(steps);
+        if !done.is_empty() {
+            let folded = note.groups.get("Steps done").copied().unwrap_or(true);
+            let summary = div()
+                .id(SharedString::from(format!("idea-done-{}", idea.id)))
+                .text_color(theme.faint)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .child(format!("✓ {} done", done.len()))
+                .on_click(toggle(note, "Steps done", folded, cx));
+            rows.push(summary.into_any_element());
+            if !folded {
+                rows.extend(done.into_iter().map(|text| checked_line(text, theme.faint, &theme)));
+            }
+        }
+    }
+}
+
+fn activity<'a>(family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
+    timeline(family)
         .into_iter()
-        .map(|(member, entry)| {
+        .filter(|(_, entry)| match &entry.event {
+            Event::Step { .. } => false,
+            Event::Message { text, .. } => entry.by != Actor::Nucli && !text.starts_with("[nucli]"),
+            _ => true,
+        })
+        .collect()
+}
+
+fn visible_activity<T>(entries: &[T], all: bool) -> &[T] {
+    if all { entries } else { &entries[entries.len().saturating_sub(6)..] }
+}
+
+pub fn rows_bottom(
+    state: &Workspace,
+    note: &Note,
+    tint: Hsla,
+    rows: &mut Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Some(idea) = of_note(state, note) else { return };
+    let theme = ui::theme(cx);
+    let family = family(state, idea);
+    if section(note, "Agents", family.len() - 1, None, rows, cx) {
+        rows.extend(family.iter().skip(1).map(|child| agent_row(state, child, tint, cx)));
+    }
+    let results = idea.results();
+    if section(note, "Results", results.len(), None, rows, cx) {
+        rows.extend(results.into_iter().map(|text| checked_line(text, theme.text, &theme)));
+    }
+    let entries = activity(&family);
+    if section(note, "Activity", entries.len(), None, rows, cx) {
+        let all = !note.groups.get("Activity all").copied().unwrap_or(true);
+        let visible = visible_activity(&entries, all);
+        for (member, entry) in visible {
             let (kind, text) = describe(&family, member, entry);
             let (glyph, color) = match kind {
-                Kind::Plan => ("○", theme.faint),
+                Kind::Plan => continue,
                 Kind::Done | Kind::Result => (icons::CHECK, theme.green),
                 Kind::Action => (icons::DOT, theme.faint),
                 Kind::Blocked => (icons::CROSS, theme.orange),
@@ -275,14 +368,32 @@ pub fn rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> 
                 Kind::Handoff => (icons::ARROW_RIGHT, theme.blue),
                 Kind::Message => (icons::SEND, theme.faint),
             };
-            line(glyph, color, text, theme.muted)
-        })
-        .collect();
-    group(note, "Activity", theme.muted, activity, &mut rows, cx);
-    rows
+            let row = div()
+                .id(SharedString::from(format!("idea-activity-{}-{}", idea.id, entry.at)))
+                .flex()
+                .gap(px(6.0))
+                .hover(|style| style.bg(theme.hover))
+                .tooltip(ui::tooltip(text.clone()))
+                .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
+                .child(
+                    div().flex_1().min_w_0().truncate().text_color(theme.muted).child(text.replace(['\n', '\r'], " ")),
+                );
+            rows.push(row.into_any_element());
+        }
+        if visible.len() < entries.len() {
+            let show = div()
+                .id(SharedString::from(format!("idea-all-{}", idea.id)))
+                .text_color(theme.faint)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .child(format!("show all ({})", entries.len()))
+                .on_click(toggle(note, "Activity all", true, cx));
+            rows.push(show.into_any_element());
+        }
+    }
 }
 
-fn agent_row(state: &Workspace, child: &Idea, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn agent_row(state: &Workspace, child: &Idea, tint: Hsla, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let store = crate::store::store(cx).read(cx);
     let session = store.session(&child.tab).map(|session| session.read(cx));
@@ -296,18 +407,14 @@ fn agent_row(state: &Workspace, child: &Idea, cx: &mut Context<WorkspaceView>) -
     div()
         .id(SharedString::from(format!("idea-agent-{}", child.id)))
         .flex()
+        .items_center()
         .gap(px(6.0))
-        .pl(px((depth(state, child) - 1) as f32 * 8.0))
-        .child(div().flex_none().min_w(px(10.0)).text_color(color).child(glyph))
+        .pl(px(ancestors(state, child).skip(1).count() as f32 * 8.0))
+        .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
         .child(div().flex_none().text_color(theme.faint).child(child.id.clone()))
-        .when(asks > 0, |this| {
-            this.child(div().flex_none().text_color(theme.orange).child(format!("{} {asks}", icons::QUESTION)))
-        })
-        .when(total > 0, |this| {
-            let color = if done == total { theme.green } else { theme.faint };
-            this.child(div().flex_none().text_color(color).child(format!("{done}/{total}")))
-        })
+        .when(asks > 0, |this| this.child(note_ui::chip(icons::QUESTION, asks.to_string(), theme.orange)))
+        .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
         .when_some(tab, |this, tab| {
             this.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(
                 move |view, _, window, cx| {
@@ -407,6 +514,15 @@ fn asked(state: &Workspace) -> Vec<Asked> {
         .collect()
 }
 
+fn answer(view: &WorkspaceView, idea: &str, question: &str, text: String, cx: &mut Context<WorkspaceView>) {
+    if crate::nucleus::watch_only(view, cx) {
+        return;
+    }
+    if let Err(error) = crate::ideas::answer(&view.workspace, idea, question, text, cx) {
+        crate::actions::alert(&view.workspace, "Not answered", error, cx);
+    }
+}
+
 pub(crate) fn answer_dialog(
     view: &mut WorkspaceView,
     idea: &str,
@@ -424,10 +540,7 @@ pub(crate) fn answer_dialog(
     let finish = move |option: Option<String>, view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>| {
         let typed = view.prompt_text.trim().to_string();
         let Some(text) = Some(typed).filter(|typed| !typed.is_empty()).or(option) else { return };
-        let workspace = view.workspace.clone();
-        if let Err(error) = crate::ideas::answer(&workspace, &idea, &question, text, cx) {
-            crate::actions::alert(&workspace, "Not answered", error, cx);
-        }
+        answer(view, &idea, &question, text, cx);
     };
     let items: Vec<palette::Item> = match asked.options.is_empty() {
         true => {
@@ -456,27 +569,35 @@ pub(crate) fn answer_dialog(
 }
 
 pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if crate::nucleus::watch_only(view, cx) {
+        return;
+    }
     let Some(state) = view.state(cx) else { return };
     let watched = state.nucleus.watching().cloned().or_else(|| view.shown_tab.clone());
     let mut open = asked(state);
     open.sort_by_key(|asked| Some(&asked.tab) != watched.as_ref());
+    let choose = |asked: &Asked, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        let note = view.state(cx).and_then(|state| {
+            let idea = state.nucleus.ideas.iter().find(|idea| idea.id == asked.idea)?;
+            ancestors(state, idea).last().unwrap_or(idea).note.clone()
+        });
+        if let Some(name) = note {
+            crate::nucleus_view::flash(view, name, cx);
+        }
+        answer_dialog(view, &asked.idea, &asked.question, window, cx);
+    };
     match open.as_slice() {
         [] => {}
-        [only] => {
-            let (idea, question) = (only.idea.clone(), only.question.clone());
-            answer_dialog(view, &idea, &question, window, cx);
-        }
+        [only] => choose(only, view, window, cx),
         _ => {
             let theme = ui::theme(cx);
             let items = open
                 .into_iter()
                 .map(|asked| {
-                    let (idea, question) = (asked.idea.clone(), asked.question.clone());
-                    palette::Item::new(asked.text.clone(), move |view, window, cx| {
-                        answer_dialog(view, &idea, &question, window, cx)
-                    })
-                    .glyph(icons::QUESTION, Some(theme.orange))
-                    .detail(asked.idea)
+                    let idea = asked.idea.clone();
+                    palette::Item::new(asked.text.clone(), move |view, window, cx| choose(&asked, view, window, cx))
+                        .glyph(icons::QUESTION, Some(theme.orange))
+                        .detail(idea)
                 })
                 .collect();
             let palette = cx.new(|cx| Palette::new("answer a question", "pick the question", items, 0, cx));
@@ -488,7 +609,7 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ideas::{Entry, Recorded, assign, record};
+    use crate::ideas::{Recorded, assign, record};
 
     #[test]
     fn resolves_open_items_on_the_owning_idea() {
@@ -557,23 +678,28 @@ mod tests {
         assert!(matches!(record(&mut ideas, "docs", Actor::User, answer), Ok(Recorded::New(_))));
         assert!(record(&mut ideas, "feature", lead.clone(), Event::Done { step: "api".into() }).is_ok());
         assert!(crate::ideas::log(&mut ideas, Actor::Nucleus, lead.clone(), "Ship it today."));
-        assert!(crate::ideas::log(&mut ideas, lead, Actor::Tab("helper".into()), "Formal it is."));
+        assert!(crate::ideas::log(&mut ideas, lead.clone(), Actor::Tab("helper".into()), "Formal it is."));
+        assert!(crate::ideas::log(&mut ideas, Actor::Nucli, lead.clone(), "Waiting for input."));
+        assert!(crate::ideas::log(&mut ideas, Actor::Nucleus, lead.clone(), "[nucli] tab lead is waiting"));
+        assert!(record(&mut ideas, "feature", lead, Event::Result { text: "Ready".into() }).is_ok());
         let family: Vec<&Idea> = vec![&ideas[0], &ideas[1]];
-        let lines: Vec<String> = timeline(&family)
-            .into_iter()
-            .map(|(member, entry): (&Idea, &Entry)| describe(&family, member, entry).1)
-            .collect();
-        assert_eq!(
-            lines,
-            [
-                "feature plans Build the API",
-                "feature hands off docs",
-                "docs asks: Formal?",
-                "you decided: Yes",
-                "feature did Build the API",
-                "nucleus → feature: Ship it today.",
-                "feature → docs: Formal it is."
-            ]
-        );
+        let entries = activity(&family);
+        let lines = |all| {
+            visible_activity(&entries, all)
+                .iter()
+                .map(|(member, entry)| describe(&family, member, entry).1)
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            "feature hands off docs",
+            "docs asks: Formal?",
+            "you decided: Yes",
+            "feature did Build the API",
+            "nucleus → feature: Ship it today.",
+            "feature → docs: Formal it is.",
+            "feature result: Ready",
+        ];
+        assert_eq!(lines(false), expected[1..]);
+        assert_eq!(lines(true), expected);
     }
 }

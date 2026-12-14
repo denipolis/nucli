@@ -912,8 +912,9 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
-        lines.extend(crate::idea_view::rows(state, note, cx));
+        crate::idea_view::rows_top(state, note, tint, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, cx));
+        crate::idea_view::rows_bottom(state, note, tint, &mut lines, cx);
         lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let tab = note.tab.clone().filter(|_| session.is_some());
