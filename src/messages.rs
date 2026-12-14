@@ -1068,7 +1068,15 @@ fn codex_event(payload: &Value, log: &mut Log) {
                 }
                 log.codex_ids.insert(id, index);
             }
-            log.messages.push(Message { at: log.time, error: error.is_some(), ..Message::new(Role::Assistant, text) });
+            let resets = error
+                .filter(|_| payload["error"]["codex_error_info"] == "usage_limit_exceeded")
+                .and_then(|text| crate::limit::parse(text, log.time.unwrap_or_else(std::time::SystemTime::now)));
+            log.messages.push(Message {
+                at: log.time,
+                error: error.is_some(),
+                resets,
+                ..Message::new(Role::Assistant, text)
+            });
         }
         Some("thread_rolled_back") => log.roll_back(payload["num_turns"].as_u64().unwrap_or_default() as usize),
         _ => {}
@@ -1985,6 +1993,18 @@ mod tests {
         assert!(calls[1].failed);
         assert_eq!((calls[2].detail.as_str(), calls[2].added, calls[2].removed), ("/work/a.rs", 2, 1));
         assert_eq!(calls[5].result.as_deref(), Some("Script completed"));
+    }
+
+    #[test]
+    fn reads_when_a_codex_usage_limit_resets() {
+        let lines = [
+            r#"{"type":"event_msg","timestamp":"2026-12-07T05:20:00.000Z","payload":{"type":"task_complete","turn_id":"t1","error":{"message":"You've hit your usage limit. Upgrade to Pro or try again at Dec 9th, 2026 6:24 AM.","codex_error_info":"usage_limit_exceeded"}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","error":{"message":"stream disconnected","codex_error_info":"other"}}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.into_iter());
+        assert!(messages.iter().all(|message| message.error));
+        assert!(messages[0].resets.is_some());
+        assert_eq!(messages[1].resets, None);
     }
 
     #[test]

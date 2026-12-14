@@ -36,7 +36,7 @@ fn reset(text: &str, now: DateTime<Utc>, zone: Zone) -> Option<SystemTime> {
     if let Some((_, epoch)) = text.split_once('|').filter(|_| lower.contains("limit reached|")) {
         return Some(UNIX_EPOCH + Duration::from_secs(epoch.trim().parse().ok()?));
     }
-    let start = ["resets at ", "reset at ", "resets "]
+    let start = ["resets at ", "reset at ", "resets ", "try again at "]
         .iter()
         .find_map(|word| lower.find(word).map(|index| index + word.len()))?;
     let rest = &text[start..];
@@ -52,21 +52,22 @@ fn reset(text: &str, now: DateTime<Utc>, zone: Zone) -> Option<SystemTime> {
         .iter()
         .enumerate()
         .find_map(|(index, word)| Some((index, clock(word, words.get(index + 1).map(String::as_str))?)))?;
-    let day = match &words[..index] {
-        [] => None,
-        [month, day] => Some((month_number(month)?, day.trim_end_matches(char::is_alphabetic).parse::<u32>().ok()?)),
+    let (day, year) = match &words[..index] {
+        [] => (None, None),
+        [month, day] => (Some((month_number(month)?, day_number(day)?)), None),
+        [month, day, year] => (Some((month_number(month)?, day_number(day)?)), Some(year.parse::<i32>().ok()?)),
         _ => return None,
     };
     let here = zone(name, now)?;
     let local = now.with_timezone(&here).naive_local();
     let mut target = match day {
-        Some((month, day)) => NaiveDate::from_ymd_opt(local.year(), month, day)?.and_time(time),
+        Some((month, day)) => NaiveDate::from_ymd_opt(year.unwrap_or(local.year()), month, day)?.and_time(time),
         None => local.date().and_time(time),
     };
     if day.is_none() && target <= local {
         target += TimeDelta::days(1);
     }
-    if day.is_some() && target < local - TimeDelta::days(1) {
+    if day.is_some() && year.is_none() && target < local - TimeDelta::days(1) {
         target = target.with_year(local.year() + 1)?;
     }
     let guess = (target - TimeDelta::seconds(here.local_minus_utc().into())).and_utc();
@@ -89,6 +90,10 @@ fn clock(word: &str, next: Option<&str>) -> Option<NaiveTime> {
         None => hour,
     };
     NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
+fn day_number(word: &str) -> Option<u32> {
+    word.trim_end_matches(char::is_alphabetic).parse().ok()
 }
 
 fn month_number(word: &str) -> Option<u32> {
@@ -270,6 +275,8 @@ mod tests {
             ("Claude usage limit reached. Your limit will reset at 7pm (Europe/Berlin).", "2026-12-07T18:00:00Z"),
             ("You've hit your limit · resets 17:45 (Europe/Berlin)", "2026-12-07T16:45:00Z"),
             ("Claude AI usage limit reached|1796630400", "2026-12-07T08:00:00Z"),
+            ("You've hit your usage limit. Upgrade to Pro or try again at 9:38 PM.", "2026-12-07T20:38:00Z"),
+            ("You've hit your usage limit. Try again at Dec 9th, 2026 6:24 AM.", "2026-12-09T05:24:00Z"),
         ];
         for (text, expected) in cases {
             assert_eq!(reads(text, now), Some(utc(expected)), "{text}");
