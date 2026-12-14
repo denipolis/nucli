@@ -36,6 +36,30 @@ fn reveal(path: &Path, folder: &Path) -> Item {
     }
 }
 
+pub fn project(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    if path.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let mut items = Vec::new();
+    if state.project(path).is_some() {
+        let open = path.to_path_buf();
+        items
+            .push(menu::action("Open Project", move |view, window, cx| actions::show_project(view, &open, window, cx)));
+        if !nucleus::watch_only(view, cx) {
+            let terminal = path.to_path_buf();
+            items.push(menu::action("Open in Terminal", move |view, window, cx| {
+                actions::new_terminal_in(view, &terminal, window, cx)
+            }));
+        }
+    }
+    if state.host.is_none() {
+        items.push(reveal(path, path));
+    }
+    items.push(menu::copy("Copy Path", path.to_string_lossy()));
+    items
+}
+
 pub fn file(view: &WorkspaceView, project: &Path, path: &str, deleted: bool, cx: &App) -> Vec<Item> {
     let local = view.state(cx).is_some_and(|state| state.host.is_none());
     file_items(project, path, deleted, local, |full| file_view::open_with_menu(view, full, cx))

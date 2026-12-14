@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::commands::*;
+use crate::nucleus_menu::NucleusMenu;
 use crate::nucleus_tabs::Tab;
 use crate::persist::{Hosted, Note, Side, View};
 use crate::session::{Activity, Session};
@@ -248,6 +249,8 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
     });
     let (path, file, line) = (diff.project.clone(), diff.file.clone(), diff.line);
     let review = diff.review;
+    let (root, name) = (path.clone(), file.clone());
+    let project_path = path.clone();
     let header = div()
         .flex_none()
         .flex()
@@ -259,8 +262,15 @@ fn diff_view(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
         .border_b_1()
         .border_color(theme.border)
         .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+        .nucleus_menu(move |view, cx| crate::nucleus_menu::file(view, &root, &name, false, cx))
         .child(div().flex_none().max_w(px(420.0)).truncate().child(diff.file.clone()))
-        .child(div().flex_none().text_color(theme.faint).child(project))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.faint)
+                .child(project)
+                .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &project_path, cx)),
+        )
         .when(added + removed > 0, |this| {
             this.child(div().flex_none().text_color(theme.green).child(format!("+{added}")))
                 .child(div().flex_none().text_color(theme.red).child(format!("-{removed}")))
@@ -821,18 +831,17 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let mut items = note_menu(note);
-    if state.host.is_none() {
-        let mut own = Vec::new();
-        if note.changes.is_none() {
-            let (name, group) =
-                (note.name.clone(), crate::nucleus_actions::default_group(&note.text).map(String::from));
-            own.push(menu::action("Add Item…", move |view, window, cx| {
-                crate::nucleus_actions::prompt_item(view, name.clone(), group.clone(), window, cx)
-            }));
-        }
-        if !own.is_empty() {
-            own.push(menu::Item::Separator);
-        }
+    let mut own = Vec::new();
+    if let Some(path) = &note.changes {
+        own = crate::nucleus_menu::project(view, path, cx);
+    } else if state.host.is_none() {
+        let (name, group) = (note.name.clone(), crate::nucleus_actions::default_group(&note.text).map(String::from));
+        own.push(menu::action("Add Item…", move |view, window, cx| {
+            crate::nucleus_actions::prompt_item(view, name.clone(), group.clone(), window, cx)
+        }));
+    }
+    if !own.is_empty() {
+        own.push(menu::Item::Separator);
         items.splice(0..0, own);
     }
     frame(id.clone(), tint, watched, &theme)
@@ -842,13 +851,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             drag.grab.set(offset);
             cx.new(|_| gpui::Empty)
         })
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                view.open_menu(event.position, items.clone(), cx);
-            }),
-        )
+        .nucleus_menu(move |_, _| items.clone())
         .child(bar)
         .children(idea.and_then(|idea| idea_view::progress_bar(&idea_view::family(state, idea), tint, &theme)))
         .when(!lines.is_empty(), |this| {
@@ -1029,11 +1032,17 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
     let (status, color) = glyph(data, &theme, tick);
     let (kind, kind_color) = crate::sidebar::tab_glyph(data);
     let kind_color = kind_color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
-    let project = view
-        .state(cx)
-        .and_then(|state| state.project_of(&data.id))
-        .filter(|project| !project.is_scratch())
-        .map(|project| project.display_name());
+    let project =
+        view.state(cx).and_then(|state| state.project_of(&data.id)).filter(|project| !project.is_scratch()).map(
+            |project| {
+                let path = project.path.clone();
+                div()
+                    .flex_none()
+                    .text_color(theme.faint)
+                    .child(project.display_name())
+                    .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &path, cx))
+            },
+        );
     let id = data.id.clone();
     let actions = view.state(cx).filter(|state| state.host.is_none()).map(|state| {
         let note = state.nucleus.notes.iter().find(|note| note.tab.as_ref() == Some(&id)).map(|note| note.name.clone());
@@ -1052,7 +1061,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .child(div().flex_none().text_color(color).child(status))
         .child(div().flex_none().text_color(kind_color).child(kind))
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
-        .children(project.map(|project| div().flex_none().text_color(theme.faint).child(project)))
+        .children(project)
         .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(status_text(data)))
         .when_some(actions, |this, items| {
             this.child(

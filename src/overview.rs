@@ -8,6 +8,7 @@ use gpui::{
 use crate::commands;
 use crate::history::relative_age;
 use crate::icons;
+use crate::nucleus_menu::NucleusMenu;
 use crate::palette::Run;
 use crate::paths;
 use crate::settings;
@@ -99,10 +100,12 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .map(|branch| format!("  {} {branch}", icons::BRANCH))
         .unwrap_or_default();
     let last = project.last_launcher.clone().or(last_launcher);
+    let menu_path = path.to_path_buf();
     let mut content =
         div().w(px(720.0)).max_w_full().flex().flex_col().pt(px(40.0)).pb(px(40.0)).child(
             div()
                 .flex()
+                .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &menu_path, cx))
                 .gap(px(12.0))
                 .items_center()
                 .child(div().flex_none().w(px(34.0)).text_size(px(26.0)).text_color(tint).child(icons::FOLDER))

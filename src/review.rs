@@ -7,6 +7,8 @@ use gpui::{
 };
 
 use crate::git::Change;
+use crate::menu::{self, Item};
+use crate::nucleus_menu::NucleusMenu;
 use crate::palette::{self, Palette};
 use crate::store::{self, Store};
 use crate::uplink::protocol::NucleusAction;
@@ -425,6 +427,32 @@ fn button(
     div().id(id).flex_none().text_color(color).hover(|style| style.bg(theme.hover)).child(label)
 }
 
+fn project_changes(
+    view: &mut WorkspaceView,
+    project: &Path,
+    id: u64,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    if current_id(view, project, cx) == Some(id) {
+        let tab = crate::nucleus_tabs::Tab::View(crate::persist::View::Changes, project.to_path_buf());
+        crate::nucleus::select_tab(view, tab, window, cx);
+    }
+}
+
+fn card_menu(view: &WorkspaceView, project: &Path, id: u64, cx: &App) -> Vec<Item> {
+    let mut items = Vec::new();
+    if !crate::nucleus::watch_only(view, cx) {
+        items.push(menu::action("Approve…", move |view, window, cx| approve_dialog(view, id, window, cx)));
+        items.push(menu::action("Request Changes…", move |view, window, cx| decline(view, id, window, cx)));
+        items.push(Item::Separator);
+    }
+    let root = project.to_path_buf();
+    items.push(menu::action("Project Changes", move |view, window, cx| project_changes(view, &root, id, window, cx)));
+    items.extend(crate::nucleus_menu::project(view, project, cx));
+    items
+}
+
 pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
     let Some(state) = view.state(cx) else { return Vec::new() };
     let shown = shown(view, cx);
@@ -484,6 +512,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
             };
             let frame = SharedString::from(format!("review-{id}"));
             crate::nucleus_view::frame(frame, theme.orange, false, &theme)
+                .nucleus_menu(move |view, cx| card_menu(view, &root, id, cx))
                 .child(crate::nucleus_view::title_bar(
                     icons::REVIEW,
                     format!("review · {project_name}{from}"),
@@ -526,15 +555,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                         cx,
                                     )
                                     .on_click(cx.listener(
-                                        move |view, _, window, cx| {
-                                            if current_id(view, &project, cx) == Some(id) {
-                                                let tab = crate::nucleus_tabs::Tab::View(
-                                                    crate::persist::View::Changes,
-                                                    project.clone(),
-                                                );
-                                                crate::nucleus::select_tab(view, tab, window, cx);
-                                            }
-                                        },
+                                        move |view, _, window, cx| project_changes(view, &project, id, window, cx),
                                     )),
                                 )
                                 .child(
