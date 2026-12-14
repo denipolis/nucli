@@ -29,6 +29,29 @@ pub trait NucleusMenu: InteractiveElement {
 
 impl<T: InteractiveElement> NucleusMenu for T {}
 
+pub fn sections(groups: impl IntoIterator<Item = Vec<Item>>) -> Vec<Item> {
+    let mut items = Vec::new();
+    for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        if !items.is_empty() {
+            items.push(Item::Separator);
+        }
+        items.extend(group);
+    }
+    items
+}
+
+#[cfg(test)]
+pub fn labels(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Action { label, .. } => label.to_string(),
+            Item::Separator => "-".into(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
 fn reveal(path: &Path, folder: &Path) -> Item {
     if cfg!(target_os = "macos") {
         let path = path.to_path_buf();

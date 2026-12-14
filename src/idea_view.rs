@@ -13,7 +13,7 @@ use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, note_ui, ui};
+use crate::{icons, menu, note_ui, ui};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
     state.nucleus.ideas.iter().find(|idea| idea.parent.is_none() && idea.note.as_deref() == Some(note.name.as_str()))
@@ -229,7 +229,9 @@ fn section(
 pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
     let Event::Question { id, text, options } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
-    let block = ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme);
+    let menu = |initial| idea_question_menu(member, id, text, initial);
+    let block =
+        ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme).nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
     }
@@ -237,12 +239,12 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
     for (index, option) in options.iter().enumerate() {
         let (idea, question) = (member.id.clone(), id.clone());
         let key = SharedString::from(format!("idea-option-{idea}:{question}:{index}"));
-        let row = note_ui::option(key, "○", option.clone(), Some(index + 1), &theme).on_click(cx.listener(
-            move |view, _, window, cx| {
+        let row = note_ui::option(key, "○", option.clone(), Some(index + 1), &theme)
+            .nucleus_menu(menu(index))
+            .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 answer_dialog(view, &idea, &question, index, window, cx);
-            },
-        ));
+            }));
         block = block.child(row);
     }
     let (idea, question) = (member.id.clone(), id.clone());
@@ -253,6 +255,38 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
             answer_dialog(view, &idea, &question, 0, window, cx);
         }));
     block.child(other).into_any_element()
+}
+
+fn question_menu(answer: Option<menu::Run>, agent: Option<String>, text: &str) -> Vec<menu::Item> {
+    let mut acts = Vec::new();
+    if let Some(answer) = answer {
+        acts.push(menu::action("Answer…", move |view, window, cx| answer(view, window, cx)));
+    }
+    if let Some(tab) = agent {
+        acts.push(menu::action("Look into the Agent", move |view, window, cx| {
+            crate::nucleus::watch(view, Some(tab.clone()), window, cx)
+        }));
+    }
+    crate::nucleus_menu::sections([acts, vec![menu::copy("Copy Question", text)]])
+}
+
+fn idea_question_menu(
+    member: &Idea,
+    question: &str,
+    text: &str,
+    initial: usize,
+) -> impl Fn(&WorkspaceView, &App) -> Vec<menu::Item> + 'static {
+    let (idea, question, tab, text) = (member.id.clone(), question.to_owned(), member.tab.clone(), text.to_owned());
+    move |view, cx| {
+        let (idea, question) = (idea.clone(), question.clone());
+        let answer = (!crate::nucleus::watch_only(view, cx)).then(|| {
+            std::rc::Rc::new(move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+                answer_dialog(view, &idea, &question, initial, window, cx)
+            }) as menu::Run
+        });
+        let agent = view.store(cx).session(&tab).is_some().then(|| tab.clone());
+        question_menu(answer, agent, &text)
+    }
 }
 
 fn ask_block(text: String, who: Option<String>, theme: &crate::theme::Theme) -> gpui::Div {
@@ -300,7 +334,21 @@ pub(crate) fn waiting_question(
             crate::nucleus::watch(view, Some(watched.clone()), window, cx);
         },
     ));
-    let mut block = ask_block(text, who, &theme).child(open);
+    let menu = {
+        let (tab, text) = (tab.to_owned(), text.clone());
+        move |view: &WorkspaceView, cx: &App| {
+            let target = tab.clone();
+            let answer = (!crate::nucleus::watch_only(view, cx)).then(|| {
+                std::rc::Rc::new(
+                    move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+                        crate::answer::agent(view, &target, 0, window, cx)
+                    },
+                ) as menu::Run
+            });
+            question_menu(answer, Some(tab.clone()), &text)
+        }
+    };
+    let mut block = ask_block(text, who, &theme).nucleus_menu(menu).child(open);
     if state.host.is_none() || crate::uplink::remote_actions::control(&state.id, cx) {
         let key = SharedString::from(format!("idea-answer-{tab}"));
         let target = tab.to_string();
@@ -337,11 +385,16 @@ pub(crate) fn item_rows(
         let id = SharedString::from(format!("idea-item-{owner}:{}", item.id));
         let text = prefixed(idea, item.idea, item.text);
         let step = matches!(item.event, Event::Done { .. });
+        let quote = note.filter(|_| step).map(|note| crate::nucleus::quoted(&note.name, &note.title, &text));
+        let menu = {
+            let (owner, event, text) = (owner.clone(), item.event.clone(), text.clone());
+            move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, quote.clone())
+        };
         let click = cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             resolve(view, &owner, &item.event, cx);
         });
-        let row = note_ui::row(format!("idea-row-{id}"), &theme);
+        let row = note_ui::row(format!("idea-row-{id}"), &theme).nucleus_menu(menu);
         let label = div().flex_1().min_w_0().text_color(theme.text).child(text.clone());
         if step {
             let mark = div()
@@ -389,6 +442,18 @@ pub(crate) fn item_rows(
             );
         }
     }
+}
+
+fn idea_item_menu(owner: &str, event: &Event, text: &str, quote: Option<String>) -> Vec<menu::Item> {
+    let label = if matches!(event, Event::Done { .. }) { "Complete Step" } else { "Clear Blocker" };
+    let (owner, event) = (owner.to_owned(), event.clone());
+    let mut acts = vec![menu::action(label, move |view, _, cx| resolve(view, &owner, &event, cx))];
+    if let Some(quote) = quote {
+        acts.push(menu::action("Mention in Chat", move |view, window, cx| {
+            crate::nucleus::attach(view, quote.clone(), window, cx)
+        }));
+    }
+    crate::nucleus_menu::sections([acts, vec![menu::copy("Copy Text", text)]])
 }
 
 pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
@@ -828,6 +893,24 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_and_item_menus_offer_only_available_actions() {
+        use crate::nucleus_menu::labels;
+        let answer: menu::Run = std::rc::Rc::new(|_, _, _| {});
+        assert_eq!(
+            labels(&question_menu(Some(answer), Some("tab".into()), "Which tone?")),
+            ["Answer…", "Look into the Agent", "-", "Copy Question"]
+        );
+        assert_eq!(labels(&question_menu(None, None, "Which tone?")), ["Copy Question"]);
+        let done = Event::Done { step: "calc".into() };
+        assert_eq!(
+            labels(&idea_item_menu("fees", &done, "Fee calculation", Some("note fees".into()))),
+            ["Complete Step", "Mention in Chat", "-", "Copy Text"]
+        );
+        let cleared = Event::Unblocked { blocker: "rates".into() };
+        assert_eq!(labels(&idea_item_menu("fees", &cleared, "No rates", None)), ["Clear Blocker", "-", "Copy Text"]);
+    }
     use crate::ideas::{Recorded, assign, record};
 
     #[test]
