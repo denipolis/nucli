@@ -593,6 +593,7 @@ fn lines(
     let theme = ui::theme(cx);
     let mut code = false;
     let mut rows = Vec::new();
+    let mut open = Vec::new();
     for line in lines {
         *index += 1;
         if line.trim_start().starts_with("```") {
@@ -610,7 +611,8 @@ fn lines(
         let row = match crate::chat_text::block(line) {
             Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, &theme)),
             Block::Item(depth, marker, item) => {
-                rows.extend(item_rows(view, state, note, (depth, marker, item), (group, color), *index, cx));
+                let level = note_ui::level(&mut open, depth);
+                rows.extend(item_rows(view, state, note, (level, marker, item), (group, color), *index, cx));
                 continue;
             }
             Block::Quote(quote) => div()

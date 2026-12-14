@@ -11,7 +11,7 @@ pub const PAD: f32 = 10.0;
 pub const END: f32 = 4.0;
 pub const GAP: f32 = 6.0;
 pub const MARK: f32 = 12.0;
-pub const INDENT: f32 = 8.0;
+pub const INDENT: f32 = MARK + GAP;
 pub const QUOTE: f32 = 8.0;
 pub const TRAIL: f32 = 40.0;
 
@@ -19,8 +19,16 @@ pub fn indent(depth: usize) -> Pixels {
     px(depth as f32 * INDENT)
 }
 
+pub fn level(open: &mut Vec<usize>, spaces: usize) -> usize {
+    while open.last().is_some_and(|&last| last >= spaces) {
+        open.pop();
+    }
+    open.push(spaces);
+    open.len() - 1
+}
+
 pub fn text_start(depth: usize) -> Pixels {
-    indent(depth) + px(MARK + GAP)
+    indent(depth + 1)
 }
 
 pub fn inset() -> Pixels {
@@ -138,5 +146,22 @@ mod tests {
         assert_eq!(chip_label("?", "2".into()), "? 2");
         assert_eq!(chip_label("?", "".into()), "?");
         assert_eq!(chip_label("", "agent".into()), "agent");
+    }
+
+    #[test]
+    fn nested_marks_start_under_parent_text() {
+        assert_eq!(indent(0), px(0.0));
+        assert_eq!(text_start(0), px(MARK + GAP));
+        assert_eq!(indent(1), text_start(0));
+        assert_eq!(indent(2), text_start(1));
+    }
+
+    #[test]
+    fn outline_levels_follow_nesting_not_spaces() {
+        let mut open = Vec::new();
+        let levels: Vec<_> = [0, 2, 4, 2, 0, 4, 4].into_iter().map(|spaces| level(&mut open, spaces)).collect();
+        assert_eq!(levels, [0, 1, 2, 1, 0, 1, 1]);
+        let mut open = Vec::new();
+        assert_eq!([2, 6].map(|spaces| level(&mut open, spaces)), [0, 1]);
     }
 }
