@@ -457,11 +457,10 @@ impl Render for WorkspaceView {
         }
         let nucleus = crate::nucleus::shown(self, cx);
         let tabs = nucleus.then(|| crate::nucleus_tabs::render(self, cx));
-        let terminal = crate::panel::terminal_panel(self, window, cx);
-        let (body_terminal, bottom_terminal) = if nucleus { (None, terminal) } else { (terminal, None) };
         let body = if nucleus {
             crate::nucleus_view::render(self, window, cx)
         } else {
+            let terminal = crate::panel::terminal_panel(self, window, cx);
             let content = self.viewport(window, cx);
             let status = crate::statusbar::render(self, cx);
             let viewport = div()
@@ -470,7 +469,7 @@ impl Render for WorkspaceView {
                 .size_full()
                 .child(div().flex_1().min_h_0().child(content))
                 .children(status)
-                .children(body_terminal)
+                .children(terminal)
                 .into_any_element();
             crate::docks_view::render(self, viewport, window, cx)
         };
@@ -525,7 +524,6 @@ impl Render for WorkspaceView {
             .child(crate::titlebar::render(self, window, cx))
             .children(tabs)
             .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
-            .children(bottom_terminal)
             .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, nucleus, cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {

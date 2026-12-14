@@ -427,6 +427,10 @@ fn marker(text: &str) -> bool {
 }
 
 impl Chat {
+    pub fn fresh(&self) -> bool {
+        self.messages.is_empty() && self.outgoing.is_empty() && self.agent.is_none()
+    }
+
     pub fn markdown(&self, agent: &str) -> String {
         let mut parts = Vec::new();
         let mut speaker = None;
@@ -3897,7 +3901,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .min_h_0();
     let status = status(session, &lines, &theme, cx);
     let agent = crate::chat_agent::body(session, &theme, cx);
-    let fresh = session.chat.messages.is_empty() && session.chat.outgoing.is_empty() && agent.is_none();
+    let fresh = session.chat.fresh();
     let body = if let Some(agent) = agent {
         agent
     } else if fresh {
@@ -3986,13 +3990,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
     };
-    let column = div()
+    let column = column(fresh)
         .h_full()
-        .w_full()
-        .max_w(px(COLUMN))
-        .flex()
-        .flex_col()
-        .when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)).justify_center().pb(px(80.0)))
+        .when(fresh, |this| this.justify_center().pb(px(80.0)))
         .child(body)
         .child(bar)
         .children(tasks)
@@ -4146,6 +4146,10 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
 
 pub const COLUMN: f32 = 1040.0;
 const FRESH_COLUMN: f32 = 720.0;
+
+pub fn column(fresh: bool) -> gpui::Div {
+    div().w_full().max_w(px(COLUMN)).flex().flex_col().when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)))
+}
 
 #[cfg(test)]
 mod tests {

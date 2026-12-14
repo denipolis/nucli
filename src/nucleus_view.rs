@@ -1181,6 +1181,13 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         Tab::View(kind, _) if kind.list() => crate::sidebar::render(view, *kind, cx),
         Tab::View(kind, _) => crate::panel::render(view, *kind, window, cx),
     };
+    let terminal = crate::panel::terminal_panel(view, window, cx).map(|panel| {
+        let fresh = shown_session(view, cx).is_some_and(|session| {
+            let chat = &session.read(cx).chat;
+            chat.shown && chat.fresh()
+        });
+        crate::chat::column(fresh).flex_none().child(panel)
+    });
     let Notes { left, right, placed } = notes(view, &state, window, cx);
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
@@ -1224,7 +1231,18 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             cx.notify();
         }))
         .children(before)
-        .child(div().flex_1().min_w_0().h_full().px(pad).child(main))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(pad)
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(div().w_full().flex_1().min_h_0().child(main))
+                .children(terminal),
+        )
         .children(right)
         .children(after)
         .children(placed)
