@@ -429,13 +429,7 @@ impl Workspace {
 
     pub fn visible_tabs(&self) -> Vec<String> {
         if self.nucleus.shown {
-            return self
-                .nucleus
-                .shown_tab()
-                .into_iter()
-                .chain(self.nucleus_terminal_project().and_then(Project::selected_terminal))
-                .cloned()
-                .collect();
+            return self.nucleus.shown_tab().into_iter().chain(self.nucleus_terminal()).cloned().collect();
         }
         let mut tabs: Vec<String> = match self.selected_tab() {
             Some(id) => match crate::splits::group(&self.layouts, id) {
@@ -453,8 +447,16 @@ impl Workspace {
         tabs
     }
 
-    pub fn nucleus_terminal_project(&self) -> Option<&Project> {
-        self.project(self.nucleus.terminal_project.as_deref()?).filter(|project| !project.terminals.is_empty())
+    pub fn nucleus_terminal_project(&self) -> &Project {
+        let opened = self.nucleus.terminal_project.as_deref().and_then(|path| self.project(path));
+        opened
+            .filter(|project| !project.terminals.is_empty())
+            .or_else(|| self.current_project())
+            .unwrap_or(&self.scratch)
+    }
+
+    pub fn nucleus_terminal(&self) -> Option<&String> {
+        (!self.nucleus.terminal_collapsed).then(|| self.nucleus_terminal_project().selected_terminal()).flatten()
     }
 
     pub fn normalize_groups(&mut self) {
@@ -1066,6 +1068,7 @@ impl Store {
                     notifications: workspace.notifications,
                     uplink: workspace.uplink,
                     nucleus: crate::persist::NucleusFile {
+                        terminal_collapsed: workspace.nucleus.terminal_collapsed,
                         shown: workspace.nucleus.shown,
                         profile: workspace.nucleus.profile.clone(),
                         tab: match workspace.nucleus.tab.as_ref().and_then(|id| self.sessions.get(id)) {
@@ -1427,7 +1430,7 @@ mod tests {
     }
 
     #[test]
-    fn nucleus_terminal_visibility_keeps_the_session_and_top_selection() {
+    fn collapsing_the_nucleus_terminal_hides_the_shell_and_keeps_the_selections() {
         let mut workspace = Workspace::new("Work");
         let path = PathBuf::from("project");
         let mut project = Project::new(path.clone());
@@ -1438,20 +1441,40 @@ mod tests {
         workspace.nucleus.shown = true;
         workspace.nucleus.tab = Some("chat".into());
 
-        assert_eq!(workspace.visible_tabs(), ["chat"]);
-        workspace.nucleus.terminal_project = Some(path.clone());
         assert_eq!(workspace.visible_tabs(), ["chat", "second"]);
         workspace.nucleus.tabs.open(crate::nucleus_tabs::Tab::File(path.clone(), "file.txt".into()));
         assert_eq!(workspace.visible_tabs(), ["second"]);
 
-        workspace.nucleus.terminal_project = None;
+        workspace.nucleus.terminal_collapsed = true;
         assert!(workspace.visible_tabs().is_empty());
-        workspace.nucleus.terminal_project = Some(path.clone());
+        workspace.nucleus.terminal_collapsed = false;
         assert_eq!(workspace.visible_tabs(), ["second"]);
         assert_eq!(workspace.nucleus.tabs.active(), &crate::nucleus_tabs::Tab::File(path, "file.txt".into()));
 
         workspace.nucleus.shown = false;
         assert!(workspace.visible_tabs().is_empty());
+    }
+
+    #[test]
+    fn nucleus_terminal_follows_the_opened_project_until_its_shells_close() {
+        let mut workspace = Workspace::new("Work");
+        let (opened, current) = (PathBuf::from("opened"), PathBuf::from("current"));
+        let mut project = Project::new(opened.clone());
+        project.terminals.push("there".into());
+        workspace.projects.push(project);
+        workspace.projects.push(Project::new(current.clone()));
+        workspace.selected = Some(Selected::Project(current.clone()));
+        workspace.nucleus.terminal_project = Some(opened.clone());
+
+        assert_eq!(workspace.nucleus_terminal_project().path, opened);
+        assert_eq!(workspace.nucleus_terminal().map(String::as_str), Some("there"));
+
+        workspace.project_mut(&opened).unwrap().terminals.clear();
+        assert_eq!(workspace.nucleus_terminal_project().path, current);
+        assert_eq!(workspace.nucleus_terminal(), None);
+
+        workspace.selected = None;
+        assert!(workspace.nucleus_terminal_project().is_scratch());
     }
 
     fn files(project: &Project) -> Vec<Vec<&str>> {

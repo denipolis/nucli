@@ -44,7 +44,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Split right / down (file view: active file into a new group) | `split_right` / `split_down` | `cmd-d` / `cmd-shift-d` | `ctrl-d` / `ctrl-shift-d` |
 | Close split (file view: merge the group) | `close_split` | `cmd-alt-w` | `ctrl-alt-w` |
 | Focus split left / right / up / down | `focus_left` … | `cmd-alt-left` … | `ctrl-alt-left` … |
-| Terminal panel: show and focus or hide | `toggle_terminal` | ``ctrl-` `` | ``ctrl-` `` |
+| Terminal panel: show and focus or hide (Nucleus: expand and focus, or collapse to its top bar) | `toggle_terminal` | ``ctrl-` `` | ``ctrl-` `` |
 | New terminal in the panel | `new_terminal` | ``ctrl-shift-` `` | ``ctrl-shift-` `` |
 | Tab switcher (hold the modifier, release to switch) | `tab_switcher` / `tab_switcher_back` | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
 | Next / previous tab | `next_tab` / `previous_tab` | `cmd-shift-]` / `cmd-shift-[` | `ctrl-shift-]` / `ctrl-shift-[` |
@@ -88,7 +88,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 
 In Direct, ``ctrl-` `` hides the terminal panel when focused. While a shell in the terminal panel has focus, `close`, `tab_switcher`, `tab_switcher_back`, `next_tab` and `previous_tab` act on the panel's shells instead of the tabs.
 
-In Nucleus mode, `next_tab` and `tab_switcher` cycle forward through the open tabs, including the pinned Chat tab. `previous_tab` and `tab_switcher_back` cycle backward. `close` closes the active view and leaves a watched session running. Chat stays pinned. `toggle_nucleus` selects Chat from either mode. `toggle_terminal` hides the panel whenever it is visible.
+In Nucleus mode, `next_tab` and `tab_switcher` cycle forward through the open tabs, including the pinned Chat tab. `previous_tab` and `tab_switcher_back` cycle backward. `close` closes the active view and leaves a watched session running. Chat stays pinned. `toggle_nucleus` selects Chat from either mode. `toggle_terminal` collapses the terminal panel to its top bar whenever it is expanded, and expands and focuses it when it is collapsed.
 
 For idea questions, `answer_idea_question` offers a picker when several are pending, then flashes the idea note and opens the answer dialog. Use `up` and `down` to choose a suggestion or type an answer. `enter` sends and `esc` cancels.
 

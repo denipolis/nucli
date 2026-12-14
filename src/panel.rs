@@ -52,16 +52,20 @@ pub fn terminal_panel(
     let theme = ui::theme(cx);
     let nucleus = crate::nucleus::shown(view, cx);
     let project = terminal_project(view, cx)?.clone();
-    let shown = nucleus || project.terminal_shown;
-    let active = project.selected_terminal()?.clone();
-    let session = view.store(cx).session(&active)?.clone();
+    let active = project.selected_terminal().cloned();
+    let session = active.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
+    if !nucleus && session.is_none() {
+        return None;
+    }
+    let shown =
+        session.is_some() && if nucleus { !view.state(cx)?.nucleus.terminal_collapsed } else { project.terminal_shown };
     let height = view.state(cx)?.window.terminal_height;
     let height = if nucleus { crate::resize::terminal_height(height, window) } else { height };
-    if view.panel.revealed_terminal.as_ref() != Some(&active) {
-        if let Some(index) = project.terminals.iter().position(|id| *id == active) {
+    if view.panel.revealed_terminal != active {
+        if let Some(index) = project.terminals.iter().position(|id| Some(id) == active.as_ref()) {
             view.panel.terminal_tabs.scroll_to_item(index);
         }
-        view.panel.revealed_terminal = Some(active.clone());
+        view.panel.revealed_terminal = active.clone();
     }
     let mut tabs = div()
         .id("terminal-tabs")
@@ -75,7 +79,7 @@ pub fn terminal_panel(
     for id in &project.terminals {
         let Some(entity) = view.store(cx).session(id) else { continue };
         let data = entity.read(cx);
-        let current = *id == active;
+        let current = active.as_ref() == Some(id);
         let selected = shown && current;
         let (glyph, glyph_color) = match (crate::sidebar::tab_glyph(data), data.program()) {
             ((glyph, Some(color)), _) => (glyph, color.color(theme.dark)),
@@ -128,7 +132,10 @@ pub fn terminal_panel(
                 .on_drag(dragged, |drag: &crate::sidebar::DraggedTab, _, _, cx| {
                     cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
                 })
-                .on_click(cx.listener(move |view, _, window, cx| select_terminal(view, &path, &select_id, window, cx)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    select_terminal(view, &path, &select_id, window, cx)
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -142,33 +149,47 @@ pub fn terminal_panel(
         div().id(id).px(px(6.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
     };
     let new_path = project.path.clone();
+    let start = button("terminal-new", icons::ADD)
+        .flex_none()
+        .when(session.is_none(), |this| this.flex().gap(px(8.0)).text_color(theme.faint).child("start a shell"))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            crate::actions::new_terminal_in(view, &new_path, window, cx)
+        }));
+    let collapsible = session.is_some();
     let strip = div()
+        .id("terminal-bar")
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.0))
-        .pl(px(6.0))
-        .pr(px(6.0))
+        .px(px(6.0))
         .py(px(3.0))
         .child(tabs)
-        .child(button("terminal-new", icons::ADD).flex_none().on_click(
-            cx.listener(move |view, _, window, cx| crate::actions::new_terminal_in(view, &new_path, window, cx)),
-        ))
+        .child(start)
         .child(div().flex_1())
-        .child(
-            button("terminal-toggle", if shown { icons::CHEVRON_DOWN } else { icons::CHEVRON_UP })
-                .flex_none()
-                .on_click(cx.listener(move |view, _, window, cx| toggle_terminal_panel(view, !shown, window, cx))),
-        );
-    let panel = div().flex().flex_col().flex_none().bg(theme.background).border_t_1().border_color(theme.border);
-    let panel = if shown {
-        panel
+        .when(collapsible, |this| {
+            this.child(
+                button("terminal-toggle", if shown { icons::CHEVRON_DOWN } else { icons::CHEVRON_UP })
+                    .flex_none()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        toggle_terminal_panel(view, !shown, window, cx)
+                    })),
+            )
+        })
+        .when(nucleus && collapsible, |this| {
+            this.on_click(cx.listener(move |view, _, window, cx| toggle_terminal_panel(view, !shown, window, cx)))
+        });
+    let panel =
+        div().flex().flex_col().flex_none().w_full().bg(theme.background).border_t_1().border_color(theme.border);
+    let panel = match session.filter(|_| shown) {
+        Some(session) => panel
             .h(px(height))
             .child(crate::resize::handle_vertical(crate::resize::Drag::Terminal, cx))
             .child(strip)
-            .child(div().flex_1().min_h_0().child(session))
-    } else {
-        panel.child(strip)
+            .child(div().flex_1().min_h_0().child(session)),
+        None => panel.child(strip),
     };
     Some(panel.into_any_element())
 }
@@ -199,6 +220,7 @@ pub fn select_terminal(
             project.active_terminal = Some(id.to_string());
             if nucleus {
                 state.nucleus.terminal_project = Some(path.to_path_buf());
+                state.nucleus.terminal_collapsed = false;
             } else {
                 project.terminal_shown = true;
             }
@@ -270,18 +292,12 @@ pub fn run(view: &mut WorkspaceView, command: &str, window: &mut Window, cx: &mu
 }
 
 pub fn panel_target(view: &WorkspaceView, cx: &App) -> PathBuf {
-    let current = view.current_project_path(cx).unwrap_or_default();
     if crate::nucleus::shown(view, cx)
         && let Some(state) = view.state(cx)
     {
-        return state
-            .nucleus_terminal_project()
-            .or_else(|| state.project(&current))
-            .unwrap_or(&state.scratch)
-            .path
-            .clone();
+        return state.nucleus_terminal_project().path.clone();
     }
-    current
+    view.current_project_path(cx).unwrap_or_default()
 }
 
 fn set_shown(view: &WorkspaceView, shown: bool, cx: &mut App) {
@@ -291,7 +307,8 @@ fn set_shown(view: &WorkspaceView, shown: bool, cx: &mut App) {
     store::store(cx).update(cx, |store, cx| {
         if let Some(state) = store.workspace_mut(&workspace) {
             if nucleus {
-                state.nucleus.terminal_project = shown.then_some(path);
+                state.nucleus.terminal_project = Some(path);
+                state.nucleus.terminal_collapsed = !shown;
             } else if let Some(project) = state.project_mut(&path) {
                 project.terminal_shown = shown;
             }
@@ -303,7 +320,7 @@ fn set_shown(view: &WorkspaceView, shown: bool, cx: &mut App) {
 fn terminal_project<'a>(view: &WorkspaceView, cx: &'a App) -> Option<&'a Project> {
     let state = view.state(cx)?;
     if crate::nucleus::shown(view, cx) {
-        return state.nucleus_terminal_project();
+        return Some(state.nucleus_terminal_project());
     }
     match &state.selected {
         Some(_) => state.current_project(),
@@ -313,7 +330,12 @@ fn terminal_project<'a>(view: &WorkspaceView, cx: &'a App) -> Option<&'a Project
 
 pub fn focused_terminal(view: &WorkspaceView, window: &Window, cx: &App) -> Option<String> {
     let project = terminal_project(view, cx)?;
-    if !crate::nucleus::shown(view, cx) && !project.terminal_shown {
+    let hidden = if crate::nucleus::shown(view, cx) {
+        view.state(cx)?.nucleus.terminal_collapsed
+    } else {
+        !project.terminal_shown
+    };
+    if hidden {
         return None;
     }
     let id = project.selected_terminal()?;
@@ -325,7 +347,7 @@ pub fn toggle_terminal(view: &mut WorkspaceView, window: &mut Window, cx: &mut C
     let path = panel_target(view, cx);
     let Some(project) = view.state(cx).and_then(|state| state.project(&path)) else { return };
     let hide = if crate::nucleus::shown(view, cx) {
-        terminal_project(view, cx).is_some()
+        view.state(cx).is_some_and(|state| state.nucleus_terminal().is_some())
     } else {
         focused_terminal(view, window, cx).is_some()
     };
