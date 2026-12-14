@@ -84,6 +84,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-end", SelectEnd, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("escape", crate::board_view::LeaveInput, Some("BoardComposer > TextInput")),
         KeyBinding::new("shift-enter", Up, context),
         KeyBinding::new("tab", NextField, context),
         KeyBinding::new("shift-tab", NextField, context),

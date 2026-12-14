@@ -1,4 +1,7 @@
+mod composer;
 mod detail;
+
+pub(crate) use composer::LeaveInput;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -214,6 +217,7 @@ impl Widths {
 
 pub struct Board {
     pub focus: FocusHandle,
+    composer: composer::Composer,
     selected: Option<String>,
     detail: Option<detail::Detail>,
     expanded: bool,
@@ -226,6 +230,7 @@ impl Board {
     pub fn new(cx: &App) -> Self {
         Self {
             focus: cx.focus_handle(),
+            composer: composer::Composer::default(),
             selected: None,
             detail: None,
             expanded: true,
@@ -473,7 +478,9 @@ pub fn render(
         }
         view.board.detail = None;
     }
+    let input = composer::render(view, window, cx);
     let board = &view.board;
+    let padding = board.composer.padding();
     let theme = ui::theme(cx);
     let (grid, count) = grid(cards, board.expanded);
     let selected = grid
@@ -544,7 +551,8 @@ pub fn render(
                         .when(entries.iter().all(Option::is_none), |list| {
                             list.child(div().text_color(theme.faint).child(empty))
                         })
-                        .children(tiles),
+                        .children(tiles)
+                        .child(div().flex_none().h(padding)),
                 )
             })
             .when(col > 0, |column| {
@@ -567,16 +575,26 @@ pub fn render(
     div()
         .id("nucleus-board")
         .track_focus(&board.focus)
-        .track_scroll(&board.across)
-        .overflow_x_scroll()
+        .relative()
         .w_full()
         .flex_1()
         .min_h_0()
-        .flex()
-        .children(columns)
+        .child(
+            div()
+                .id("board-columns")
+                .track_scroll(&board.across)
+                .overflow_x_scroll()
+                .size_full()
+                .flex()
+                .children(columns),
+        )
+        .children(input)
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
             let stroke = &event.keystroke;
-            if stroke.modifiers != gpui::Modifiers::default() || view.menu.is_some() {
+            if !view.board.focus.is_focused(window) || view.menu.is_some() {
+                return;
+            }
+            if composer::focus_input(view, event, window, cx) || stroke.modifiers != gpui::Modifiers::default() {
                 return;
             }
             match stroke.key.as_str() {

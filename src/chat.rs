@@ -3569,6 +3569,7 @@ fn composer_box(
     session: &Session,
     composer: Entity<TextInput>,
     mode: Option<String>,
+    compact: bool,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
@@ -3614,6 +3615,7 @@ fn composer_box(
         .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
+        .when(compact, |this| this.occlude())
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
         .on_action(cx.listener(|session, _: &SendNow, _, cx| session.send_now(cx)))
         .when_some(session.chat.reply.clone(), |this, reply| {
@@ -3663,49 +3665,51 @@ fn composer_box(
                 .px(px(10.0))
                 .pb(px(10.0))
                 .text_color(theme.faint)
-                .child(
-                    div()
-                        .id(SharedString::from(format!("chat-attach-{id}")))
-                        .px(px(6.0))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.text)
-                        .hover(|style| style.bg(theme.hover).text_color(theme.accent))
-                        .child("+")
-                        .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
-                        .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
-                )
-                .children(mode.map(|mode| {
-                    let color = match mode.as_str() {
-                        "plan mode" => theme.blue,
-                        "accept edits" => theme.yellow,
-                        "bypass permissions" => theme.red,
-                        "auto mode" => theme.green,
-                        _ => theme.muted,
-                    };
-                    div()
-                        .id(SharedString::from(format!("chat-mode-{id}")))
-                        .px(px(6.0))
-                        .text_color(color)
-                        .hover(|style| style.bg(theme.hover))
-                        .child(format!("{} {mode}", icons::CHEVRON_RIGHT))
-                        .tooltip(ui::tooltip("Next permission mode (shift+tab in the terminal)"))
-                        .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b[Z")))
-                }))
-                .when_some(agent, |this, (glyph, color, profile)| {
-                    this.child(
-                        chip("agent", theme.muted)
-                            .child(div().text_color(color).child(glyph))
-                            .child(profile)
-                            .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
-                            }),
+                .when(!compact, |bar| {
+                    bar.child(
+                        div()
+                            .id(SharedString::from(format!("chat-attach-{id}")))
+                            .px(px(6.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_color(theme.text)
+                            .hover(|style| style.bg(theme.hover).text_color(theme.accent))
+                            .child("+")
+                            .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
+                            .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
                     )
+                    .children(mode.map(|mode| {
+                        let color = match mode.as_str() {
+                            "plan mode" => theme.blue,
+                            "accept edits" => theme.yellow,
+                            "bypass permissions" => theme.red,
+                            "auto mode" => theme.green,
+                            _ => theme.muted,
+                        };
+                        div()
+                            .id(SharedString::from(format!("chat-mode-{id}")))
+                            .px(px(6.0))
+                            .text_color(color)
+                            .hover(|style| style.bg(theme.hover))
+                            .child(format!("{} {mode}", icons::CHEVRON_RIGHT))
+                            .tooltip(ui::tooltip("Next permission mode (shift+tab in the terminal)"))
+                            .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b[Z")))
+                    }))
+                    .when_some(agent, |this, (glyph, color, profile)| {
+                        this.child(
+                            chip("agent", theme.muted)
+                                .child(div().text_color(color).child(glyph))
+                                .child(profile)
+                                .tooltip(ui::tooltip("Switch the agent that runs the Nucleus"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
+                                }),
+                        )
+                    })
                 })
                 .child(div().flex_1())
-                .children(info)
-                .when(working && session.chat.limit_wait.is_none(), |this| {
+                .when(!compact, |this| this.children(info))
+                .when(!compact && working && session.chat.limit_wait.is_none(), |this| {
                     this.child(
                         div()
                             .id(SharedString::from(format!("chat-stop-{id}")))
@@ -3747,6 +3751,42 @@ fn composer_box(
                 ),
         )
         .into_any_element()
+}
+
+pub(crate) fn board_composer(
+    session: &mut Session,
+    window: &Window,
+    cx: &mut Context<Session>,
+) -> (Entity<TextInput>, AnyElement) {
+    let composer = session.composer(cx);
+    let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+    let asking = matches!(session.chat.cache_gate, CacheGate::Asking(_));
+    let stale = session
+        .agent_info
+        .as_ref()
+        .filter(|_| asking && session.activity != Activity::Working)
+        .and_then(|info| crate::cache::expired(info, SystemTime::now()));
+    let held = session.chat.cache_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+    if asking && stale.is_none() {
+        session.chat.cache_gate = CacheGate::Closed;
+        session.chat.cache_focus = None;
+    }
+    let input = composer.read(cx).focus_handle(cx);
+    let notice = stale.zip(session.chat.cache_focus.clone()).map(|(expired, focus)| {
+        if input.is_focused(window) {
+            let focus = focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        cache_dialog(session, &expired, &focus, &theme, cx)
+    });
+    if held && notice.is_none() {
+        window.defer(cx, move |window, cx| window.focus(&input, cx));
+    }
+    let body = div()
+        .children(notice)
+        .child(composer_box(session, composer.clone(), None, true, &theme, cx))
+        .into_any_element();
+    (composer, body)
 }
 
 pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
@@ -4008,7 +4048,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
     let input = match asked {
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
-        None => composer_box(session, composer, session.chat.mode.clone(), &theme, cx),
+        None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
     let column = column(fresh)
         .h_full()
