@@ -661,6 +661,13 @@ fn user_count(messages: &[Message]) -> usize {
     messages.iter().filter(|message| message.role == Role::User).count()
 }
 
+fn check_send_limit(id: &str, limit: Option<crate::limit::Limited>, now: std::time::SystemTime) -> Result<(), String> {
+    match crate::limit::active_reset(limit, now) {
+        Some(reset) => Err(format!("Tab {id} is {}.", crate::limit::status(reset))),
+        None => Ok(()),
+    }
+}
+
 fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
     let entity = find(caller, args.first(), cx)?;
     let text = text_argument(args.get(1..).unwrap_or_default())?;
@@ -672,6 +679,7 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     if session.exit.is_some() {
         return Err(format!("Tab {id} has exited."));
     }
+    check_send_limit(&id, session.limit, std::time::SystemTime::now())?;
     let agent = session.kind == Kind::Agent || session.running_agent.is_some();
     if session.activity == Activity::Waiting || agent && session.asked(&session.terminal.screen_lines()).is_some() {
         return Err(format!(
@@ -1270,6 +1278,21 @@ mod tests {
 
     fn message(role: Role, text: &str) -> Message {
         Message::new(role, text)
+    }
+
+    #[test]
+    fn refuses_sends_until_the_usage_limit_clears() {
+        let reset = std::time::UNIX_EPOCH + Duration::from_secs(1000);
+        let limit = crate::limit::limited(&[Message {
+            resets: Some(reset),
+            error: true,
+            ..message(Role::Assistant, "You've hit your usage limit.")
+        }]);
+        let end = reset + nucli_core::chips::LIMIT_GRACE;
+        assert!(check_send_limit("task", limit, reset - Duration::from_secs(1)).unwrap_err().contains("limited until"));
+        assert!(check_send_limit("task", limit, end - Duration::from_secs(1)).is_err());
+        assert_eq!(check_send_limit("task", limit, end), Ok(()));
+        assert_eq!(check_send_limit("task", None, reset), Ok(()));
     }
 
     #[test]

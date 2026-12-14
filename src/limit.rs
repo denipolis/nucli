@@ -158,9 +158,13 @@ fn step(limit: Limited, now: SystemTime, last: Option<Ping>, ready: bool, questi
     }
 }
 
+pub fn active_reset(limit: Option<Limited>, now: SystemTime) -> Option<SystemTime> {
+    limit.map(|limit| limit.reset).filter(|reset| now < *reset + GRACE)
+}
+
 impl Session {
     pub fn limited_until(&self) -> Option<SystemTime> {
-        self.limit.map(|limit| limit.reset).filter(|reset| SystemTime::now() < *reset + GRACE)
+        active_reset(self.limit, SystemTime::now())
     }
 
     pub fn holds_inbox(&self) -> bool {
