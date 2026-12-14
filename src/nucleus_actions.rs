@@ -289,6 +289,12 @@ pub fn linked_tab(state: &Workspace, item: &str, cx: &App) -> Option<String> {
     crate::note_text::link_tab(state, item).filter(|tab| store.session(tab).is_some())
 }
 
+pub fn session_menu(view: &WorkspaceView, tab: &str, show: bool, cx: &App) -> Vec<menu::Item> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    let note = state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab));
+    agent_menu(state, tab, note.map(|note| note.name.as_str()), show, cx)
+}
+
 pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, cx: &App) -> Vec<menu::Item> {
     let Some(session) = store::store(cx).read(cx).session(tab).map(|session| session.read(cx)) else {
         return Vec::new();
@@ -308,6 +314,10 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
             view.select_tab(&open, window, cx)
         }));
     }
+    items.push(menu::copy("Copy Tab ID", crate::uplink::plain_id(tab)));
+    if state.host.is_some() || (session.kind != crate::session::Kind::Agent && session.running_agent.is_none()) {
+        return items;
+    }
     let message = id.clone();
     items.push(menu::action("Message Agent…", move |view, window, cx| {
         let tab = message.clone();
@@ -316,7 +326,7 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
             send(&view.workspace, &tab, text, cx)
         });
     }));
-    let (idea, note) = (id.clone(), note.map(String::from).filter(|_| state.host.is_none()));
+    let (idea, note) = (id.clone(), note.map(String::from));
     items.push(menu::action("Assign Idea…", move |view, window, cx| {
         pick_idea(view, idea.clone(), note.clone(), window, cx)
     }));

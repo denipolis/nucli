@@ -1044,11 +1044,10 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
             },
         );
     let id = data.id.clone();
-    let actions = view.state(cx).filter(|state| state.host.is_none()).map(|state| {
-        let note = state.nucleus.notes.iter().find(|note| note.tab.as_ref() == Some(&id)).map(|note| note.name.clone());
-        crate::nucleus_actions::agent_menu(state, &id, note.as_deref(), false, cx)
-    });
+    let actions = crate::nucleus_actions::session_menu(view, &id, false, cx);
+    let items = actions.clone();
     div()
+        .nucleus_menu(move |_, _| items.clone())
         .flex_none()
         .flex()
         .items_center()
@@ -1063,7 +1062,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
         .children(project)
         .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(status_text(data)))
-        .when_some(actions, |this, items| {
+        .when(!actions.is_empty(), |this| {
             this.child(
                 div()
                     .id("nucleus-actions")
@@ -1072,7 +1071,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
                     .hover(|style| style.text_color(theme.accent))
                     .child(format!("{} actions", icons::ELLIPSIS))
                     .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
-                        view.open_menu(event.position(), items.clone(), cx)
+                        view.open_menu(event.position(), actions.clone(), cx)
                     })),
             )
         })
@@ -1314,6 +1313,10 @@ pub fn toggle_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 
 pub fn copy_chat(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     let Some(session) = shown_session(view, cx) else { return };
+    copy_conversation(&session, cx);
+}
+
+pub fn copy_conversation(session: &Entity<Session>, cx: &mut App) {
     let session = session.read(cx);
     if session.chat.messages.is_empty() {
         return;

@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::history::relative_age;
 use crate::icons;
+use crate::nucleus_menu::NucleusMenu;
 use crate::persist::{Selected, View};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
@@ -438,13 +439,26 @@ fn tab_row(
                 view.select_tab(&click_id, window, cx);
             }
         }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                let items = crate::actions::tab_menu(view, &menu_id, cx);
-                view.open_menu(event.position, items, cx);
-            }),
-        )
+        .map(|row| {
+            if crate::nucleus::shown(view, cx) {
+                row.nucleus_menu(move |view, cx| {
+                    let mut items = crate::nucleus_actions::session_menu(view, &menu_id, true, cx);
+                    if !items.is_empty() {
+                        items.push(crate::menu::Item::Separator);
+                    }
+                    items.extend(crate::actions::tab_menu(view, &menu_id, cx));
+                    items
+                })
+            } else {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                        let items = crate::actions::tab_menu(view, &menu_id, cx);
+                        view.open_menu(event.position, items, cx);
+                    }),
+                )
+            }
+        })
         .on_drag(dragged, |drag: &DraggedTab, _, _, cx| cx.new(|_| DragPreview(drag.title.clone())))
         .drag_over::<DraggedTab>(move |style, _, _, _| style.border_t_1().border_color(accent))
         .on_drop(cx.listener(move |view, drag: &DraggedTab, window, cx| {

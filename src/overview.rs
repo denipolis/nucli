@@ -40,7 +40,7 @@ fn row(
     detail: impl Into<SharedString>,
     run: Run,
     cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let theme = ui::theme(cx);
     div()
         .id(id)
@@ -55,7 +55,6 @@ fn row(
         .child(div().flex_1().min_w_0().truncate().text_color(theme.faint).child(subtitle.into()))
         .child(div().text_color(theme.faint).child(detail.into()))
         .on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
-        .into_any_element()
 }
 
 pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -208,16 +207,19 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         for (info, folder) in tab_infos.into_iter().zip(folders) {
             let target = info.id.clone();
             let status = info.status.clone().map(|(glyph, _)| glyph).unwrap_or_default();
-            content = content.child(row(
-                SharedString::from(format!("open-{}", info.id)),
-                info.glyph.0,
-                info.glyph.1.map(|color| color.color(theme.dark)).unwrap_or(theme.muted),
-                info.title.clone(),
-                folder,
-                status,
-                std::rc::Rc::new(move |view, window, cx| view.select_tab(&target, window, cx)),
-                cx,
-            ));
+            content = content.child(
+                row(
+                    SharedString::from(format!("open-{}", info.id)),
+                    info.glyph.0,
+                    info.glyph.1.map(|color| color.color(theme.dark)).unwrap_or(theme.muted),
+                    info.title.clone(),
+                    folder,
+                    status,
+                    std::rc::Rc::new(move |view, window, cx| view.select_tab(&target, window, cx)),
+                    cx,
+                )
+                .nucleus_menu(move |view, cx| crate::nucleus_actions::session_menu(view, &info.id, true, cx)),
+            );
         }
     }
     content = content.child(section("conversations", cx));

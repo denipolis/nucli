@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::ideas::{Actor, Entry, Event, Idea};
+use crate::nucleus_menu::NucleusMenu;
 use crate::palette::{self, Palette};
 use crate::persist::Note;
 use crate::session::Activity;
@@ -577,10 +578,13 @@ pub fn agent_rows(
         .child(note_ui::count(done, total, &theme))
         .children(actions)
         .when_some(tab, |this, tab| {
-            this.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                crate::nucleus::watch(view, Some(tab.clone()), window, cx);
-            }))
+            let id = tab.clone();
+            this.nucleus_menu(move |view, cx| crate::nucleus_actions::session_menu(view, &id, true, cx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    crate::nucleus::watch(view, Some(tab.clone()), window, cx);
+                }))
         });
     vec![row.into_any_element()]
 }

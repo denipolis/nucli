@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, div, px,
 };
 
+use crate::menu::{self, Item};
+use crate::nucleus_menu::{self, NucleusMenu};
 use crate::persist::View;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus, ui};
@@ -85,6 +87,79 @@ impl Tabs {
     }
 }
 
+fn close_action(tab: &Tab) -> Option<Item> {
+    if !tab.closable() {
+        return None;
+    }
+    let close = tab.clone();
+    let label = if matches!(tab, Tab::Session(_)) { "Close View" } else { "Close Tab" };
+    Some(menu::action(label, move |view, window, cx| nucleus::close_tab(view, &close, window, cx)))
+}
+
+fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
+    let target = tab.clone();
+    let select =
+        |label| menu::action(label, move |view, window, cx| nucleus::select_tab(view, target.clone(), window, cx));
+    let mut items = match tab {
+        Tab::Chat => {
+            let mut items = vec![select("Go to Chat")];
+            if let Some(session) = nucleus::session(view, cx)
+                && !session.read(cx).chat.messages.is_empty()
+            {
+                items.push(menu::action("Copy Conversation as Markdown", move |_, _, cx| {
+                    crate::nucleus_view::copy_conversation(&session, cx);
+                }));
+            }
+            if !nucleus::watch_only(view, cx) {
+                items.push(Item::Separator);
+                items.push(menu::command("New Conversation", "new_nucleus_conversation", cx));
+                items.push(menu::command("Restart Nucleus", "restart_nucleus", cx));
+                items.push(menu::command("Choose Agent…", "choose_nucleus_agent", cx));
+            }
+            items
+        }
+        Tab::Board => vec![
+            select("Go to Board"),
+            menu::command("Go to Chat", "toggle_nucleus", cx),
+            menu::action("Show Agents", |view, window, cx| nucleus::open_view(view, View::Agents, window, cx)),
+            menu::action("Show Projects", |view, window, cx| nucleus::open_view(view, View::Projects, window, cx)),
+        ],
+        Tab::Session(id) => crate::nucleus_actions::session_menu(view, id, true, cx),
+        Tab::File(project, file) | Tab::Diff(project, file) => {
+            let (path, _) = crate::file_view::spec_parts(file);
+            let mut items = Vec::new();
+            if matches!(tab, Tab::File(..)) {
+                let (root, path) = (project.clone(), path.to_string());
+                items.push(menu::action("Show Diff", move |view, window, cx| {
+                    let tab = Tab::Diff(root.clone(), path.clone());
+                    if view.nucleus_diffs.contains_key(&tab) {
+                        nucleus::select_tab(view, tab, window, cx);
+                    } else {
+                        crate::nucleus_view::open_diff(view, root.clone(), path.clone(), None, window, cx);
+                    }
+                }));
+            } else {
+                items.push(select("Select Tab"));
+            }
+            items.extend(nucleus_menu::file(view, project, path, false, cx));
+            items
+        }
+        Tab::Project(project) => nucleus_menu::project(view, project, cx),
+        Tab::View(_, path) => {
+            let mut items = vec![select("Select Tab")];
+            items.extend(nucleus_menu::project(view, path, cx));
+            items
+        }
+    };
+    if let Some(close) = close_action(tab) {
+        if !items.is_empty() {
+            items.push(Item::Separator);
+        }
+        items.push(close);
+    }
+    items
+}
+
 pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(tabs) = view.state(cx).map(|state| state.nucleus.tabs.clone()) else { return div().into_any_element() };
     let theme = ui::theme(cx);
@@ -119,6 +194,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
         let active = tab == tabs.active();
         let close = tab.clone();
         let target = tab.clone();
+        let menu_tab = tab.clone();
         ui::tab(
             SharedString::from(format!("nucleus-tab-{tab:?}")),
             (glyph, color),
@@ -127,6 +203,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
             true,
             &theme,
         )
+        .nucleus_menu(move |view, cx| tab_menu(view, &menu_tab, cx))
         .on_click(cx.listener(move |view, _, window, cx| nucleus::select_tab(view, target.clone(), window, cx)))
         .when(tab.closable(), |this| {
             let dirty = match tab {
@@ -164,6 +241,18 @@ fn filename(file: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_menu_only_dismisses_secondary_views() {
+        let label = |tab: Tab| match close_action(&tab) {
+            Some(Item::Action { label, .. }) => Some(label.to_string()),
+            _ => None,
+        };
+        assert_eq!(label(Tab::Chat), None);
+        assert_eq!(label(Tab::Board), None);
+        assert_eq!(label(Tab::Session("agent".into())).as_deref(), Some("Close View"));
+        assert_eq!(label(Tab::Project("project".into())).as_deref(), Some("Close Tab"));
+    }
 
     #[test]
     fn chat_and_board_are_pinned_and_secondary_tabs_keep_open_order() {
