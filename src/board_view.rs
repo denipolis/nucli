@@ -1,5 +1,6 @@
 mod composer;
 mod detail;
+mod drag;
 
 pub(crate) use composer::LeaveInput;
 
@@ -124,17 +125,18 @@ fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Car
     let mut tab = None;
     let mut members: Vec<String> = Vec::new();
     for member in &family {
-        let Some(id) = &member.tab else { continue };
         let need = Attention::for_idea(member);
         let priority = need.as_ref().map_or(Status::Idle, |(status, _)| *status);
-        let current = status(id).max(priority);
-        if !members.contains(id) {
+        let current = member.tab.as_deref().map_or(Status::Idle, status).max(priority);
+        if let Some(id) = &member.tab
+            && !members.contains(id)
+        {
             members.push(id.clone());
         }
         let selected = attention.as_ref().map_or(Status::Idle, |(status, _)| *status);
-        if tab.is_none() || (current, priority) > (work.status, selected) {
+        if (current, priority) > (work.status, selected) || (tab.is_none() && work.status == current) {
             work.status = current;
-            tab = Some(id.clone());
+            tab = member.tab.clone().or(tab);
             attention = need;
         }
     }
@@ -170,17 +172,7 @@ fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> 
     let store = view.store(cx);
     let Some(session) = store.session(id) else { return Status::Idle };
     let session = session.read(cx);
-    let project = state.project_of(id);
-    let review = if state.host.is_some() {
-        project.is_some_and(|project| crate::review::current_id(view, &project.path, cx).is_some())
-    } else {
-        store.reviews.iter().any(|review| {
-            review.workspace == state.id
-                && (review.requester.as_deref() == Some(id)
-                    || ((review.requester.is_none() || review.requester == state.nucleus.tab)
-                        && project.is_some_and(|project| project.path == review.project)))
-        })
-    };
+    let review = crate::review::for_agent(view, state, id, cx).is_some();
     let activity = if session.exit.is_some() { Activity::Idle } else { session.activity };
     Status::agent(activity, session.worktree.is_some(), review)
 }
@@ -224,6 +216,8 @@ pub struct Board {
     pub(crate) widths: Widths,
     across: ScrollHandle,
     down: [ScrollHandle; COLUMNS.len()],
+    dragging: Option<drag::DraggedCard>,
+    drop_hint: Option<&'static str>,
 }
 
 impl Board {
@@ -237,6 +231,8 @@ impl Board {
             widths: Default::default(),
             across: Default::default(),
             down: Default::default(),
+            dragging: None,
+            drop_hint: None,
         }
     }
 }
@@ -324,7 +320,7 @@ fn tile(
     selected: bool,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let tint = card.color.map_or(theme.accent, |color| color.color(theme.dark));
     let (done, total) = card.progress;
     let project = div().flex_1().min_w_0().truncate().text_color(theme.muted).child(card.project.clone());
@@ -393,7 +389,6 @@ fn tile(
             move |view, cx| card_menu(view, &key, false, cx)
         })
         .on_click(cx.listener(move |view, _, window, cx| open(view, &key, window, cx)))
-        .into_any_element()
 }
 
 #[derive(Debug, PartialEq)]
@@ -478,6 +473,9 @@ pub fn render(
         }
         view.board.detail = None;
     }
+    if !cx.has_active_drag() {
+        view.board.dragging = None;
+    }
     let input = composer::render(view, None, window, cx);
     let board = &view.board;
     let padding = board.composer.padding();
@@ -513,18 +511,35 @@ pub fn render(
                 .child(note_ui::trail(entries.len().to_string()))
                 .into_any_element()
         };
-        let tiles = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(row, card)| Some(tile(view, state, card.as_ref()?, (col, row) == selected, &theme, cx)));
+        let width = px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into()));
+        let tiles = entries.iter().enumerate().filter_map(|(row, card)| {
+            let card = card.as_ref()?;
+            let tile = tile(view, state, card, (col, row) == selected, &theme, cx);
+            Some(drag::tile(tile, view, state, card, width, cx))
+        });
+        let drop_tint = theme.accent.opacity(0.13);
+        let accepts = board.dragging.as_ref().is_some_and(|card| card.accepts(column));
+        let dimmed = board.dragging.is_some() && !accepts;
+        let group = SharedString::from(format!("board-drop-{col}"));
         div()
+            .id(group.clone())
+            .group(group.clone())
             .flex()
             .flex_col()
             .h_full()
             .relative()
             .flex_none()
-            .w(px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into())))
+            .w(width)
+            .when(dimmed, |column| column.opacity(0.45))
             .when(col > 0, |column| column.border_l_1().border_color(theme.border))
+            .drag_over::<drag::DraggedCard>(
+                move |style, card, _, _| {
+                    if card.accepts(column) { style.bg(drop_tint) } else { style }
+                },
+            )
+            .on_drop(cx.listener(move |view, card: &drag::DraggedCard, window, cx| {
+                drag::drop_card(view, card, column, window, cx);
+            }))
             .child(
                 div()
                     .flex_none()
@@ -555,6 +570,19 @@ pub fn render(
                         .child(div().flex_none().h(padding)),
                 )
             })
+            .when(accepts, |column| {
+                column.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(theme.accent)
+                        .invisible()
+                        .group_drag_over::<drag::DraggedCard>(group, |style| style.visible()),
+                )
+            })
             .when(col > 0, |column| {
                 column.child(
                     div()
@@ -572,6 +600,7 @@ pub fn render(
                 )
             })
     });
+    let hint = board.drop_hint;
     div()
         .id("nucleus-board")
         .track_focus(&board.focus)
@@ -614,6 +643,19 @@ pub fn render(
             }
             cx.stop_propagation();
         }))
+        .when_some(hint, |board, hint| {
+            board.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.0))
+                    .left(px(10.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .bg(theme.surface)
+                    .text_color(theme.muted)
+                    .child(hint),
+            )
+        })
         .into_any_element()
 }
 

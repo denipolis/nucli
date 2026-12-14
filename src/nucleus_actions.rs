@@ -96,7 +96,7 @@ pub fn add_item(workspace: &str, card: &str, title: String, status: Status, cx: 
     run(workspace, args, cx, move |_, _| Some(added(&title, &id, status)));
 }
 
-fn move_item(workspace: &str, idea: &Idea, status: Status, cx: &mut App) {
+pub(crate) fn move_item(workspace: &str, idea: &Idea, status: Status, cx: &mut App) {
     let args = strings(&["idea", "move", &idea.id, status.name()]);
     let (title, id) = (idea.title().to_string(), idea.id.clone());
     run(workspace, args, cx, move |_, _| Some(moved(&title, &id, status)));
@@ -157,12 +157,19 @@ fn title_of(tab: &str, cx: &App) -> String {
 }
 
 fn send(workspace: &str, tab: &str, text: String, cx: &mut App) {
+    send_then(workspace, tab, text, cx, |_| {});
+}
+
+pub(crate) fn send_then(workspace: &str, tab: &str, text: String, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     if text.trim().is_empty() {
         return;
     }
     let title = title_of(tab, cx);
     let tab = tab.to_string();
-    run(workspace, vec!["send".into(), tab.clone(), text.clone()], cx, move |_, _| Some(sent(&tab, &title, &text)));
+    run(workspace, vec!["send".into(), tab.clone(), text.clone()], cx, move |_, cx| {
+        then(cx);
+        Some(sent(&tab, &title, &text))
+    });
 }
 
 pub(crate) fn message_agent(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -193,9 +200,16 @@ fn close(workspace: &str, tab: &str, cx: &mut App) {
 }
 
 fn land(workspace: &str, tab: &str, cx: &mut App) {
+    land_then(workspace, tab, cx, |_| {});
+}
+
+pub(crate) fn land_then(workspace: &str, tab: &str, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let title = title_of(tab, cx);
     let tab = tab.to_string();
-    run(workspace, vec!["land".into(), tab.clone()], cx, move |reply, _| Some(landed(&tab, &title, &reply)));
+    run(workspace, vec!["land".into(), tab.clone()], cx, move |reply, cx| {
+        then(cx);
+        Some(landed(&tab, &title, &reply))
+    });
 }
 
 fn assign(workspace: &str, tab: &str, idea: String, note: Option<String>, cx: &mut App) {
@@ -210,9 +224,23 @@ fn assign(workspace: &str, tab: &str, idea: String, note: Option<String>, cx: &m
 }
 
 fn start(workspace: &str, idea: &Idea, project: String, profile: String, cx: &mut App) {
+    start_with_prompt(workspace, idea, project, profile, "", cx);
+}
+
+pub(crate) fn start_with_prompt(
+    workspace: &str,
+    idea: &Idea,
+    project: String,
+    profile: String,
+    instructions: &str,
+    cx: &mut App,
+) {
     let mut prompt = idea.title().to_string();
     if !idea.text.is_empty() {
         prompt = format!("{prompt}\n\n{}", idea.text);
+    }
+    if !instructions.is_empty() {
+        prompt = format!("{prompt}\n\n{instructions}");
     }
     let args = vec!["new".into(), profile, "-p".into(), project, "--idea".into(), idea.id.clone(), prompt];
     let (workspace, title, id) = (workspace.to_string(), idea.title().to_string(), idea.id.clone());

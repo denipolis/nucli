@@ -1114,12 +1114,17 @@ fn asked(state: &Workspace) -> Vec<Asked> {
         .collect()
 }
 
-fn answer(view: &WorkspaceView, idea: &str, question: &str, text: String, cx: &mut Context<WorkspaceView>) {
+fn answer(view: &WorkspaceView, idea: &str, question: &str, text: String, cx: &mut Context<WorkspaceView>) -> bool {
     if crate::nucleus::watch_only(view, cx) {
-        return;
+        return false;
     }
-    if let Err(error) = crate::ideas::answer(&view.workspace, idea, question, text, cx) {
-        crate::actions::alert(&view.workspace, "Not answered", error, cx);
+    match crate::ideas::answer(&view.workspace, idea, question, text, cx) {
+        Ok(crate::ideas::Recorded::New(_)) => true,
+        Ok(crate::ideas::Recorded::Repeated(_)) => false,
+        Err(error) => {
+            crate::actions::alert(&view.workspace, "Not answered", error, cx);
+            false
+        }
     }
 }
 
@@ -1131,6 +1136,18 @@ pub(crate) fn answer_dialog(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    answer_then(view, idea, question, initial, window, cx, |_, _| {});
+}
+
+pub(crate) fn answer_then(
+    view: &mut WorkspaceView,
+    idea: &str,
+    question: &str,
+    initial: usize,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    then: impl Fn(&WorkspaceView, &mut Context<WorkspaceView>) + 'static,
+) {
     let Some(asked) = view
         .state(cx)
         .and_then(|state| asked(state).into_iter().find(|asked| asked.idea == idea && asked.question == question))
@@ -1139,7 +1156,9 @@ pub(crate) fn answer_dialog(
     };
     let title = format!("{} · {}", asked.idea, asked.text);
     crate::answer::dialog(view, &title, &asked.options, initial, window, cx, move |view, reply, cx| {
-        answer(view, &asked.idea, &asked.question, reply.text, cx);
+        if answer(view, &asked.idea, &asked.question, reply.text, cx) {
+            then(view, cx);
+        }
     });
 }
 

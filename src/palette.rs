@@ -299,12 +299,21 @@ pub enum Choices {
     None,
     Immediate,
     Confirm,
+    ConfirmWithText,
 }
 
 impl Choices {
+    fn confirms(self) -> bool {
+        matches!(self, Self::Confirm | Self::ConfirmWithText)
+    }
+
+    fn reads_text(self, row: Option<&Row>) -> bool {
+        matches!(self, Self::None | Self::ConfirmWithText) || matches!(row, Some(Row::Typed))
+    }
+
     fn click(self, selected: &mut usize, row: usize) -> bool {
         *selected = row;
-        self != Self::Confirm
+        !self.confirms()
     }
 }
 
@@ -356,6 +365,12 @@ impl Palette {
         palette
     }
 
+    pub(crate) fn confirm_with_text(&mut self, cx: &mut Context<Self>) {
+        self.set_prompt(cx);
+        self.choices = Choices::ConfirmWithText;
+        self.filter(cx);
+    }
+
     pub fn note_editor(title: &str, text: &str, save: Item, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("", cx).multiline().with_text(text));
         Self::with_input(title, input, vec![save], 0, true, cx)
@@ -383,7 +398,9 @@ impl Palette {
                 if palette.prompt {
                     cx.emit(PaletteEvent::Text(text));
                 }
-                palette.filter(cx);
+                if palette.choices != Choices::ConfirmWithText {
+                    palette.filter(cx);
+                }
             }
             InputEvent::Submit if palette.multiline_prompt => palette.input.update(cx, |input, cx| {
                 input.insert("\n", cx);
@@ -475,7 +492,7 @@ impl Palette {
         let store = crate::store::store(cx);
         let picks = &store.read(cx).picks;
         self.rows = if self.prompt && self.choices != Choices::None {
-            choice_rows(&self.items, !query.is_empty())
+            choice_rows(&self.items, self.choices != Choices::ConfirmWithText && !query.is_empty())
         } else if self.prompt && !query.is_empty() {
             Vec::new()
         } else if !query.is_empty() {
@@ -527,7 +544,7 @@ impl Palette {
 
     pub fn confirm(&mut self, alternate: bool, cx: &mut Context<Self>) {
         if self.prompt {
-            let typed = self.choices == Choices::None || matches!(self.rows.get(self.selected), Some(Row::Typed));
+            let typed = self.choices.reads_text(self.rows.get(self.selected));
             let text = if typed { self.input.read(cx).text.clone() } else { String::new() };
             cx.emit(PaletteEvent::Text(text));
             if let Some(item) = self.current().or(self.items.first()).cloned() {
@@ -552,7 +569,7 @@ impl Palette {
         let step = match event.keystroke.key.as_str() {
             "enter" if event.keystroke.modifiers.secondary(cx) => {
                 cx.stop_propagation();
-                if self.choices != Choices::Confirm {
+                if !self.choices.confirms() {
                     self.confirm(true, cx);
                 }
                 return;
@@ -605,14 +622,6 @@ impl Palette {
     fn hints(&self, choices: bool, count: usize) -> String {
         let (enter, esc) = (icons::KEY_ENTER, icons::KEY_ESC);
         let close = hint(icons::CLOSE, "close", esc);
-        if self.choices == Choices::Confirm {
-            return [
-                hint(icons::KEY_UP_DOWN, "select", ""),
-                hint(icons::REPLY, "send", enter),
-                hint(icons::CLOSE, "cancel", esc),
-            ]
-            .join("  ");
-        }
         if choices && count > 0 {
             return [
                 hint(icons::KEY_UP_DOWN, "move", ""),
@@ -645,6 +654,36 @@ impl Palette {
     }
 }
 
+impl Palette {
+    fn footer(label: String, theme: &crate::theme::Theme, cx: &Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .justify_end()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .child(
+                div()
+                    .id("palette-cancel")
+                    .cursor_pointer()
+                    .px(px(6.0))
+                    .text_color(theme.muted)
+                    .hover(|style| style.bg(theme.hover))
+                    .child("Cancel Esc")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss))),
+            )
+            .child(
+                div()
+                    .id("palette-confirm")
+                    .cursor_pointer()
+                    .px(px(6.0))
+                    .bg(theme.accent)
+                    .text_color(theme.on_accent)
+                    .child(label)
+                    .on_click(cx.listener(|palette, _, _, cx| palette.confirm(false, cx))),
+            )
+    }
+}
+
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
@@ -668,33 +707,7 @@ impl Render for Palette {
                         .border_color(theme.border)
                         .child(self.input.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .p(px(10.0))
-                        .child(
-                            div()
-                                .id("note-editor-cancel")
-                                .cursor_pointer()
-                                .px(px(6.0))
-                                .text_color(theme.muted)
-                                .hover(|style| style.bg(theme.hover))
-                                .child("Cancel Esc")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss))),
-                        )
-                        .child(
-                            div()
-                                .id("note-editor-save")
-                                .cursor_pointer()
-                                .px(px(6.0))
-                                .bg(theme.accent)
-                                .text_color(theme.on_accent)
-                                .child(format!("Save {save_key}"))
-                                .on_click(cx.listener(|palette, _, _, cx| palette.confirm(false, cx))),
-                        ),
-                );
+                .child(Self::footer(format!("Save {save_key}"), &theme, cx));
         }
         let size = crate::settings::get(cx).ui_font_size();
         let line = px((size * 1.9).round());
@@ -732,7 +745,7 @@ impl Render for Palette {
                                 .when(active, |row| row.bg(theme.accent))
                                 .text_color(if active { theme.on_accent } else { theme.text })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .when(palette.choices == Choices::Confirm, |row| {
+                                .when(palette.choices.confirms(), |row| {
                                     row.cursor_pointer().when(!active, |row| row.hover(|style| style.bg(theme.hover)))
                                 })
                                 .on_click(cx.listener(move |palette, _, _, cx| palette.click(row_index, cx)))
@@ -767,7 +780,7 @@ impl Render for Palette {
                                 .when(active, |row| row.bg(theme.accent))
                                 .text_color(text)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .when(palette.choices == Choices::Confirm, |row| {
+                                .when(palette.choices.confirms(), |row| {
                                     row.cursor_pointer().when(!active, |row| row.hover(|style| style.bg(theme.hover)))
                                 })
                                 .on_click(cx.listener(move |palette, _, _, cx| palette.click(row_index, cx)))
@@ -859,8 +872,8 @@ impl Render for Palette {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .when(self.choices == Choices::Confirm, |title| title.min_w_0().flex_1())
-                            .when(self.choices != Choices::Confirm, |title| title.flex_none())
+                            .when(self.choices.confirms(), |title| title.min_w_0().flex_1())
+                            .when(!self.choices.confirms(), |title| title.flex_none())
                             .px(px(4.0))
                             .bg(theme.accent)
                             .text_color(theme.on_accent)
@@ -885,6 +898,9 @@ impl Render for Palette {
         }
         if count > 0 {
             body = body.child(list);
+        }
+        if self.choices.confirms() {
+            return body.child(Self::footer("Confirm Enter".into(), &theme, cx));
         }
         let hints = self.hints(choices, count);
         body.child(
@@ -1038,5 +1054,15 @@ mod tests {
     #[test]
     fn shows_typed_text_on_one_line() {
         assert_eq!(shown_typed("  first\nsecond \n"), "first second");
+    }
+    #[test]
+    fn confirmation_keeps_text_with_the_selected_action() {
+        let row = Row::Item { index: 0, found: Default::default() };
+        assert!(Choices::ConfirmWithText.reads_text(Some(&row)));
+        assert!(!Choices::Confirm.reads_text(Some(&row)));
+        assert!(Choices::Confirm.reads_text(Some(&Row::Typed)));
+        let mut selected = 0;
+        assert!(!Choices::ConfirmWithText.click(&mut selected, 1));
+        assert_eq!(selected, 1);
     }
 }

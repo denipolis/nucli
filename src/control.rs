@@ -942,6 +942,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
                 let known =
                     nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or(format!("No idea {idea}."))?;
                 known.tab = Some(id.clone());
+                crate::ideas::set_status(known, crate::ideas::Status::Working);
                 Ok(Some(idea.clone()))
             })
             .unwrap_or(None),

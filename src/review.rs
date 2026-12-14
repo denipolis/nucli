@@ -250,6 +250,23 @@ pub fn current_id(view: &WorkspaceView, project: &Path, cx: &App) -> Option<u64>
         .map(|review| review.id)
 }
 
+pub(crate) fn for_agent(view: &WorkspaceView, state: &crate::store::Workspace, tab: &str, cx: &App) -> Option<u64> {
+    let project = state.project_of(tab);
+    if state.host.is_some() {
+        return current_id(view, &project?.path, cx);
+    }
+    view.store(cx)
+        .reviews
+        .iter()
+        .find(|review| {
+            review.workspace == state.id
+                && (review.requester.as_deref() == Some(tab)
+                    || ((review.requester.is_none() || review.requester == state.nucleus.tab)
+                        && project.is_some_and(|project| project.path == review.project)))
+        })
+        .map(|review| review.id)
+}
+
 pub fn sync(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let stale: Vec<_> = view
         .nucleus_diffs
@@ -376,23 +393,31 @@ pub fn approve(workspace: &str, id: u64, said: String, stage: bool, cx: &mut App
 }
 
 fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    decline_then(view, id, window, cx, |_, _| {});
+}
+
+pub(crate) fn decline_then(
+    view: &mut WorkspaceView,
+    id: u64,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    then: impl Fn(&str, &mut App) + 'static,
+) {
     if crate::nucleus::watch_only(view, cx) {
         return;
     }
     let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
     let project = review.project.clone();
-    crate::actions::prompt(
+    crate::note_ui::confirm(
         view,
-        "Request changes · describe what to fix",
-        "",
+        "Request changes",
+        "Describe what needs to change",
+        "Request changes",
         window,
         cx,
-        move |reason, view, window, cx| {
-            if current_id(view, &project, cx) != Some(id) {
-                return;
-            }
-            if reason.is_empty() {
-                decline(view, id, window, cx);
+        std::rc::Rc::new(move |view, _, cx| {
+            let reason = view.prompt_text.trim().to_owned();
+            if reason.is_empty() || current_id(view, &project, cx) != Some(id) {
                 return;
             }
             match hosted(view, cx) {
@@ -400,9 +425,12 @@ fn decline(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Cont
                     let action = NucleusAction::Decline { review: id, reason };
                     crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
                 }
-                false => _ = decline_with(&view.workspace, id, &reason, cx),
+                false => match decline_with(&view.workspace, id, &reason, cx) {
+                    Ok(()) => then(&view.workspace, cx),
+                    Err(error) => crate::actions::alert(&view.workspace, "Review decision", error, cx),
+                },
             }
-        },
+        }),
     );
     view.review_dialog = Some(Dialog { project: review.project, id, approving: false });
 }

@@ -181,6 +181,28 @@ pub fn option(
         .when_some(key, |this, key| this.child(trail(div().text_color(theme.faint).child(key.to_string()))))
 }
 
+pub fn confirm(
+    view: &mut crate::window::WorkspaceView,
+    title: &str,
+    placeholder: &str,
+    label: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<crate::window::WorkspaceView>,
+    submit: crate::menu::Run,
+) {
+    use crate::palette::{Item, Palette};
+    use gpui::AppContext;
+
+    let item = Item::new(label.to_owned(), move |view, window, cx| submit(view, window, cx)).glyph(icons::CHECK, None);
+    view.prompt_text.clear();
+    let palette = cx.new(|cx| {
+        let mut palette = Palette::new(title, placeholder, vec![item], 0, cx);
+        palette.confirm_with_text(cx);
+        palette
+    });
+    view.show_palette(palette, window, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -127,6 +127,17 @@ pub fn agent(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    agent_then(view, tab, initial, window, cx, |_, _| {});
+}
+
+pub(crate) fn agent_then(
+    view: &mut WorkspaceView,
+    tab: &str,
+    initial: usize,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    then: impl Fn(&WorkspaceView, &mut Context<WorkspaceView>) + 'static,
+) {
     if nucleus::watch_only(view, cx) {
         return;
     }
@@ -152,7 +163,7 @@ pub fn agent(
             crate::actions::alert(&view.workspace, "Not answered", "The agent's question changed.".into(), cx);
             return;
         }
-        entity.update(cx, |session, cx| {
+        let sent = entity.update(cx, |session, cx| {
             if let Some(&row) = reply.option.and_then(|index| prompt.rows.get(index)) {
                 let lines = session.terminal.screen_lines();
                 let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
@@ -160,12 +171,18 @@ pub fn agent(
                     && let Some(bytes) = strip::choose(&lines, top, last, row, application)
                 {
                     session.input(&bytes, cx);
+                    return true;
                 }
+                false
             } else {
                 session.typed = Some(std::time::Instant::now());
                 session.type_message(&reply.text, cx);
+                true
             }
         });
+        if sent {
+            then(view, cx);
+        }
     });
 }
 
