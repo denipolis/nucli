@@ -28,6 +28,21 @@ pub fn count(done: usize, total: usize, theme: &Theme) -> Div {
         .when(total > 0, |this| this.child(format!("{done}/{total}")))
 }
 
+pub fn meter(done: usize, total: usize, tint: Hsla, theme: &Theme) -> Div {
+    if total == 0 {
+        return div();
+    }
+    let fill = if done == total { theme.green } else { tint };
+    let bar = div().flex_none().w(px(40.0)).h(px(4.0)).bg(theme.border);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(bar.child(div().h_full().w(gpui::relative(done as f32 / total as f32)).bg(fill)))
+        .child(count(done, total, theme))
+}
+
 pub fn row(id: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let id = id.into();
     div().id(id.clone()).group(id).flex().gap(px(6.0)).pr(px(4.0)).hover(|style| style.bg(theme.hover))
