@@ -178,6 +178,7 @@ pub enum PaletteEvent {
 pub enum Row {
     Header(SharedString),
     Item { index: usize, found: Found },
+    Typed,
 }
 
 fn item_row(index: usize) -> Row {
@@ -258,6 +259,25 @@ pub fn browse(items: &[Item], scoped: bool, picks: &Picks, now: u64) -> Vec<Row>
     rows
 }
 
+fn choice_rows(items: &[Item], typed: bool) -> Vec<Row> {
+    let mut rows = sections(items);
+    if typed {
+        rows.push(Row::Typed);
+    }
+    rows
+}
+
+fn first_selected(rows: &[Row]) -> usize {
+    rows.iter()
+        .position(|row| matches!(row, Row::Typed))
+        .or_else(|| rows.iter().position(|row| matches!(row, Row::Item { .. })))
+        .unwrap_or(0)
+}
+
+fn shown_typed(text: &str) -> String {
+    text.trim().replace('\n', " ")
+}
+
 fn sections(items: &[Item]) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut section = SharedString::default();
@@ -304,6 +324,14 @@ impl Palette {
     pub fn new(title: &str, placeholder: &str, items: Vec<Item>, initial: usize, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
         Self::with_input(title, input, items, initial, false, cx)
+    }
+
+    pub fn set_prompt(&mut self, cx: &mut Context<Self>) {
+        self.prompt = true;
+        self.input.update(cx, |input, cx| {
+            input.multiline = true;
+            cx.notify();
+        });
     }
 
     pub fn note_editor(title: &str, text: &str, save: Item, cx: &mut Context<Self>) -> Self {
@@ -403,7 +431,7 @@ impl Palette {
                     let item = &self.items[*index];
                     if key.is_empty() { item.title == title } else { item.key == key }
                 }
-                Row::Header(_) => false,
+                Row::Header(_) | Row::Typed => false,
             })
         {
             self.selected = row;
@@ -414,7 +442,7 @@ impl Palette {
     fn current(&self) -> Option<&Item> {
         match self.rows.get(self.selected)? {
             Row::Item { index, .. } => self.items.get(*index),
-            Row::Header(_) => None,
+            Row::Header(_) | Row::Typed => None,
         }
     }
 
@@ -424,7 +452,9 @@ impl Palette {
         self.scoped = scoped;
         let store = crate::store::store(cx);
         let picks = &store.read(cx).picks;
-        self.rows = if self.prompt && !query.is_empty() {
+        self.rows = if self.prompt && self.choices {
+            choice_rows(&self.items, !query.is_empty())
+        } else if self.prompt && !query.is_empty() {
             Vec::new()
         } else if !query.is_empty() {
             rank(&self.items, query, scoped, picks, picks::now())
@@ -433,7 +463,7 @@ impl Palette {
         } else {
             sections(&self.items)
         };
-        self.selected = self.rows.iter().position(|row| matches!(row, Row::Item { .. })).unwrap_or(0);
+        self.selected = first_selected(&self.rows);
         self.scroll.scroll_to_item(self.selected, gpui::ScrollStrategy::Top);
         self.preview(cx);
         cx.notify();
@@ -455,7 +485,7 @@ impl Palette {
             if next < 0 || next >= self.rows.len() as i32 {
                 return;
             }
-            if matches!(self.rows[next as usize], Row::Item { .. }) {
+            if !matches!(self.rows[next as usize], Row::Header(_)) {
                 break;
             }
         }
@@ -467,7 +497,8 @@ impl Palette {
 
     pub fn confirm(&mut self, alternate: bool, cx: &mut Context<Self>) {
         if self.prompt {
-            let text = self.input.read(cx).text.clone();
+            let typed = !self.choices || matches!(self.rows.get(self.selected), Some(Row::Typed));
+            let text = if typed { self.input.read(cx).text.clone() } else { String::new() };
             cx.emit(PaletteEvent::Text(text));
             if let Some(item) = self.current().or(self.items.first()).cloned() {
                 cx.emit(PaletteEvent::Confirm(item, alternate));
@@ -647,6 +678,32 @@ impl Render for Palette {
                             .text_color(theme.faint)
                             .child(ui::title(title))
                             .into_any_element(),
+                        Row::Typed => {
+                            let active = row_index == selected;
+                            let text = palette.input.read(cx).text.clone();
+                            div()
+                                .id(("palette-row", row_index))
+                                .h(line)
+                                .w_full()
+                                .px(px(10.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(active, |row| row.bg(theme.accent))
+                                .text_color(if active { theme.on_accent } else { theme.text })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |palette, _, _, cx| {
+                                    palette.selected = row_index;
+                                    palette.confirm(false, cx);
+                                }))
+                                .child(div().w(px(16.0)).flex_none().child(icons::EDIT))
+                                .child(div().flex_1().min_w_0().truncate().child(format!(
+                                    "{} {}",
+                                    palette.items.len() + 1,
+                                    shown_typed(&text)
+                                )))
+                                .into_any_element()
+                        }
                         Row::Item { index, found } => {
                             let item = &palette.items[*index];
                             let active = row_index == selected;
@@ -693,7 +750,11 @@ impl Render for Palette {
                                         .gap(px(10.0))
                                         .overflow_hidden()
                                         .child(match palette.choices {
-                                            true => div().min_w_0().truncate().child(item.title.clone()),
+                                            true => div().min_w_0().truncate().child(format!(
+                                                "{} {}",
+                                                index + 1,
+                                                item.title
+                                            )),
                                             false => highlighted(&item.title, &found.title, mark, active).flex_none(),
                                         })
                                         .child(subtitle.min_w_0().truncate().text_color(faint))
@@ -773,10 +834,11 @@ impl Render for Palette {
             body = body.child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(8.0))
-                    .h(line)
+                    .min_h(line)
                     .px(px(10.0))
+                    .py(px(3.0))
                     .border_t_1()
                     .border_color(theme.border)
                     .child(div().w(px(16.0)).flex_none().text_color(theme.muted).child(icons::EDIT))
@@ -832,6 +894,7 @@ mod tests {
             .map(|row| match row {
                 Row::Header(title) => format!("# {title}"),
                 Row::Item { index, .. } => items[*index].title.to_string(),
+                Row::Typed => "typed".into(),
             })
             .collect()
     }
@@ -900,5 +963,28 @@ mod tests {
         assert_eq!(scoped[..3], ["# recent", "Split Right", "# commands"]);
         assert_eq!(query_of(" > split", true), ("split", true));
         assert_eq!(query_of("> split", false), ("> split", false));
+    }
+
+    fn options() -> Vec<Item> {
+        ["Yes", "No", "Later"].map(|title| Item::new(title, |_, _, _| {})).into()
+    }
+
+    #[test]
+    fn keeps_every_option_while_typing() {
+        let rows = choice_rows(&options(), true);
+        assert_eq!(titles(&options(), &rows), ["Yes", "No", "Later", "typed"]);
+        assert_eq!(first_selected(&rows), 3);
+    }
+
+    #[test]
+    fn selects_the_first_option_without_typed_text() {
+        let rows = choice_rows(&options(), false);
+        assert_eq!(titles(&options(), &rows), ["Yes", "No", "Later"]);
+        assert_eq!(first_selected(&rows), 0);
+    }
+
+    #[test]
+    fn shows_typed_text_on_one_line() {
+        assert_eq!(shown_typed("  first\nsecond \n"), "first second");
     }
 }

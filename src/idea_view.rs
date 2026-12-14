@@ -559,7 +559,7 @@ pub(crate) fn answer_dialog(
     let title = format!("{} · {}", asked.idea, asked.text);
     let palette = cx.new(|cx| {
         let mut palette = Palette::new(&title, "type your own answer", items, 0, cx);
-        palette.prompt = true;
+        palette.set_prompt(cx);
         palette.choices = true;
         palette
     });

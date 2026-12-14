@@ -339,7 +339,7 @@ fn next_action(view: &mut WorkspaceView, id: u64, stage: bool, window: &mut Wind
     let title = if stage { "Stage and approve · next action" } else { "Approve without staging · next action" };
     let palette = cx.new(|cx| {
         let mut palette = Palette::new(title, "Type a custom next action", items, 0, cx);
-        palette.prompt = true;
+        palette.set_prompt(cx);
         palette.choices = true;
         palette
     });

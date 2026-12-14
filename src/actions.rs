@@ -294,7 +294,7 @@ pub fn prompt(
     let value = value.to_string();
     let palette = cx.new(|cx| {
         let mut palette = Palette::new(title, "", vec![item], 0, cx);
-        palette.prompt = true;
+        palette.set_prompt(cx);
         palette.input.update(cx, |input, cx| input.set_text(&value, cx));
         palette
     });

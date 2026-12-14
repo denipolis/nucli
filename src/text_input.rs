@@ -181,7 +181,7 @@ pub struct TextInput {
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
-    multiline: bool,
+    pub multiline: bool,
     pub menu: bool,
     layout: Option<Layout>,
     bounds: Option<Bounds<Pixels>>,
