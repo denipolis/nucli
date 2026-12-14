@@ -454,11 +454,7 @@ pub fn show(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
                         .keywords([item.idea.id.clone(), item.id.to_string()]),
                 );
             }
-            let asks = family.iter().map(|member| member.pending().len()).sum::<usize>();
-            let detail = match asks {
-                0 => format!("{done}/{total}"),
-                asks => format!("{} {asks} · {done}/{total}", icons::QUESTION),
-            };
+            let detail = format!("{done}/{total}");
             let item = palette::Item::new(idea.id.clone(), move |view, window, cx| {
                 crate::nucleus::show(view, window, cx);
                 crate::nucleus_view::flash(view, name.clone(), cx);
