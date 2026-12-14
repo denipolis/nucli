@@ -374,11 +374,8 @@ pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Conte
         let folded = group.title.is_some_and(|title| folded(note, title));
         let color = group.title.and_then(|title| status(title, &theme));
         if let Some(title) = group.title {
-            let row = heading(note, title, count(&group.lines), folded, color, cx);
-            rows.push(match state.host.is_none() && title != DONE {
-                true => with_add(note, title, row, cx).into_any_element(),
-                false => row.into_any_element(),
-            });
+            let add = (state.host.is_none() && title != DONE).then(|| add_action(note, title, cx));
+            rows.push(heading(note, title, count(&group.lines), add, folded, color, cx).into_any_element());
         }
         if folded {
             index += group.lines.len();
@@ -393,6 +390,7 @@ fn heading(
     note: &Note,
     title: &str,
     count: usize,
+    add: Option<AnyElement>,
     folded: bool,
     color: Option<Hsla>,
     cx: &mut Context<WorkspaceView>,
@@ -401,8 +399,9 @@ fn heading(
     let (name, key) = (note.name.clone(), title.to_string());
     let id = SharedString::from(format!("note-group-{}-{title}", note.name));
     let done = (title == DONE).then(|| format!("{count} done"));
-    let count = (count > 0 && done.is_none()).then_some(count);
-    note_ui::section(id, done.as_deref().unwrap_or(title), count, folded, color, &theme).mt(px(6.0)).on_click(
+    let count = (count > 0 && done.is_none()).then(|| count.to_string());
+    let label = done.as_deref().unwrap_or(title);
+    note_ui::section(id, label, count, add.into_iter().collect(), folded, color, &theme).mt(px(6.0)).on_click(
         cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             nucleus_view::change_note(view, &name, cx, |note| {
@@ -412,23 +411,22 @@ fn heading(
     )
 }
 
-fn with_add(note: &Note, title: &str, row: Stateful<Div>, cx: &mut Context<WorkspaceView>) -> Stateful<Div> {
+fn add_action(note: &Note, title: &str, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let id = SharedString::from(format!("note-group-{}-{title}", note.name));
     let (name, group) = (note.name.clone(), title.to_string());
-    row.child(
-        nucleus_view::hover_action(
-            format!("note-add-{}-{title}", note.name),
-            id,
-            icons::ADD,
-            "Add an item to this group",
-            &theme,
-        )
-        .on_click(cx.listener(move |view, _, window, cx| {
-            cx.stop_propagation();
-            crate::nucleus_actions::prompt_item(view, name.clone(), Some(group.clone()), window, cx)
-        })),
+    nucleus_view::hover_action(
+        format!("note-add-{}-{title}", note.name),
+        id,
+        icons::ADD,
+        "Add an item to this group",
+        &theme,
     )
+    .on_click(cx.listener(move |view, _, window, cx| {
+        cx.stop_propagation();
+        crate::nucleus_actions::prompt_item(view, name.clone(), Some(group.clone()), window, cx)
+    }))
+    .into_any_element()
 }
 
 fn mention(note: &Note, key: String, text: &str, cx: &Context<WorkspaceView>) -> Stateful<Div> {
@@ -515,7 +513,7 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
         return Vec::new();
     }
     let folded = folded(note, "Ideas");
-    let mut rows = vec![heading(note, "Ideas", ideas.len(), folded, None, cx).into_any_element()];
+    let mut rows = vec![heading(note, "Ideas", ideas.len(), None, folded, None, cx).into_any_element()];
     if folded {
         return rows;
     }
@@ -530,14 +528,9 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
         let badge = IdeaBadge::new(state, idea);
         let finished = badge.finished();
         let id = SharedString::from(format!("plan-idea-{}", idea.id));
+        let actions = vec![mention(note, id.to_string(), title, cx).into_any_element()];
         let row = note_ui::row(id.clone(), &theme)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(12.0))
-                    .text_color(if finished { theme.green } else { theme.muted })
-                    .child(if finished { "✓" } else { "○" }),
-            )
+            .child(note_ui::mark(if finished { "✓" } else { "○" }, if finished { theme.green } else { theme.muted }))
             .child(
                 div()
                     .flex_1()
@@ -545,8 +538,7 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
                     .text_color(if finished { theme.faint } else { theme.text })
                     .child(title.clone()),
             )
-            .child(badge.render(&theme))
-            .child(mention(note, id.to_string(), title, cx))
+            .child(note_ui::trail_with(id.clone(), Some(badge.render(&theme)), actions))
             .when_some(linked, |row, note| {
                 let name = note.name.clone();
                 row.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| {
@@ -608,7 +600,7 @@ fn lines(
             continue;
         }
         if code {
-            rows.push(div().text_color(theme.muted).child(line.to_string()).into_any_element());
+            rows.push(div().pr(px(note_ui::END)).text_color(theme.muted).child(line.to_string()).into_any_element());
             continue;
         }
         if line.trim().is_empty() {
@@ -622,7 +614,7 @@ fn lines(
                 continue;
             }
             Block::Quote(quote) => div()
-                .pl(px(8.0))
+                .pl(px(note_ui::QUOTE))
                 .border_l_2()
                 .border_color(theme.accent.opacity(0.5))
                 .text_color(theme.muted)
@@ -630,7 +622,7 @@ fn lines(
             Block::Rule => div().py(px(4.0)).child(div().h(px(1.0)).bg(theme.border)),
             Block::Text(text) => div().child(crate::chat::inline(text, &theme)),
         };
-        rows.push(row.into_any_element());
+        rows.push(row.pr(px(note_ui::END)).into_any_element());
     }
     rows
 }
@@ -660,7 +652,7 @@ pub(crate) fn item_mark(
         _ => None,
     };
     let (name, picked_key) = (note.name.clone(), key.to_owned());
-    div().id(id).flex_none().min_w(px(12.0)).text_color(tint).child(glyph.to_string()).when_some(
+    note_ui::mark(glyph.to_string(), tint).id(id).when_some(
         choice.filter(|_| !crate::nucleus::watch_only(view, cx)),
         |this, (choice, tip)| {
             this.cursor_pointer()
@@ -699,8 +691,32 @@ fn item_rows(
     let mark = item_mark(view, note, &key, marker, color, format!("note-mark-{}-{index}", note.name).into(), cx);
     let board = state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board;
     let (name, closed_key) = (note.name.clone(), key.clone());
+    let checking = pending.then(|| div().text_color(theme.faint).child("checking"));
+    let value = div()
+        .flex()
+        .gap(px(note_ui::GAP))
+        .children(checking)
+        .children(target.map(|target| badge(view, state, target, cx)));
+    let mut actions = Vec::new();
+    if !board && matches!(marker, "○" | "✓") {
+        actions.push(mention(note, id.to_string(), shown, cx).into_any_element());
+    }
+    if marker == "○" && !crate::nucleus::watch_only(view, cx) {
+        let close = nucleus_view::hover_action(
+            format!("note-close-{}-{index}", note.name),
+            id.clone(),
+            icons::CLOSE,
+            "Not needed: close it",
+            &theme,
+        )
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            picked(view, &name, &closed_key, Pick::Close, cx);
+        }));
+        actions.push(close.into_any_element());
+    }
     let row = note_ui::row(id.clone(), &theme)
-        .pl(px(depth as f32 * 8.0))
+        .pl(note_ui::indent(depth))
         .child(mark)
         .child(
             div()
@@ -711,24 +727,7 @@ fn item_rows(
                 .when(pending, |this| this.text_color(theme.muted))
                 .child(crate::chat::inline(shown, &theme)),
         )
-        .when(pending, |this| this.child(div().flex_none().self_center().text_color(theme.faint).child("checking")))
-        .children(target.map(|target| badge(view, state, target, cx)))
-        .when(!board && matches!(marker, "○" | "✓"), |this| this.child(mention(note, id.to_string(), shown, cx)))
-        .when(marker == "○" && !crate::nucleus::watch_only(view, cx), |this| {
-            this.child(
-                nucleus_view::hover_action(
-                    format!("note-close-{}-{index}", note.name),
-                    id.clone(),
-                    icons::CLOSE,
-                    "Not needed: close it",
-                    &theme,
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    cx.stop_propagation();
-                    picked(view, &name, &closed_key, Pick::Close, cx);
-                })),
-            )
-        });
+        .child(note_ui::trail_with(id.clone(), Some(value.into_any_element()), actions));
     let agent = crate::nucleus_actions::linked_tab(state, &key, cx);
     let row = match target.filter(|_| !board || agent.is_some()) {
         Some(target) => {
@@ -758,7 +757,8 @@ fn item_rows(
     });
     let reason = reason.map(|reason| {
         div()
-            .pl(px(depth as f32 * 8.0 + 18.0))
+            .pl(note_ui::text_start(depth))
+            .pr(px(note_ui::END))
             .text_color(theme.orange)
             .child(crate::chat::inline(&reason, &theme))
             .into_any_element()

@@ -525,7 +525,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .px(px(8.0))
+                        .px(px(crate::note_ui::PAD))
                         .py(px(4.0))
                         .child(review.note)
                         .child(div().text_color(theme.muted).child("Scope"))

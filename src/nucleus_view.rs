@@ -451,11 +451,12 @@ pub fn title_bar(
     div()
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .px(px(8.0))
+        .gap(px(note_ui::GAP))
+        .pl(px(note_ui::PAD))
+        .pr(note_ui::inset())
         .py(px(2.0))
         .bg(if selected { theme.accent } else { tint.opacity(0.14) })
-        .child(div().flex_none().text_color(if selected { text } else { tint }).child(glyph.into()))
+        .child(note_ui::mark(glyph.into(), if selected { text } else { tint }))
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(text).child(title.into()))
 }
 
@@ -698,7 +699,7 @@ pub(crate) fn agent_actions(
         cx.stop_propagation();
         nucleus::watch(view, Some(watched.clone()), window, cx);
     }));
-    let actions = div().flex_none().self_center().flex().gap(px(6.0)).child(show);
+    let actions = div().flex_none().self_center().flex().gap(px(note_ui::GAP)).child(show);
     if nucleus::watch_only(view, cx) {
         return actions;
     }
@@ -748,7 +749,8 @@ fn change_lines(
     }
     let total = div()
         .flex()
-        .gap(px(6.0))
+        .gap(px(note_ui::GAP))
+        .pr(px(note_ui::END))
         .text_color(theme.faint)
         .child(format!("{} files", files.len()))
         .children(stat.map(|stat| div().text_color(theme.green).child(format!("+{}", stat.added))))
@@ -759,10 +761,11 @@ fn change_lines(
         let row = div()
             .id(SharedString::from(format!("note-change-{}-{index}", path.display())))
             .flex()
-            .gap(px(6.0))
+            .gap(px(note_ui::GAP))
+            .pr(px(note_ui::END))
             .when(open, |this| this.bg(theme.selection))
             .hover(|style| style.bg(theme.hover))
-            .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
+            .child(note_ui::mark(glyph, color.color(theme.dark)))
             .child(div().flex_1().min_w_0().truncate().child(file.clone()));
         crate::nucleus_menu::changed_file(row, path.to_path_buf(), file, None, cx).into_any_element()
     });
@@ -809,11 +812,15 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
-        .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
-        .child(
-            action("remove", icons::CLOSE, "Remove the note")
-                .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
-        )
+        .child(note_ui::trail_with(
+            id.clone(),
+            (total > 0).then(|| note_ui::count(done, total, &theme).into_any_element()),
+            vec![
+                action("remove", icons::CLOSE, "Remove the note")
+                    .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx)))
+                    .into_any_element(),
+            ],
+        ))
         .child(div().flex_none().text_color(if watched { theme.on_accent } else { theme.faint }).child(chevron))
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
@@ -855,7 +862,9 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         .child(bar)
         .children(idea.and_then(|idea| idea_view::progress_bar(&idea_view::family(state, idea), tint, &theme)))
         .when(!lines.is_empty(), |this| {
-            this.child(div().flex().flex_col().gap(px(2.0)).px(px(10.0)).pt(px(6.0)).pb(px(8.0)).children(lines))
+            this.child(
+                div().flex().flex_col().gap(px(2.0)).px(px(note_ui::PAD)).pt(px(6.0)).pb(px(8.0)).children(lines),
+            )
         })
         .child(
             canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})

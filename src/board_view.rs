@@ -395,7 +395,7 @@ fn agent_line(
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> gpui::Div {
-    let row = div().flex().items_center().gap(px(6.0)).text_color(theme.muted);
+    let row = div().flex().items_center().gap(px(note_ui::GAP)).pr(px(note_ui::END)).text_color(theme.muted);
     let Some(id) = &card.tab else { return row.text_color(theme.faint).child("Unassigned") };
     let Some(session) = view.store(cx).session(id) else { return row.text_color(theme.faint).child("Closed tab") };
     let session = session.read(cx);
@@ -419,7 +419,7 @@ fn agent_line(
         None
     };
     let name = session.profile.clone().unwrap_or_else(|| session.display_title());
-    row.child(div().flex_none().text_color(color.map_or(theme.muted, |color| color.color(theme.dark))).child(glyph))
+    row.child(note_ui::mark(glyph, color.map_or(theme.muted, |color| color.color(theme.dark))))
         .child(div().flex_1().min_w_0().truncate().child(name))
         .child(div().truncate().text_color(tint).child(status))
         .when_some(countdown, |row, left| {
@@ -444,7 +444,7 @@ fn tile(
     let group = SharedString::from(format!("board-{key}"));
     let actions = card.tab.as_ref().filter(|tab| view.store(cx).session(tab).is_some()).map(|tab| {
         let owner = card.attention.as_ref().map(|item| item.owner.as_str());
-        nucleus_view::agent_actions(view, tab, owner, group.clone(), cx)
+        nucleus_view::agent_actions(view, tab, owner, group.clone(), cx).into_any_element()
     });
     let mark = card.plan.as_ref().and_then(|item| {
         let plan = state.nucleus.notes.iter().find(|note| note.name == "plan")?;
@@ -453,7 +453,7 @@ fn tile(
     });
     div()
         .id(group.clone())
-        .group(group)
+        .group(group.clone())
         .flex_none()
         .flex()
         .flex_col()
@@ -470,23 +470,26 @@ fn tile(
                 .border_l_2()
                 .border_color(tint)
                 .gap(px(3.0))
-                .p(px(8.0))
+                .px(px(note_ui::PAD))
+                .py(px(8.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(note_ui::GAP))
+                        .pr(px(note_ui::END))
                         .children(mark)
                         .child(
                             div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()),
                         )
-                        .children(actions),
+                        .child(note_ui::trail_with(group.clone(), None, actions.into_iter().collect())),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(note_ui::GAP))
+                        .pr(px(note_ui::END))
                         .child(project)
                         .child(note_ui::meter(done, total, tint, theme)),
                 )
@@ -609,7 +612,7 @@ pub fn render(
         let (title, color, empty) = column.labels(&theme);
         let folded = column == Column::Done && !board.expanded;
         let heading = if column == Column::Done {
-            note_ui::section("board-done", title, Some(count), folded, Some(color), &theme)
+            note_ui::section("board-done", title, Some(count.to_string()), Vec::new(), folded, Some(color), &theme)
                 .cursor_pointer()
                 .when(selected == (col, 0), |bar| bar.bg(theme.selection))
                 .on_click(cx.listener(|view, _, window, cx| toggle(view, window, cx)))
@@ -618,9 +621,11 @@ pub fn render(
             div()
                 .flex()
                 .items_center()
+                .gap(px(note_ui::GAP))
+                .pr(px(note_ui::END))
                 .text_color(color)
                 .child(div().flex_1().font_weight(FontWeight::BOLD).child(title))
-                .child(entries.len().to_string())
+                .child(note_ui::trail(entries.len().to_string()))
                 .into_any_element()
         };
         let tiles = entries
@@ -640,7 +645,7 @@ pub fn render(
                     .flex_none()
                     .nucleus_menu(move |view, _| column_menu(column, view.board.expanded))
                     .bg(theme.surface)
-                    .px(px(10.0))
+                    .px(px(note_ui::PAD))
                     .py(px(8.0))
                     .border_b_1()
                     .border_color(theme.border)
@@ -656,7 +661,7 @@ pub fn render(
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .p(px(8.0))
+                        .p(px(note_ui::PAD))
                         .gap(px(8.0))
                         .when(entries.iter().all(Option::is_none), |list| {
                             list.child(div().text_color(theme.faint).child(empty))

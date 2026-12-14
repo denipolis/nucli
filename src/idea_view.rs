@@ -77,11 +77,8 @@ pub fn family_progress(family: &[&Idea]) -> (usize, usize) {
 }
 
 pub(crate) fn checked_line(text: &str, color: Hsla, theme: &crate::theme::Theme) -> AnyElement {
-    div()
-        .flex()
-        .gap(px(6.0))
-        .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().w(px(12.0)).text_color(theme.green).child(icons::CHECK))
+    note_ui::line(theme)
+        .child(note_ui::mark(icons::CHECK, theme.green))
         .child(div().flex_1().min_w_0().text_color(color).child(text.to_owned()))
         .into_any_element()
 }
@@ -209,7 +206,7 @@ fn section(
     note: &Note,
     title: &'static str,
     count: usize,
-    trail: Option<gpui::Div>,
+    progress: Option<String>,
     rows: &mut Vec<AnyElement>,
     cx: &Context<WorkspaceView>,
 ) -> bool {
@@ -218,9 +215,9 @@ fn section(
     }
     let folded = note.groups.get(title).copied().unwrap_or(title == "Activity");
     let id = SharedString::from(format!("idea-section-{}-{title}", note.name));
-    let heading = note_ui::section(id, title, trail.is_none().then_some(count), folded, None, &ui::theme(cx))
+    let count = progress.unwrap_or_else(|| count.to_string());
+    let heading = note_ui::section(id, title, Some(count), Vec::new(), folded, None, &ui::theme(cx))
         .when(!rows.is_empty(), |this| this.mt(px(6.0)))
-        .children(trail)
         .on_click(toggle(note, title, folded, cx));
     rows.push(heading.into_any_element());
     !folded
@@ -293,8 +290,9 @@ fn ask_block(text: String, who: Option<String>, theme: &crate::theme::Theme) -> 
     let prompt = div()
         .flex()
         .items_start()
-        .gap(px(6.0))
-        .child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::QUESTION))
+        .gap(px(note_ui::GAP))
+        .pr(px(note_ui::END))
+        .child(note_ui::mark(icons::QUESTION, theme.orange))
         .when_some(who, |this, who| this.child(note_ui::chip("", who, theme.faint)))
         .child(div().flex_1().min_w_0().text_color(theme.text).child(text));
     div()
@@ -304,7 +302,7 @@ fn ask_block(text: String, who: Option<String>, theme: &crate::theme::Theme) -> 
         .border_l_2()
         .border_color(theme.orange)
         .bg(theme.orange.opacity(0.06))
-        .pl(px(8.0))
+        .pl(px(note_ui::QUOTE))
         .py(px(4.0))
         .mb(px(4.0))
         .child(prompt)
@@ -361,7 +359,7 @@ pub(crate) fn waiting_question(
         block = block.child(answer);
     }
     let block = block.when_some(left, |this, left| {
-        this.child(div().pl(px(18.0)).text_color(theme.orange).child(format!(
+        this.child(div().pl(note_ui::text_start(0)).pr(px(note_ui::END)).text_color(theme.orange).child(format!(
             "{} {}:{:02}",
             icons::CLOCK,
             left / 60,
@@ -397,17 +395,13 @@ pub(crate) fn item_rows(
         let row = note_ui::row(format!("idea-row-{id}"), &theme).nucleus_menu(menu);
         let label = div().flex_1().min_w_0().text_color(theme.text).child(text.clone());
         if step {
-            let mark = div()
+            let mark = note_ui::mark("○", theme.muted)
                 .id(id.clone())
-                .flex_none()
-                .w(px(12.0))
-                .text_color(theme.muted)
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme.accent))
                 .tooltip(ui::tooltip("Complete step"))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(click)
-                .child("○");
+                .on_click(click);
             let reply = note.map(|note| {
                 let quote = crate::nucleus::quoted(&note.name, &note.title, &text);
                 crate::nucleus_view::hover_action(
@@ -422,8 +416,10 @@ pub(crate) fn item_rows(
                     cx.stop_propagation();
                     crate::nucleus::attach(view, quote.clone(), window, cx);
                 }))
+                .into_any_element()
             });
-            steps.push(row.child(mark).child(label).children(reply).into_any_element());
+            let trail = note_ui::trail_with(format!("idea-row-{id}"), None, reply.into_iter().collect());
+            steps.push(row.child(mark).child(label).child(trail).into_any_element());
         } else {
             let clear = crate::nucleus_view::hover_action(
                 format!("clear-{id}"),
@@ -433,11 +429,12 @@ pub(crate) fn item_rows(
                 &theme,
             )
             .cursor_pointer()
-            .on_click(click);
+            .on_click(click)
+            .into_any_element();
             needs.push(
-                row.child(div().flex_none().w(px(12.0)).text_color(theme.orange).child(icons::CROSS))
+                row.child(note_ui::mark(icons::CROSS, theme.orange))
                     .child(label)
-                    .child(clear)
+                    .child(note_ui::trail_with(format!("idea-row-{id}"), None, vec![clear]))
                     .into_any_element(),
             );
         }
@@ -475,13 +472,14 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
     }
     let done: Vec<_> = idea.steps().into_iter().filter_map(|(text, done)| done.then_some(text)).collect();
     let total = steps.len() + done.len();
-    let count = note_ui::count(done.len(), total, &theme);
-    if section(note, "Steps", total, Some(count), rows, cx) {
+    let progress = format!("{}/{total}", done.len());
+    if section(note, "Steps", total, Some(progress), rows, cx) {
         rows.extend(steps);
         if !done.is_empty() {
             let folded = note.groups.get("Steps done").copied().unwrap_or(true);
             let summary = div()
                 .id(SharedString::from(format!("idea-done-{}", idea.id)))
+                .pr(px(note_ui::END))
                 .text_color(theme.faint)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.hover))
@@ -529,13 +527,10 @@ pub(crate) fn activity_rows(
             Kind::Handoff => (icons::ARROW_RIGHT, theme.blue),
             Kind::Message => (icons::SEND, theme.faint),
         };
-        let row = div()
+        let row = note_ui::line(theme)
             .id(SharedString::from(format!("idea-activity-{}-{}", member.id, entry.at)))
-            .flex()
-            .gap(px(6.0))
-            .hover(|style| style.bg(theme.hover))
             .tooltip(ui::tooltip(text.clone()))
-            .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
+            .child(note_ui::mark(glyph, color))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(text.replace(['\n', '\r'], " ")));
         rows.push(row.into_any_element());
     }
@@ -575,6 +570,7 @@ pub fn rows_bottom(
         if visible.len() < entries.len() {
             let show = div()
                 .id(SharedString::from(format!("idea-all-{}", idea.id)))
+                .pr(px(note_ui::END))
                 .text_color(theme.faint)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.hover))
@@ -628,20 +624,21 @@ pub fn agent_rows(
     .collect();
     let (done, total) = agent.progress;
     let tab = session.is_some().then(|| agent.tab.to_string());
-    let indent = px(agent.depth as f32 * 8.0);
     let group = SharedString::from(format!("idea-agent-{}", agent.key));
-    let actions = tab.clone().map(|tab| crate::nucleus_view::agent_actions(view, &tab, agent.idea, group.clone(), cx));
-    let row = note_ui::row(group, &theme)
+    let actions = tab
+        .clone()
+        .map(|tab| crate::nucleus_view::agent_actions(view, &tab, agent.idea, group.clone(), cx).into_any_element());
+    let count = (total > 0).then(|| note_ui::count(done, total, &theme).into_any_element());
+    let row = note_ui::row(group.clone(), &theme)
         .items_center()
-        .pl(indent)
+        .pl(note_ui::indent(agent.depth))
         .tooltip(ui::tooltip(details.join("\n")))
-        .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
+        .child(note_ui::mark(glyph, color))
         .child(div().flex_1().min_w_0().truncate().child(title))
         .when(state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board, |row| {
             row.child(div().max_w(gpui::relative(0.4)).truncate().text_color(theme.muted).child(status))
         })
-        .child(note_ui::count(done, total, &theme))
-        .children(actions)
+        .child(note_ui::trail_with(group, count, actions.into_iter().collect()))
         .when_some(tab, |this, tab| {
             let id = tab.clone();
             this.nucleus_menu(move |view, cx| crate::nucleus_actions::session_menu(view, &id, true, cx))

@@ -159,9 +159,10 @@ impl Detail {
         }
         let theme = ui::theme(cx);
         let folded = self.folded.contains(label);
-        let heading = note_ui::section(format!("board-{label}"), label, None, folded, Some(color), &theme)
+        let heading = note_ui::section(format!("board-{label}"), label, None, Vec::new(), folded, Some(color), &theme)
             .cursor_pointer()
-            .px(px(10.0))
+            .pl(px(note_ui::PAD))
+            .pr(note_ui::inset())
             .py(px(6.0))
             .bg(theme.surface)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -180,7 +181,9 @@ impl Detail {
                 .border_1()
                 .border_color(theme.border)
                 .child(heading)
-                .when(!folded, |panel| panel.child(div().flex().flex_col().p(px(10.0)).gap(px(4.0)).children(rows)))
+                .when(!folded, |panel| {
+                    panel.child(div().flex().flex_col().p(px(note_ui::PAD)).gap(px(4.0)).children(rows))
+                })
                 .into_any_element(),
         )
     }
