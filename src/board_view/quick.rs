@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{App, Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, Context, IntoElement, SharedString, StatefulInteractiveElement, Styled, Window, px};
 
 use super::drag::{self, Action, Decision};
 use super::{Card, Column, agent_status, cards, locate};
@@ -130,29 +130,31 @@ fn available(view: &WorkspaceView, state: &Workspace, card: &Card, cx: &App) -> 
     }
 }
 
-pub(super) fn row(
+pub(super) fn buttons(
     view: &WorkspaceView,
     state: &Workspace,
     card: &Card,
     group: &SharedString,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
-) -> Option<Div> {
-    let actions = actions(card.column, &available(view, state, card, cx));
-    if actions.is_empty() {
-        return None;
-    }
-    let buttons = actions.into_iter().enumerate().map(|(index, action)| {
-        let (glyph, tooltip) = action.icon();
-        let key = card.key.clone();
-        nucleus_view::hover_action(format!("board-quick-{key}-{index}"), group.clone(), glyph, tooltip, theme)
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                run(view, &key, action, window, cx);
-            }))
-    });
-    Some(div().flex().justify_end().items_center().gap(px(note_ui::GAP)).pr(px(note_ui::END)).children(buttons))
+) -> Vec<AnyElement> {
+    actions(card.column, &available(view, state, card, cx))
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let (glyph, tooltip) = action.icon();
+            let key = card.key.clone();
+            nucleus_view::hover_action(format!("board-quick-{key}-{index}"), group.clone(), glyph, tooltip, theme)
+                .w(px(note_ui::MARK))
+                .text_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    run(view, &key, action, window, cx);
+                }))
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn run(view: &mut WorkspaceView, key: &str, action: Quick, window: &mut Window, cx: &mut Context<WorkspaceView>) {

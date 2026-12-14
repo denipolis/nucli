@@ -118,6 +118,36 @@ struct Card {
     column: Column,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CardRow<'a> {
+    Title { progress: bool },
+    Project { name: &'a str, progress: bool },
+    Agent(&'a str),
+    Attention(&'a str),
+    Postponed,
+}
+
+impl Card {
+    fn rows(&self) -> impl Iterator<Item = CardRow<'_>> {
+        let project = !self.project.trim().is_empty();
+        let progress = self.progress.1 > 0;
+        let notice = self
+            .attention
+            .as_ref()
+            .filter(|item| !item.text.trim().is_empty())
+            .map(|item| CardRow::Attention(&item.text))
+            .or_else(|| self.postponed.then_some(CardRow::Postponed));
+        [
+            Some(CardRow::Title { progress: progress && !project }),
+            project.then_some(CardRow::Project { name: &self.project, progress }),
+            self.tab.as_deref().map(CardRow::Agent),
+            notice,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Card {
     let ideas = &state.nucleus.ideas;
     let family = crate::ideas::family(ideas, idea);
@@ -296,14 +326,13 @@ fn navigate(grid: &Grid, (col, row): (usize, usize), key: &str) -> (usize, usize
 fn agent_line(
     view: &WorkspaceView,
     state: &Workspace,
-    card: &Card,
+    key: &str,
+    id: &str,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
-    let row = div().pr(px(note_ui::END)).text_color(theme.faint);
-    let Some(id) = &card.tab else { return row.child("Unassigned").into_any_element() };
     if view.store(cx).session(id).is_none() {
-        return row.child("Closed tab").into_any_element();
+        return div().text_color(theme.faint).child("Closed tab").into_any_element();
     }
     let shown = idea_view::described(view, state, id, None, cx);
     let (glyph, color) = shown.status;
@@ -312,8 +341,7 @@ fn agent_line(
     );
     let size = crate::settings::get(cx).ui_font_size();
     div()
-        .id(SharedString::from(format!("board-agent-{}", card.key)))
-        .pr(px(note_ui::END))
+        .id(SharedString::from(format!("board-agent-{key}")))
         .tooltip(ui::tooltip(shown.tooltip))
         .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.details, size, theme))
         .into_any_element()
@@ -329,28 +357,49 @@ fn tile(
 ) -> gpui::Stateful<gpui::Div> {
     let tint = card.color.map_or(theme.accent, |color| color.color(theme.dark));
     let (done, total) = card.progress;
-    let project = div().flex_1().min_w_0().truncate().text_color(theme.muted).child(card.project.clone());
-    let agent = agent_line(view, state, card, theme, cx);
     let key = card.key.clone();
     let group = SharedString::from(format!("board-{key}"));
-    let actions = quick::row(view, state, card, &group, theme, cx);
-    let attention = card.attention.as_ref().map(|item| item.text.clone()).or_else(|| {
-        if !card.postponed {
-            return None;
+    let meter = || note_ui::meter(done, total, tint, theme);
+    let line = || div().flex().items_center().gap(px(note_ui::GAP));
+    let notice =
+        |text: String| div().truncate().text_color(if card.postponed { theme.muted } else { theme.orange }).child(text);
+    let rows = card.rows().map(|row| match row {
+        CardRow::Title { progress } => {
+            let mark = state
+                .nucleus
+                .ideas
+                .iter()
+                .find(|idea| idea.id == card.idea)
+                .map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
+            let actions = quick::buttons(view, state, card, &group, theme, cx);
+            let action_width =
+                actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::GAP;
+            line()
+                .children(mark)
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
+                .when(progress || !actions.is_empty(), |row| {
+                    row.child(
+                        note_ui::trail_with(group.clone(), progress.then(|| meter().into_any_element()), actions)
+                            .min_w(px(action_width.max(note_ui::TRAIL))),
+                    )
+                })
+                .into_any_element()
         }
-        let question = card
-            .tab
-            .as_ref()
-            .and_then(|tab| view.store(cx).session(tab))
-            .and_then(|session| crate::answer::question(state, session.read(cx)));
-        Some(question.map_or_else(|| "Postponed".into(), |question| question.text))
+        CardRow::Project { name, progress } => line()
+            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(name.to_owned()))
+            .when(progress, |row| row.child(meter()))
+            .into_any_element(),
+        CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
+        CardRow::Attention(text) => notice(text.to_owned()).into_any_element(),
+        CardRow::Postponed => {
+            let question = card
+                .tab
+                .as_ref()
+                .and_then(|tab| view.store(cx).session(tab))
+                .and_then(|session| crate::answer::question(state, session.read(cx)));
+            notice(question.map_or_else(|| "Postponed".into(), |question| question.text)).into_any_element()
+        }
     });
-    let mark = state
-        .nucleus
-        .ideas
-        .iter()
-        .find(|idea| idea.id == card.idea)
-        .map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
     div()
         .id(group.clone())
         .group(group.clone())
@@ -369,33 +418,11 @@ fn tile(
                 .flex_col()
                 .border_l_2()
                 .border_color(tint)
-                .gap(px(3.0))
-                .px(px(note_ui::PAD))
-                .py(px(8.0))
-                .child(
-                    div().flex().items_center().gap(px(note_ui::GAP)).pr(px(note_ui::END)).children(mark).child(
-                        div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(note_ui::GAP))
-                        .pr(px(note_ui::END))
-                        .child(project)
-                        .child(note_ui::meter(done, total, tint, theme)),
-                )
-                .child(agent)
-                .when_some(attention, |body, text| {
-                    body.child(
-                        div()
-                            .truncate()
-                            .text_color(if card.postponed { theme.muted } else { theme.orange })
-                            .child(text),
-                    )
-                })
-                .children(actions),
+                .gap(px(note_ui::ROW_GAP))
+                .pl(px(note_ui::PAD))
+                .pr(note_ui::inset())
+                .py(px(note_ui::END))
+                .children(rows),
         )
         .nucleus_menu({
             let key = key.clone();
@@ -747,6 +774,59 @@ mod tests {
         assert_eq!(navigate(&expanded, (2, 0), "right"), (4, 1));
         assert_eq!(navigate(&expanded, (4, 1), "up"), (4, 0));
         assert_eq!(navigate(&expanded, (4, 1), "left"), (2, 0));
+    }
+
+    #[test]
+    fn card_rows_put_progress_on_the_title_or_project() {
+        let state = planned(vec![note("plan", "- [ ] Release notes")], &[]);
+        let mut card = cards(&state, |_| Status::Idle).remove(0);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }]);
+
+        card.progress = (0, 0);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: false }]);
+
+        card.project = "Billing".into();
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title { progress: false }, CardRow::Project { name: "Billing", progress: false }]
+        );
+
+        card.progress = (2, 3);
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title { progress: false }, CardRow::Project { name: "Billing", progress: true }]
+        );
+
+        card.project = " ".into();
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }]);
+    }
+
+    #[test]
+    fn card_rows_include_only_present_agent_and_attention() {
+        let state = planned(vec![note("plan", "- [ ] Release notes · Billing")], &[]);
+        let mut card = cards(&state, |_| Status::Idle).remove(0);
+        let title = || CardRow::Title { progress: false };
+        let project = || CardRow::Project { name: "Billing", progress: true };
+        card.tab = Some("writer".into());
+        assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
+
+        card.attention = Some(Attention { owner: card.idea.clone(), text: "Which tone?".into() });
+        for postponed in [false, true] {
+            card.postponed = postponed;
+            assert_eq!(
+                card.rows().collect::<Vec<_>>(),
+                [title(), project(), CardRow::Agent("writer"), CardRow::Attention("Which tone?")]
+            );
+        }
+
+        card.project.clear();
+        card.tab = None;
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title { progress: true }, CardRow::Attention("Which tone?")]
+        );
+        card.attention = None;
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Postponed]);
     }
 
     #[test]

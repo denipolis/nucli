@@ -10,6 +10,7 @@ use crate::theme::Theme;
 pub const PAD: f32 = 10.0;
 pub const END: f32 = 4.0;
 pub const GAP: f32 = 6.0;
+pub const ROW_GAP: f32 = 2.0;
 pub const MARK: f32 = 12.0;
 pub const INDENT: f32 = MARK + GAP;
 pub const QUOTE: f32 = 8.0;
@@ -115,14 +116,18 @@ pub fn agent(
         .child(div().flex_1().min_w_0().truncate().child(title.into()))
         .child(trail);
     let small = (size * 0.85).round();
-    let tail = div()
-        .pl(text_start(0))
-        .text_size(px(small))
-        .line_height(px((small * 1.4).round()))
-        .text_color(theme.muted)
-        .truncate()
-        .child(second.into());
-    div().flex().flex_col().min_w_0().child(head).child(tail)
+    let second = second.into();
+    div().flex().flex_col().min_w_0().child(head).when(!second.trim().is_empty(), |agent| {
+        agent.child(
+            div()
+                .pl(text_start(0))
+                .text_size(px(small))
+                .line_height(px((small * 1.4).round()))
+                .text_color(theme.muted)
+                .truncate()
+                .child(second),
+        )
+    })
 }
 
 pub fn section(
