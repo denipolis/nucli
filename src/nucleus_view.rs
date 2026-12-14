@@ -1216,13 +1216,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         Tab::View(kind, _) if kind.list() => crate::sidebar::render(view, *kind, cx),
         Tab::View(kind, _) => crate::panel::render(view, *kind, window, cx),
     };
-    let terminal = crate::panel::terminal_panel(view, window, cx).map(|panel| {
-        let fresh = shown_session(view, cx).is_some_and(|session| {
-            let chat = &session.read(cx).chat;
-            chat.shown && chat.fresh()
-        });
-        crate::chat::column(fresh).flex_none().child(panel)
-    });
+    let terminal = crate::panel::terminal_panel(view, window, cx);
     if *active == Tab::Board {
         return div()
             .flex()
@@ -1256,54 +1250,50 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     };
     let (left, right) = (float(left, true), float(right, false));
     let (before, after) = if overlay { (None, left) } else { (left, None) };
-    div()
-        .id("nucleus-canvas")
-        .relative()
-        .flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .bg(theme.background)
-        .child(
-            canvas(move |area, _, _| _ = bounds.borrow_mut().insert(NOTES_AREA.into(), area), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        )
-        .on_drag_move(cx.listener(|view, event: &gpui::DragMoveEvent<DraggedNote>, _, cx| {
-            let drag = event.drag(cx).clone();
-            view.moving_note = Some((drag.name.clone(), note_at(view, &drag, event.event.position)));
-            cx.notify();
-        }))
-        .children(before)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px(pad)
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(div().w_full().flex_1().min_h_0().child(main))
-                .children(terminal),
-        )
-        .children(right)
-        .children(after)
-        .children(placed)
-        .when(cx.has_active_drag(), |this| {
-            this.child(
-                div()
-                    .id("nucleus-drop")
+    let canvas_row =
+        div()
+            .id("nucleus-canvas")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(theme.background)
+            .child(
+                canvas(move |area, _, _| _ = bounds.borrow_mut().insert(NOTES_AREA.into(), area), |_, _, _, _| {})
                     .absolute()
                     .top_0()
                     .left_0()
-                    .size_full()
-                    .on_drop(cx.listener(|view, drag: &DraggedNote, window, cx| place_note(view, drag, window, cx))),
+                    .size_full(),
             )
-        })
-        .into_any_element()
+            .on_drag_move(cx.listener(|view, event: &gpui::DragMoveEvent<DraggedNote>, _, cx| {
+                let drag = event.drag(cx).clone();
+                view.moving_note = Some((drag.name.clone(), note_at(view, &drag, event.event.position)));
+                cx.notify();
+            }))
+            .children(before)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(pad)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(div().w_full().flex_1().min_h_0().child(main)),
+            )
+            .children(right)
+            .children(after)
+            .children(placed)
+            .when(cx.has_active_drag(), |this| {
+                this.child(
+                    div().id("nucleus-drop").absolute().top_0().left_0().size_full().on_drop(
+                        cx.listener(|view, drag: &DraggedNote, window, cx| place_note(view, drag, window, cx)),
+                    ),
+                )
+            });
+    div().flex().flex_col().flex_1().min_h_0().w_full().child(canvas_row).children(terminal).into_any_element()
 }
 
 fn shown_session(view: &WorkspaceView, cx: &App) -> Option<Entity<Session>> {
