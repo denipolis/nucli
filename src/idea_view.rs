@@ -293,20 +293,30 @@ pub(crate) fn waiting_question(
     }
     let hosted =
         state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab)).and_then(|note| note.hosted.as_ref());
-    let text = hosted
-        .map_or_else(|| crate::nucleus_view::latest(session), |hosted| hosted.latest.clone())
-        .unwrap_or_else(|| "waiting for a decision".into());
+    let text = crate::answer::question(state, session)?.text;
     let left =
         hosted.map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides).map(|left| left.as_secs());
     let watched = tab.to_string();
     let key = SharedString::from(format!("idea-waiting-{tab}"));
-    let open = note_ui::option(key, icons::EYE, "Answer in the agent", None, &theme).on_click(cx.listener(
+    let open = note_ui::option(key, icons::EYE, "Look into the agent", None, &theme).on_click(cx.listener(
         move |view, _, window, cx| {
             cx.stop_propagation();
             crate::nucleus::watch(view, Some(watched.clone()), window, cx);
         },
     ));
-    let block = ask_block(text, who, &theme).child(open).when_some(left, |this, left| {
+    let mut block = ask_block(text, who, &theme).child(open);
+    if state.host.is_none() || crate::uplink::remote_actions::control(&state.id, cx) {
+        let key = SharedString::from(format!("idea-answer-{tab}"));
+        let target = tab.to_string();
+        let answer = note_ui::option(key, icons::REPLY, "Answer the agent", None, &theme).on_click(cx.listener(
+            move |view, _, window, cx| {
+                cx.stop_propagation();
+                crate::answer::agent(view, &target, 0, window, cx);
+            },
+        ));
+        block = block.child(answer);
+    }
+    let block = block.when_some(left, |this, left| {
         this.child(div().pl(px(18.0)).text_color(theme.orange).child(format!(
             "{} {}:{:02}",
             icons::CLOCK,
@@ -771,36 +781,10 @@ pub(crate) fn answer_dialog(
     else {
         return;
     };
-    let (idea, question) = (asked.idea.clone(), asked.question.clone());
-    let finish = move |option: Option<String>, view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>| {
-        let typed = view.prompt_text.trim().to_string();
-        let Some(text) = Some(typed).filter(|typed| !typed.is_empty()).or(option) else { return };
-        answer(view, &idea, &question, text, cx);
-    };
-    let items: Vec<palette::Item> = match asked.options.is_empty() {
-        true => {
-            let finish = finish.clone();
-            vec![palette::Item::new("answer", move |view, _, cx| finish(None, view, cx)).glyph(icons::REPLY, None)]
-        }
-        false => asked
-            .options
-            .iter()
-            .map(|option| {
-                let (finish, option) = (finish.clone(), option.clone());
-                palette::Item::new(option.clone(), move |view, _, cx| finish(Some(option.clone()), view, cx))
-                    .glyph(icons::REPLY, None)
-            })
-            .collect(),
-    };
-    view.prompt_text.clear();
     let title = format!("{} · {}", asked.idea, asked.text);
-    let palette = cx.new(|cx| {
-        let mut palette = Palette::new(&title, "type your own answer", items, 0, cx);
-        palette.set_prompt(cx);
-        palette.choices = true;
-        palette
+    crate::answer::dialog(view, &title, &asked.options, 0, window, cx, move |view, reply, cx| {
+        answer(view, &asked.idea, &asked.question, reply.text, cx);
     });
-    view.show_palette(palette, window, cx);
 }
 
 pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
