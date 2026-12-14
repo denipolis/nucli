@@ -194,6 +194,22 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_new_transcript_stamped_by_a_coarse_clock() {
+        let fixture = Fixture::new();
+        let profile = fixture.profile("codex", "work");
+        let cwd = fixture.0.join("workspace");
+        let mut continuity = Continuity::default();
+        let since = SystemTime::now();
+        continuity.begin(&profile, None, since);
+        let path = fixture.transcript(&profile, &cwd, "current-session");
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(since - std::time::Duration::from_secs(1)).unwrap();
+        let launch = continuity.plan(&profile, &cwd, None);
+        assert!(launch.resume);
+        assert_eq!(launch.conversation.as_deref(), Some("current-session"));
+    }
+
+    #[test]
     fn switching_uses_only_compatible_native_ids() {
         let fixture = Fixture::new();
         let first = fixture.profile("claude", "first");

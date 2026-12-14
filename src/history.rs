@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,7 +144,7 @@ pub fn nucleus_transcript(
         newest(&folder, depth, usize::MAX)
     };
     let mut matching = files.into_iter().filter_map(|(path, modified)| {
-        if since.is_some_and(|since| modified < since)
+        if since.is_some_and(|since| modified + Duration::from_secs(2) < since)
             || id.is_some_and(|id| !path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id)))
         {
             return None;
