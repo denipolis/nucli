@@ -930,6 +930,10 @@ fn badge(view: &WorkspaceView, state: &Workspace, idea: &Idea, cx: &Context<Work
     Some(div().flex_none().self_center().text_color(color).child(glyph).into_any_element())
 }
 
+pub(crate) fn mention(idea: &Idea) -> String {
+    format!("idea {}: {}", idea.id, idea.title())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn idea_rows(
     view: &WorkspaceView,
@@ -950,7 +954,7 @@ fn idea_rows(
     let value = div().flex().gap(px(note_ui::GAP)).children(checking).children(badge(view, state, idea, cx));
     let mut actions = Vec::new();
     if !board {
-        let quote = crate::nucleus::quoted(&note.name, &note.title, idea.title());
+        let quote = mention(idea);
         let mention = crate::nucleus_view::hover_action(
             format!("mention-{id}"),
             id.clone(),
@@ -1179,6 +1183,14 @@ pub fn answer_next(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mentions_an_idea_by_its_id_and_full_title() {
+        let idea = super::Idea { id: "ship".into(), title: "Ship the release · App".into(), ..Default::default() };
+        assert_eq!(super::mention(&idea), "idea ship: Ship the release · App");
+        let untitled = super::Idea { title: String::new(), ..idea };
+        assert_eq!(super::mention(&untitled), "idea ship: ship");
+    }
+
     use super::*;
 
     #[test]

@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::{Card, Column};
+use super::{Card, Column, composer};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
 use crate::store::Workspace;
@@ -165,14 +165,18 @@ impl Detail {
     }
 
     pub(super) fn render(
-        &self,
-        view: &WorkspaceView,
+        view: &mut WorkspaceView,
         state: &Workspace,
         card: &Card,
         row: usize,
         window: &Window,
         cx: &mut Context<WorkspaceView>,
     ) -> AnyElement {
+        let family = card.family(state);
+        let context = family.first().map(|idea| idea_view::mention(idea));
+        let input = composer::render(view, context, window, cx);
+        let padding = view.board.composer.padding();
+        let detail = view.board.detail.as_ref().expect("board detail");
         let theme = ui::theme(cx);
         let column = card.column;
         let (status, color, _) = column.labels(&theme);
@@ -227,7 +231,6 @@ impl Detail {
                 },
             )));
         let mut content = Content::default();
-        let family = card.family(state);
         content.ideas(state, &family, cx);
         content.agents(view, state, card, &family, cx);
         let notes = idea_view::detail_rows(view, state, &card.idea, cx);
@@ -235,17 +238,14 @@ impl Detail {
             !content.needs.is_empty() || !content.steps.is_empty() || !notes.is_empty() || !content.results.is_empty();
         let stack = || div().flex().flex_col().min_w_0().gap(px(12.0));
         let work = stack()
-            .children(self.section("Needs you", theme.orange, content.needs, cx))
-            .children(self.section("Steps", tint, content.steps, cx))
-            .children(self.section("Task", tint, notes, cx))
-            .children(self.section("Results", theme.green, content.results, cx));
+            .children(detail.section("Needs you", theme.orange, content.needs, cx))
+            .children(detail.section("Steps", tint, content.steps, cx))
+            .children(detail.section("Task", tint, notes, cx))
+            .children(detail.section("Results", theme.green, content.results, cx));
         let side = !content.agents.is_empty() || !content.activity.is_empty();
-        let people = stack().children(self.section("Agents", theme.blue, content.agents, cx)).children(self.section(
-            "Activity",
-            theme.muted,
-            content.activity,
-            cx,
-        ));
+        let people = stack()
+            .children(detail.section("Agents", theme.blue, content.agents, cx))
+            .children(detail.section("Activity", theme.muted, content.activity, cx));
         let wide = has_work && window.viewport_size().width >= px(820.0);
         let body = div()
             .flex()
@@ -262,6 +262,7 @@ impl Detail {
             .id("board-detail")
             .nucleus_menu(move |view, cx| super::card_menu(view, &key, true, cx))
             .track_focus(&view.board.focus)
+            .relative()
             .w_full()
             .flex_1()
             .min_h_0()
@@ -271,17 +272,24 @@ impl Detail {
             .child(
                 div()
                     .id("board-content")
-                    .track_scroll(&self.scroll)
+                    .track_scroll(&detail.scroll)
                     .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(body),
+                    .child(body)
+                    .child(div().flex_none().h(padding)),
             )
+            .children(input)
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers != gpui::Modifiers::default() || view.menu.is_some() {
+                if !view.board.focus.is_focused(window) || view.menu.is_some() {
+                    return;
+                }
+                if composer::focus_input(view, event, window, cx)
+                    || event.keystroke.modifiers != gpui::Modifiers::default()
+                {
                     return;
                 }
                 let Some(detail) = &view.board.detail else { return };

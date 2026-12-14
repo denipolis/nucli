@@ -232,6 +232,7 @@ pub struct Chat {
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
+    board_mention: Option<String>,
     pub links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
     checked: HashSet<String>,
     scanned: usize,
@@ -650,6 +651,10 @@ impl Chat {
     }
 }
 
+fn reply_prefix(reply: &str) -> String {
+    reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n"
+}
+
 impl Session {
     pub fn mark_seen(&mut self, cx: &mut Context<Self>) {
         if !self.attention {
@@ -856,11 +861,7 @@ impl Session {
             Some(_) => Vec::new(),
             None => self.chat.attachments.iter().map(|path| shell_word(path)).collect(),
         };
-        let quote = self
-            .chat
-            .reply
-            .as_ref()
-            .map(|reply| reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n");
+        let quote = self.chat.reply.as_deref().map(reply_prefix);
         let text = match (text.is_empty(), paths.is_empty()) {
             (true, true) if quote.is_none() && images.is_empty() && uploads.is_empty() => return,
             (_, true) => text,
@@ -881,7 +882,18 @@ impl Session {
         }
         self.chat.cache_gate = CacheGate::Closed;
         self.chat.cache_focus = None;
-        let text = quote.unwrap_or_default() + &text;
+        let mention = self.chat.board_mention.as_deref().filter(|_| {
+            crate::store::store(cx).read(cx).workspace_of(&self.id).is_some_and(|workspace| {
+                workspace.nucleus.shown && workspace.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board
+            })
+        });
+        let mut text = quote.unwrap_or_default() + &text;
+        if let Some(mention) = mention {
+            let prefix = reply_prefix(mention);
+            if !text.starts_with(&prefix) {
+                text.insert_str(0, &prefix);
+            }
+        }
         let text = text.trim_end().to_string();
         self.chat.reply = None;
         let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
@@ -3618,6 +3630,11 @@ fn composer_box(
         .when(compact, |this| this.occlude())
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
         .on_action(cx.listener(|session, _: &SendNow, _, cx| session.send_now(cx)))
+        .when_some(session.chat.board_mention.as_ref().filter(|_| compact), |this, mention| {
+            this.child(div().mx(px(10.0)).mt(px(8.0)).flex().child(
+                crate::note_ui::chip(icons::REPLY, mention.clone(), theme.accent).flex_shrink(1.0).min_w_0().truncate(),
+            ))
+        })
         .when_some(session.chat.reply.clone(), |this, reply| {
             let first = reply.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().to_string();
             let more = reply.lines().count().saturating_sub(1);
@@ -3755,9 +3772,11 @@ fn composer_box(
 
 pub(crate) fn board_composer(
     session: &mut Session,
+    mention: Option<String>,
     window: &Window,
     cx: &mut Context<Session>,
 ) -> (Entity<TextInput>, AnyElement) {
+    session.chat.board_mention = mention;
     let composer = session.composer(cx);
     let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
     let asking = matches!(session.chat.cache_gate, CacheGate::Asking(_));

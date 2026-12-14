@@ -472,13 +472,13 @@ pub fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let cards = cards(state, |id| agent_status(view, state, id, cx));
-    if let Some(detail) = &view.board.detail {
+    if view.board.detail.is_some() {
         if let Some((card, row)) = locate(&cards, view.board.selected.as_deref()) {
-            return detail.render(view, state, card, row, window, cx);
+            return detail::Detail::render(view, state, card, row, window, cx);
         }
         view.board.detail = None;
     }
-    let input = composer::render(view, window, cx);
+    let input = composer::render(view, None, window, cx);
     let board = &view.board;
     let padding = board.composer.padding();
     let theme = ui::theme(cx);

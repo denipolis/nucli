@@ -27,7 +27,12 @@ impl Composer {
     }
 }
 
-pub(super) fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+pub(super) fn render(
+    view: &mut WorkspaceView,
+    mention: Option<String>,
+    window: &Window,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<AnyElement> {
     let Some(session) = nucleus::session(view, cx).filter(|_| !nucleus::watch_only(view, cx)) else {
         view.board.composer = Composer::default();
         return None;
@@ -37,7 +42,7 @@ pub(super) fn render(view: &mut WorkspaceView, window: &Window, cx: &mut Context
     if composer.observed.as_ref().is_none_or(|(observed, _)| *observed != id) {
         composer.observed = Some((id, cx.observe(&session, |_, _, cx| cx.notify())));
     }
-    let (input, body) = session.update(cx, |session, cx| chat::board_composer(session, window, cx));
+    let (input, body) = session.update(cx, |session, cx| chat::board_composer(session, mention, window, cx));
     composer.input = Some(input);
     let height = composer.height.clone();
     Some(
