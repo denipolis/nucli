@@ -15,7 +15,7 @@ pub fn arguments() -> Option<Vec<String>> {
 }
 
 pub fn run(mut args: Vec<String>) -> i32 {
-    if args.last().map(String::as_str) == Some("-") {
+    if reads_stdin(&args) {
         let mut text = String::new();
         if std::io::stdin().read_to_string(&mut text).is_err() {
             eprintln!("nucli: could not read stdin");
@@ -43,6 +43,56 @@ pub fn run(mut args: Vec<String>) -> i32 {
             2
         }
     }
+}
+
+fn reads_stdin(args: &[String]) -> bool {
+    let Some((dash, before)) = args.split_last() else { return false };
+    if dash != "-" {
+        return false;
+    }
+    let words: Vec<_> = before.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["send", _, ..] => true,
+        ["idea", "add", _] => true,
+        ["idea", "add", _, _, flags @ ..] => {
+            matches!(flags.chunks(2).last(), Some(["--text"]))
+        }
+        ["idea", "title" | "text" | "reject" | "report" | "result", _]
+        | ["idea", "step" | "block" | "answer", _, _]
+        | ["idea", "ask", _, _, ..] => true,
+        ["new", args @ ..] => {
+            let (flag, _) = last_value(args, &["-p", "--project", "--title", "--idea", "--model"], &["--worktree"]);
+            flag.is_none_or(|flag| flag == "--title")
+        }
+        ["note", name, args @ ..] if !matches!(*name, "rm" | "remove") => {
+            let (flag, _) = last_value(
+                args,
+                &["--title", "--color", "--changes", "--done", "--add", "--move", "--remove", "--group"],
+                &["--left", "--right"],
+            );
+            flag.is_none_or(|flag| matches!(flag, "--title" | "--add"))
+        }
+        ["review", args @ ..] => {
+            let (flag, positional) = last_value(args, &["-p", "--project", "--check", "--option"], &[]);
+            matches!(flag, Some("--check" | "--option")) || (flag.is_none() && positional == 0)
+        }
+        _ => false,
+    }
+}
+
+fn last_value<'a>(args: &[&'a str], values: &[&str], switches: &[&str]) -> (Option<&'a str>, usize) {
+    let mut args = args.iter();
+    let mut positional = 0;
+    while let Some(&arg) = args.next() {
+        if values.contains(&arg) {
+            if args.next().is_none() {
+                return (Some(arg), positional);
+            }
+        } else if !switches.contains(&arg) {
+            positional += 1;
+        }
+    }
+    (None, positional)
 }
 
 fn endpoint() -> Option<(String, String, Option<String>)> {
@@ -77,4 +127,42 @@ pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> 
     let mut answer = String::new();
     stream.read_to_string(&mut answer).map_err(|error| error.to_string())?;
     serde_json::from_str(&answer).map_err(|_| "Nucli closed the connection.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_trailing_dash_only_in_text_arguments() {
+        let reads = |args: &str| reads_stdin(&args.split_whitespace().map(String::from).collect::<Vec<_>>());
+        for args in [
+            "idea parent sample -",
+            "idea parent sample --parent -",
+            "idea parent sample --none",
+            "idea add sample Example --parent -",
+            "idea add sample Example --text --parent --color -",
+            "idea color sample -",
+            "idea done sample -",
+            "note sample --changes -",
+            "note rm -",
+            "new fake --idea -",
+            "review Example -",
+            "send -",
+        ] {
+            assert!(!reads(args), "{args}");
+        }
+        for args in [
+            "idea add sample -",
+            "idea add sample Example --text -",
+            "idea step sample check -",
+            "idea text sample -",
+            "note sample -",
+            "new fake --title Example -",
+            "review -",
+            "send sample -",
+        ] {
+            assert!(reads(args), "{args}");
+        }
+    }
 }
