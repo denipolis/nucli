@@ -460,15 +460,9 @@ impl IdeaBadge {
         total > 0 && done == total && self.asks == 0 && !self.blocked
     }
 
-    fn render(&self, tint: Hsla, theme: &Theme) -> AnyElement {
+    fn render(&self, theme: &Theme) -> AnyElement {
         let (done, total) = self.progress;
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .when(total > 0, |row| row.child(note_ui::meter(done, total, tint, theme)))
-            .into_any_element()
+        note_ui::count(done, total, theme).into_any_element()
     }
 }
 
@@ -480,7 +474,7 @@ fn badge(view: &WorkspaceView, state: &Workspace, target: &Note, cx: &mut Contex
     let theme = ui::theme(cx);
     let tint = note_tint(state, target, &theme);
     if let Some(idea) = idea_view::of_note(state, target) {
-        return IdeaBadge::new(state, idea).render(tint, &theme);
+        return IdeaBadge::new(state, idea).render(&theme);
     }
     let session = target.tab.as_ref().and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
     let (glyph, color) = match session {
@@ -488,7 +482,7 @@ fn badge(view: &WorkspaceView, state: &Workspace, target: &Note, cx: &mut Contex
             .unwrap_or_else(|| (icons::LINK.into(), theme.faint)),
         None => match nucleus_view::progress(&target.text) {
             (_, 0) => (icons::LINK.into(), tint),
-            (done, total) => return note_ui::meter(done, total, tint, &theme).into_any_element(),
+            (done, total) => return note_ui::count(done, total, &theme).into_any_element(),
         },
     };
     div().flex_none().text_color(color).child(glyph).into_any_element()
@@ -530,7 +524,6 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
             Some(note) => &note.title,
             None => &idea.id,
         };
-        let tint = linked.map_or(theme.accent, |note| note_tint(state, note, &theme));
         let badge = IdeaBadge::new(state, idea);
         let finished = badge.finished();
         let row = div()
@@ -552,7 +545,7 @@ pub fn idea_rows(state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>
                     .text_color(if finished { theme.faint } else { theme.text })
                     .child(title.clone()),
             )
-            .child(badge.render(tint, &theme))
+            .child(badge.render(&theme))
             .when_some(linked, |row, note| {
                 let name = note.name.clone();
                 row.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| {
@@ -822,7 +815,6 @@ mod tests {
         let fees = target(&state.nucleus.notes, linked(item).1.unwrap()).unwrap();
         let badge = IdeaBadge::new(&state, idea_view::of_note(&state, fees).unwrap());
         assert_eq!(badge.progress, (3, 6));
-        assert_eq!(badge.progress, idea_view::progress(&state, fees));
         assert_eq!(badge.asks, 2);
         assert!(badge.blocked);
     }

@@ -854,20 +854,16 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let action = |suffix: &str, label: &'static str, tip: &'static str| {
         hover_action(format!("note-{suffix}-{name}"), id.clone(), label, tip, &theme)
     };
-    let (questions, (done, total)) = match idea_view::of_note(state, note) {
-        Some(idea) => {
-            let family = idea_view::family(state, idea);
-            let questions = family.iter().map(|member| member.pending().len()).sum::<usize>();
-            (questions, idea_view::progress(state, note))
-        }
-        None => (0, progress(&note.text)),
-    };
+    let idea = idea_view::of_note(state, note);
+    let questions = idea
+        .map_or(0, |idea| idea_view::family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>());
+    let (done, total) = if idea.is_some() { (0, 0) } else { progress(&note.text) };
     let (fold, remove) = (name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
-        .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
+        .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
         .child(
             action("remove", icons::CLOSE, "Remove the note")
                 .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
@@ -882,10 +878,10 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
-        crate::idea_view::rows_top(state, note, tint, &mut lines, cx);
+        crate::idea_view::rows_top(state, note, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, cx));
-        crate::idea_view::rows_bottom(view, state, note, tint, &mut lines, cx);
-        crate::idea_view::note_agents(view, state, note, tint, &mut lines, cx);
+        crate::idea_view::rows_bottom(view, state, note, &mut lines, cx);
+        crate::idea_view::note_agents(view, state, note, &mut lines, cx);
         lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
     let mut items = note_menu(note);
@@ -918,6 +914,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             }),
         )
         .child(bar)
+        .children(idea.and_then(|idea| idea_view::progress_bar(&idea_view::family(state, idea), tint, &theme)))
         .when(!lines.is_empty(), |this| {
             this.child(div().flex().flex_col().gap(px(2.0)).px(px(10.0)).pt(px(6.0)).pb(px(8.0)).children(lines))
         })

@@ -63,6 +63,8 @@ impl Event {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Entry {
     pub at: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub time: u64,
     pub by: Actor,
     #[serde(flatten)]
     pub event: Event,
@@ -145,6 +147,14 @@ pub enum Recorded {
     Repeated(Entry),
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
 fn next(ideas: &[Idea]) -> u64 {
     ideas.iter().flat_map(|idea| &idea.log).map(|entry| entry.at).max().unwrap_or(0) + 1
 }
@@ -160,7 +170,7 @@ pub fn assign(ideas: &mut Vec<Idea>, idea: Idea, by: Actor) -> Result<bool, Stri
         let event = Event::Child { idea: idea.id.clone(), tab: idea.tab.clone() };
         let at = next(ideas);
         let parent = ideas.iter_mut().find(|known| known.id == *parent).ok_or("No such parent idea.")?;
-        parent.log.push(Entry { at, by, event });
+        parent.log.push(Entry { at, time: now(), by, event });
     }
     ideas.push(idea);
     Ok(true)
@@ -206,7 +216,7 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
     if let Some(previous) = idea.log.iter().find(|previous| same(previous)) {
         return Ok(Recorded::Repeated(previous.clone()));
     }
-    let entry = Entry { at, by, event };
+    let entry = Entry { at, time: now(), by, event };
     idea.log.push(entry.clone());
     Ok(Recorded::New(entry))
 }
@@ -233,7 +243,7 @@ pub fn log(ideas: &mut [Idea], by: Actor, to: Actor, text: &str) -> bool {
     let mut logged = false;
     for idea in ideas.iter_mut().filter(|idea| tabs.iter().any(|tab| idea.tab.starts_with(tab.as_str()))) {
         let event = Event::Message { to: to.clone(), text: line.clone() };
-        idea.log.push(Entry { at, by: by.clone(), event });
+        idea.log.push(Entry { at, time: now(), by: by.clone(), event });
         logged = true;
     }
     logged
@@ -351,7 +361,7 @@ mod tests {
             (Event::Done { step: "build".into() }, "[nucli] idea feature: the user completed step build"),
             (Event::Unblocked { blocker: "key".into() }, "[nucli] idea feature: the user cleared blocker key"),
         ] {
-            let mut entry = Entry { at: 1, by: Actor::User, event };
+            let mut entry = Entry { at: 1, time: 0, by: Actor::User, event };
             assert_eq!(agent_message("feature", &entry).as_deref(), Some(message));
             entry.by = agent();
             assert_eq!(agent_message("feature", &entry), None);
@@ -364,7 +374,7 @@ mod tests {
             (Event::Done { step: "build".into() }, "[nucli] idea feature: the user completed step build"),
             (Event::Unblocked { blocker: "key".into() }, "[nucli] idea feature: the user cleared blocker key"),
         ] {
-            let mut entry = Entry { at: 1, by: Actor::User, event };
+            let mut entry = Entry { at: 1, time: 0, by: Actor::User, event };
             assert_eq!(nucleus_message("feature", &entry).as_deref(), Some(message));
             for by in [agent(), Actor::Nucleus] {
                 entry.by = by;

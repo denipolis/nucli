@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Div, ElementId, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Stateful, Styled,
-    div, px, relative,
+    div, px,
 };
 
 use crate::icons;
@@ -23,28 +23,8 @@ pub fn chip(glyph: &str, text: impl Into<SharedString>, color: Hsla) -> Div {
     div().flex_none().px(px(4.0)).bg(color.opacity(0.16)).text_color(color).child(chip_label(glyph, text.into()))
 }
 
-fn fill(done: usize, total: usize) -> Option<f32> {
-    (total != 0).then(|| done as f32 / total as f32)
-}
-
-pub fn meter(done: usize, total: usize, tint: Hsla, theme: &Theme) -> Div {
-    let Some(fraction) = fill(done, total) else { return div() };
-    let (bar, text) = if done == total { (theme.green, theme.green) } else { (tint, theme.faint) };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .text_color(text)
-        .child(
-            div()
-                .flex_none()
-                .w(px(40.0))
-                .h(px(4.0))
-                .bg(theme.border)
-                .child(div().h_full().w(relative(fraction)).bg(bar)),
-        )
-        .child(format!("{done}/{total}"))
+pub fn count(done: usize, total: usize, theme: &Theme) -> Div {
+    div().flex_none().text_color(theme.faint).when(total > 0, |this| this.child(format!("{done}/{total}")))
 }
 
 pub fn section(
@@ -104,17 +84,5 @@ mod tests {
         assert_eq!(chip_label("?", "2".into()), "? 2");
         assert_eq!(chip_label("?", "".into()), "?");
         assert_eq!(chip_label("", "agent".into()), "agent");
-    }
-
-    #[test]
-    fn meter_fraction() {
-        assert_eq!(fill(0, 0), None);
-        assert_eq!(fill(0, 5), Some(0.0));
-        assert_eq!(fill(3, 5), Some(0.6));
-        assert_eq!(fill(5, 5), Some(1.0));
-
-        let theme = crate::theme::resolve("nucli-dark", true, &[]);
-        assert_eq!(meter(3, 5, theme.accent, &theme).text_style().color, Some(theme.faint));
-        assert_eq!(meter(5, 5, theme.accent, &theme).text_style().color, Some(theme.green));
     }
 }

@@ -28,8 +28,44 @@ pub fn family<'a>(state: &'a Workspace, idea: &'a Idea) -> Vec<&'a Idea> {
     found
 }
 
-pub fn progress(state: &Workspace, note: &Note) -> (usize, usize) {
-    of_note(state, note).map_or((0, 0), |idea| family_progress(&family(state, idea)))
+pub fn progress_bar(family: &[&Idea], tint: Hsla, theme: &crate::theme::Theme) -> Option<gpui::Div> {
+    let (done, total) = family_progress(family);
+    let fill = if done == total { theme.green } else { tint };
+    (total > 0).then(|| {
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(2.0))
+            .bg(theme.border)
+            .child(div().h_full().w(gpui::relative(done as f32 / total as f32)).bg(fill))
+    })
+}
+
+fn summary(family: &[&Idea]) -> Option<String> {
+    let (done, total) = family_progress(family);
+    if total == 0 {
+        return None;
+    }
+    if done == total {
+        return Some(format!("All {total} steps done"));
+    }
+    let mut parts = vec![format!("{done} of {total} steps")];
+    let next = family.iter().flat_map(|member| member.steps()).find(|(_, finished)| !finished);
+    parts.extend(next.map(|(text, _)| format!("next: {text}")));
+    parts.extend(time_left(family, done, total).map(|seconds| format!("{} left", rough(seconds))));
+    Some(parts.join(" · "))
+}
+
+fn time_left(family: &[&Idea], done: usize, total: usize) -> Option<u64> {
+    let entries = || family.iter().flat_map(|member| &member.log).filter(|entry| entry.time > 0);
+    let start = entries().map(|entry| entry.time).min()?;
+    let end = entries().filter(|entry| matches!(entry.event, Event::Done { .. })).map(|entry| entry.time).max()?;
+    (done > 0).then(|| (end - start) * (total - done) as u64 / done as u64)
+}
+
+fn rough(seconds: u64) -> String {
+    let minutes = ((seconds + 150) / 300 * 5).max(1);
+    if minutes < 60 { format!("~{minutes} min") } else { format!("~{} h", (minutes + 30) / 60) }
 }
 
 pub fn family_progress(family: &[&Idea]) -> (usize, usize) {
@@ -172,7 +208,7 @@ fn section(
     note: &Note,
     title: &'static str,
     count: usize,
-    meter: Option<gpui::Div>,
+    trail: Option<gpui::Div>,
     rows: &mut Vec<AnyElement>,
     cx: &Context<WorkspaceView>,
 ) -> bool {
@@ -181,9 +217,9 @@ fn section(
     }
     let folded = note.groups.get(title).copied().unwrap_or(title == "Activity");
     let id = SharedString::from(format!("idea-section-{}-{title}", note.name));
-    let heading = note_ui::section(id, title, meter.is_none().then_some(count), folded, None, &ui::theme(cx))
+    let heading = note_ui::section(id, title, trail.is_none().then_some(count), folded, None, &ui::theme(cx))
         .when(!rows.is_empty(), |this| this.mt(px(6.0)))
-        .children(meter)
+        .children(trail)
         .on_click(toggle(note, title, folded, cx));
     rows.push(heading.into_any_element());
     !folded
@@ -241,16 +277,11 @@ fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<Worksp
     block.child(buttons.child(other)).into_any_element()
 }
 
-pub fn rows_top(
-    state: &Workspace,
-    note: &Note,
-    tint: Hsla,
-    rows: &mut Vec<AnyElement>,
-    cx: &mut Context<WorkspaceView>,
-) {
+pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: &mut Context<WorkspaceView>) {
     let Some(idea) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
     let family = family(state, idea);
+    rows.extend(summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()));
     let mut needs = Vec::new();
     for member in &family {
         for entry in member.pending() {
@@ -302,8 +333,8 @@ pub fn rows_top(
     }
     let done: Vec<_> = idea.steps().into_iter().filter_map(|(text, done)| done.then_some(text)).collect();
     let total = steps.len() + done.len();
-    let meter = note_ui::meter(done.len(), total, tint, &theme);
-    if section(note, "Steps", total, Some(meter), rows, cx) {
+    let count = note_ui::count(done.len(), total, &theme);
+    if section(note, "Steps", total, Some(count), rows, cx) {
         rows.extend(steps);
         if !done.is_empty() {
             let folded = note.groups.get("Steps done").copied().unwrap_or(true);
@@ -341,7 +372,6 @@ pub fn rows_bottom(
     view: &WorkspaceView,
     state: &Workspace,
     note: &Note,
-    tint: Hsla,
     rows: &mut Vec<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) {
@@ -357,7 +387,7 @@ pub fn rows_bottom(
                 progress: member.progress(),
                 depth: ancestors(state, member).count().saturating_sub(1),
             };
-            rows.extend(agent_rows(view, state, agent, tint, cx));
+            rows.extend(agent_rows(view, state, agent, cx));
         }
     }
     let results = idea.results();
@@ -418,7 +448,6 @@ pub fn agent_rows(
     view: &WorkspaceView,
     state: &Workspace,
     agent: Agent,
-    tint: Hsla,
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
@@ -460,7 +489,7 @@ pub fn agent_rows(
         .gap(px(6.0))
         .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
-        .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)));
+        .child(note_ui::count(done, total, &theme));
     let second = div()
         .pl(px(18.0))
         .truncate()
@@ -512,7 +541,6 @@ pub fn note_agents(
     view: &WorkspaceView,
     state: &Workspace,
     note: &Note,
-    tint: Hsla,
     rows: &mut Vec<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) {
@@ -535,7 +563,7 @@ pub fn note_agents(
             progress: task.map_or((0, 0), |task| crate::nucleus_view::progress(&task.text)),
             depth: 0,
         };
-        rows.extend(agent_rows(view, state, agent, tint, cx));
+        rows.extend(agent_rows(view, state, agent, cx));
     }
 }
 
@@ -810,5 +838,23 @@ mod tests {
         ];
         assert_eq!(lines(false), expected[1..]);
         assert_eq!(lines(true), expected);
+    }
+
+    #[test]
+    fn summary_names_next_step_and_time_left() {
+        let entry = |time, event| Entry { at: time, time, by: Actor::User, event };
+        let step = |id: &str, text: &str| Event::Step { id: id.into(), text: text.into() };
+        let mut idea = Idea { id: "fees".into(), tab: "lead".into(), note: None, parent: None, log: Vec::new() };
+        idea.log = vec![
+            entry(1000, step("a", "Parse")),
+            entry(1000, step("b", "Round per currency")),
+            entry(1000, step("c", "Ship")),
+            entry(1000, step("d", "Docs")),
+        ];
+        assert_eq!(summary(&[&idea]).as_deref(), Some("0 of 4 steps · next: Parse"));
+        idea.log.push(entry(1600, Event::Done { step: "a".into() }));
+        assert_eq!(summary(&[&idea]).as_deref(), Some("1 of 4 steps · next: Round per currency · ~30 min left"));
+        idea.log.push(entry(4600, Event::Done { step: "b".into() }));
+        assert_eq!(summary(&[&idea]).as_deref(), Some("2 of 4 steps · next: Ship · ~1 h left"));
     }
 }
