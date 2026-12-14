@@ -314,6 +314,29 @@ fn place(lines: &mut Vec<String>, block: Vec<String>, group: Option<&str>) {
     lines.splice(at..at, block);
 }
 
+pub fn link_tab(state: &Workspace, item: &str) -> Option<String> {
+    let link = linked(item).1?;
+    match target(&state.nucleus.notes, link) {
+        Some(note) => note.tab.clone(),
+        None => state.all_projects().flat_map(|project| project.tabs.iter()).find(|tab| tab.starts_with(link)).cloned(),
+    }
+}
+
+pub fn linked_tabs(state: &Workspace, note: &Note, cx: &App) -> Vec<String> {
+    let store = crate::store::store(cx).read(cx);
+    let mut tabs = Vec::new();
+    for (_, block) in parsed_lines(note.text.lines()) {
+        if let Block::Item(_, _, item) = block
+            && let Some(tab) = link_tab(state, item)
+            && store.session(&tab).is_some()
+            && !tabs.contains(&tab)
+        {
+            tabs.push(tab);
+        }
+    }
+    tabs
+}
+
 pub fn target<'a>(notes: &'a [Note], name: &str) -> Option<&'a Note> {
     notes.iter().find(|note| note.name == name).or_else(|| {
         notes.iter().find(|note| {
@@ -677,11 +700,13 @@ fn item_rows(
     let agent = crate::nucleus_actions::linked_tab(state, &key, cx);
     let row = match target {
         Some(target) => {
-            let name = target.name.clone();
+            let (name, task) = (target.name.clone(), target.tab.is_some());
             row.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 match (&agent, event.click_count()) {
-                    (Some(tab), 2) => crate::nucleus::watch(view, Some(tab.clone()), window, cx),
+                    (Some(tab), count) if count == 2 || task => {
+                        crate::nucleus::watch(view, Some(tab.clone()), window, cx)
+                    }
                     _ => nucleus_view::flash(view, name.clone(), cx),
                 }
             }))

@@ -69,6 +69,7 @@ fn note_out(note: &Note, store: &Store, cx: &App) -> RemoteNote {
         tab: note.tab.clone(),
         changes: note.changes.as_ref().map(|path| path.to_string_lossy().into_owned()),
         left: note.side == Side::Left,
+        pinned: note.pinned,
         color: note.color,
         folded: note.folded,
         groups: note.groups.clone(),
@@ -148,6 +149,7 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
         }
         NucleusAction::Dock { note, left } => edit(&note, cx, &|note| {
             note.side = side(left);
+            note.pinned = true;
             note.position = None;
         }),
         NucleusAction::Remove { note } => crate::nucleus_view::remove(&id, &note, cx),
@@ -210,6 +212,7 @@ fn note_in(note: &RemoteNote, key: &Key) -> Note {
         tab: note.tab.as_ref().map(|tab| mirror_id(key, tab)),
         changes: note.changes.as_ref().map(PathBuf::from),
         side: side(note.left),
+        pinned: note.pinned,
         color: note.color,
         folded: note.folded,
         groups: note.groups.clone(),

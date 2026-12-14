@@ -394,7 +394,7 @@ pub fn latest(session: &Session) -> Option<String> {
     })
 }
 
-fn short_status(session: &Session) -> String {
+pub(crate) fn short_status(session: &Session) -> String {
     match (session.exit, session.activity, session.notice.as_ref().filter(|_| session.attention)) {
         (None, Activity::Idle, Some((_, time))) => format!("done {}", crate::history::relative_age(*time)),
         _ => status_text(session),
@@ -597,11 +597,12 @@ fn note_menu(note: &Note) -> Vec<menu::Item> {
         change_note(view, &fold, cx, |note| note.folded = !note.folded)
     }));
     for (side, label) in [(Side::Left, "Move to the Left Column"), (Side::Right, "Move to the Right Column")] {
-        if note.position.is_some() || note.side != side {
+        if note.position.is_some() || !note.pinned || note.side != side {
             let dock = named();
             items.push(menu::action(label, move |view, _, cx| {
                 change_note(view, &dock, cx, |note| {
                     note.side = side;
+                    note.pinned = true;
                     note.position = None;
                 })
             }));
@@ -716,7 +717,7 @@ fn distinct_message(status: &str, message: &str) -> bool {
         || status == "working" && message.eq_ignore_ascii_case("working on it"))
 }
 
-fn task_lines(
+pub(crate) fn task_lines(
     view: &WorkspaceView,
     session: &Entity<Session>,
     hosted: Option<&Hosted>,
@@ -836,40 +837,25 @@ fn change_lines(
 
 fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
-    let session = note.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
-    let flashing = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
-    let watched = flashing || matches!(state.nucleus.tabs.active(), Tab::Session(id) if note.tab.as_ref() == Some(id));
-    let (glyph, default_tint, title): (SharedString, Hsla, String) = match (&session, &note.changes) {
-        (Some(session), _) => {
-            let data = session.read(cx);
-            let (kind, color) = crate::sidebar::tab_glyph(data);
-            (kind.into(), color.map(|color| color.color(theme.dark)).unwrap_or(theme.blue), data.display_title())
-        }
-        (None, _) if note.tab.is_some() => (icons::AGENT.into(), theme.faint, "closed tab".into()),
-        (None, Some(path)) => (
+    let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
+    let (glyph, default_tint, title): (SharedString, Hsla, String) = match &note.changes {
+        Some(path) => (
             icons::CHANGES.into(),
             theme.cyan,
             format!("changes · {}", state.project(path).map(|project| project.display_name()).unwrap_or_default()),
         ),
-        (None, None) if note.name == "plan" => (icons::PLAN.into(), theme.accent, "plan".into()),
-        (None, None) => (icons::NOTE.into(), theme.yellow, note.name.clone()),
+        None if note.name == "plan" => (icons::PLAN.into(), theme.accent, "plan".into()),
+        None => (icons::NOTE.into(), theme.yellow, note.name.clone()),
     };
-    let waiting = session.as_ref().is_some_and(|session| {
-        let data = session.read(cx);
-        data.activity == Activity::Waiting && data.exit.is_none()
-    });
-    let tint = match crate::note_text::color(&state.nucleus.notes, note) {
-        _ if waiting => theme.orange,
-        Some(color) => color.color(theme.dark),
-        None => default_tint,
-    };
+    let tint =
+        crate::note_text::color(&state.nucleus.notes, note).map_or(default_tint, |color| color.color(theme.dark));
     let title = if note.title.is_empty() { title } else { note.title.clone() };
     let id = SharedString::from(format!("note-{}", note.name));
+    let (bounds, key) = (view.pane_bounds.clone(), card_key(&note.name));
     let name = note.name.clone();
     let action = |suffix: &str, label: &'static str, tip: &'static str| {
         hover_action(format!("note-{suffix}-{name}"), id.clone(), label, tip, &theme)
     };
-    let working = session.as_ref().is_some_and(|session| session.read(cx).activity == Activity::Working);
     let (questions, (done, total)) = match idea_view::of_note(state, note) {
         Some(idea) => {
             let family = idea_view::family(state, idea);
@@ -878,20 +864,12 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         }
         None => (0, progress(&note.text)),
     };
-    let stop = session.clone();
     let (fold, remove) = (name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let bar = title_bar(glyph, title, tint, watched, &theme)
         .id(SharedString::from(format!("note-bar-{name}")))
         .h(px(24.0))
         .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
-        .when(working, |this| {
-            this.child(action("stop", icons::STOP, "Interrupt the agent").on_click(move |_, _, cx| {
-                if let Some(session) = &stop {
-                    session.update(cx, |session, _| session.terminal.write(b"\x1b"));
-                }
-            }))
-        })
         .child(
             action("remove", icons::CLOSE, "Remove the note")
                 .on_click(cx.listener(move |view, _, _, cx| remove_note(view, &remove, cx))),
@@ -903,25 +881,19 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         }));
     let mut lines = Vec::new();
     if !note.folded {
-        if let Some(session) = &session {
-            lines.extend(task_lines(view, session, note.hosted.as_ref(), cx));
-        }
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
         crate::idea_view::rows_top(state, note, tint, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, cx));
-        crate::idea_view::rows_bottom(state, note, tint, &mut lines, cx);
+        crate::idea_view::rows_bottom(view, state, note, tint, &mut lines, cx);
+        crate::idea_view::note_agents(view, state, note, tint, &mut lines, cx);
         lines.extend(crate::idea_view::plan_rows(state, note, cx));
     }
-    let tab = note.tab.clone().filter(|_| session.is_some());
     let mut items = note_menu(note);
     if state.host.is_none() {
-        let mut own = match &tab {
-            Some(tab) => crate::nucleus_actions::agent_menu(state, tab, Some(&note.name), false, cx),
-            None => Vec::new(),
-        };
-        if note.tab.is_none() && note.changes.is_none() {
+        let mut own = Vec::new();
+        if note.changes.is_none() {
             let (name, group) =
                 (note.name.clone(), crate::nucleus_actions::default_group(&note.text).map(String::from));
             own.push(menu::action("Add Item…", move |view, window, cx| {
@@ -934,7 +906,8 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         items.splice(0..0, own);
     }
     frame(id.clone(), tint, watched, &theme)
-        .when(waiting || questions > 0, |this| this.border_color(theme.orange))
+        .relative()
+        .when(questions > 0, |this| this.border_color(theme.orange))
         .on_drag(DraggedNote { name: name.clone(), grab: Default::default() }, |drag: &DraggedNote, offset, _, cx| {
             drag.grab.set(offset);
             cx.new(|_| gpui::Empty)
@@ -950,12 +923,43 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         .when(!lines.is_empty(), |this| {
             this.child(div().flex().flex_col().gap(px(2.0)).px(px(10.0)).pt(px(6.0)).pb(px(8.0)).children(lines))
         })
-        .when_some(tab, |this, tab| {
-            this.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
-                view.select_tab(&tab, window, cx);
-            }))
-        })
+        .child(
+            canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
         .into_any_element()
+}
+
+fn card_key(name: &str) -> String {
+    format!("note-card-{name}")
+}
+
+fn columns(cards: &[(Option<Side>, f32)], room: f32) -> Vec<Side> {
+    let mut used = [Side::Left, Side::Right]
+        .map(|side| cards.iter().filter(|(pinned, _)| *pinned == Some(side)).map(|(_, height)| height).sum::<f32>());
+    let flip = |side: Side| if side == Side::Left { Side::Right } else { Side::Left };
+    let mut next = Side::Left;
+    cards
+        .iter()
+        .map(|&(pinned, height)| {
+            pinned.unwrap_or_else(|| {
+                let other = flip(next);
+                let fits = |side: Side| used[side as usize] + height <= room;
+                let side = match (fits(next), fits(other)) {
+                    (true, _) => next,
+                    (false, true) => other,
+                    (false, false) if used[other as usize] < used[next as usize] => other,
+                    (false, false) => next,
+                };
+                used[side as usize] += height;
+                next = flip(side);
+                side
+            })
+        })
+        .collect()
 }
 
 fn open_in_normal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -1003,20 +1007,31 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
             .position
             .map(|[x, y]| gpui::point(if note.side == Side::Right { area.width - px(x) } else { px(x) }, px(y))),
     };
-    let has = |side: Side| state.nucleus.notes.iter().any(|note| note.side == side && position(note).is_none());
-    let merged = has(Side::Left) && has(Side::Right) && viewport.width - width * 2.0 < px(560.0);
+    let merged = viewport.width - width * 2.0 < px(560.0);
+    let plan = Note { name: "plan".into(), ..Default::default() };
+    let missing = !state.nucleus.notes.iter().any(|note| note.name == plan.name)
+        && !idea_view::unlinked_agents(state, cx).is_empty();
+    let shown: Vec<&Note> =
+        state.nucleus.notes.iter().filter(|note| note.tab.is_none()).chain(missing.then_some(&plan)).collect();
+    let docked: Vec<(Option<Side>, f32)> = {
+        let measured = view.pane_bounds.borrow();
+        shown
+            .iter()
+            .filter(|note| position(note).is_none())
+            .map(|note| {
+                let height = measured.get(&card_key(&note.name)).map_or(120.0, |card| f32::from(card.size.height));
+                (note.pinned.then_some(note.side), height + 8.0)
+            })
+            .collect()
+    };
+    let mut sides = columns(&docked, f32::from(area.height) - 16.0).into_iter();
     let mut left = Vec::new();
     let mut right = crate::review::cards(view, cx);
     let mut placed = Vec::new();
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
     let [left_scroll, right_scroll] = &view.flash.columns;
-    for note in &state.nucleus.notes {
+    for note in shown {
         let card = note_card(view, state, note, cx);
-        let reveal = |column: &Vec<AnyElement>, scroll: &gpui::ScrollHandle| {
-            if wanted.as_ref() == Some(&note.name) {
-                scroll.scroll_to_item(column.len());
-            }
-        };
         match position(note) {
             Some(at) => {
                 let x = at.x.min(area.width - width).max(px(0.0));
@@ -1035,13 +1050,15 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
                         .into_any_element(),
                 );
             }
-            None if note.side == Side::Left && !merged => {
-                reveal(&left, left_scroll);
-                left.push(card);
-            }
             None => {
-                reveal(&right, right_scroll);
-                right.push(card);
+                let (column, scroll) = match sides.next() {
+                    Some(Side::Left) if !merged => (&mut left, left_scroll),
+                    _ => (&mut right, right_scroll),
+                };
+                if wanted.as_ref() == Some(&note.name) {
+                    scroll.scroll_to_item(column.len());
+                }
+                column.push(card);
             }
         }
     }
@@ -1427,6 +1444,30 @@ mod tests {
             [(LineKind::Removed, "before"), (LineKind::Added, "after")]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn alternates_the_columns() {
+        let cards = [(None, 10.0); 4];
+        assert_eq!(columns(&cards, 100.0), [Side::Left, Side::Right, Side::Left, Side::Right]);
+    }
+
+    #[test]
+    fn moves_a_card_to_the_column_with_room() {
+        let cards = [(None, 90.0), (None, 20.0), (None, 30.0), (None, 20.0)];
+        assert_eq!(columns(&cards, 100.0), [Side::Left, Side::Right, Side::Right, Side::Right]);
+    }
+
+    #[test]
+    fn keeps_a_card_on_the_side_the_user_chose() {
+        let cards = [(Some(Side::Right), 10.0), (None, 10.0), (None, 10.0), (Some(Side::Left), 10.0)];
+        assert_eq!(columns(&cards, 100.0), [Side::Right, Side::Left, Side::Right, Side::Left]);
+    }
+
+    #[test]
+    fn places_every_card_when_both_columns_are_full() {
+        let cards = [(None, 50.0), (None, 30.0), (None, 40.0), (None, 40.0)];
+        assert_eq!(columns(&cards, 10.0), [Side::Left, Side::Right, Side::Right, Side::Left]);
     }
 
     #[test]

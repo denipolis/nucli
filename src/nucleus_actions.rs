@@ -285,13 +285,8 @@ fn pick_idea(
 }
 
 pub fn linked_tab(state: &Workspace, item: &str, cx: &App) -> Option<String> {
-    let link = linked(item).1?;
     let store = store::store(cx).read(cx);
-    let tab = match target(&state.nucleus.notes, link) {
-        Some(note) => note.tab.clone(),
-        None => state.all_projects().flat_map(|project| project.tabs.iter()).find(|tab| tab.starts_with(link)).cloned(),
-    };
-    tab.filter(|tab| store.session(tab).is_some())
+    crate::note_text::link_tab(state, item).filter(|tab| store.session(tab).is_some())
 }
 
 pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, cx: &App) -> Vec<menu::Item> {

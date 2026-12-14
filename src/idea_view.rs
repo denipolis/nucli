@@ -1,12 +1,15 @@
 use gpui::prelude::FluentBuilder;
+use std::collections::HashSet;
+
 use gpui::{
-    AnyElement, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::ideas::{Actor, Entry, Event, Idea};
 use crate::palette::{self, Palette};
 use crate::persist::Note;
+use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, note_ui, ui};
@@ -335,6 +338,7 @@ fn visible_activity<T>(entries: &[T], all: bool) -> &[T] {
 }
 
 pub fn rows_bottom(
+    view: &WorkspaceView,
     state: &Workspace,
     note: &Note,
     tint: Hsla,
@@ -344,8 +348,17 @@ pub fn rows_bottom(
     let Some(idea) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
     let family = family(state, idea);
-    if section(note, "Agents", family.len() - 1, None, rows, cx) {
-        rows.extend(family.iter().skip(1).map(|child| agent_row(state, child, tint, cx)));
+    if section(note, "Agents", family.len(), None, rows, cx) {
+        for member in &family {
+            let agent = Agent {
+                key: member.id.clone(),
+                tab: &member.tab,
+                idea: Some(&member.id),
+                progress: member.progress(),
+                depth: ancestors(state, member).count().saturating_sub(1),
+            };
+            rows.extend(agent_rows(view, state, agent, tint, cx));
+        }
     }
     let results = idea.results();
     if section(note, "Results", results.len(), None, rows, cx) {
@@ -393,35 +406,137 @@ pub fn rows_bottom(
     }
 }
 
-fn agent_row(state: &Workspace, child: &Idea, tint: Hsla, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub struct Agent<'a> {
+    pub key: String,
+    pub tab: &'a str,
+    pub idea: Option<&'a str>,
+    pub progress: (usize, usize),
+    pub depth: usize,
+}
+
+pub fn agent_rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    agent: Agent,
+    tint: Hsla,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let store = crate::store::store(cx).read(cx);
-    let session = store.session(&child.tab).map(|session| session.read(cx));
-    let (glyph, color): (SharedString, Hsla) = session
-        .and_then(|session| crate::sidebar::status_glyph(session, &theme, store.tick_fast))
-        .unwrap_or_else(|| (icons::AGENT.into(), theme.faint));
+    let entity = store.session(agent.tab).cloned();
+    let session = entity.as_ref().map(|session| session.read(cx));
+    let (glyph, color): (SharedString, Hsla) = match session {
+        Some(session) => {
+            let (kind, color) = crate::sidebar::tab_glyph(session);
+            (kind.into(), color.map_or(theme.blue, |color| color.color(theme.dark)))
+        }
+        None => (icons::AGENT.into(), theme.faint),
+    };
     let title = session.map_or_else(|| "closed tab".to_string(), |session| session.display_title());
-    let (done, total) = child.progress();
-    let tab = session.is_some().then(|| child.tab.clone());
-    div()
-        .id(SharedString::from(format!("idea-agent-{}", child.id)))
+    let waiting = session.is_some_and(|session| session.activity == Activity::Waiting && session.exit.is_none());
+    let status = session.map_or_else(|| "closed".to_string(), crate::nucleus_view::short_status);
+    let project =
+        state.project_of(agent.tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
+    let branch = session.and_then(|session| session.worktree.as_ref()).map(|tree| tree.branch.clone());
+    let place = branch.as_ref().map(|branch| format!("{} {branch}", icons::BRANCH)).or(project.clone());
+    let details: Vec<String> = [
+        ("profile", session.and_then(|session| session.profile.clone())),
+        ("model", session.and_then(|session| session.model.clone())),
+        ("tab", Some(agent.tab.to_string())),
+        ("idea", agent.idea.map(String::from)),
+        ("project", project),
+        ("branch", branch),
+        ("status", Some(status.clone())),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|value| format!("{label}: {value}")))
+    .collect();
+    let (done, total) = agent.progress;
+    let tab = session.is_some().then(|| agent.tab.to_string());
+    let indent = px(agent.depth as f32 * 8.0);
+    let first = div()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .pl(px(ancestors(state, child).skip(1).count() as f32 * 8.0))
         .child(div().flex_none().w(px(12.0)).text_color(color).child(glyph))
         .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(div().flex_none().text_color(theme.faint).child(child.id.clone()))
-        .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)))
+        .when(total > 0, |this| this.child(note_ui::meter(done, total, tint, &theme)));
+    let second = div()
+        .pl(px(18.0))
+        .truncate()
+        .text_color(theme.muted)
+        .child(place.map_or(status.clone(), |place| format!("{status} · {place}")));
+    let row = div()
+        .id(SharedString::from(format!("idea-agent-{}", agent.key)))
+        .flex()
+        .flex_col()
+        .pl(indent)
+        .hover(|style| style.bg(theme.hover))
+        .tooltip(ui::tooltip(details.join("\n")))
+        .child(first)
+        .child(second)
         .when_some(tab, |this, tab| {
-            this.cursor_pointer().hover(|style| style.bg(theme.hover)).on_click(cx.listener(
-                move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    crate::nucleus::watch(view, Some(tab.clone()), window, cx);
-                },
-            ))
+            this.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                crate::nucleus::watch(view, Some(tab.clone()), window, cx);
+            }))
+        });
+    let mut rows = vec![row.into_any_element()];
+    if let Some(session) = entity.filter(|_| waiting) {
+        let hosted = state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(agent.tab));
+        let lines = crate::nucleus_view::task_lines(view, &session, hosted.and_then(|note| note.hosted.as_ref()), cx);
+        rows.push(div().flex().flex_col().gap(px(2.0)).pl(indent).children(lines).into_any_element());
+    }
+    rows
+}
+
+pub fn shown_agents(state: &Workspace, cx: &App) -> HashSet<String> {
+    state
+        .nucleus
+        .notes
+        .iter()
+        .filter(|note| note.tab.is_none())
+        .flat_map(|note| match of_note(state, note) {
+            Some(idea) => family(state, idea).iter().map(|member| member.tab.clone()).collect(),
+            None => crate::note_text::linked_tabs(state, note, cx),
         })
-        .into_any_element()
+        .collect()
+}
+
+pub fn unlinked_agents(state: &Workspace, cx: &App) -> Vec<String> {
+    let shown = shown_agents(state, cx);
+    state.nucleus.notes.iter().filter_map(|note| note.tab.clone()).filter(|tab| !shown.contains(tab)).collect()
+}
+
+pub fn note_agents(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    tint: Hsla,
+    rows: &mut Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    if of_note(state, note).is_some() {
+        return;
+    }
+    let mut tabs = crate::note_text::linked_tabs(state, note, cx);
+    if note.name == "plan" {
+        tabs.extend(unlinked_agents(state, cx).into_iter().filter(|tab| !tabs.contains(tab)).collect::<Vec<_>>());
+    }
+    if !section(note, "Agents", tabs.len(), None, rows, cx) {
+        return;
+    }
+    for tab in &tabs {
+        let task = state.nucleus.notes.iter().find(|task| task.tab.as_ref() == Some(tab));
+        let agent = Agent {
+            key: format!("{}-{tab}", note.name),
+            tab,
+            idea: None,
+            progress: task.map_or((0, 0), |task| crate::nucleus_view::progress(&task.text)),
+            depth: 0,
+        };
+        rows.extend(agent_rows(view, state, agent, tint, cx));
+    }
 }
 
 pub use crate::note_text::idea_rows as plan_rows;

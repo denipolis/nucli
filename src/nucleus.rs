@@ -246,7 +246,7 @@ const AFTER: &str = "- Agents that work in parallel in one git repository each g
   - changes: nucli note <name> --changes <project> lists the project's uncommitted files, for the user to look at.
   - sticky notes: a decision the user has to make, a blocker, a result to remember. Remove them once they no longer matter.
   - the user's notes: notes named user-1, user-2… are the user's own; take them into account and leave them, unless the user asks. When a line says the user removed a note, do not show it again unless asked.
-  - --left or --right places a note (the plan, sub-plans and sticky notes go left, tasks and changes right), --color <red|orange|yellow|green|mint|teal|blue|indigo|purple|pink|brown|gray> colors it, --title <title> names it. Give these only when you show a new note or set up a new task note: the user moves, renames and recolors notes, so leave an existing note's place, title and color alone unless the user asks you to change them.
+  - --left or --right sends a note the user placed back to the columns, --color <red|orange|yellow|green|mint|teal|blue|indigo|purple|pink|brown|gray> colors it, --title <title> names it. Give these only when you show a new note or set up a new task note: the user moves, renames and recolors notes, so leave an existing note's place, title and color alone unless the user asks you to change them.
 - Keep your replies short: what runs where, what finished, what needs the user.
 ";
 

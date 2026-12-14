@@ -274,6 +274,7 @@ pub struct RemoteNote {
     pub tab: Option<String>,
     pub changes: Option<String>,
     pub left: bool,
+    pub pinned: bool,
     pub color: Option<ItemColor>,
     pub folded: bool,
     pub groups: std::collections::BTreeMap<String, bool>,

@@ -262,6 +262,8 @@ pub struct Note {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<PathBuf>,
     pub side: Side,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<ItemColor>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
