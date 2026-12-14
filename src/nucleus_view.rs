@@ -404,13 +404,6 @@ pub fn latest(session: &Session) -> Option<String> {
     })
 }
 
-pub(crate) fn short_status(session: &Session) -> String {
-    match (session.exit, session.activity, session.notice.as_ref().filter(|_| session.attention)) {
-        (None, Activity::Idle, Some((_, time))) => format!("done {}", crate::history::relative_age(*time)),
-        _ => status_text(session),
-    }
-}
-
 fn glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> (SharedString, Hsla) {
     crate::sidebar::status_glyph(session, theme, tick).unwrap_or_else(|| ("·".into(), theme.faint))
 }

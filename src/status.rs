@@ -569,6 +569,9 @@ impl Session {
         } else {
             self.activity = Activity::Idle;
         }
+        if previous != self.activity {
+            self.since = std::time::SystemTime::now();
+        }
         if changed || previous != self.activity {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();

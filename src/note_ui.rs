@@ -98,6 +98,33 @@ pub fn row(id: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     line(theme).id(id.clone()).group(id)
 }
 
+pub fn agent(
+    glyph: &'static str,
+    color: Hsla,
+    title: impl Into<SharedString>,
+    trail: Div,
+    second: impl Into<SharedString>,
+    size: f32,
+    theme: &Theme,
+) -> Div {
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(GAP))
+        .child(mark(glyph, color))
+        .child(div().flex_1().min_w_0().truncate().child(title.into()))
+        .child(trail);
+    let small = (size * 0.85).round();
+    let tail = div()
+        .pl(text_start(0))
+        .text_size(px(small))
+        .line_height(px((small * 1.4).round()))
+        .text_color(theme.muted)
+        .truncate()
+        .child(second.into());
+    div().flex().flex_col().min_w_0().child(head).child(tail)
+}
+
 pub fn section(
     id: impl Into<SharedString>,
     label: &str,

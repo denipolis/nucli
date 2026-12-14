@@ -16,7 +16,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_text, note_ui, nucleus, nucleus_view, resize, ui};
+use crate::{idea_view, note_text, note_ui, nucleus, nucleus_view, resize, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -394,38 +394,22 @@ fn agent_line(
     card: &Card,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
-) -> gpui::Div {
-    let row = div().flex().items_center().gap(px(note_ui::GAP)).pr(px(note_ui::END)).text_color(theme.muted);
-    let Some(id) = &card.tab else { return row.text_color(theme.faint).child("Unassigned") };
-    let Some(session) = view.store(cx).session(id) else { return row.text_color(theme.faint).child("Closed tab") };
-    let session = session.read(cx);
-    let (glyph, color) = crate::sidebar::tab_glyph(session);
-    let (status, tint) = match (session.exit, session.activity) {
-        (Some(_), _) => ("exited".to_string(), theme.faint),
-        (_, Activity::Waiting) => ("waiting".into(), theme.orange),
-        (_, Activity::Working) => ("working".into(), theme.blue),
-        _ if let Some(at) = session.limited_until() => (crate::limit::status(at), theme.orange),
-        _ => ("idle".into(), theme.muted),
-    };
-    let countdown = if session.exit.is_none() && session.activity == Activity::Waiting {
-        state
-            .nucleus
-            .notes
-            .iter()
-            .find(|note| note.tab.as_ref() == Some(id))
-            .and_then(|note| note.hosted.as_ref())
-            .map_or_else(|| nucleus::decides_in(session), |hosted| hosted.decides)
-    } else {
-        None
-    };
-    let name = session.profile.clone().unwrap_or_else(|| session.display_title());
-    row.child(note_ui::mark(glyph, color.map_or(theme.muted, |color| color.color(theme.dark))))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .child(div().truncate().text_color(tint).child(status))
-        .when_some(countdown, |row, left| {
-            let seconds = left.as_secs();
-            row.child(note_ui::chip(icons::CLOCK, format!("{}:{:02}", seconds / 60, seconds % 60), theme.orange))
-        })
+) -> AnyElement {
+    let row = div().pr(px(note_ui::END)).text_color(theme.faint);
+    let Some(id) = &card.tab else { return row.child("Unassigned").into_any_element() };
+    if view.store(cx).session(id).is_none() {
+        return row.child("Closed tab").into_any_element();
+    }
+    let shown = idea_view::described(view, state, id, None, cx);
+    let (status, color) = shown.status;
+    let trail = note_ui::trail(div().text_color(color).child(status));
+    let size = crate::settings::get(cx).ui_font_size();
+    div()
+        .id(SharedString::from(format!("board-agent-{}", card.key)))
+        .pr(px(note_ui::END))
+        .tooltip(ui::tooltip(shown.tooltip))
+        .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.second, size, theme))
+        .into_any_element()
 }
 
 fn tile(

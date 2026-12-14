@@ -65,6 +65,7 @@ pub struct Session {
     pub outputs: Vec<(std::path::PathBuf, String)>,
     pub agent_info: Option<crate::agent_info::AgentInfo>,
     pub started: SystemTime,
+    pub since: SystemTime,
     pub view: terminal::view::ViewState,
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
@@ -240,6 +241,7 @@ impl Session {
                 outputs: Vec::new(),
                 agent_info: None,
                 started: SystemTime::now(),
+                since: SystemTime::now(),
                 view: Default::default(),
                 uplink: None,
                 notifications: None,
@@ -283,6 +285,9 @@ impl Session {
         );
         self.name = Some(tab.title.clone()).filter(|title| !title.is_empty());
         self.color = tab.color;
+        if self.activity != tab.activity {
+            self.since = SystemTime::now();
+        }
         self.activity = tab.activity;
         self.attention = tab.attention;
         self.foreground = tab.program.clone();

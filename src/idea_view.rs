@@ -1,5 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use std::collections::HashSet;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -589,6 +590,137 @@ pub struct Agent<'a> {
     pub depth: usize,
 }
 
+pub struct Described {
+    pub glyph: &'static str,
+    pub color: Hsla,
+    pub title: String,
+    pub status: (SharedString, Hsla),
+    pub second: String,
+    pub tooltip: String,
+}
+
+pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Option<&str>, cx: &App) -> Described {
+    let theme = ui::theme(cx);
+    let session = crate::store::store(cx).read(cx).session(tab).map(|session| session.read(cx));
+    let tick = view.store(cx).tick_fast;
+    let Some(session) = session else {
+        let mut tooltip = vec![format!("tab: {tab}")];
+        tooltip.extend(idea.map(|idea| format!("idea: {idea}")));
+        return Described {
+            glyph: icons::AGENT,
+            color: theme.faint,
+            title: "closed tab".into(),
+            status: status_glyph(Status::Idle, tick, &theme),
+            second: "closed".into(),
+            tooltip: tooltip.join("\n"),
+        };
+    };
+    let (glyph, color) = crate::sidebar::tab_glyph(session);
+    let limited = session.limited_until();
+    let countdown = (session.exit.is_none() && session.activity == Activity::Waiting)
+        .then(|| {
+            let note = state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab));
+            note.and_then(|note| note.hosted.as_ref())
+                .map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides)
+        })
+        .flatten();
+    let words = status_words(&Moment {
+        exit: session.exit,
+        activity: session.activity,
+        attention: session.attention,
+        background: session.background,
+        limited,
+        worked: session.since.elapsed().unwrap_or_default(),
+        countdown,
+        finished: session.notice.as_ref().map(|(_, time)| *time),
+    });
+    let info = session.agent_info.as_ref();
+    let program = session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string()));
+    let profile = session.profile.clone().or(program);
+    let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
+    let project = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
+    let branch = session.worktree.as_ref().map(|tree| tree.branch.clone());
+    let second = second_line(profile.as_deref(), model.as_deref(), &words, branch.as_deref());
+    let started = info.and_then(|info| info.started).unwrap_or(session.started);
+    let context = info.and_then(|info| {
+        let used = nucli_core::chips::tokens(info.tokens?);
+        Some(info.window.map_or(used.clone(), |window| format!("{used}/{}", nucli_core::chips::tokens(window))))
+    });
+    let usage = info.filter(|info| !info.limits.is_empty()).map(|info| {
+        let limits: Vec<_> =
+            info.limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
+        limits.join(" ")
+    });
+    let tooltip: Vec<String> = [
+        ("tab", Some(tab.to_string())),
+        ("idea", idea.map(String::from)),
+        ("profile", profile),
+        ("model", model),
+        ("project", project),
+        ("branch", branch),
+        ("status", Some(words)),
+        ("started", Some(crate::limit::until(started))),
+        ("context", context),
+        ("usage", usage),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|value| format!("{label}: {value}")))
+    .collect();
+    Described {
+        glyph,
+        color: color.map_or(theme.muted, |color| color.color(theme.dark)),
+        title: session.display_title(),
+        status: status_glyph(
+            status(session.exit, session.activity, session.attention, limited.is_some()),
+            tick,
+            &theme,
+        ),
+        second,
+        tooltip: tooltip.join("\n"),
+    }
+}
+
+struct Moment {
+    exit: Option<Option<u32>>,
+    activity: Activity,
+    attention: bool,
+    background: bool,
+    limited: Option<SystemTime>,
+    worked: Duration,
+    countdown: Option<Duration>,
+    finished: Option<SystemTime>,
+}
+
+fn status_words(moment: &Moment) -> String {
+    match (moment.exit, moment.activity) {
+        (Some(Some(code)), _) if code != 0 => format!("exited with code {code}"),
+        (Some(_), _) => "exited".into(),
+        (_, Activity::Waiting) => moment.countdown.map_or_else(
+            || "waiting".into(),
+            |left| format!("waiting {}:{:02}", left.as_secs() / 60, left.as_secs() % 60),
+        ),
+        (_, Activity::Working) => format!("working {}", nucli_core::chips::duration(moment.worked.as_secs())),
+        _ if let Some(at) = moment.limited => crate::limit::status(at),
+        _ if moment.background => "background tasks running".into(),
+        _ if moment.attention => {
+            moment.finished.map_or_else(|| "done".into(), |time| format!("done {}", crate::history::relative_age(time)))
+        }
+        _ => "idle".into(),
+    }
+}
+
+fn short_model(model: &str) -> &str {
+    let model = model.strip_prefix("claude-").unwrap_or(model);
+    match model.rsplit_once('-') {
+        Some((name, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => name,
+        _ => model,
+    }
+}
+
+fn second_line(profile: Option<&str>, model: Option<&str>, status: &str, branch: Option<&str>) -> String {
+    [profile, model.map(short_model), Some(status), branch].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 pub fn agent_rows(
     view: &WorkspaceView,
     state: &Workspace,
@@ -596,49 +728,27 @@ pub fn agent_rows(
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
-    let store = crate::store::store(cx).read(cx);
-    let entity = store.session(agent.tab).cloned();
-    let session = entity.as_ref().map(|session| session.read(cx));
-    let tick = view.store(cx).tick_fast;
-    let (glyph, color) = status_glyph(
-        session.map_or(Status::Idle, |session| status(session.exit, session.activity, session.attention)),
-        tick,
-        &theme,
-    );
-    let title = session.map_or_else(|| "closed tab".to_string(), |session| session.display_title());
-    let status = session.map_or_else(|| "closed".to_string(), crate::nucleus_view::short_status);
-    let project =
-        state.project_of(agent.tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
-    let branch = session.and_then(|session| session.worktree.as_ref()).map(|tree| tree.branch.clone());
-    let details: Vec<String> = [
-        ("profile", session.and_then(|session| session.profile.clone())),
-        ("model", session.and_then(|session| session.model.clone())),
-        ("tab", Some(agent.tab.to_string())),
-        ("idea", agent.idea.map(String::from)),
-        ("project", project),
-        ("branch", branch),
-        ("status", Some(status.clone())),
-    ]
-    .into_iter()
-    .filter_map(|(label, value)| value.map(|value| format!("{label}: {value}")))
-    .collect();
+    let size = crate::settings::get(cx).ui_font_size();
+    let shown = described(view, state, agent.tab, agent.idea, cx);
     let (done, total) = agent.progress;
-    let tab = session.is_some().then(|| agent.tab.to_string());
+    let tab = crate::store::store(cx).read(cx).session(agent.tab).is_some().then(|| agent.tab.to_string());
     let group = SharedString::from(format!("idea-agent-{}", agent.key));
     let actions = tab
         .clone()
         .map(|tab| crate::nucleus_view::agent_actions(view, &tab, agent.idea, group.clone(), cx).into_any_element());
-    let count = (total > 0).then(|| note_ui::count(done, total, &theme).into_any_element());
-    let row = note_ui::row(group.clone(), &theme)
+    let (status, color) = shown.status;
+    let value = div()
+        .flex()
         .items_center()
+        .gap(px(note_ui::GAP))
+        .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
+        .child(div().text_color(color).child(status));
+    let trail = note_ui::trail_with(group.clone(), Some(value.into_any_element()), actions.into_iter().collect());
+    let block = note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.second, size, &theme).flex_1();
+    let row = note_ui::row(group, &theme)
         .pl(note_ui::indent(agent.depth))
-        .tooltip(ui::tooltip(details.join("\n")))
-        .child(note_ui::mark(glyph, color))
-        .child(div().flex_1().min_w_0().truncate().child(title))
-        .when(state.nucleus.tabs.active() == &crate::nucleus_tabs::Tab::Board, |row| {
-            row.child(div().max_w(gpui::relative(0.4)).truncate().text_color(theme.muted).child(status))
-        })
-        .child(note_ui::trail_with(group, count, actions.into_iter().collect()))
+        .tooltip(ui::tooltip(shown.tooltip))
+        .child(block)
         .when_some(tab, |this, tab| {
             let id = tab.clone();
             this.nucleus_menu(move |view, cx| crate::nucleus_actions::session_menu(view, &id, true, cx))
@@ -656,15 +766,17 @@ enum Status {
     Working,
     Exited,
     Waiting,
+    Limited,
     Done,
     Idle,
 }
 
-fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool) -> Status {
+fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool, limited: bool) -> Status {
     match (exit, activity) {
         (Some(_), _) => Status::Exited,
         (_, Activity::Waiting) => Status::Waiting,
         (_, Activity::Working) => Status::Working,
+        _ if limited => Status::Limited,
         _ if attention => Status::Done,
         _ => Status::Idle,
     }
@@ -675,6 +787,7 @@ fn status_glyph(status: Status, tick: usize, theme: &crate::theme::Theme) -> (Sh
         Status::Working => (icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent),
         Status::Exited => (icons::STOP.into(), theme.red),
         Status::Waiting => (icons::QUESTION.into(), theme.orange),
+        Status::Limited => (icons::LIMITS.into(), theme.orange),
         Status::Done => (icons::CHECK.into(), theme.green),
         Status::Idle => (icons::DOT.into(), theme.muted),
     }
@@ -1009,12 +1122,49 @@ mod tests {
 
     #[test]
     fn one_status_per_agent() {
-        assert_eq!(status(Some(Some(1)), Activity::Working, true), Status::Exited);
-        assert_eq!(status(Some(None), Activity::Idle, false), Status::Exited);
-        assert_eq!(status(None, Activity::Waiting, true), Status::Waiting);
-        assert_eq!(status(None, Activity::Working, false), Status::Working);
-        assert_eq!(status(None, Activity::Idle, true), Status::Done);
-        assert_eq!(status(None, Activity::Idle, false), Status::Idle);
+        assert_eq!(status(Some(Some(1)), Activity::Working, true, false), Status::Exited);
+        assert_eq!(status(Some(None), Activity::Idle, false, false), Status::Exited);
+        assert_eq!(status(None, Activity::Waiting, true, true), Status::Waiting);
+        assert_eq!(status(None, Activity::Working, false, false), Status::Working);
+        assert_eq!(status(None, Activity::Idle, true, true), Status::Limited);
+        assert_eq!(status(None, Activity::Idle, true, false), Status::Done);
+        assert_eq!(status(None, Activity::Idle, false, false), Status::Idle);
+    }
+
+    #[test]
+    fn second_line_names_the_agent_its_status_and_branch() {
+        assert_eq!(
+            second_line(Some("claude-personal"), Some("claude-opus-20250805"), "working 4m", Some("fees")),
+            "claude-personal · opus · working 4m · fees"
+        );
+        assert_eq!(second_line(Some("codex"), None, "idle", None), "codex · idle");
+        assert_eq!(second_line(None, Some("gpt-5-codex"), "idle", None), "gpt-5-codex · idle");
+    }
+
+    #[test]
+    fn status_words_carry_their_time() {
+        let mut moment = Moment {
+            exit: None,
+            activity: Activity::Working,
+            attention: false,
+            background: false,
+            limited: None,
+            worked: Duration::from_secs(250),
+            countdown: None,
+            finished: None,
+        };
+        assert_eq!(status_words(&moment), "working 4m");
+        moment.activity = Activity::Waiting;
+        assert_eq!(status_words(&moment), "waiting");
+        moment.countdown = Some(Duration::from_secs(119));
+        assert_eq!(status_words(&moment), "waiting 1:59");
+        moment.activity = Activity::Idle;
+        assert_eq!(status_words(&moment), "idle");
+        let reset = SystemTime::now();
+        moment.limited = Some(reset);
+        assert_eq!(status_words(&moment), format!("limited until {}", crate::limit::until(reset)));
+        moment.exit = Some(Some(2));
+        assert_eq!(status_words(&moment), "exited with code 2");
     }
 
     #[test]
