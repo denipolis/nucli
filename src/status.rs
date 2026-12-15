@@ -396,6 +396,7 @@ impl Store {
                     store.report(&id, &text, cx);
                     store.mark_attention(&id, Some(text), cx);
                 }
+                store.refresh_forks(cx);
                 store.autoping(cx);
                 store.remind(cx);
                 store.deliver(cx);
@@ -530,7 +531,7 @@ impl Session {
             } else {
                 crate::strip::background(&lines, !subagents.is_empty()).unwrap_or(self.background)
             };
-        if self.nucleus
+        if (self.nucleus || self.idea_fork)
             && agent_running
             && !self.trusted
             && self.started.elapsed().is_ok_and(|age| age.as_secs() < 60)

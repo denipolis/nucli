@@ -75,6 +75,8 @@ pub struct NucleusSettings {
     pub default_agent: Option<String>,
     pub models: BTreeMap<String, Vec<String>>,
     pub model: String,
+    pub fork_profile: Option<String>,
+    pub fork_model: Option<String>,
 }
 
 impl NucleusSettings {

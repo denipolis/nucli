@@ -37,6 +37,7 @@ pub struct Spec {
     pub restored: Option<String>,
     pub prompt: Option<String>,
     pub nucleus: bool,
+    pub idea_fork: bool,
     pub model: Option<String>,
 }
 
@@ -72,6 +73,7 @@ pub struct Session {
     pub remote: Option<Remote>,
     pub pending: Option<String>,
     pub nucleus: bool,
+    pub idea_fork: bool,
     pub supervised: bool,
     pub launched_by: Option<String>,
     pub trusted: bool,
@@ -159,6 +161,7 @@ impl Session {
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
             session.argument = spec.prompt.clone().filter(|_| prompt_argument(&spec));
             session.nucleus = spec.nucleus;
+            session.idea_fork = spec.idea_fork;
             session.model = spec.model.clone();
             session.task = spec.prompt.clone();
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
@@ -248,6 +251,7 @@ impl Session {
                 remote: None,
                 pending: None,
                 nucleus: false,
+                idea_fork: false,
                 supervised: false,
                 launched_by: None,
                 trusted: false,
@@ -649,6 +653,7 @@ mod tests {
             restored: None,
             prompt: Some("go".into()),
             nucleus: true,
+            idea_fork: false,
             model: Some("opus".into()),
         };
         let (_, args, _) = command(&spec);

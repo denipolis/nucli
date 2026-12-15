@@ -207,6 +207,8 @@ pub struct Idea {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork: Option<crate::idea_fork::Fork>,
     #[serde(skip)]
     pub check: Option<Check>,
 }

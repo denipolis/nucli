@@ -308,7 +308,7 @@ pub fn folder(workspace: &str) -> PathBuf {
     paths::config_dir().join("nucleus").join(workspace)
 }
 
-fn prepare(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn prepare(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = dir.join(name);

@@ -639,6 +639,7 @@ impl Store {
     }
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
+        self.close_orphan_forks(cx);
         self.workspaces.iter_mut().for_each(Workspace::normalize_groups);
         self.workspaces.iter_mut().chain(&mut self.remotes).for_each(Workspace::touch_mru);
         cx.notify();
@@ -815,6 +816,7 @@ impl Store {
         }
         match event {
             SessionEvent::Changed => cx.notify(),
+            SessionEvent::Exited(_) if entity.read(cx).idea_fork => self.refresh_forks(cx),
             SessionEvent::Exited(Some(0)) if entity.read(cx).nucleus => cx.notify(),
             SessionEvent::Exited(Some(0)) => self.remove_tab(&id, cx),
             SessionEvent::Exited(_) => {
@@ -1239,6 +1241,7 @@ impl Store {
     }
 
     pub fn close_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        self.refresh_forks(cx);
         if let Some(remote) = self.remotes.iter_mut().find(|remote| remote.id == workspace) {
             let ids: Vec<String> = remote
                 .all_projects()
@@ -1264,6 +1267,7 @@ impl Store {
                     .all_projects()
                     .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
                     .chain(workspace.nucleus.tab.clone())
+                    .chain(workspace.nucleus.ideas.iter().filter_map(|idea| idea.fork.as_ref()?.tab.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -1370,6 +1374,7 @@ pub fn spec(
         restored: None,
         prompt: None,
         nucleus: false,
+        idea_fork: false,
         model: None,
     }
 }
