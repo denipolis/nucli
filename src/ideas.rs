@@ -652,6 +652,14 @@ pub fn log(ideas: &mut [Idea], by: Actor, to: Actor, text: &str) -> bool {
     logged
 }
 
+pub(crate) fn handed_off(ideas: &mut [Idea], id: &str, text: &str) {
+    let at = next(ideas);
+    if let Some(idea) = ideas.iter_mut().find(|idea| idea.id == id) {
+        let event = Event::Message { to: Actor::Nucleus, text: text.to_owned() };
+        idea.log.push(Entry { at, time: now(), by: Actor::User, event });
+    }
+}
+
 pub fn log_message(
     store: &mut store::Store,
     recipient: &str,

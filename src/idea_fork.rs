@@ -14,6 +14,7 @@ pub(crate) struct Fork {
     pub profile: String,
     pub model: Option<String>,
     pub proposal: Option<Proposal>,
+    pub handoffs: Vec<Handoff>,
     conversation: Option<String>,
     earlier: Vec<Turn>,
     turns: Vec<Turn>,
@@ -32,12 +33,37 @@ pub(crate) struct Proposal {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Handoff {
+    pub id: String,
+    pub text: String,
+    pub sent: bool,
+}
+
+impl Handoff {
+    fn line(&self, idea: &crate::ideas::Idea) -> String {
+        let id = crate::control::short(&self.id);
+        format!("[nucli] handoff {id} from {}: {}", crate::idea_view::mention(idea), self.text)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Turn {
     user: bool,
     text: String,
 }
 
 impl Fork {
+    fn approve(&mut self, id: &str, text: &str) -> bool {
+        if self.handoffs.iter().any(|handoff| handoff.id == id) {
+            return false;
+        }
+        if self.proposal.as_ref().is_some_and(|proposal| proposal.id == id) {
+            self.proposal = None;
+        }
+        self.handoffs.push(Handoff { id: id.to_owned(), text: text.to_owned(), sent: false });
+        true
+    }
+
     pub fn messages(&self) -> impl Iterator<Item = Message> + '_ {
         self.earlier
             .iter()
@@ -232,6 +258,56 @@ impl Store {
         self.send_to_fork(workspace, root, format!("[nucli] idea {idea}: answer to question {question}: {text}"), cx)
     }
 
+    pub(crate) fn hand_off(
+        &mut self,
+        workspace: &str,
+        idea: &str,
+        id: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let fork = self.fork_mut(workspace, idea).ok_or("The idea is gone.")?;
+        if !fork.approve(id, text) {
+            return Ok(());
+        }
+        let state = self.workspace_mut(workspace).ok_or("The workspace is closed.")?;
+        crate::ideas::handed_off(&mut state.nucleus.ideas, idea, text);
+        self.changed(cx);
+        self.queue_handoffs(cx);
+        Ok(())
+    }
+
+    pub(crate) fn queue_handoffs(&mut self, cx: &mut Context<Self>) {
+        for workspace in self.workspaces.iter().filter(|workspace| !workspace.closed) {
+            let Some(nucleus) = workspace.nucleus.tab.as_ref().and_then(|id| self.sessions.get(id)) else { continue };
+            for idea in &workspace.nucleus.ideas {
+                for handoff in idea.fork.iter().flat_map(|fork| &fork.handoffs).filter(|handoff| !handoff.sent) {
+                    let line = handoff.line(idea);
+                    if !nucleus.read(cx).inbox.contains(&line) {
+                        nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handoffs_sent(&mut self, tab: &str, delivered: &str, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for workspace in self.workspaces.iter_mut().filter(|workspace| workspace.nucleus.tab.as_deref() == Some(tab)) {
+            for idea in &mut workspace.nucleus.ideas {
+                let Some(mut fork) = idea.fork.take() else { continue };
+                for handoff in fork.handoffs.iter_mut().filter(|handoff| !handoff.sent) {
+                    handoff.sent = delivered.contains(&handoff.line(idea));
+                    changed |= handoff.sent;
+                }
+                idea.fork = Some(fork);
+            }
+        }
+        if changed {
+            self.changed(cx);
+        }
+    }
+
     pub(crate) fn fork_mut(&mut self, workspace: &str, idea: &str) -> Option<&mut Fork> {
         let state = self.workspace_mut(workspace).filter(|state| !state.closed)?;
         let idea = state.nucleus.ideas.iter_mut().find(|known| known.id == idea)?;
@@ -273,4 +349,20 @@ fn instructions(idea: &str) -> String {
     format!(
         "# Idea chat\n\nWork on idea {idea} and its subplan only. Use `nucli idea show {idea}` to read it. Discuss the work and update its plan through `nucli idea`. Ask for a decision with `nucli idea ask {idea} QUESTION TEXT OPTION...` and wait for an approved answer. Offer clear options. When a decision is ready for the Nucleus, stage a concise summary with `nucli idea propose {idea} SUMMARY`. Keep replies concise.\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_approval_is_queued_once_and_survives_a_restart() {
+        let mut fork =
+            Fork { proposal: Some(Proposal { id: "one".into(), text: "Ship it".into() }), ..Default::default() };
+        assert!(fork.approve("one", "Ship it"));
+        assert!(!fork.approve("one", "Ship it"));
+        assert!(fork.proposal.is_none());
+        let restored: Fork = serde_json::from_str(&serde_json::to_string(&fork).unwrap()).unwrap();
+        assert_eq!(restored.handoffs, [Handoff { id: "one".into(), text: "Ship it".into(), sent: false }]);
+    }
 }

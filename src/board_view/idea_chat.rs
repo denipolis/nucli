@@ -154,6 +154,17 @@ fn transcript(
         .filter(|(_, entry)| matches!(entry.by, crate::ideas::Actor::Fork(_)))
         .map(|(member, entry)| question(member, entry, cx))
         .collect();
+    let handoffs = fork.handoffs.iter().map(|handoff| {
+        let state = if handoff.sent { "Sent to Nucleus" } else { "Queued for Nucleus" };
+        div().px(px(14.0)).text_color(theme.muted).child(format!("{} {state}: {}", icons::NUCLEUS, handoff.text))
+    });
+    let proposal = fork.proposal.as_ref().map(|proposal| {
+        div().px(px(14.0)).text_color(theme.orange).child(format!(
+            "{} Proposed for the Nucleus: {}",
+            icons::NUCLEUS,
+            proposal.text
+        ))
+    });
     let status = if fork.starting {
         Some((format!("{} starting…", icons::SPINNER[0]), theme.faint))
     } else if let Some(error) = &fork.error {
@@ -204,10 +215,30 @@ fn transcript(
             )
             .children(bubbles)
             .children(asked)
+            .children(handoffs)
+            .children(proposal)
             .children(waiting)
             .when_some(status, |this, (text, color)| this.child(div().px(px(14.0)).text_color(color).child(text)))
             .into_any_element(),
     )
+}
+
+fn hand_off(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    let Some(known) = state.nucleus.ideas.iter().find(|known| known.id == idea) else { return };
+    let proposal = known.fork.as_ref().and_then(|fork| fork.proposal.clone());
+    let id = proposal.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |proposal| proposal.id.clone());
+    let options: Vec<String> = proposal.into_iter().map(|proposal| proposal.text).collect();
+    let title = format!("Summary for the Nucleus · {}", known.title());
+    let idea = idea.to_owned();
+    crate::answer::dialog(view, &title, &options, 0, window, cx, move |view, reply, cx| {
+        let workspace = &view.workspace;
+        let sent =
+            crate::store::store(cx).update(cx, |store, cx| store.hand_off(workspace, &idea, &id, &reply.text, cx));
+        if let Err(error) = sent {
+            crate::actions::alert(workspace, "Not sent", error, cx);
+        }
+    });
 }
 
 fn footer(view: &mut WorkspaceView, card: &Card, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -219,6 +250,10 @@ fn footer(view: &mut WorkspaceView, card: &Card, window: &Window, cx: &mut Conte
     let button = note_ui::icon_action("idea-chat-send", icons::SEND, "Send (Enter)", &theme)
         .cursor_pointer()
         .on_click(cx.listener(move |view, _, _, cx| send(view, &idea, cx)));
+    let idea = card.idea.clone();
+    let nucleus = note_ui::icon_action("idea-chat-hand-off", icons::NUCLEUS, "Send to Nucleus", &theme)
+        .cursor_pointer()
+        .on_click(cx.listener(move |view, _, window, cx| hand_off(view, &idea, window, cx)));
     div()
         .flex_none()
         .flex()
@@ -250,7 +285,8 @@ fn footer(view: &mut WorkspaceView, card: &Card, window: &Window, cx: &mut Conte
                         .bg(theme.background)
                         .child(input),
                 )
-                .child(button),
+                .child(button)
+                .child(nucleus),
         )
         .into_any_element()
 }

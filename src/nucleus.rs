@@ -586,10 +586,12 @@ impl Store {
     }
 
     pub fn deliver(&mut self, cx: &mut Context<Self>) {
+        self.queue_handoffs(cx);
         let sessions: Vec<_> = self.sessions.values().cloned().collect();
         for session in sessions {
             let Some(text) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
             let id = session.read(cx).id.clone();
+            self.handoffs_sent(&id, &text, cx);
             for line in text.lines() {
                 crate::ideas::log_message(self, &id, crate::ideas::Actor::Nucli, line, cx);
             }
