@@ -227,18 +227,28 @@ fn hand_off(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut 
     let Some(state) = view.state(cx) else { return };
     let Some(known) = state.nucleus.ideas.iter().find(|known| known.id == idea) else { return };
     let proposal = known.fork.as_ref().and_then(|fork| fork.proposal.clone());
-    let id = proposal.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |proposal| proposal.id.clone());
-    let options: Vec<String> = proposal.into_iter().map(|proposal| proposal.text).collect();
-    let title = format!("Summary for the Nucleus · {}", known.title());
+    let title = format!("Send to Nucleus · {}", known.title());
     let idea = idea.to_owned();
-    crate::answer::dialog(view, &title, &options, 0, window, cx, move |view, reply, cx| {
-        let workspace = &view.workspace;
-        let sent =
-            crate::store::store(cx).update(cx, |store, cx| store.hand_off(workspace, &idea, &id, &reply.text, cx));
-        if let Err(error) = sent {
-            crate::actions::alert(workspace, "Not sent", error, cx);
-        }
+    let Some(proposal) = proposal else {
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::actions::prompt(view, &title, "", window, cx, move |text, view, _, cx| {
+            if !text.is_empty() {
+                deliver(view, &idea, &id, &text, cx);
+            }
+        });
+        return;
+    };
+    crate::answer::dialog(view, &title, &[proposal.text], 0, window, cx, move |view, reply, cx| {
+        deliver(view, &idea, &proposal.id, &reply.text, cx);
     });
+}
+
+fn deliver(view: &WorkspaceView, idea: &str, id: &str, text: &str, cx: &mut Context<WorkspaceView>) {
+    let workspace = &view.workspace;
+    let sent = crate::store::store(cx).update(cx, |store, cx| store.hand_off(workspace, idea, id, text, cx));
+    if let Err(error) = sent {
+        crate::actions::alert(workspace, "Not sent", error, cx);
+    }
 }
 
 fn footer(view: &mut WorkspaceView, card: &Card, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
