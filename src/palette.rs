@@ -707,7 +707,7 @@ impl Render for Palette {
                         .border_color(theme.border)
                         .child(self.input.clone()),
                 )
-                .child(Self::footer(format!("Save {save_key}"), &theme, cx));
+                .child(Self::footer(format!("{} {save_key}", self.items[0].title), &theme, cx));
         }
         let size = crate::settings::get(cx).ui_font_size();
         let line = px((size * 1.9).round());

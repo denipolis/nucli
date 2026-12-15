@@ -11,6 +11,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::idea_view::Reply;
 use crate::ideas::{Event, Idea};
 use crate::menu::{self, Item};
 use crate::nucleus_menu::{NucleusMenu, sections};
@@ -130,6 +131,10 @@ enum CardRow<'a> {
 }
 
 impl Card {
+    fn reply(&self) -> Option<Reply> {
+        self.attention.as_ref().map(|item| Reply::new(&item.owner, format!("notice: {}", item.text)))
+    }
+
     fn rows(&self) -> impl Iterator<Item = CardRow<'_>> {
         let project = !self.project.trim().is_empty();
         let progress = self.progress.1 > 0;
@@ -393,7 +398,10 @@ fn tile(
             .when(progress, |row| row.child(meter()))
             .into_any_element(),
         CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
-        CardRow::Attention(text) => notice(text.to_owned()).into_any_element(),
+        CardRow::Attention(text) => {
+            let reply = card.reply().map(|reply| reply.button(format!("reply-{key}"), cx));
+            line().child(notice(text.to_owned()).flex_1().min_w_0()).children(reply).into_any_element()
+        }
         CardRow::Postponed => {
             let question = card
                 .tab
@@ -486,10 +494,11 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
         let key = card.key.clone();
         menu::action("Move to To Do", move |view, _, cx| drag::postpone(view, &key, cx))
     });
+    let reply = card.reply().filter(|_| !nucleus::watch_only(view, cx)).map(|reply| reply.menu());
     let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
     sections([
         nav,
-        answer.into_iter().chain(postpone).collect(),
+        answer.into_iter().chain(reply).chain(postpone).collect(),
         own,
         vec![menu::copy("Copy Title", card.title.clone())],
     ])

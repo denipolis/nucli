@@ -64,27 +64,18 @@ struct Content {
 
 impl Content {
     fn ideas(&mut self, state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) {
-        let theme = ui::theme(cx);
         let Some(root) = family.first() else { return };
         for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, family) {
             self.needs.push(idea_view::question(state, member, entry, cx));
         }
         idea_view::item_rows(family, None, &mut self.needs, &mut self.steps, cx);
         for member in family {
-            for (text, done) in member.steps() {
-                if done {
-                    let text = idea_view::prefixed(root, member, text);
-                    self.steps.push(idea_view::checked_line(&text, theme.faint, &theme));
-                }
-            }
-            for result in member.results() {
-                let text = idea_view::prefixed(root, member, result);
-                self.results.push(idea_view::checked_line(&text, theme.text, &theme));
-            }
+            idea_view::checked_rows(root, member, &mut self.steps, true, cx);
+            idea_view::checked_rows(root, member, &mut self.results, false, cx);
         }
         let mut entries = idea_view::activity(family);
         entries.reverse();
-        idea_view::activity_rows(family, &entries, &mut self.activity, &theme);
+        idea_view::activity_rows(family, &entries, &mut self.activity, cx);
     }
 
     fn agents(
