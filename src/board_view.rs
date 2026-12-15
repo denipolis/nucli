@@ -131,8 +131,8 @@ enum CardRow<'a> {
 }
 
 impl Card {
-    fn reply(&self) -> Option<Reply> {
-        self.attention.as_ref().map(|item| Reply::new(&item.owner, format!("notice: {}", item.text)))
+    fn reply(&self, state: &Workspace, cx: &App) -> Option<Reply> {
+        self.attention.as_ref().and_then(|item| Reply::new(state, &item.owner, format!("notice: {}", item.text), cx))
     }
 
     fn rows(&self) -> impl Iterator<Item = CardRow<'_>> {
@@ -399,7 +399,7 @@ fn tile(
             .into_any_element(),
         CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
         CardRow::Attention(text) => {
-            let reply = card.reply().map(|reply| reply.button(format!("reply-{key}"), cx));
+            let reply = card.reply(state, cx).map(|reply| reply.button(format!("reply-{key}"), cx));
             line().child(notice(text.to_owned()).flex_1().min_w_0()).children(reply).into_any_element()
         }
         CardRow::Postponed => {
@@ -494,7 +494,7 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
         let key = card.key.clone();
         menu::action("Move to To Do", move |view, _, cx| drag::postpone(view, &key, cx))
     });
-    let reply = card.reply().filter(|_| !nucleus::watch_only(view, cx)).map(|reply| reply.menu());
+    let reply = card.reply(state, cx).map(|reply| reply.menu());
     let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
     sections([
         nav,

@@ -68,14 +68,14 @@ impl Content {
         for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, family) {
             self.needs.push(idea_view::question(state, member, entry, cx));
         }
-        idea_view::item_rows(family, None, &mut self.needs, &mut self.steps, cx);
+        idea_view::item_rows(state, family, None, &mut self.needs, &mut self.steps, cx);
         for member in family {
-            idea_view::checked_rows(root, member, &mut self.steps, true, cx);
-            idea_view::checked_rows(root, member, &mut self.results, false, cx);
+            idea_view::checked_rows(state, root, member, &mut self.steps, true, cx);
+            idea_view::checked_rows(state, root, member, &mut self.results, false, cx);
         }
         let mut entries = idea_view::activity(family);
         entries.reverse();
-        idea_view::activity_rows(family, &entries, &mut self.activity, cx);
+        idea_view::activity_rows(state, family, &entries, &mut self.activity, cx);
     }
 
     fn agents(
@@ -93,7 +93,8 @@ impl Content {
                 member.map(|idea| idea.title().to_owned()).or_else(|| session.map(|session| session.display_title()));
             self.needs.extend(idea_view::waiting_question(state, tab, title, cx));
             let progress = member.map(|idea| idea.progress()).unwrap_or_default();
-            self.agents.push(preview::render(view, state, tab, member, progress, cx));
+            let owner = member.map_or(card.idea.as_str(), |idea| idea.id.as_str());
+            self.agents.push(preview::render(view, state, tab, member, owner, progress, cx));
         }
     }
 }

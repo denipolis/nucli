@@ -6,6 +6,7 @@ use gpui::{
     div, px,
 };
 
+use crate::idea_view::Reply;
 use crate::ideas::{Event, Idea};
 use crate::messages::{Message, Role};
 use crate::nucleus_menu::NucleusMenu;
@@ -88,6 +89,7 @@ pub(super) fn render(
     state: &Workspace,
     tab: &str,
     member: Option<&Idea>,
+    owner: &str,
     (done, total): (usize, usize),
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
@@ -176,6 +178,12 @@ pub(super) fn render(
             .child(div().text_color(color).child(status))
             .child(tools),
     );
+    let said = body.as_ref().and_then(|body| {
+        let (Preview::Question(lines) | Preview::Activity(lines) | Preview::Screen(lines)) = body;
+        (!lines.is_empty()).then(|| format!("agent output: {}", lines.join("\n").trim()))
+    });
+    let reply = said.and_then(|said| Reply::new(state, owner, said, cx)).map(|reply| reply.on_tab(tab));
+    let button = reply.as_ref().map(|reply| reply.button(format!("reply-preview-{tab}"), cx));
     let target = tab.to_owned();
     let title = member.map_or_else(|| shown.title.as_str(), Idea::title);
     let heading = note_ui::agent(shown.glyph, shown.color, title.to_owned(), trail, shown.second, size, &theme)
@@ -188,7 +196,13 @@ pub(super) fn render(
         });
     div()
         .id(format!("agent-preview-{tab}"))
-        .nucleus_menu(move |view, cx| nucleus_actions::session_menu(view, &target, true, cx))
+        .nucleus_menu(move |view, cx| {
+            let mut items = nucleus_actions::session_menu(view, &target, true, cx);
+            if let Some(reply) = &reply {
+                items.insert(0, reply.menu());
+            }
+            items
+        })
         .flex()
         .flex_col()
         .min_w_0()
@@ -206,16 +220,17 @@ pub(super) fn render(
                 Preview::Screen(lines) => (lines, theme.faint),
             };
             let empty = lines.is_empty();
-            card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_h(px((size * 1.5).round() * 2.0))
-                    .pl(note_ui::text_start(0))
-                    .text_color(color)
-                    .children(lines.into_iter().map(|line| div().truncate().child(line)))
-                    .when(empty, |body| body.child(div().text_color(theme.faint).child("No activity yet"))),
-            )
+            let text = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .min_h(px((size * 1.5).round() * 2.0))
+                .pl(note_ui::text_start(0))
+                .text_color(color)
+                .children(lines.into_iter().map(|line| div().truncate().child(line)))
+                .when(empty, |body| body.child(div().text_color(theme.faint).child("No activity yet")));
+            card.child(div().flex().gap(px(note_ui::GAP)).pr(px(note_ui::END)).child(text).children(button))
         })
         .into_any_element()
 }

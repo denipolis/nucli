@@ -1,7 +1,7 @@
 use gpui::{App, AppContext, Context, Div, SharedString, Stateful, StatefulInteractiveElement, Styled, Window};
 
-use crate::ideas::Idea;
 use crate::palette::{Item, Palette};
+use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, nucleus, ui};
 
@@ -9,11 +9,22 @@ use crate::{icons, menu, note_ui, nucleus, ui};
 pub(crate) struct Reply {
     idea: String,
     item: String,
+    tab: Option<String>,
 }
 
 impl Reply {
-    pub fn new(idea: &str, item: impl Into<String>) -> Self {
-        Self { idea: idea.to_owned(), item: item.into() }
+    pub fn new(state: &Workspace, idea: &str, item: impl Into<String>, cx: &App) -> Option<Self> {
+        let allowed = state.host.is_none() || crate::uplink::remote_actions::control(&state.id, cx);
+        allowed.then(|| Self::to(idea, item))
+    }
+
+    pub(super) fn to(idea: &str, item: impl Into<String>) -> Self {
+        Self { idea: idea.to_owned(), item: item.into(), tab: None }
+    }
+
+    pub fn on_tab(mut self, tab: &str) -> Self {
+        self.tab = Some(tab.to_owned());
+        self
     }
 
     pub fn button(&self, id: impl Into<SharedString>, cx: &Context<WorkspaceView>) -> Stateful<Div> {
@@ -53,7 +64,8 @@ impl Reply {
             crate::actions::alert(&view.workspace, "Reply not sent", "The idea is gone.".into(), cx);
             return;
         };
-        let target = recipient(idea, state.nucleus.tab.as_deref(), |tab| {
+        let agent = self.tab.as_deref().or(idea.tab.as_deref());
+        let target = recipient(agent, state.nucleus.tab.as_deref(), |tab| {
             store.session(tab).is_some_and(|session| session.read(cx).is_running())
         });
         let Some(session) = target.and_then(|tab| store.session(tab)).cloned() else {
@@ -79,8 +91,8 @@ impl Reply {
     }
 }
 
-fn recipient<'a>(idea: &'a Idea, nucleus: Option<&'a str>, running: impl Fn(&str) -> bool) -> Option<&'a str> {
-    idea.tab.as_deref().filter(|tab| running(tab)).or_else(|| nucleus.filter(|tab| running(tab)))
+fn recipient<'a>(agent: Option<&'a str>, nucleus: Option<&'a str>, running: impl Fn(&str) -> bool) -> Option<&'a str> {
+    agent.filter(|tab| running(tab)).or_else(|| nucleus.filter(|tab| running(tab)))
 }
 
 #[cfg(test)]
@@ -88,17 +100,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replies_go_to_the_idea_agent_when_it_runs() {
-        let idea = Idea { id: "panel".into(), tab: Some("worker".into()), ..Default::default() };
-        assert_eq!(recipient(&idea, Some("coordinator"), |_| true), Some("worker"));
-        assert_eq!(recipient(&idea, Some("coordinator"), |tab| tab == "coordinator"), Some("coordinator"));
-        assert_eq!(recipient(&idea, Some("coordinator"), |_| false), None);
+    fn replies_go_to_the_agent_when_it_runs() {
+        assert_eq!(recipient(Some("worker"), Some("coordinator"), |_| true), Some("worker"));
+        assert_eq!(recipient(Some("worker"), Some("coordinator"), |tab| tab == "coordinator"), Some("coordinator"));
+        assert_eq!(recipient(Some("worker"), Some("coordinator"), |_| false), None);
     }
 
     #[test]
-    fn replies_on_an_unassigned_idea_go_to_the_nucleus() {
-        let idea = Idea { id: "panel".into(), ..Default::default() };
-        assert_eq!(recipient(&idea, Some("coordinator"), |_| true), Some("coordinator"));
-        assert_eq!(recipient(&idea, None, |_| true), None);
+    fn replies_without_an_agent_go_to_the_nucleus() {
+        assert_eq!(recipient(None, Some("coordinator"), |_| true), Some("coordinator"));
+        assert_eq!(recipient(None, None, |_| true), None);
     }
 }
