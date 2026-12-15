@@ -974,6 +974,7 @@ pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window,
 
 pub fn select_tab(view: &mut WorkspaceView, tab: Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     view.settings = None;
+    view.maximized = None;
     if let Tab::Session(id) = &tab
         && let Some(path) = view
             .state(cx)

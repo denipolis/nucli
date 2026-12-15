@@ -191,8 +191,10 @@ impl Detail {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::BOLD)
+                    .cursor_pointer()
                     .tooltip(ui::tooltip(card.title.clone()))
-                    .child(card.title.clone()),
+                    .child(card.title.clone())
+                    .on_click(cx.listener(move |view, _, window, cx| back(view, column, row, window, cx))),
             )
             .when(!card.project.is_empty(), |bar| {
                 bar.child(

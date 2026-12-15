@@ -27,6 +27,7 @@ pub struct Flash {
 }
 
 pub fn flash(view: &mut WorkspaceView, name: String, cx: &mut Context<WorkspaceView>) {
+    view.maximized = None;
     view.flash.note = Some((name, std::time::Instant::now()));
     view.flash.scroll = true;
     cx.notify();
@@ -767,12 +768,13 @@ fn change_lines(
     ]
 }
 
-fn note_watch_tab<'a>(state: &'a Workspace, note: &Note, has_session: impl FnOnce(&str) -> bool) -> Option<&'a str> {
-    let tab = idea_view::of_note(state, note)?.tab.as_deref()?;
-    has_session(tab).then_some(tab)
-}
-
-fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn note_card(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    maximized: bool,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match &note.changes {
@@ -800,8 +802,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     let questions = idea
         .map_or(0, |idea| idea_view::family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>());
     let (done, total) = if idea.is_some() { (0, 0) } else { progress(&note.text) };
-    let tab = note_watch_tab(state, note, |tab| view.store(cx).session(tab).is_some()).map(str::to_string);
-    let (fold, remove) = (name.clone(), name.clone());
+    let (fold, remove, grow) = (name.clone(), name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let fold_note = cx.listener(move |view, _, _, cx| {
         cx.stop_propagation();
@@ -845,19 +846,15 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
                     .into_any_element(),
             ],
         ))
-        .cursor_pointer();
-    let bar = if let Some(tab) = tab {
-        bar.child(chevron.id(SharedString::from(format!("note-fold-{name}"))).on_click(fold_note)).on_click(
-            cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                nucleus::watch(view, Some(tab.clone()), window, cx);
-            }),
-        )
-    } else {
-        bar.child(chevron).on_click(fold_note)
-    };
+        .cursor_pointer()
+        .child(chevron.id(SharedString::from(format!("note-fold-{name}"))).on_click(fold_note))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            view.maximized = (!maximized).then(|| grow.clone());
+            cx.notify();
+        }));
     let mut lines = Vec::new();
-    if !note.folded {
+    if maximized || !note.folded {
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
@@ -884,9 +881,14 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
     frame(id.clone(), tint, watched, &theme)
         .relative()
         .when(questions > 0, |this| this.border_color(theme.orange))
-        .on_drag(DraggedNote { name: name.clone(), grab: Default::default() }, |drag: &DraggedNote, offset, _, cx| {
-            drag.grab.set(offset);
-            cx.new(|_| gpui::Empty)
+        .when(!maximized, |this| {
+            this.on_drag(
+                DraggedNote { name: name.clone(), grab: Default::default() },
+                |drag: &DraggedNote, offset, _, cx| {
+                    drag.grab.set(offset);
+                    cx.new(|_| gpui::Empty)
+                },
+            )
         })
         .nucleus_menu(move |_, _| items.clone())
         .child(bar)
@@ -896,13 +898,15 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
                 div().flex().flex_col().gap(px(2.0)).px(px(note_ui::PAD)).pt(px(6.0)).pb(px(8.0)).children(lines),
             )
         })
-        .child(
-            canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        )
+        .when(!maximized, |this| {
+            this.child(
+                canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        })
         .into_any_element()
 }
 
@@ -1022,7 +1026,7 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
     let [left_scroll, right_scroll] = &view.flash.columns;
     for note in shown {
-        let card = note_card(view, state, note, cx);
+        let card = note_card(view, state, note, false, cx);
         match position(note) {
             Some(at) => {
                 let x = at.x.min(area.width - width).max(px(0.0));
@@ -1254,6 +1258,27 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             .into_any_element();
     }
     let Notes { left, right, placed } = notes(view, &state, window, cx);
+    let maximized = view
+        .maximized
+        .as_ref()
+        .and_then(|name| state.nucleus.notes.iter().find(|note| &note.name == name))
+        .map(|note| note_card(view, &state, note, true, cx))
+        .map(|card| {
+            div()
+                .id("nucleus-maximized")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .flex_col()
+                .items_center()
+                .overflow_y_scroll()
+                .p(px(8.0))
+                .bg(theme.background)
+                .child(div().flex_none().w_full().max_w(px(900.0)).flex().flex_col().child(card))
+        });
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
     let overlay = matches!(active, Tab::Chat | Tab::Session(_));
@@ -1311,6 +1336,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             .children(right)
             .children(after)
             .children(placed)
+            .children(maximized)
             .when(cx.has_active_drag(), |this| {
                 this.child(
                     div().id("nucleus-drop").absolute().top_0().left_0().size_full().on_drop(
@@ -1393,22 +1419,6 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
 mod tests {
     use super::*;
     use crate::git::LineKind;
-
-    #[test]
-    fn watches_the_session_assigned_to_a_task_note() {
-        let mut state = Workspace::new("Workspace");
-        state.nucleus.ideas.push(crate::ideas::Idea {
-            id: "task".into(),
-            note: Some("card".into()),
-            tab: Some("agent-tab".into()),
-            ..Default::default()
-        });
-        let note = Note { name: "card".into(), folded: true, ..Default::default() };
-        assert_eq!(note_watch_tab(&state, &note, |tab| tab == "agent-tab"), Some("agent-tab"));
-        assert_eq!(note_watch_tab(&state, &note, |_| false), None);
-        let sticky = Note { name: "sticky".into(), ..Default::default() };
-        assert_eq!(note_watch_tab(&state, &sticky, |_| true), None);
-    }
 
     #[test]
     fn previews_unchanged_files_and_keeps_explicit_diffs() {
