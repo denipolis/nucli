@@ -1,6 +1,7 @@
 mod composer;
 mod detail;
 mod drag;
+mod headline;
 mod idea_chat;
 mod quick;
 
@@ -20,7 +21,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_ui, nucleus, nucleus_view, resize, ui};
+use crate::{icons, idea_view, note_ui, nucleus, resize, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -70,6 +71,7 @@ impl Status {
 #[derive(Default)]
 struct Work {
     planned: crate::ideas::Status,
+    parked: bool,
     status: Status,
 }
 
@@ -78,7 +80,7 @@ impl Work {
         use crate::ideas::Status as Planned;
         match self.planned {
             Planned::Done | Planned::Dropped => Column::Done,
-            Planned::Postponed => Column::Todo,
+            Planned::Todo if self.parked => Column::Todo,
             Planned::Blocked => Column::NeedsYou,
             _ if matches!(self.status, Status::Waiting | Status::Blocked) => Column::NeedsYou,
             Planned::Review => Column::Review,
@@ -93,18 +95,8 @@ impl Work {
 struct Attention {
     owner: String,
     text: String,
-}
-
-impl Attention {
-    fn for_member(idea: &Idea, question: Option<(&Idea, &crate::ideas::Entry)>) -> Option<(Status, Self)> {
-        let (status, owner, text) = match question {
-            Some((owner, crate::ideas::Entry { event: Event::Question { text, .. }, .. })) => {
-                (Status::Waiting, owner, text.as_str())
-            }
-            _ => (Status::Blocked, idea, *idea.blockers().first()?),
-        };
-        Some((status, Self { owner: owner.id.clone(), text: text.to_owned() }))
-    }
+    agent: Option<String>,
+    blocker: Option<String>,
 }
 
 struct Card {
@@ -114,8 +106,10 @@ struct Card {
     color: Option<ItemColor>,
     note: Option<String>,
     idea: String,
-    postponed: bool,
+    parked: bool,
     attention: Option<Attention>,
+    more: usize,
+    latest: Option<String>,
     tabs: Vec<String>,
     tab: Option<String>,
     progress: (usize, usize),
@@ -127,8 +121,9 @@ enum CardRow<'a> {
     Title { progress: bool },
     Project { name: &'a str, progress: bool },
     Agent(&'a str),
-    Attention(&'a str),
-    Postponed,
+    Attention { text: &'a str, more: usize },
+    Latest(&'a str),
+    Parked,
 }
 
 impl Card {
@@ -143,12 +138,13 @@ impl Card {
             .attention
             .as_ref()
             .filter(|item| !item.text.trim().is_empty())
-            .map(|item| CardRow::Attention(&item.text))
-            .or_else(|| self.postponed.then_some(CardRow::Postponed));
+            .map(|item| CardRow::Attention { text: &item.text, more: self.more })
+            .or_else(|| self.parked.then_some(CardRow::Parked));
         [
             Some(CardRow::Title { progress: progress && !project }),
             project.then_some(CardRow::Project { name: &self.project, progress }),
             self.tab.as_deref().map(CardRow::Agent),
+            self.latest.as_deref().filter(|_| self.column == Column::Working).map(CardRow::Latest),
             notice,
         ]
         .into_iter()
@@ -156,32 +152,55 @@ impl Card {
     }
 }
 
-fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Card {
+fn card(
+    state: &Workspace,
+    idea: &Idea,
+    status: &impl Fn(&str) -> Status,
+    latest: &impl Fn(&str) -> Option<String>,
+) -> Card {
     let ideas = &state.nucleus.ideas;
     let family = crate::ideas::family(ideas, idea);
-    let mut work = Work { planned: idea.status, ..Default::default() };
+    let mut work = Work { planned: idea.status, parked: idea.parked, ..Default::default() };
     let (title, project) = idea.title().rsplit_once(" · ").unwrap_or((idea.title(), ""));
     let mut project = project.to_owned();
-    let mut attention = None;
+    let waiting = |tab: &str| status(tab) == Status::Waiting;
+    let mut selected = Status::Idle;
     let mut tab = None;
     let mut members: Vec<String> = Vec::new();
     for member in &family {
-        let questions = crate::ideas::pending_questions(ideas, &[*member]);
-        let need = Attention::for_member(member, questions.first().copied());
-        let priority = need.as_ref().map_or(Status::Idle, |(status, _)| *status);
+        let priority = crate::ideas::needs(ideas, &[*member], waiting)
+            .iter()
+            .map(|need| match need {
+                crate::ideas::Need::Blocker { .. } => Status::Blocked,
+                _ => Status::Waiting,
+            })
+            .max()
+            .unwrap_or(Status::Idle);
         let current = member.tab.as_deref().map_or(Status::Idle, status).max(priority);
         if let Some(id) = &member.tab
             && !members.contains(id)
         {
             members.push(id.clone());
         }
-        let selected = attention.as_ref().map_or(Status::Idle, |(status, _)| *status);
         if (current, priority) > (work.status, selected) || (tab.is_none() && work.status == current) {
             work.status = current;
             tab = member.tab.clone().or(tab);
-            attention = need;
+            selected = priority;
         }
     }
+    let needs = crate::ideas::needs(ideas, &family, waiting);
+    let attention = needs.first().map(|need| Attention {
+        owner: need.owner().id.clone(),
+        text: need.text(),
+        agent: match need {
+            crate::ideas::Need::Agent { tab, .. } => Some((*tab).to_owned()),
+            _ => None,
+        },
+        blocker: match need {
+            crate::ideas::Need::Blocker { id, .. } => Some((*id).to_owned()),
+            _ => None,
+        },
+    });
     if project.is_empty()
         && let Some(source) = tab.as_deref().and_then(|id| state.project_of(id)).filter(|p| !p.is_scratch())
     {
@@ -198,8 +217,10 @@ fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Car
         color: crate::ideas::color(ideas, idea).or(shown.and_then(|note| note.color)),
         note,
         idea: idea.id.clone(),
-        postponed: idea.status == crate::ideas::Status::Postponed,
-        attention: attention.map(|(_, item)| item),
+        parked: idea.parked,
+        attention,
+        more: needs.len().saturating_sub(1),
+        latest: tab.as_deref().and_then(latest),
         tabs: members,
         tab,
         progress: if total == 0 { (usize::from(!open), 1) } else { (done, total) },
@@ -208,7 +229,34 @@ fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Car
 }
 
 fn cards(state: &Workspace, status: impl Fn(&str) -> Status) -> Vec<Card> {
-    crate::ideas::work(&state.nucleus.ideas).into_iter().map(|idea| card(state, idea, &status)).collect()
+    cards_live(state, status, |_| None)
+}
+
+fn cards_live(
+    state: &Workspace,
+    status: impl Fn(&str) -> Status,
+    latest: impl Fn(&str) -> Option<String>,
+) -> Vec<Card> {
+    crate::ideas::work(&state.nucleus.ideas).into_iter().map(|idea| card(state, idea, &status, &latest)).collect()
+}
+
+fn live_cards(view: &WorkspaceView, state: &Workspace, cx: &App) -> Vec<Card> {
+    let latest = |tab: &str| {
+        let session = view.store(cx).session(tab)?.read(cx);
+        let last = session.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
+        let elapsed = std::time::Duration::from_millis(crate::terminal::now_ms().saturating_sub(last));
+        let ago = (last > 0).then(|| headline::ago(elapsed));
+        match (headline::latest(session), ago) {
+            (Some(action), Some(ago)) => Some(format!("{ago} · {action}")),
+            (action, ago) => action.or(ago),
+        }
+    };
+    cards_live(state, |id| agent_status(view, state, id, cx), latest)
+}
+
+pub fn needing_user(view: &WorkspaceView, cx: &App) -> usize {
+    let Some(state) = view.state(cx) else { return 0 };
+    live_cards(view, state, cx).iter().filter(|card| card.column == Column::NeedsYou).count()
 }
 
 fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> Status {
@@ -296,6 +344,10 @@ fn open(view: &mut WorkspaceView, key: &str, window: &mut Window, cx: &mut Conte
     cx.notify();
 }
 
+pub(crate) fn open_task(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    open(view, &format!("idea:{idea}"), window, cx);
+}
+
 fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let board = &mut view.board;
     board.expanded = !board.expanded;
@@ -380,7 +432,7 @@ fn tile(
     let meter = || note_ui::meter(done, total, tint, theme);
     let line = || div().flex().items_center().gap(px(note_ui::GAP));
     let notice =
-        |text: String| div().truncate().text_color(if card.postponed { theme.muted } else { theme.orange }).child(text);
+        |text: String| div().truncate().text_color(if card.parked { theme.muted } else { theme.orange }).child(text);
     let rows = card.rows().map(|row| match row {
         CardRow::Title { progress } => {
             let root = state.nucleus.ideas.iter().find(|idea| idea.id == card.idea);
@@ -411,17 +463,30 @@ fn tile(
             .when(progress, |row| row.child(meter()))
             .into_any_element(),
         CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
-        CardRow::Attention(text) => {
+        CardRow::Attention { text, more } => {
             let reply = card.reply(state, cx).map(|reply| reply.button(format!("reply-{key}"), cx));
-            line().child(notice(text.to_owned()).flex_1().min_w_0()).children(reply).into_any_element()
+            let asked = card
+                .attention
+                .as_ref()
+                .and_then(|item| item.agent.as_ref())
+                .and_then(|tab| view.store(cx).session(tab))
+                .and_then(|session| crate::answer::question(state, session.read(cx)))
+                .map(|question| question.text);
+            line()
+                .child(notice(asked.unwrap_or_else(|| text.to_owned())).flex_1().min_w_0())
+                .when(more > 0, |row| row.child(div().flex_none().text_color(theme.faint).child(format!("+{more}"))))
+                .children(reply)
+                .into_any_element()
         }
-        CardRow::Postponed => {
+        CardRow::Latest(text) => div().truncate().text_color(theme.muted).child(text.to_owned()).into_any_element(),
+        CardRow::Parked => {
             let question = card
                 .tab
                 .as_ref()
                 .and_then(|tab| view.store(cx).session(tab))
                 .and_then(|session| crate::answer::question(state, session.read(cx)));
-            notice(question.map_or_else(|| "Postponed".into(), |question| question.text)).into_any_element()
+            notice(question.map_or_else(|| "Moved out of Needs you".into(), |question| question.text))
+                .into_any_element()
         }
     });
     div()
@@ -478,7 +543,7 @@ fn answer_target(state: &Workspace, card: &Card, waiting: impl Fn(&str) -> bool)
 
 fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Item> {
     let Some(state) = view.state(cx) else { return Vec::new() };
-    let cards = cards(state, |id| agent_status(view, state, id, cx));
+    let cards = live_cards(view, state, cx);
     let Some((card, row)) = locate(&cards, Some(key)) else { return Vec::new() };
     let mut nav = Vec::new();
     if detail {
@@ -488,10 +553,9 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
         let key = key.to_owned();
         nav.push(menu::action("Open Detail", move |view, window, cx| open(view, &key, window, cx)));
     }
-    let chat = card.chat_note();
+    let (chat, idea) = (card.chat_note(), card.idea.clone());
     nav.push(menu::action("Open in Chat", move |view, window, cx| {
-        nucleus::go_to_chat(view, window, cx);
-        nucleus_view::flash(view, chat.clone(), cx);
+        crate::nucleus_actions::open_card(view, &idea, &chat, window, cx)
     }));
     let waiting =
         |tab: &str| view.store(cx).session(tab).is_some_and(|session| session.read(cx).activity == Activity::Waiting);
@@ -503,28 +567,33 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
     });
     let already_grouped =
         state.nucleus.ideas.iter().any(|idea| idea.id == card.idea && idea.status == crate::ideas::Status::Todo);
-    let postpone = (already_grouped && state.host.is_none() && card.column == Column::NeedsYou).then(|| {
+    let to_todo = (already_grouped && state.host.is_none() && card.column == Column::NeedsYou).then(|| {
         let key = card.key.clone();
-        menu::action("Move to To Do", move |view, _, cx| drag::postpone(view, &key, cx))
+        menu::action("Move to To Do", move |view, _, cx| drag::move_to_todo(view, &key, cx))
     });
     let reply = card.reply(state, cx).map(|reply| reply.menu());
     let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
     sections([
         nav,
-        answer.into_iter().chain(reply).chain(postpone).collect(),
+        answer.into_iter().chain(reply).chain(to_todo).collect(),
         own,
         vec![menu::copy("Copy Title", card.title.clone())],
     ])
 }
 
-fn column_menu(column: Column, expanded: bool) -> Vec<Item> {
+fn column_menu(column: Column, expanded: bool, plan_hidden: bool) -> Vec<Item> {
+    let plan = plan_hidden.then(|| {
+        menu::action("Show Plan Beside Chat", |view, window, cx| {
+            crate::nucleus_actions::show_card(view, crate::ideas::PLAN, window, cx)
+        })
+    });
     let fold =
         (column == Column::Done).then(|| menu::action(if expanded { "Fold Done" } else { "Expand Done" }, toggle));
     let reset = menu::action("Reset Column Widths", |view, _, cx| {
         view.board.widths = Widths::default();
         cx.notify();
     });
-    sections([fold.into_iter().collect(), vec![reset]])
+    sections([fold.into_iter().chain(plan).collect(), vec![reset]])
 }
 
 fn key(card: &Option<Card>) -> &str {
@@ -545,7 +614,7 @@ pub fn render(
     window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    let cards = cards(state, |id| agent_status(view, state, id, cx));
+    let cards = live_cards(view, state, cx);
     if view.board.detail.is_some() {
         if let Some((card, row)) = locate(&cards, view.board.selected.as_deref()) {
             return detail::Detail::render(view, state, card, row, window, cx);
@@ -622,7 +691,13 @@ pub fn render(
             .child(
                 div()
                     .flex_none()
-                    .nucleus_menu(move |view, _| column_menu(column, view.board.expanded))
+                    .nucleus_menu(move |view, cx| {
+                        let hidden = view.state(cx).is_some_and(|state| {
+                            state.host.is_none()
+                                && state.nucleus.ideas.iter().any(|idea| idea.id == crate::ideas::PLAN && idea.hidden)
+                        });
+                        column_menu(column, view.board.expanded, hidden)
+                    })
                     .bg(theme.surface)
                     .px(px(note_ui::PAD))
                     .py(px(8.0))
@@ -838,12 +913,14 @@ mod tests {
         card.tab = Some("writer".into());
         assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
 
-        card.attention = Some(Attention { owner: card.idea.clone(), text: "Which tone?".into() });
-        for postponed in [false, true] {
-            card.postponed = postponed;
+        card.attention =
+            Some(Attention { owner: card.idea.clone(), text: "Which tone?".into(), agent: None, blocker: None });
+        card.more = 2;
+        for parked in [false, true] {
+            card.parked = parked;
             assert_eq!(
                 card.rows().collect::<Vec<_>>(),
-                [title(), project(), CardRow::Agent("writer"), CardRow::Attention("Which tone?")]
+                [title(), project(), CardRow::Agent("writer"), CardRow::Attention { text: "Which tone?", more: 2 }]
             );
         }
 
@@ -851,10 +928,18 @@ mod tests {
         card.tab = None;
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: true }, CardRow::Attention("Which tone?")]
+            [CardRow::Title { progress: true }, CardRow::Attention { text: "Which tone?", more: 2 }]
         );
         card.attention = None;
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Postponed]);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Parked]);
+        card.column = Column::Working;
+        card.latest = Some("Edited src/main.rs · 4s ago".into());
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title { progress: true }, CardRow::Latest("Edited src/main.rs · 4s ago"), CardRow::Parked]
+        );
+        card.column = Column::Todo;
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Parked]);
     }
 
     #[test]
@@ -988,9 +1073,9 @@ mod tests {
     #[test]
     fn column_menus_fold_done_and_reset_widths() {
         use crate::nucleus_menu::labels;
-        assert_eq!(labels(&column_menu(Column::Done, true)), ["Fold Done", "-", "Reset Column Widths"]);
-        assert_eq!(labels(&column_menu(Column::Done, false)), ["Expand Done", "-", "Reset Column Widths"]);
-        assert_eq!(labels(&column_menu(Column::Todo, true)), ["Reset Column Widths"]);
+        assert_eq!(labels(&column_menu(Column::Done, true, false)), ["Fold Done", "-", "Reset Column Widths"]);
+        assert_eq!(labels(&column_menu(Column::Done, false, false)), ["Expand Done", "-", "Reset Column Widths"]);
+        assert_eq!(labels(&column_menu(Column::Todo, true, false)), ["Reset Column Widths"]);
     }
 
     #[test]
@@ -1014,7 +1099,8 @@ mod tests {
         assert_eq!(blocked[0].attention.as_ref().unwrap().text, "Access");
         let waiting = cards(&state, |id| if id == "lead" { Status::Waiting } else { Status::Idle });
         assert_eq!(waiting[0].tab.as_deref(), Some("lead"));
-        assert!(waiting[0].attention.is_none());
+        assert_eq!(waiting[0].attention.as_ref().unwrap().agent.as_deref(), Some("lead"));
+        assert_eq!(waiting[0].more, 1);
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::NeedsYou);
         add(&mut state, Event::Unblocked { blocker: "access".into() });
         add(&mut state, Event::Question { about: None, id: "confirm".into(), text: "Ready?".into(), options: vec![] });
@@ -1048,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_every_note_empties_the_board() {
+    fn removing_every_note_keeps_the_board() {
         let mut state = planned(
             vec![
                 note("plan", "- [ ] Theme @theme\n- [ ] Docs"),
@@ -1063,7 +1149,11 @@ mod tests {
             let nucleus = &mut state.nucleus;
             crate::ideas::remove_note(&mut nucleus.notes, &mut nucleus.ideas, &name);
         }
-        assert!(board(&state).is_empty() && panel(&state).is_empty() && state.nucleus.ideas.is_empty());
+        assert_eq!(board(&state).len(), 3);
+        assert!(
+            state.nucleus.notes.is_empty()
+                && state.nucleus.ideas.iter().all(|idea| idea.hidden || idea.parent.is_some())
+        );
     }
 
     #[test]
@@ -1078,14 +1168,13 @@ mod tests {
     }
 
     #[test]
-    fn a_move_check_or_postpone_shows_in_both_views() {
+    fn a_move_or_check_shows_in_both_views() {
         let mut state = planned(vec![note("plan", "- [ ] Docs\n- [ ] Theme")], &[]);
         let column = |state: &Workspace| cards(state, |_| Status::Idle)[0].column;
         for (status, expected) in [
             (Planned::Working, Column::Working),
             (Planned::Blocked, Column::NeedsYou),
             (Planned::Review, Column::Review),
-            (Planned::Postponed, Column::Todo),
             (Planned::Done, Column::Done),
             (Planned::Todo, Column::Todo),
         ] {
@@ -1099,7 +1188,7 @@ mod tests {
         assert_eq!(panel(&state)[0].1, Planned::Done);
     }
     #[test]
-    fn postponed_work_keeps_its_question_until_resumed() {
+    fn work_moved_to_todo_keeps_its_question_until_it_changes() {
         let mut state = Workspace::new("Test");
         state.nucleus.ideas.push(Idea { id: "docs".into(), tab: Some("writer".into()), ..Default::default() });
         record(
@@ -1116,11 +1205,11 @@ mod tests {
         .unwrap();
         let card = |state: &Workspace| cards(state, |_| Status::Waiting).remove(0);
         assert_eq!(card(&state).column, Column::NeedsYou);
-        crate::ideas::set_status(&mut state.nucleus.ideas[0], Planned::Postponed);
-        let postponed = card(&state);
-        assert_eq!(postponed.column, Column::Todo);
-        assert!(postponed.postponed);
-        assert_eq!(postponed.attention.unwrap().text, "Which tone?");
+        crate::ideas::park(&mut state.nucleus.ideas[0]);
+        let parked = card(&state);
+        assert_eq!(parked.column, Column::Todo);
+        assert!(parked.parked);
+        assert_eq!(parked.attention.unwrap().text, "Which tone?");
         assert_eq!(state.nucleus.ideas[0].pending().len(), 1);
         crate::ideas::set_status(&mut state.nucleus.ideas[0], Planned::Working);
         assert_eq!(card(&state).column, Column::NeedsYou);

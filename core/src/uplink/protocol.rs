@@ -56,6 +56,9 @@ pub struct RemoteTab {
     pub chat: bool,
     pub profile: Option<String>,
     pub nucleus: bool,
+    pub supervised: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 impl RemoteTab {
@@ -119,6 +122,8 @@ impl Default for RemoteTab {
             chat: false,
             profile: None,
             nucleus: false,
+            supervised: false,
+            parent: None,
         }
     }
 }
@@ -262,6 +267,7 @@ pub struct RemoteNucleus {
     pub profile: Option<String>,
     pub starting: bool,
     pub notes: Vec<RemoteNote>,
+    pub hidden: Vec<RemoteNote>,
     pub reviews: Vec<RemoteReview>,
 }
 
@@ -325,6 +331,51 @@ pub struct Catalog {
     pub control: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Vec<RemoteNotice>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteNotice {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub tab: String,
+    pub idea: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub id: String,
+    pub tab: String,
+    pub title: String,
+    pub text: String,
+    pub notice: bool,
+}
+
+pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
+    let mut found = Vec::new();
+    for tab in &catalog.tabs {
+        let Some(before) = previous.tabs.iter().find(|old| old.id == tab.id) else { continue };
+        if catalog.notices.is_some() && (tab.nucleus || tab.supervised) {
+            continue;
+        }
+        let Some(text) = tab.alert(before) else { continue };
+        let title = if tab.nucleus { "Nucleus".to_string() } else { tab.title.clone() };
+        found.push(Alert { id: tab.id.clone(), tab: tab.id.clone(), title, text, notice: false });
+    }
+    let known: Vec<&str> = previous.notices.iter().flatten().map(|notice| notice.id.as_str()).collect();
+    for notice in catalog.notices.iter().flatten().filter(|notice| !known.contains(&notice.id.as_str())) {
+        found.push(Alert {
+            id: notice.id.clone(),
+            tab: notice.tab.clone(),
+            title: notice.title.clone(),
+            text: notice.body.clone(),
+            notice: true,
+        });
+    }
+    found
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -935,6 +986,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tab_names_its_parent_only_when_it_has_one() {
+        let plain = serde_json::to_value(RemoteTab::default()).unwrap();
+        assert!(plain.get("parent").is_none());
+        let child = RemoteTab { parent: Some("p1".into()), ..Default::default() };
+        let json = serde_json::to_string(&child).unwrap();
+        assert_eq!(serde_json::from_str::<RemoteTab>(&json).unwrap().parent.as_deref(), Some("p1"));
+        let older: RemoteTab = serde_json::from_str(r#"{"id":"a","title":"t"}"#).unwrap();
+        assert_eq!(older.parent, None);
+    }
+
+    #[test]
     fn keep_awake_requires_a_supported_catalog_with_control() {
         let older: Catalog = serde_json::from_str(r#"{"control":true}"#).unwrap();
         assert_eq!(older.keep_awake, None);
@@ -1077,6 +1139,39 @@ mod tests {
         assert_eq!(serde_json::from_str::<RemoteReview>(&serde_json::to_string(&review).unwrap()).unwrap(), review);
         let stage = NucleusAction::StageAndApprove { review: 3, said: "continue".into() };
         assert_eq!(serde_json::from_str::<NucleusAction>(&serde_json::to_string(&stage).unwrap()).unwrap(), stage);
+    }
+
+    #[test]
+    fn a_host_that_decides_replaces_the_alerts_of_its_nucleus_and_supervised_tabs() {
+        let tab = |id: &str, supervised: bool, activity| RemoteTab {
+            id: id.into(),
+            supervised,
+            activity,
+            ..Default::default()
+        };
+        let before = Catalog {
+            tabs: vec![tab("own", false, Activity::Idle), tab("sup", true, Activity::Idle)],
+            notices: Some(vec![]),
+            ..Default::default()
+        };
+        let notice = RemoteNotice {
+            id: "q".into(),
+            title: "Work - Nucleus".into(),
+            body: "Question".into(),
+            tab: "sup".into(),
+            idea: None,
+        };
+        let after = Catalog {
+            tabs: vec![tab("own", false, Activity::Waiting), tab("sup", true, Activity::Waiting)],
+            notices: Some(vec![notice.clone()]),
+            ..Default::default()
+        };
+        let found = alerts(&before, &after);
+        assert_eq!(found.iter().map(|alert| alert.id.as_str()).collect::<Vec<_>>(), ["own", "q"]);
+        assert!(alerts(&after, &after).is_empty());
+        let older = Catalog { notices: None, ..after.clone() };
+        let found = alerts(&Catalog { notices: None, ..before }, &older);
+        assert_eq!(found.iter().map(|alert| alert.id.as_str()).collect::<Vec<_>>(), ["own", "sup"]);
     }
 
     #[test]

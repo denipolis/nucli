@@ -50,6 +50,13 @@ pub fn mirror_id(key: &Key, tab: &str) -> String {
     format!("{MIRROR}{}:{tab}", &wire::encode_key(key)[..12])
 }
 
+pub fn sibling_id(id: &str, tab: &str) -> String {
+    match id.rsplit_once(':') {
+        Some((head, _)) => format!("{head}:{tab}"),
+        None => tab.to_string(),
+    }
+}
+
 pub fn plain_id(id: &str) -> &str {
     match id.strip_prefix(MIRROR) {
         Some(rest) => rest.split_once(':').map_or(rest, |(_, tab)| tab),
@@ -1063,21 +1070,17 @@ impl Uplink {
             return;
         }
         let device = self.device_name(&key);
-        for tab in &catalog.tabs {
-            let Some(before) = previous.tabs.iter().find(|old| old.id == tab.id) else { continue };
-            let Some(text) = tab.alert(before) else { continue };
-            let id = mirror_id(&key, &tab.id);
+        for alert in nucli_core::uplink::protocol::alerts(previous, catalog) {
+            let id = mirror_id(&key, &alert.tab);
             if store::store(cx).update(cx, |store, cx| store.watched(&id, cx)) {
                 continue;
             }
-            let project = catalog
-                .projects
-                .iter()
-                .find(|project| project.path == tab.project)
+            let tab = catalog.tab(&alert.tab);
+            let project = tab
+                .and_then(|tab| catalog.projects.iter().find(|project| project.path == tab.project))
                 .map(|project| format!("{device} · {}", project.name))
                 .unwrap_or(device.clone());
-            let title = if tab.nucleus { "Nucleus".to_string() } else { tab.title.clone() };
-            crate::notify::post(&title, &project, &text, &id);
+            crate::notify::post(&alert.title, &project, &alert.text, &id);
         }
     }
 
@@ -1345,6 +1348,8 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         chat: session.chat.capable,
         profile: session.profile.clone(),
         nucleus: session.nucleus,
+        supervised: session.supervised,
+        parent: session.subagent.as_ref().map(|link| link.parent.clone()),
         ..Default::default()
     }
 }
@@ -1372,6 +1377,17 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
                 .then(|| nucleus::share(workspace, store, cx)),
         })
         .collect();
+    catalog.notices = Some(
+        store
+            .notices
+            .recent
+            .iter()
+            .filter(|(_, name, _)| {
+                store.workspaces.iter().any(|workspace| &workspace.name == name && visible(workspace))
+            })
+            .map(|(_, _, notice)| notice.clone())
+            .collect(),
+    );
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
         for project in workspace.all_projects() {
             let project_on = project.uplink.or(workspace.uplink).unwrap_or(default);
@@ -1430,6 +1446,13 @@ mod tests {
         assert!(!typing(b"\x1b[O"));
         assert!(!typing(b"\x1b[<0;3;4M"));
         assert!(!typing(&[0x1b, b'[', b'M', 32, 35, 36]));
+    }
+
+    #[test]
+    fn a_mirrored_parent_shares_the_key_of_its_subagent() {
+        assert_eq!(sibling_id("uplink:0123456789ab:child", "parent"), "uplink:0123456789ab:parent");
+        assert_eq!(sibling_id("child", "parent"), "parent");
+        assert_eq!(plain_id(&sibling_id("uplink:0123456789ab:child", "parent")), "parent");
     }
 
     #[test]

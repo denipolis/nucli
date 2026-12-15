@@ -12,7 +12,7 @@ pub fn clicks() -> UnboundedReceiver<String> {
     receiver
 }
 
-fn clicked(id: String) {
+pub(crate) fn clicked(id: String) {
     if let Some(sender) = CLICKS.get().and_then(|sender| sender.lock().ok()) {
         let _ = sender.unbounded_send(id);
     }
@@ -119,10 +119,29 @@ mod center {
 }
 
 #[cfg(target_os = "macos")]
-pub use center::post;
+use center::post as deliver;
+
+pub fn post(title: &str, project: &str, text: &str, id: &str) {
+    if !record(title, project, text, id) {
+        deliver(title, project, text, id);
+    }
+}
+
+fn record(title: &str, project: &str, text: &str, id: &str) -> bool {
+    use std::io::Write;
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let Some(path) = std::env::var_os("NUCLI_NOTIFY_LOG") else { return false };
+    let line = format!("{title}\t{project}\t{text}\t{id}\n");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+    true
+}
 
 #[cfg(not(target_os = "macos"))]
-pub fn post(title: &str, project: &str, text: &str, id: &str) {
+fn deliver(title: &str, project: &str, text: &str, id: &str) {
     use notify_rust::{Notification, NotificationResponse};
     let text = if project.is_empty() { text.to_string() } else { format!("{project} · {text}") };
     let (title, id) = (title.to_string(), id.to_string());

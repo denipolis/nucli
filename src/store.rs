@@ -551,6 +551,8 @@ pub struct Store {
     pub reviews: Vec<crate::review::Review>,
     pub next_review: u64,
     pub watchers: crate::watcher::Watchers,
+    pub notices: crate::notices::Notices,
+    pub subagent_closed: std::collections::HashSet<String>,
     save_task: Option<Task<()>>,
     pub(crate) poll_task: Option<Task<()>>,
 }
@@ -608,6 +610,8 @@ impl Store {
             reviews: Vec::new(),
             next_review: 0,
             watchers: Default::default(),
+            notices: Default::default(),
+            subagent_closed: Default::default(),
             save_task: None,
             poll_task: None,
         }
@@ -935,6 +939,9 @@ impl Store {
     }
 
     pub fn close_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sessions.get(id).is_some_and(|session| session.read(cx).subagent.is_some()) {
+            self.dismiss_subagent(id);
+        }
         if let Some(session) = self.sessions.get(id) {
             session.update(cx, |session, _| session.kill());
         }
@@ -993,6 +1000,9 @@ impl Store {
         if let Some(entity) = self.sessions.remove(id) {
             entity.update(cx, |session, _| session.kill());
         }
+        for child in crate::subagents::children(self, id, cx) {
+            self.remove_tab(&child, cx);
+        }
         self.changed(cx);
     }
 
@@ -1012,6 +1022,7 @@ impl Store {
             }
             ids.iter()
                 .filter_map(|id| self.sessions.get(id))
+                .filter(|entity| entity.read(cx).subagent.is_none())
                 .map(|entity| {
                     let session = entity.read(cx);
                     if with_output && session.kind != Kind::Agent {
@@ -1041,7 +1052,7 @@ impl Store {
             collapsed: project.collapsed,
             tabs: saved(&project.tabs, &project.saved, restore),
             terminals: saved(&project.terminals, &project.saved_terminals, restore),
-            active_tab: project.active_tab.clone(),
+            active_tab: project.active_tab.as_deref().map(|id| self.without_subagent(id, cx)),
             terminal_shown: project.terminal_shown,
             file_groups: project.groups.clone(),
             file_layout: project.file_layout.clone(),
@@ -1065,7 +1076,10 @@ impl Store {
                     name: workspace.name.clone(),
                     closed: workspace.closed,
                     window: workspace.window.clone(),
-                    selected: workspace.selected.clone(),
+                    selected: match &workspace.selected {
+                        Some(Selected::Tab(id)) => Some(Selected::Tab(self.without_subagent(id, cx))),
+                        other => other.clone(),
+                    },
                     projects: workspace.projects.iter().map(|project| project_file(project, restore)).collect(),
                     scratch: project_file(&workspace.scratch, restore),
                     layouts: workspace.layouts.clone(),

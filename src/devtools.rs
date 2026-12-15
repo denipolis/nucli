@@ -246,6 +246,13 @@ fn run(line: &str, cx: &mut App) {
                 eprintln!("SCREEN {}", session.read(cx).terminal.screen_lines().join("|"));
             }
         }
+        "resize" => {
+            let mut parts = rest.split_whitespace().filter_map(|part| part.parse::<f32>().ok());
+            if let (Some(width), Some(height)) = (parts.next(), parts.next()) {
+                window.resize(gpui::size(gpui::px(width), gpui::px(height)));
+            }
+        }
+        "notification_click" => crate::notify::clicked(rest.trim().to_string()),
         "draw" => window.draw(cx).clear(cx),
         "activate" => {
             cx.activate(true);

@@ -34,6 +34,8 @@ pub struct AgentInfo {
     pub turns: usize,
     #[serde(skip)]
     pub codex_background: bool,
+    #[serde(skip)]
+    pub codex_agents: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

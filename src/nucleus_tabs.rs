@@ -166,7 +166,10 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     let tab_button = |tab: &Tab, cx: &mut Context<WorkspaceView>| {
         let (glyph, color, title) = match tab {
             Tab::Chat => (icons::NUCLEUS, theme.muted, "Chat".into()),
-            Tab::Board => (icons::PLAN, theme.muted, "Board".into()),
+            Tab::Board => match crate::board_view::needing_user(view, cx) {
+                0 => (icons::PLAN, theme.muted, "Board".into()),
+                count => (icons::PLAN, theme.orange, format!("Board {count}")),
+            },
             Tab::Session(id) => {
                 view.store(cx).session(id).map_or((icons::TERMINAL, theme.muted, id.clone()), |session| {
                     let session = session.read(cx);

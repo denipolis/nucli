@@ -562,6 +562,30 @@ mod tests {
     }
 
     #[test]
+    fn tracks_codex_subagents_until_they_finish() {
+        let events = |kinds: &[(&str, &str)]| -> Vec<String> {
+            kinds
+                .iter()
+                .map(|(kind, id)| {
+                    format!(r#"{{"type":"event_msg","payload":{{"type":"sub_agent_activity","kind":"{kind}","agent_thread_id":"{id}"}}}}"#)
+                })
+                .collect()
+        };
+        let run = |kinds: &[(&str, &str)]| {
+            let lines = events(kinds);
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let mut ids: Vec<String> = parse(Format::Codex, &refs).codex_agents.into_iter().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(run(&[("started", "a"), ("started", "b"), ("interacted", "a")]), ["a", "b"]);
+        assert_eq!(run(&[("started", "a"), ("started", "b"), ("completed", "a")]), ["b"]);
+        assert!(run(&[("started", "a"), ("interrupted", "a")]).is_empty());
+        let wrapped = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started","agent_thread_id":"c"}}}"#;
+        assert!(parse(Format::Codex, &[wrapped]).codex_agents.contains("c"));
+    }
+
+    #[test]
     fn reads_claude_transcripts() {
         let parsed = parse(
             Format::Claude,

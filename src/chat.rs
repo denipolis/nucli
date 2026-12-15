@@ -868,6 +868,17 @@ impl Session {
             (true, false) => paths.join(" "),
             (false, false) => format!("{text}\n\n{}", paths.join(" ")),
         };
+        if self.subagent.is_some() {
+            composer.update(cx, |composer, cx| composer.clear(cx));
+            self.chat.attachments.clear();
+            let (id, text) = (self.id.clone(), text.trim().to_string());
+            cx.defer(move |cx| {
+                crate::store::store(cx).update(cx, |store, cx| {
+                    store.tell_parent(&id, &text, cx);
+                });
+            });
+            return;
+        }
         if !(self.is_running() || self.nucleus && self.exit.is_some()) || self.chat.tasks.busy() {
             return;
         }
@@ -1710,6 +1721,8 @@ impl Session {
         }
         let placeholder = if self.nucleus {
             "message the nucleus".to_string()
+        } else if self.subagent.is_some() {
+            "this goes to the parent agent, which relays it".to_string()
         } else {
             format!("message {}", self.profile.as_deref().unwrap_or("the agent"))
         };
@@ -3157,6 +3170,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
     let tick = crate::store::store(cx).read(cx).tick_fast;
     let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
     match (session.exit, session.activity) {
+        (Some(_), _) if session.subagent.is_some() => Some(("finished".into(), theme.faint)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
@@ -3639,7 +3653,7 @@ fn composer_box(
 ) -> AnyElement {
     let id = session.id.clone();
     let claude = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Claude);
-    let mode = mode.or_else(|| claude.then(|| "default mode".to_string()));
+    let mode = mode.or_else(|| claude.then(|| "default mode".to_string())).filter(|_| session.subagent.is_none());
     let images = image_words(&composer.read(cx).text);
     let files = session.chat.attachments.iter().map(|path| (path.clone(), None));
     let images = images.into_iter().enumerate().map(|(index, (_, path))| (path, Some(format!("Image #{}", index + 1))));
@@ -3778,7 +3792,7 @@ fn composer_box(
                 })
                 .child(div().flex_1())
                 .when(!compact, |this| this.children(info))
-                .when(!compact && working && session.chat.limit_wait.is_none(), |this| {
+                .when(!compact && working && session.chat.limit_wait.is_none() && session.subagent.is_none(), |this| {
                     this.child(
                         div()
                             .id(SharedString::from(format!("chat-stop-{id}")))
@@ -3811,7 +3825,11 @@ fn composer_box(
                         .px(px(6.0))
                         .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                         .when(!ready, |this| this.text_color(theme.faint))
-                        .child(format!("{} {}", icons::SEND, if working { "queue" } else { "send" }))
+                        .child(format!(
+                            "{} {}",
+                            icons::SEND,
+                            if working && session.subagent.is_none() { "queue" } else { "send" }
+                        ))
                         .tooltip(ui::tooltip(match working {
                             true => format!("Queue the message for after the agent's turn {}", icons::KEY_ENTER),
                             false => format!("Send the message {}", icons::KEY_ENTER),
@@ -4122,9 +4140,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
+    let header = crate::subagents::header(session, &theme, cx);
     let column = column(fresh)
         .h_full()
         .when(fresh, |this| this.justify_center().pb(px(80.0)))
+        .children(header)
         .child(body)
         .child(bar)
         .children(tasks)

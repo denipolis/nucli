@@ -14,14 +14,17 @@ Replies are JSON, except tree.
                                               missing); --parent - makes it a card of its own
   nucli idea title <idea> <title>             rename an idea
   nucli idea text <idea> <text>               set its details (Markdown; \\n starts a new line)
-  nucli idea move <idea> <status>             set its status: todo, working, blocked, review, postponed,
-                                              done or dropped (not needed)
+  nucli idea move <idea> <status>             set its status: todo, working, blocked, review, done or
+                                              dropped (not needed); todo keeps a question, blocker or
+                                              waiting agent in To Do
   nucli idea check <idea>                     mark it done; confirms the user's check of it
   nucli idea reject <idea> <reason>           refuse the user's check of it: the reason shows on it
   nucli idea reopen <idea>                    mark it to do again
   nucli idea parent <idea> <parent>           put it under another idea
   nucli idea parent <idea> --none             make it top-level with its own card (- also works)
   nucli idea color <idea> <color>|-           color it and its children
+  nucli idea card <idea> [--hide]             show the idea's card beside the chat, or hide it; hiding
+                                              changes nothing on the idea
   nucli idea remove <idea>... | --all         remove ideas with their children and cards
   nucli idea tree                             every idea as a tree: status, agent, progress, checks
   nucli idea assign <idea> <tab> [<note>]     assign or reassign an idea to an agent tab; a new idea is a card of
@@ -163,6 +166,20 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             ideas::change(&workspace, cx, |nucleus| ideas::set_parent(&mut nucleus.ideas, &id, parent))?;
             json(format!("Moved idea {id}."))
         }
+        ["card", idea, flag @ ..] if flag.is_empty() || *flag == ["--hide"] => {
+            manages(&actor)?;
+            let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
+            let (id, shown) = (idea.to_string(), flag.is_empty());
+            ideas::change(&workspace, cx, |nucleus| {
+                match shown {
+                    true => ideas::show(&mut nucleus.notes, &mut nucleus.ideas, &id),
+                    false => ideas::hide(&mut nucleus.notes, &mut nucleus.ideas, &id),
+                }
+                .then_some(())
+                .ok_or_else(|| format!("Idea {id} has no card to {}.", if shown { "show" } else { "hide" }))
+            })?;
+            json(format!("{} the card of idea {id}.", if shown { "Showed" } else { "Hid" }))
+        }
         ["remove", "--all"] => {
             manages(&actor)?;
             let workspace = super::note_workspace(caller, cx)?;
@@ -263,35 +280,31 @@ fn move_idea(caller: Option<&str>, actor: &Actor, id: &str, target: Status, cx: 
     let store = store::store(cx).read(cx);
     let state = store.workspace(&workspace).ok_or("The workspace is closed.")?;
     let idea = state.nucleus.ideas.iter().find(|idea| idea.id == id).ok_or("The idea is gone.")?;
-    let status = if target == Status::Todo && actor.manages() {
+    let parked = target == Status::Todo && actor.manages() && {
         let waiting = |tab: &str| {
             store.session(tab).is_some_and(|session| {
                 let session = session.read(cx);
                 session.exit.is_none() && session.activity == crate::session::Activity::Waiting
             })
         };
-        todo_status(&state.nucleus.ideas, idea, waiting)
-    } else {
-        target
+        needs_user(&state.nucleus.ideas, idea, waiting)
     };
     let found = ideas::change(&workspace, cx, |nucleus| {
         let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == id).ok_or("The idea is gone.")?;
-        ideas::set_status(idea, status);
+        match parked {
+            true => ideas::park(idea),
+            false => ideas::set_status(idea, target),
+        }
         Ok(idea.clone())
     })?;
     json(summary(&found))
 }
 
-fn todo_status(ideas: &[Idea], root: &Idea, waiting: impl Fn(&str) -> bool) -> Status {
-    if root.status == Status::Blocked
+fn needs_user(ideas: &[Idea], root: &Idea, waiting: impl Fn(&str) -> bool) -> bool {
+    root.status == Status::Blocked
         || ideas::family(ideas, root).into_iter().any(|idea| {
             !idea.pending().is_empty() || !idea.blockers().is_empty() || idea.tab.as_deref().is_some_and(&waiting)
         })
-    {
-        Status::Postponed
-    } else {
-        Status::Todo
-    }
 }
 
 fn edit(
@@ -324,6 +337,8 @@ struct Summary<'a> {
     parent: Option<&'a str>,
     progress: (usize, usize),
     checking: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 fn summary(idea: &Idea) -> Summary<'_> {
@@ -336,6 +351,7 @@ fn summary(idea: &Idea) -> Summary<'_> {
         parent: idea.parent.as_deref(),
         progress: idea.progress(),
         checking: idea.checking(),
+        hidden: idea.hidden,
     }
 }
 
@@ -428,7 +444,10 @@ fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, store: &Stor
         let (done, total) = ideas::progress(&ideas::family(ideas, idea));
         parts.extend((total > 0).then(|| format!("{done}/{total}")));
         parts.extend(idea.checking().then(|| "checking".to_string()));
-        parts.extend(idea.note.as_ref().map(|note| format!("card {note}")));
+        parts.extend(idea.note.as_ref().map(|note| match idea.hidden {
+            true => "card hidden".to_string(),
+            false => format!("card {note}"),
+        }));
         lines.push(parts.join(" · "));
     }
     for child in ideas::children(ideas, &idea.id) {
@@ -449,6 +468,8 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
         blockers: Vec<&'a str>,
         results: Vec<&'a str>,
         pending: Vec<&'a str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        hidden: bool,
     }
     let store = store::store(cx).read(cx);
     let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
@@ -466,6 +487,7 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
             note: idea.note.as_deref(),
             parent: idea.parent.as_deref(),
             progress: idea.progress(),
+            hidden: idea.hidden,
             blockers: idea.blockers(),
             results: idea.results(),
             pending: idea
@@ -587,8 +609,8 @@ mod move_tests {
     #[test]
     fn moving_to_todo_preserves_unresolved_attention() {
         let root = Idea { id: "work".into(), tab: Some("agent".into()), ..Default::default() };
-        assert_eq!(todo_status(std::slice::from_ref(&root), &root, |_| false), Status::Todo);
-        assert_eq!(todo_status(std::slice::from_ref(&root), &root, |tab| tab == "agent"), Status::Postponed);
+        assert!(!needs_user(std::slice::from_ref(&root), &root, |_| false));
+        assert!(needs_user(std::slice::from_ref(&root), &root, |tab| tab == "agent"));
         let child = Idea {
             id: "child".into(),
             parent: Some(root.id.clone()),
@@ -601,7 +623,7 @@ mod move_tests {
         ] {
             let mut family = vec![root.clone(), child.clone()];
             ideas::record(&mut family, "child", Actor::Tab("child-agent".into()), event).unwrap();
-            assert_eq!(todo_status(&family, &family[0], |_| false), Status::Postponed);
+            assert!(needs_user(&family, &family[0], |_| false));
         }
     }
 }

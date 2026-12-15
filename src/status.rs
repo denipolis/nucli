@@ -102,6 +102,13 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
                     && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
         })
     });
+    let subagents = match info.as_ref() {
+        Some(info) if kind == Some(AgentKind::Codex) => crate::subagents::codex_children(
+            dirs.first().map(PathBuf::as_path).unwrap_or(std::path::Path::new("")),
+            &info.codex_agents,
+        ),
+        _ => subagents,
+    };
     let messages = job.chat.and_then(|known| {
         let info = info.as_ref()?;
         let path = info.transcript.as_ref()?;
@@ -144,13 +151,6 @@ fn codex_background(lines: &[String], agents: bool) -> bool {
 fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-fn nucleus_title(task: Option<&str>, agent: Option<&str>) -> String {
-    match task.map(str::trim).filter(|task| !task.is_empty()) {
-        Some(task) => format!("Nucleus - {task}"),
-        None => format!("Nucleus - {}", capitalized(agent.unwrap_or("agent"))),
-    }
 }
 
 fn asks_trust(line: &str) -> bool {
@@ -196,7 +196,10 @@ impl Store {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(id) = clicks.next().await {
-                let _ = this.update(cx, |store, cx| store.show_tab(&id, cx));
+                let _ = this.update(cx, |store, cx| match crate::notices::parse_click(&id) {
+                    Some((workspace, idea)) => store.show_task(workspace, idea, cx),
+                    None => store.show_tab(&id, cx),
+                });
             }
         })
         .detach();
@@ -291,6 +294,8 @@ impl Store {
     fn poll(&mut self, cx: &mut Context<Self>) {
         self.update_badge(cx);
         self.tick += 1;
+        self.review_notices(cx);
+        self.poll_subagents(cx);
         self.sync_watchers();
         if self.tick % 15 == 1 {
             let projects = self.open_projects();
@@ -462,19 +467,13 @@ impl Store {
             session.notice = Some((notice, std::time::SystemTime::now()));
             cx.notify();
         });
-        let title = match entity.read(cx) {
-            session if session.nucleus => "Nucleus".to_string(),
-            session if session.supervised => {
-                let task = self
-                    .workspace_of(id)
-                    .and_then(|workspace| workspace.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(id)))
-                    .map(|note| note.title.as_str());
-                let agent = session.profile.clone().or_else(|| session.running_agent.clone());
-                nucleus_title(task, agent.as_deref())
-            }
-            session => session.display_title(),
+        let own = {
+            let session = entity.read(cx);
+            !session.nucleus && !session.supervised
         };
+        let title = entity.read(cx).display_title();
         if let Some(text) = text
+            && own
             && settings::get(cx).notifications
             && self.notifies(id, cx)
         {
@@ -691,13 +690,6 @@ mod tests {
         let shell = "2 background terminals running · /ps to view · /stop to close";
         assert!(super::codex_background(&[shell.into(), "› ".into()], false));
         assert!(!super::codex_background(&["› ".into()], false));
-    }
-
-    #[test]
-    fn nucleus_notification_titles() {
-        assert_eq!(super::nucleus_title(None, None), "Nucleus - Agent");
-        assert_eq!(super::nucleus_title(Some("  "), Some("claude")), "Nucleus - Claude");
-        assert_eq!(super::nucleus_title(Some(" Faster search "), Some("claude")), "Nucleus - Faster search");
     }
 
     #[test]

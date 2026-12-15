@@ -599,18 +599,23 @@ impl Link {
     fn alert(&self, key: Key, previous: &Catalog) {
         let Some(catalog) = self.online.get(&key).map(|online| &online.catalog) else { return };
         let device = self.device(&key).map(|device| device.name.clone()).unwrap_or_default();
-        for tab in &catalog.tabs {
-            let Some(before) = previous.tabs.iter().find(|old| old.id == tab.id) else { continue };
-            let Some(text) = tab.alert(before) else { continue };
-            if self.is_watched(key, &tab.id) && crate::alerts::active() {
+        for alert in nucli_core::uplink::protocol::alerts(previous, catalog) {
+            if self.is_watched(key, &alert.tab) && crate::alerts::active() {
                 continue;
             }
-            let project = catalog.projects.iter().find(|project| project.path == tab.project);
+            let project = catalog
+                .tab(&alert.tab)
+                .and_then(|tab| catalog.projects.iter().find(|project| project.path == tab.project));
             let place = match project.filter(|project| !project.name.is_empty()) {
                 Some(project) => format!("{device} · {}", project.name),
                 None => device.clone(),
             };
-            crate::alerts::post(&tab.title, &place, &text, &format!("{} {}", wire::encode_key(&key), tab.id));
+            crate::alerts::post(
+                &alert.title,
+                &place,
+                &alert.text,
+                &format!("{} {}", wire::encode_key(&key), alert.tab),
+            );
         }
     }
 

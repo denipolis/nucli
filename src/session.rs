@@ -26,6 +26,15 @@ pub enum SessionEvent {
     CanvasMenu(gpui::Point<gpui::Pixels>),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub parent: String,
+    pub id: String,
+    pub path: PathBuf,
+    pub kind: AgentKind,
+    pub opened: bool,
+}
+
 pub struct Spec {
     pub id: Option<String>,
     pub kind: Kind,
@@ -63,6 +72,7 @@ pub struct Session {
     pub running_agent: Option<String>,
     pub branch: Option<String>,
     pub subagents: Vec<crate::claude::Subagent>,
+    pub subagent: Option<Link>,
     pub outputs: Vec<(std::path::PathBuf, String)>,
     pub agent_info: Option<crate::agent_info::AgentInfo>,
     pub started: SystemTime,
@@ -134,6 +144,12 @@ fn pick_title(title: Option<&str>, task: Option<&str>, profile: Option<&str>) ->
 pub fn default_size(cx: &App) -> GridSize {
     let size = settings::get(cx).font_size();
     GridSize { cols: 100, rows: 30, cell_width: size * 0.6, cell_height: size * settings::get(cx).line_height() }
+}
+
+pub fn is_working(running: bool, activity: Activity, output_age: Option<std::time::Duration>) -> bool {
+    running
+        && (activity == Activity::Working
+            || (activity == Activity::Idle && output_age.is_some_and(|age| age < std::time::Duration::from_secs(10))))
 }
 
 impl Session {
@@ -241,6 +257,7 @@ impl Session {
                 running_agent: None,
                 branch: None,
                 subagents: Vec::new(),
+                subagent: None,
                 outputs: Vec::new(),
                 agent_info: None,
                 started: SystemTime::now(),
@@ -274,6 +291,34 @@ impl Session {
         })
     }
 
+    pub fn inheritance(&self) -> (Option<String>, Option<AgentKind>, PathBuf, Option<String>) {
+        (self.profile.clone(), self.agent, self.project.clone(), self.running_agent.clone())
+    }
+
+    pub fn for_subagent(
+        inherited: (Option<String>, Option<AgentKind>, PathBuf, Option<String>),
+        link: Link,
+        description: &str,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let settings = settings::get(cx);
+        let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
+        let (terminal, events, _feeds) = Terminal::mirror(default_size(cx), cursor, Box::new(|_| {}));
+        let (profile, agent, project, running_agent) = inherited;
+        let description = description.to_string();
+        Session::create(link.id.clone(), Kind::Agent, terminal, events, cx, move |session| {
+            session.name = Some(description);
+            session.profile = profile;
+            session.agent = agent;
+            session.project = project;
+            session.running_agent = running_agent;
+            session.activity = Activity::Working;
+            session.chat.capable = true;
+            session.chat.shown = true;
+            session.subagent = Some(link);
+        })
+    }
+
     pub fn apply_remote(&mut self, tab: &crate::uplink::protocol::RemoteTab) -> bool {
         let before = (
             self.name.clone(),
@@ -302,6 +347,13 @@ impl Session {
         self.project = PathBuf::from(&tab.project);
         self.profile = tab.profile.clone();
         self.nucleus = tab.nucleus;
+        self.subagent = tab.parent.as_ref().map(|parent| Link {
+            parent: crate::uplink::sibling_id(&self.id, parent),
+            id: crate::uplink::plain_id(&self.id).to_string(),
+            path: PathBuf::new(),
+            kind: AgentKind::Claude,
+            opened: true,
+        });
         let chat = self.chat.capable;
         self.chat.capable = tab.chat;
         self.chat.shown = tab.chat;
@@ -376,6 +428,19 @@ impl Session {
 
     pub fn is_running(&self) -> bool {
         self.exit.is_none()
+    }
+
+    pub fn output_age(&self) -> Option<std::time::Duration> {
+        let last = self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
+        (last > 0).then(|| std::time::Duration::from_millis(crate::terminal::now_ms().saturating_sub(last)))
+    }
+
+    pub fn working(&self) -> bool {
+        is_working(self.is_running(), self.activity, self.output_age())
+    }
+
+    pub fn shown_activity(&self) -> Activity {
+        if self.working() { Activity::Working } else { self.activity }
     }
 
     pub fn program(&self) -> Option<&str> {
@@ -694,5 +759,18 @@ mod tests {
         assert_eq!(agent_title("◐ thinking"), "thinking");
         assert_eq!(agent_title("✳"), "");
         assert_eq!(agent_title("plain"), "plain");
+    }
+
+    #[test]
+    fn recent_output_is_never_idle() {
+        use std::time::Duration;
+        let fresh = Some(Duration::from_secs(2));
+        let stale = Some(Duration::from_secs(60));
+        assert!(is_working(true, Activity::Idle, fresh));
+        assert!(!is_working(true, Activity::Idle, stale));
+        assert!(is_working(true, Activity::Working, stale));
+        assert!(!is_working(true, Activity::Idle, None));
+        assert!(!is_working(false, Activity::Working, fresh));
+        assert!(!is_working(true, Activity::Waiting, fresh));
     }
 }

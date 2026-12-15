@@ -116,27 +116,19 @@ pub struct Entry {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     #[default]
+    #[serde(alias = "postponed")]
     Todo,
     Working,
     Blocked,
     Review,
-    Postponed,
     Done,
     Dropped,
 }
 
 impl Status {
-    pub const ALL: [Status; 7] = [
-        Status::Todo,
-        Status::Working,
-        Status::Blocked,
-        Status::Review,
-        Status::Postponed,
-        Status::Done,
-        Status::Dropped,
-    ];
-    pub const GROUPS: [Status; 6] =
-        [Status::Working, Status::Blocked, Status::Review, Status::Todo, Status::Postponed, Status::Done];
+    pub const ALL: [Status; 6] =
+        [Status::Todo, Status::Working, Status::Blocked, Status::Review, Status::Done, Status::Dropped];
+    pub const GROUPS: [Status; 5] = [Status::Working, Status::Blocked, Status::Review, Status::Todo, Status::Done];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -144,7 +136,6 @@ impl Status {
             Status::Working => "working",
             Status::Blocked => "blocked",
             Status::Review => "review",
-            Status::Postponed => "postponed",
             Status::Done => "done",
             Status::Dropped => "dropped",
         }
@@ -156,7 +147,6 @@ impl Status {
             Status::Working => "Working",
             Status::Blocked => "Has Blockers",
             Status::Review => "Review",
-            Status::Postponed => "Postponed",
             Status::Done => "Done",
             Status::Dropped => "Not needed",
         }
@@ -167,11 +157,14 @@ impl Status {
         let found = match text.as_str() {
             "todo" | "to do" => Status::Todo,
             "blocked" | "has blockers" | "needs you" => Status::Blocked,
-            "later" => Status::Postponed,
             "not needed" | "closed" => Status::Dropped,
             _ => *Status::ALL.iter().find(|status| status.name() == text)?,
         };
         Some(found)
+    }
+
+    pub fn saved(text: &str) -> Option<Status> {
+        serde_json::from_value(text.trim().to_lowercase().into()).ok()
     }
 
     pub fn open(self) -> bool {
@@ -204,6 +197,10 @@ pub struct Idea {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parked_note: Option<Note>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -266,6 +263,16 @@ impl Idea {
             .iter()
             .filter_map(|entry| match &entry.event {
                 Event::Blocker { id, text } if self.closed(id).is_none() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn open_blockers(&self) -> Vec<(&str, &str)> {
+        self.log
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                Event::Blocker { id, text } if self.closed(id).is_none() => Some((id.as_str(), text.as_str())),
                 _ => None,
             })
             .collect()
@@ -362,6 +369,53 @@ pub fn pending_questions<'a>(ideas: &'a [Idea], family: &[&'a Idea]) -> Vec<(&'a
     own.chain(inherited).collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Need<'a> {
+    Agent { owner: &'a Idea, tab: &'a str },
+    Question { owner: &'a Idea, entry: &'a Entry },
+    Blocker { owner: &'a Idea, id: &'a str, text: &'a str },
+}
+
+impl Need<'_> {
+    pub fn text(&self) -> String {
+        match self {
+            Need::Agent { owner, .. } => format!("{} waits for you", owner.title()),
+            Need::Question { entry, .. } => match &entry.event {
+                Event::Question { text, .. } => text.clone(),
+                _ => String::new(),
+            },
+            Need::Blocker { text, .. } => (*text).to_string(),
+        }
+    }
+
+    pub fn owner(&self) -> &Idea {
+        match self {
+            Need::Agent { owner, .. } | Need::Question { owner, .. } | Need::Blocker { owner, .. } => owner,
+        }
+    }
+}
+
+pub fn needs<'a>(ideas: &'a [Idea], family: &[&'a Idea], waiting: impl Fn(&str) -> bool) -> Vec<Need<'a>> {
+    let mut found: Vec<Need> =
+        pending_questions(ideas, family).into_iter().map(|(owner, entry)| Need::Question { owner, entry }).collect();
+    let mut tabs = HashSet::new();
+    for &owner in family {
+        if let Some(tab) = owner.tab.as_deref().filter(|tab| waiting(tab) && tabs.insert(*tab)) {
+            found.push(Need::Agent { owner, tab });
+        }
+    }
+    for &owner in family {
+        for entry in &owner.log {
+            if let Event::Blocker { id, text } = &entry.event
+                && owner.closed(id).is_none()
+            {
+                found.push(Need::Blocker { owner, id, text });
+            }
+        }
+    }
+    found
+}
+
 pub fn children<'a>(ideas: &'a [Idea], parent: &'a str) -> impl Iterator<Item = &'a Idea> + 'a {
     ideas.iter().filter(move |idea| idea.parent.as_deref() == Some(parent))
 }
@@ -417,6 +471,23 @@ pub fn ensure_note(notes: &mut Vec<Note>, idea: &mut Idea) {
     }
 }
 
+fn place_note(notes: &mut Vec<Note>, idea: &mut Idea, automatic: bool) {
+    let mut note = idea.parked_note.take().unwrap_or_else(|| Note {
+        name: idea.note.clone().unwrap_or_else(|| idea.id.clone()),
+        side: Side::Left,
+        ..Default::default()
+    });
+    let base = note.name.clone();
+    let mut suffix = 2;
+    while notes.iter().any(|existing| existing.name == note.name) {
+        note.name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    note.automatic = automatic;
+    idea.note = Some(note.name.clone());
+    notes.push(note);
+}
+
 pub fn sync_notes(notes: &mut Vec<Note>, ideas: &mut [Idea]) {
     let parents: HashSet<String> = ideas.iter().filter_map(|idea| idea.parent.clone()).collect();
     for idea in ideas {
@@ -426,27 +497,40 @@ pub fn sync_notes(notes: &mut Vec<Note>, ideas: &mut [Idea]) {
                 || idea.log.iter().any(|entry| matches!(entry.event, Event::Step { .. })));
         let root = idea.parent.is_none();
         if let Some(at) = notes.iter().position(|note| Some(&note.name) == idea.note.as_ref()) {
-            if !root && !piece && notes[at].automatic {
+            if idea.hidden {
+                idea.parked_note = Some(notes.remove(at));
+            } else if !root && !piece && notes[at].automatic {
                 idea.parked_note = Some(notes.remove(at));
                 idea.note = None;
             }
-        } else if piece || root {
-            let mut note = idea.parked_note.take().unwrap_or_else(|| Note {
-                name: idea.note.clone().unwrap_or_else(|| idea.id.clone()),
-                side: Side::Left,
-                ..Default::default()
-            });
-            let base = note.name.clone();
-            let mut suffix = 2;
-            while notes.iter().any(|existing| existing.name == note.name) {
-                note.name = format!("{base}-{suffix}");
-                suffix += 1;
-            }
-            note.automatic = true;
-            idea.note = Some(note.name.clone());
-            notes.push(note);
+        } else if (piece || root) && !idea.hidden {
+            place_note(notes, idea, true);
         }
     }
+}
+
+pub fn card_shown(notes: &[Note], idea: &Idea) -> bool {
+    idea.note.as_ref().is_some_and(|name| notes.iter().any(|note| note.name == *name))
+}
+
+pub fn hide(notes: &mut Vec<Note>, ideas: &mut [Idea], id: &str) -> bool {
+    let Some(idea) = ideas.iter_mut().find(|idea| idea.id == id) else { return false };
+    let Some(name) = idea.note.clone() else { return false };
+    idea.hidden = true;
+    if let Some(at) = notes.iter().position(|note| note.name == name) {
+        idea.parked_note = Some(notes.remove(at));
+    }
+    true
+}
+
+pub fn show(notes: &mut Vec<Note>, ideas: &mut [Idea], id: &str) -> bool {
+    let Some(idea) = ideas.iter_mut().find(|idea| idea.id == id) else { return false };
+    idea.hidden = false;
+    if card_shown(notes, idea) {
+        return false;
+    }
+    place_note(notes, idea, false);
+    true
 }
 
 pub fn ensure_plan(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>) {
@@ -466,16 +550,35 @@ pub fn remove(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>, id: &str) -> bool {
     true
 }
 
-pub fn remove_note(notes: &mut Vec<Note>, ideas: &mut Vec<Idea>, name: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removed {
+    Nothing,
+    Note,
+    Card,
+}
+
+pub fn remove_note(notes: &mut Vec<Note>, ideas: &mut [Idea], name: &str) -> Removed {
     let owners: Vec<String> =
         ideas.iter().filter(|idea| idea.note.as_deref() == Some(name)).map(|idea| idea.id.clone()).collect();
-    let before = notes.len();
-    notes.retain(|note| note.name != name);
-    let mut removed = notes.len() != before;
-    for id in owners {
-        removed |= remove(notes, ideas, &id);
+    if owners.is_empty() {
+        let before = notes.len();
+        notes.retain(|note| note.name != name);
+        return if notes.len() == before { Removed::Nothing } else { Removed::Note };
     }
-    removed
+    for id in owners {
+        hide(notes, ideas, &id);
+    }
+    Removed::Card
+}
+
+pub struct Removal {
+    pub title: String,
+    pub children: usize,
+}
+
+pub fn removal(ideas: &[Idea], id: &str) -> Option<Removal> {
+    let root = ideas.iter().find(|idea| idea.id == id)?;
+    Some(Removal { title: root.title().to_string(), children: family(ideas, root).len() - 1 })
 }
 
 pub fn set_parent(ideas: &mut Vec<Idea>, id: &str, parent: Option<&str>) -> Result<(), String> {
@@ -497,9 +600,15 @@ pub fn set_parent(ideas: &mut Vec<Idea>, id: &str, parent: Option<&str>) -> Resu
 
 pub fn set_status(idea: &mut Idea, status: Status) {
     idea.status = status;
+    idea.parked = false;
     if !status.open() || idea.checking() {
         idea.check = None;
     }
+}
+
+pub fn park(idea: &mut Idea) {
+    set_status(idea, Status::Todo);
+    idea.parked = true;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -618,6 +727,15 @@ fn record_with_approval(
     }
     let entry = Entry { at, time: now(), by, event };
     idea.log.push(entry.clone());
+    if matches!(entry.event, Event::Question { .. } | Event::Blocker { .. }) {
+        let mut up = Some(id.to_owned());
+        while let Some(known) = up.take() {
+            if let Some(idea) = ideas.iter_mut().find(|idea| idea.id == known) {
+                idea.parked = false;
+                up = idea.parent.clone();
+            }
+        }
+    }
     Ok(Recorded::New(entry))
 }
 
@@ -780,6 +898,151 @@ mod tests {
         Actor::Tab("agent".into())
     }
 
+    fn board() -> (Vec<Note>, Vec<Idea>) {
+        let mut notes = vec![Note { name: "free".into(), text: "sticky".into(), ..Default::default() }];
+        let mut ideas = Vec::new();
+        ensure_plan(&mut notes, &mut ideas);
+        let work =
+            Idea { id: "work".into(), parent: Some(PLAN.into()), tab: Some("agent".into()), ..Default::default() };
+        let step = Idea { id: "step".into(), parent: Some("work".into()), ..Default::default() };
+        ideas.extend([work, step]);
+        let block = Event::Blocker { id: "key".into(), text: "No key".into() };
+        record(&mut ideas, "work", Actor::Nucleus, block).unwrap();
+        sync_notes(&mut notes, &mut ideas);
+        (notes, ideas)
+    }
+
+    #[test]
+    fn lists_every_question_blocker_and_waiting_agent_once() {
+        let (_, mut ideas) = board();
+        let ask = Event::Question { about: None, id: "q".into(), text: "Which db?".into(), options: Vec::new() };
+        record(&mut ideas, "step", Actor::Nucleus, ask).unwrap();
+        let more = Event::Blocker { id: "second".into(), text: "No access".into() };
+        record(&mut ideas, "work", Actor::Nucleus, more).unwrap();
+        let family = family(&ideas, ideas.iter().find(|idea| idea.id == "work").unwrap());
+        let kinds = |needs: &[Need]| {
+            needs
+                .iter()
+                .map(|need| match need {
+                    Need::Question { .. } => "question",
+                    Need::Agent { .. } => "agent",
+                    Need::Blocker { .. } => "blocker",
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = needs(&ideas, &family, |tab| tab == "agent");
+        assert_eq!(kinds(&all), ["question", "agent", "blocker", "blocker"]);
+        assert_eq!(all[0].text(), "Which db?");
+        assert_eq!(all[2].text(), "No key");
+        assert_eq!(kinds(&needs(&ideas, &family, |_| false)), ["question", "blocker", "blocker"]);
+        let unblock = Event::Unblocked { blocker: "key".into() };
+        record(&mut ideas, "work", Actor::Nucleus, unblock).unwrap();
+        let family = super::family(&ideas, ideas.iter().find(|idea| idea.id == "work").unwrap());
+        assert_eq!(
+            needs(&ideas, &family, |_| false).iter().map(Need::text).collect::<Vec<_>>(),
+            ["Which db?", "No access"]
+        );
+        let plan = ideas.iter().find(|idea| idea.id == PLAN).unwrap();
+        assert_eq!(needs(&ideas, &super::family(&ideas, plan), |_| false).len(), 2);
+    }
+
+    #[test]
+    fn removing_a_card_hides_its_idea_and_keeps_it() {
+        let (mut notes, mut ideas) = board();
+        let at = notes.iter().position(|note| note.name == "work").unwrap();
+        notes[at].folded = true;
+        notes[at].position = Some([5.0, 6.0]);
+        let before = ideas.clone();
+        assert_eq!(remove_note(&mut notes, &mut ideas, "work"), Removed::Card);
+        assert!(notes.iter().all(|note| note.name != "work"));
+        assert_eq!(ideas.len(), before.len());
+        let work = ideas.iter().find(|idea| idea.id == "work").unwrap();
+        assert!(work.hidden);
+        assert_eq!(work.log, before.iter().find(|idea| idea.id == "work").unwrap().log);
+        sync_notes(&mut notes, &mut ideas);
+        assert!(notes.iter().all(|note| note.name != "work"));
+        assert!(show(&mut notes, &mut ideas, "work"));
+        let back = notes.iter().find(|note| note.name == "work").unwrap();
+        assert!(back.folded && back.position == Some([5.0, 6.0]));
+        assert!(!ideas.iter().find(|idea| idea.id == "work").unwrap().hidden);
+        sync_notes(&mut notes, &mut ideas);
+        assert_eq!(notes.iter().filter(|note| note.name == "work").count(), 1);
+    }
+
+    #[test]
+    fn a_hidden_card_stays_hidden_when_its_idea_changes() {
+        let (mut notes, mut ideas) = board();
+        remove_note(&mut notes, &mut ideas, "work");
+        let ask = Event::Question { about: None, id: "q".into(), text: "Which?".into(), options: Vec::new() };
+        record(&mut ideas, "work", Actor::Nucleus, ask).unwrap();
+        let block = Event::Blocker { id: "second".into(), text: "No access".into() };
+        record(&mut ideas, "work", Actor::Nucleus, block).unwrap();
+        sync_notes(&mut notes, &mut ideas);
+        assert!(notes.iter().all(|note| note.name != "work"));
+        let work = ideas.iter().find(|idea| idea.id == "work").unwrap();
+        assert_eq!((work.pending().len(), work.blockers().len()), (1, 2));
+    }
+
+    #[test]
+    fn removing_every_note_keeps_every_idea() {
+        let (mut notes, mut ideas) = board();
+        let names: Vec<String> = notes.iter().map(|note| note.name.clone()).collect();
+        let outcomes: Vec<Removed> = names.iter().map(|name| remove_note(&mut notes, &mut ideas, name)).collect();
+        assert!(outcomes.contains(&Removed::Note) && outcomes.contains(&Removed::Card));
+        let before = board().1;
+        assert_eq!(
+            ideas.iter().map(|idea| &idea.id).collect::<Vec<_>>(),
+            before.iter().map(|idea| &idea.id).collect::<Vec<_>>()
+        );
+        assert!(notes.is_empty());
+        assert_eq!(remove_note(&mut notes, &mut ideas, "free"), Removed::Nothing);
+        sync_notes(&mut notes, &mut ideas);
+        assert!(notes.is_empty());
+        assert!(ideas.iter().filter(|idea| idea.hidden).count() >= 2);
+    }
+
+    #[test]
+    fn plan_and_steps_show_and_hide_like_any_card() {
+        let (mut notes, mut ideas) = board();
+        assert_eq!(remove_note(&mut notes, &mut ideas, PLAN), Removed::Card);
+        assert!(ideas.iter().any(|idea| idea.id == PLAN && idea.hidden));
+        assert!(show(&mut notes, &mut ideas, PLAN));
+        assert!(!hide(&mut notes, &mut ideas, "step"));
+        assert!(show(&mut notes, &mut ideas, "step"));
+        sync_notes(&mut notes, &mut ideas);
+        let step = ideas.iter().find(|idea| idea.id == "step").unwrap();
+        assert!(card_shown(&notes, step));
+        assert!(hide(&mut notes, &mut ideas, "step"));
+        sync_notes(&mut notes, &mut ideas);
+        assert!(!card_shown(&notes, ideas.iter().find(|idea| idea.id == "step").unwrap()));
+    }
+
+    #[test]
+    fn hidden_cards_survive_a_restart_and_old_files_load_whole() {
+        let (mut notes, mut ideas) = board();
+        remove_note(&mut notes, &mut ideas, "work");
+        let file = crate::persist::NucleusFile { notes, ideas: ideas.clone(), version: VERSION, ..Default::default() };
+        let back: crate::persist::NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(back.ideas, ideas);
+        let mut old: crate::persist::NucleusFile = serde_json::from_str(
+            r#"{"version": 1, "notes": [{"name": "plan"}, {"name": "work", "folded": true}],
+                "ideas": [{"id": "plan", "note": "plan"}, {"id": "work", "parent": "plan", "note": "work", "tab": "agent"}]}"#,
+        )
+        .unwrap();
+        sync_notes(&mut old.notes, &mut old.ideas);
+        assert_eq!(old.ideas.len(), 2);
+        assert!(old.ideas.iter().all(|idea| !idea.hidden));
+        assert!(old.notes.iter().any(|note| note.name == "work" && note.folded));
+    }
+
+    #[test]
+    fn removing_an_idea_still_deletes_it_with_its_children() {
+        let (mut notes, mut ideas) = board();
+        assert!(remove(&mut notes, &mut ideas, "work"));
+        assert!(ideas.iter().all(|idea| idea.id != "work" && idea.id != "step"));
+        assert!(notes.iter().all(|note| note.name != "work"));
+    }
+
     #[test]
     fn tells_the_agent_when_the_user_resolves_an_item() {
         for (event, message) in [
@@ -935,7 +1198,18 @@ mod tests {
             assert_eq!(Status::parse(status.title()), Some(status));
         }
         assert_eq!(Status::parse("Needs you"), Some(Status::Blocked));
-        assert_eq!(Status::parse("later"), Some(Status::Postponed));
+        assert_eq!(Status::parse("later"), None);
+    }
+
+    #[test]
+    fn old_saved_state_reads_the_retired_status_as_todo() {
+        assert_eq!(Status::parse("old name"), None);
+        let old: Idea = serde_json::from_str(r#"{"id":"a","status":"postponed"}"#).unwrap();
+        assert_eq!((old.status, old.parked), (Status::Todo, false));
+        assert_eq!(Status::saved("Postponed"), Some(Status::Todo));
+        assert_eq!(Status::parse("postponed"), None);
+        let moved = Idea { status: Status::Done, ..Default::default() };
+        assert!(!moved.parked);
         assert_eq!(Status::parse("Notes"), None);
     }
 
@@ -950,7 +1224,7 @@ mod tests {
         assert!(set_parent(&mut ideas, "c", Some("b")).is_ok());
         assert_eq!(family(&ideas, &ideas[0]).len(), 3);
         let mut notes = vec![Note { name: "a".into(), ..Default::default() }];
-        assert!(remove_note(&mut notes, &mut ideas, "a"));
+        assert!(remove(&mut notes, &mut ideas, "a"));
         assert!(ideas.is_empty() && notes.is_empty());
     }
 

@@ -52,7 +52,7 @@ pub struct TabInfo {
     pub indent: f32,
     pub watched: bool,
     pub supervised: bool,
-    pub subagents: Vec<crate::claude::Subagent>,
+    pub parent: Option<(String, String)>,
 }
 
 impl TabInfo {
@@ -67,6 +67,8 @@ impl TabInfo {
                 .filter(|name| Some(*name) != session.running_agent.as_deref() || session.kind != Kind::Agent)
                 .unwrap_or_default()
                 .to_string()
+        } else if session.subagent.is_some() {
+            String::new()
         } else {
             "exited".to_string()
         };
@@ -84,7 +86,7 @@ impl TabInfo {
             indent: 26.0,
             watched: false,
             supervised: session.supervised,
-            subagents: session.subagents.clone(),
+            parent: None,
         }
     }
 }
@@ -308,6 +310,13 @@ pub fn stripe(color: Hsla) -> gpui::Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(color)
 }
 
+fn parent_of(view: &WorkspaceView, id: &str, cx: &mut Context<WorkspaceView>) -> Option<(String, String)> {
+    let store = view.store(cx);
+    let parent = store.session(id)?.read(cx).subagent.as_ref()?.parent.clone();
+    let title = store.session(&parent)?.read(cx).display_title();
+    Some((parent, title))
+}
+
 fn tab_row(
     view: &WorkspaceView,
     project: &Project,
@@ -396,11 +405,28 @@ fn tab_row(
                     .tooltip(ui::tooltip("Watched over Uplink")),
             )
         })
+        .children(info.parent.clone().map(|(parent, name)| {
+            div()
+                .id(SharedString::from(format!("tab-parent-{id}")))
+                .flex_none()
+                .max_w(px(72.0))
+                .truncate()
+                .text_color(if selected { theme.on_accent } else { theme.muted })
+                .hover(|style| style.text_color(if selected { theme.on_accent } else { theme.accent }))
+                .child(format!("{} {name}", icons::REPLY))
+                .tooltip(ui::tooltip(format!("Subagent of {name}")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.select_tab(&parent, window, cx);
+                    cx.stop_propagation();
+                }))
+        }))
         .children(
             info.status
                 .clone()
                 .map(|(glyph, color)| div().text_color(if selected { theme.on_accent } else { color }).child(glyph)),
         )
+        .when(action.is_none(), |this| this.child(div().flex_none().invisible().child(icons::SPLIT)))
         .children(action.map(|action| {
             let (glyph, tip) = match action {
                 SplitAction::Join => (icons::SPLIT, "Split with the shown tab"),
@@ -528,41 +554,8 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             info.gutter = width;
             info.indent = indent;
             info.watched = crate::uplink::sidebar::watched(id, cx);
-            let subagents = info.subagents.clone();
+            info.parent = parent_of(view, id, cx);
             rows.push(tab_row(view, project, info, selected, link, cx));
-            let through = link.filter(|link| !link.last);
-            for subagent in subagents {
-                let parent = (*id).clone();
-                let tab = session.downgrade();
-                let open =
-                    (subagent.id.clone(), subagent.description.clone(), subagent.kind.clone(), subagent.path.clone());
-                rows.push(
-                    div()
-                        .id(SharedString::from(format!("subagent-{}", subagent.id)))
-                        .flex()
-                        .child(gutter(through, false, width, &theme))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(6.0))
-                                .pl(px(indent + 8.0))
-                                .pr(px(8.0))
-                                .text_color(theme.muted)
-                                .hover(|style| style.bg(theme.hover))
-                                .child("↳")
-                                .child(div().flex_1().truncate().child(subagent.description.clone()))
-                                .child(div().text_color(theme.faint).child(subagent.kind.clone())),
-                        )
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.select_tab(&parent, window, cx);
-                            let (id, label, kind, path) = open.clone();
-                            let _ = tab.update(cx, |session, cx| session.view_agent(id, label, kind, path, window, cx));
-                        }))
-                        .into_any_element(),
-                );
-            }
         }
     }
     rows

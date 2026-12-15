@@ -19,7 +19,7 @@ use crate::{icons, note_ui, nucleus, nucleus_actions, palette, review, ui};
 struct State {
     editable: bool,
     checked: bool,
-    postponed: bool,
+    parked: bool,
     working: bool,
     agent: bool,
     start: bool,
@@ -32,7 +32,7 @@ struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Queue,
-    Postpone,
+    MoveToTodo,
     Block,
     Check,
     Reopen,
@@ -71,10 +71,10 @@ fn decision(state: State, source: Column, target: Column) -> Decision {
             Now(Reopen)
         }
         (Done, _) => Refuse,
-        (NeedsYou, Todo) => Now(Postpone),
+        (NeedsYou, Todo) => Now(MoveToTodo),
         (NeedsYou | Todo, Working) if state.answer => Ask(Answer),
         (NeedsYou | Todo, Working) if state.blocker => Ask(Unblock),
-        (Todo, Done | Review) if state.postponed && (state.answer || state.blocker) => Refuse,
+        (Todo, Done | Review) if state.parked && (state.answer || state.blocker) => Refuse,
         (NeedsYou, _) if state.answer || state.blocker => Refuse,
         (NeedsYou, Working) if state.agent => Ask(Resume),
         (NeedsYou, Done) if !state.working && !state.branch && !state.review => Ask(FinishBlocked),
@@ -125,13 +125,8 @@ impl Actions {
         let review = card.tab.as_ref().and_then(|tab| review::for_agent(view, state, tab, cx));
         let answer = answer_target(state, card, waiting);
         let blocker = card.attention.as_ref().and_then(|attention| {
-            let idea = state.nucleus.ideas.iter().find(|idea| idea.id == attention.owner)?;
-            idea.log.iter().find_map(|entry| match &entry.event {
-                Event::Blocker { id, text } if idea.closed(id).is_none() => {
-                    Some((idea.id.clone(), id.clone(), text.clone()))
-                }
-                _ => None,
-            })
+            let id = attention.blocker.clone()?;
+            Some((attention.owner.clone(), id, attention.text.clone()))
         });
         let start = !checked
             && agent.is_none()
@@ -141,7 +136,7 @@ impl Actions {
             state: State {
                 editable,
                 checked,
-                postponed: card.postponed,
+                parked: card.parked,
                 working,
                 agent: agent.is_some(),
                 start,
@@ -305,11 +300,11 @@ pub(super) fn transition(
     }
 }
 
-pub(super) fn postpone(view: &mut WorkspaceView, key: &str, cx: &mut Context<WorkspaceView>) {
+pub(super) fn move_to_todo(view: &mut WorkspaceView, key: &str, cx: &mut Context<WorkspaceView>) {
     if let Some((card, actions)) = current(view, key, cx)
-        && decision(actions.state, card.column, Column::Todo) == Decision::Now(Action::Postpone)
+        && decision(actions.state, card.column, Column::Todo) == Decision::Now(Action::MoveToTodo)
     {
-        apply(view, &card, Action::Postpone, cx);
+        apply(view, &card, Action::MoveToTodo, cx);
     }
 }
 
@@ -327,7 +322,7 @@ fn move_idea(workspace: &str, id: &str, status: IdeaStatus, cx: &mut App) {
 fn apply(view: &mut WorkspaceView, card: &Card, action: Action, cx: &mut Context<WorkspaceView>) {
     let status = match action {
         Action::Queue => IdeaStatus::Todo,
-        Action::Postpone => IdeaStatus::Postponed,
+        Action::MoveToTodo => IdeaStatus::Todo,
         Action::Block => IdeaStatus::Blocked,
         Action::MoveToReview => IdeaStatus::Review,
         Action::Check | Action::FinishWhileWorking | Action::FinishBlocked => IdeaStatus::Done,
@@ -554,7 +549,7 @@ mod tests {
         let expected = [
             [Refuse, Ask(Start), Now(Block), Refuse, Now(Check)],
             [Refuse, Refuse, Now(Block), Ask(RequestReview), Ask(FinishWhileWorking)],
-            [Now(Postpone), Ask(Answer), Refuse, Refuse, Refuse],
+            [Now(MoveToTodo), Ask(Answer), Refuse, Refuse, Refuse],
             [Refuse, Ask(RequestChanges), Refuse, Refuse, Ask(Approve)],
             [Now(Reopen), Refuse, Refuse, Refuse, Refuse],
         ];
@@ -572,16 +567,16 @@ mod tests {
     }
 
     #[test]
-    fn postpones_without_answering_and_requires_attention_to_resume() {
+    fn moves_to_todo_without_answering_and_requires_attention_to_resume() {
         use Column::*;
         let waiting = State { editable: true, answer: true, ..Default::default() };
-        assert_eq!(decision(waiting, NeedsYou, Todo), Now(Postpone));
+        assert_eq!(decision(waiting, NeedsYou, Todo), Now(MoveToTodo));
         let blocked = State { blocker: true, answer: false, ..waiting };
-        assert_eq!(decision(blocked, NeedsYou, Todo), Now(Postpone));
-        let postponed = State { postponed: true, ..waiting };
-        assert_eq!(decision(postponed, Todo, Working), Ask(Answer));
-        assert_eq!(decision(postponed, Todo, Done), Refuse);
-        assert_eq!(decision(postponed, Todo, NeedsYou), Now(Block));
+        assert_eq!(decision(blocked, NeedsYou, Todo), Now(MoveToTodo));
+        let parked = State { parked: true, ..waiting };
+        assert_eq!(decision(parked, Todo, Working), Ask(Answer));
+        assert_eq!(decision(parked, Todo, Done), Refuse);
+        assert_eq!(decision(parked, Todo, NeedsYou), Now(Block));
     }
 
     #[test]

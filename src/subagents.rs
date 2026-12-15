@@ -1,0 +1,443 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, prelude::*};
+
+use crate::agents::AgentKind;
+use crate::claude::Subagent;
+use crate::session::{Activity, Link, Session};
+use crate::store::Store;
+use crate::transcript::Format;
+
+const TITLE: usize = 60;
+
+pub fn format(kind: AgentKind) -> Format {
+    match kind {
+        AgentKind::Codex => Format::Codex,
+        _ => Format::Claude,
+    }
+}
+
+pub fn codex_children(dir: &Path, ids: &[String]) -> Vec<Subagent> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let files = crate::history::codex_files(dir);
+    ids.iter()
+        .filter_map(|id| {
+            let path = files
+                .iter()
+                .map(|(path, _)| path)
+                .find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id.as_str())))?;
+            Some(Subagent {
+                id: id.clone(),
+                description: codex_title(path).unwrap_or_else(|| "agent".into()),
+                kind: "codex".into(),
+                latest: None,
+                path: path.clone(),
+            })
+        })
+        .collect()
+}
+
+fn codex_title(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(path).ok()?;
+    BufReader::new(file).lines().map_while(Result::ok).take(200).find_map(|line| {
+        let json: serde_json::Value = serde_json::from_str(&line).ok()?;
+        let payload = &json["payload"];
+        if payload["type"] != "message" || payload["role"] != "user" {
+            return None;
+        }
+        payload["content"].as_array()?.iter().find_map(|part| first_line(part["text"].as_str()?))
+    })
+}
+
+pub fn first_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('<'))?;
+    Some(match line.char_indices().nth(TITLE) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
+    })
+}
+
+pub fn mention(description: &str, id: &str, text: &str) -> String {
+    format!("To your subagent \"{description}\" ({id}): {text}")
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Fate {
+    Finish,
+    Remove,
+}
+
+pub struct Known {
+    pub id: String,
+    pub opened: bool,
+    pub running: bool,
+    pub parent_alive: bool,
+}
+
+pub fn settle(alive: &HashSet<String>, known: &[Known]) -> Vec<(String, Fate)> {
+    known
+        .iter()
+        .filter_map(|tab| {
+            if !tab.parent_alive {
+                Some((tab.id.clone(), Fate::Remove))
+            } else if tab.running && !alive.contains(&tab.id) {
+                Some((tab.id.clone(), if tab.opened { Fate::Finish } else { Fate::Remove }))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn place(tabs: &mut Vec<String>, parent: &str, siblings: &HashSet<String>, id: &str) -> bool {
+    let Some(mut index) = tabs.iter().position(|tab| tab == parent) else { return false };
+    index += 1;
+    while tabs.get(index).is_some_and(|tab| siblings.contains(tab)) {
+        index += 1;
+    }
+    tabs.insert(index, id.to_string());
+    true
+}
+
+impl Store {
+    pub fn subagent_link(&self, id: &str, cx: &gpui::App) -> Option<(String, Link, String)> {
+        let session = self.sessions.get(id)?.read(cx);
+        let link = session.subagent.clone()?;
+        Some((link.parent.clone(), link, session.display_title()))
+    }
+
+    pub fn tell_parent(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> Option<String> {
+        let (parent, link, description) = self.subagent_link(id, cx)?;
+        let parent_session = self.sessions.get(&parent)?.clone();
+        let text = mention(&description, &link.id, text);
+        parent_session.update(cx, |session, cx| session.type_message(&text, cx));
+        Some(parent)
+    }
+
+    pub fn stop_subagent(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((parent, link, description)) = self.subagent_link(id, cx) else { return };
+        let Some(parent) = self.sessions.get(&parent).cloned() else { return };
+        let task = crate::messages::Task {
+            id: link.id,
+            kind: crate::messages::TaskKind::Agent,
+            label: description,
+            detail: String::new(),
+            output: link.path,
+            status: None,
+            at: None,
+            owner: None,
+        };
+        parent.update(cx, |session, cx| session.stop_task(task, cx));
+    }
+
+    pub fn without_subagent(&self, id: &str, cx: &gpui::App) -> String {
+        match self.sessions.get(id).and_then(|session| session.read(cx).subagent.as_ref()) {
+            Some(link) => link.parent.clone(),
+            None => id.to_string(),
+        }
+    }
+
+    pub fn dismiss_subagent(&mut self, id: &str) {
+        self.subagent_closed.insert(id.to_string());
+    }
+
+    pub fn poll_subagents(&mut self, cx: &mut Context<Self>) {
+        self.sync_subagents(cx);
+        let reads: Vec<(String, PathBuf, Format, Option<u64>)> = self
+            .sessions
+            .values()
+            .filter_map(|entity| {
+                let session = entity.read(cx);
+                let link = session.subagent.as_ref()?;
+                Some((session.id.clone(), link.path.clone(), format(link.kind), session.chat.length))
+            })
+            .collect();
+        if reads.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let results: Vec<(String, u64, Vec<crate::messages::Message>)> = cx
+                .background_executor()
+                .spawn(async move {
+                    reads
+                        .into_iter()
+                        .filter_map(|(id, path, format, known)| {
+                            let length = std::fs::metadata(&path).ok()?.len();
+                            (Some(length) != known).then(|| (id, length, crate::messages::read(&path, format)))
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                for (id, length, messages) in results {
+                    let Some(entity) = store.sessions.get(&id).cloned() else { continue };
+                    entity.update(cx, |session, cx| {
+                        session.chat.update(length, messages);
+                        session.scan_links(cx);
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn sync_subagents(&mut self, cx: &mut Context<Self>) {
+        let mut live: Vec<(String, Subagent, AgentKind)> = Vec::new();
+        for entity in self.sessions.values() {
+            let session = entity.read(cx);
+            if session.subagent.is_some() || session.remote.is_some() {
+                continue;
+            }
+            let Some(kind) = session.running_agent.as_deref().and_then(AgentKind::from_executable) else { continue };
+            for subagent in &session.subagents {
+                live.push((session.id.clone(), subagent.clone(), kind));
+            }
+        }
+        let alive: HashSet<String> = live.iter().map(|(_, subagent, _)| subagent.id.clone()).collect();
+        let mut created = false;
+        for (parent, subagent, kind) in live {
+            if self.subagent_closed.contains(&subagent.id) {
+                continue;
+            }
+            if let Some(entity) = self.sessions.get(&subagent.id).cloned() {
+                entity.update(cx, |session, cx| {
+                    if session.exit.is_some() || session.activity != Activity::Working {
+                        session.exit = None;
+                        session.activity = Activity::Working;
+                        cx.notify();
+                    }
+                });
+                continue;
+            }
+            let Some(parent_entity) = self.sessions.get(&parent).cloned() else { continue };
+            let inherited = parent_entity.read(cx).inheritance();
+            let link = Link {
+                parent: parent.clone(),
+                id: subagent.id.clone(),
+                path: subagent.path.clone(),
+                kind,
+                opened: false,
+            };
+            let entity = Session::for_subagent(inherited, link, &subagent.description, cx);
+            self.sessions.insert(subagent.id.clone(), entity);
+            self.place_subagent(&parent, &subagent.id, cx);
+            created = true;
+        }
+        self.subagent_closed.retain(|id| alive.contains(id));
+        let selected: Vec<String> =
+            self.every_workspace().filter_map(|workspace| workspace.selected_tab().map(String::from)).collect();
+        let mut known = Vec::new();
+        for entity in self.sessions.values() {
+            let session = entity.read(cx);
+            let Some(link) = session.subagent.as_ref().filter(|_| session.remote.is_none()) else { continue };
+            let opened = link.opened || selected.contains(&session.id);
+            known.push(Known {
+                id: session.id.clone(),
+                opened,
+                running: session.exit.is_none(),
+                parent_alive: self.sessions.contains_key(&link.parent),
+            });
+        }
+        for tab in &known {
+            if let Some(entity) = self.sessions.get(&tab.id).cloned() {
+                entity.update(cx, |session, _| {
+                    if let Some(link) = session.subagent.as_mut() {
+                        link.opened = tab.opened;
+                    }
+                });
+            }
+        }
+        for (id, fate) in settle(&alive, &known) {
+            match fate {
+                Fate::Finish => {
+                    if let Some(entity) = self.sessions.get(&id).cloned() {
+                        entity.update(cx, |session, cx| {
+                            session.exit = Some(Some(0));
+                            session.activity = Activity::Idle;
+                            cx.notify();
+                        });
+                    }
+                }
+                Fate::Remove => self.remove_tab(&id, cx),
+            }
+        }
+        if created {
+            self.changed(cx);
+        }
+    }
+
+    fn place_subagent(&mut self, parent: &str, id: &str, cx: &Context<Self>) {
+        let siblings: HashSet<String> = children(self, parent, cx).into_iter().collect();
+        for workspace in self.workspaces.iter_mut() {
+            let Some(project) = workspace.project_of_mut(parent) else { continue };
+            if place(&mut project.tabs, parent, &siblings, id) {
+                return;
+            }
+        }
+    }
+}
+
+pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<gpui::AnyElement> {
+    use gpui::{
+        InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+        div, px,
+    };
+    let link = session.subagent.as_ref()?;
+    let parent_title = crate::store::store(cx)
+        .read(cx)
+        .session(&link.parent)
+        .map(|parent| parent.read(cx).display_title())
+        .unwrap_or_default();
+    let (parent, id) = (link.parent.clone(), session.id.clone());
+    let running = session.is_running();
+    let stoppable = running && link.kind == AgentKind::Claude && session.remote.is_none();
+    let (open_id, stop_id) = (id.clone(), id.clone());
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(12.0))
+            .px(px(14.0))
+            .py(px(2.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id(SharedString::from(format!("subagent-parent-{open_id}")))
+                    .flex_none()
+                    .text_color(theme.muted)
+                    .hover(|style| style.text_color(theme.accent))
+                    .child(format!("{} subagent of {parent_title}", nucli_core::icons::REPLY))
+                    .tooltip(crate::ui::tooltip("Open the parent agent"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let parent = parent.clone();
+                        cx.defer(move |cx| crate::store::store(cx).update(cx, |store, cx| store.show_tab(&parent, cx)));
+                    })),
+            )
+            .child(div().flex_1().text_color(theme.faint).child(if running { "running" } else { "finished" }))
+            .when(stoppable, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("subagent-stop-{stop_id}")))
+                        .flex_none()
+                        .text_color(theme.faint)
+                        .hover(|style| style.text_color(theme.red))
+                        .child(format!("{} stop", nucli_core::icons::STOP))
+                        .tooltip(crate::ui::tooltip("Stop the subagent"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let id = stop_id.clone();
+                            cx.defer(move |cx| {
+                                crate::store::store(cx).update(cx, |store, cx| store.stop_subagent(&id, cx))
+                            });
+                        })),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+pub fn children(store: &Store, parent: &str, cx: &gpui::App) -> Vec<String> {
+    store
+        .sessions
+        .iter()
+        .filter(|(_, entity)| entity.read(cx).subagent.as_ref().is_some_and(|link| link.parent == parent))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn tab(id: &str, opened: bool, running: bool, parent_alive: bool) -> Known {
+        Known { id: id.into(), opened, running, parent_alive }
+    }
+
+    #[test]
+    fn places_new_tabs_after_the_parent_and_its_earlier_subagents() {
+        let mut tabs: Vec<String> = ["a", "p", "z"].iter().map(|id| id.to_string()).collect();
+        let mut siblings = HashSet::new();
+        for id in ["s1", "s2", "s3"] {
+            assert!(place(&mut tabs, "p", &siblings, id));
+            siblings.insert(id.to_string());
+        }
+        assert_eq!(tabs, ["a", "p", "s1", "s2", "s3", "z"]);
+        assert!(!place(&mut tabs, "missing", &siblings, "s4"));
+    }
+
+    #[test]
+    fn twelve_subagents_keep_their_start_order() {
+        let mut tabs: Vec<String> = vec!["p".into(), "other".into()];
+        let mut siblings = HashSet::new();
+        let ids: Vec<String> = (0..12).map(|index| format!("s{index}")).collect();
+        for id in &ids {
+            place(&mut tabs, "p", &siblings, id);
+            siblings.insert(id.clone());
+        }
+        let mut expected = vec!["p".to_string()];
+        expected.extend(ids);
+        expected.push("other".into());
+        assert_eq!(tabs, expected);
+    }
+
+    #[test]
+    fn a_finished_subagent_that_was_never_opened_closes() {
+        let known = [tab("s1", false, true, true), tab("s2", true, true, true), tab("s3", false, true, true)];
+        let fates = settle(&set(&["s3"]), &known);
+        assert_eq!(fates, [("s1".to_string(), Fate::Remove), ("s2".to_string(), Fate::Finish)]);
+    }
+
+    #[test]
+    fn a_finished_tab_is_settled_once() {
+        assert!(settle(&set(&[]), &[tab("s1", true, false, true)]).is_empty());
+    }
+
+    #[test]
+    fn closing_the_parent_removes_every_subagent() {
+        let known = [tab("s1", true, true, false), tab("s2", false, false, false), tab("s3", true, true, true)];
+        let fates = settle(&set(&["s1", "s3"]), &known);
+        assert_eq!(fates, [("s1".to_string(), Fate::Remove), ("s2".to_string(), Fate::Remove)]);
+    }
+
+    #[test]
+    fn titles_are_the_first_plain_line() {
+        assert_eq!(first_line("\n<context>\n  Fix the parser \nmore"), Some("Fix the parser".into()));
+        assert_eq!(first_line("   \n"), None);
+        let long = "x".repeat(100);
+        assert_eq!(first_line(&long).map(|title| title.chars().count()), Some(TITLE + 1));
+    }
+
+    #[test]
+    fn a_message_to_a_subagent_names_it() {
+        assert_eq!(mention("Check module", "a1", "use sqlite"), "To your subagent \"Check module\" (a1): use sqlite");
+    }
+
+    #[test]
+    fn reads_codex_children_by_their_agent_id() {
+        let home = std::env::temp_dir().join("nucli-subagents-codex");
+        let _ = std::fs::remove_dir_all(&home);
+        let day = home.join("sessions/2026/01/02");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review the sample parser"}]}}"#;
+        std::fs::write(day.join("rollout-2026-01-02T03-04-05-child-one.jsonl"), format!("{line}\n")).unwrap();
+        std::fs::write(day.join("rollout-2026-01-02T03-04-06-other.jsonl"), format!("{line}\n")).unwrap();
+        let found = codex_children(&home, &["child-one".into(), "missing".into()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "child-one");
+        assert_eq!(found[0].description, "Review the sample parser");
+        assert_eq!(found[0].kind, "codex");
+        assert!(found[0].path.ends_with("rollout-2026-01-02T03-04-05-child-one.jsonl"));
+        assert!(codex_children(&home, &[]).is_empty());
+    }
+}

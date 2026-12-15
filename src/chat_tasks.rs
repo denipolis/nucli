@@ -273,7 +273,7 @@ async fn stop_agent(session: &WeakEntity<Session>, cx: &mut AsyncApp, label: &st
 }
 
 impl Session {
-    fn stop_task(&mut self, task: Task, cx: &mut Context<Self>) {
+    pub(crate) fn stop_task(&mut self, task: Task, cx: &mut Context<Self>) {
         if self.chat.tasks.managing.is_some() || !self.is_running() {
             return;
         }
@@ -415,6 +415,10 @@ fn row(
         .on_click(cx.listener(move |session, event: &gpui::ClickEvent, window, cx| {
             if kind == TaskKind::Agent {
                 let (id, label, kind) = agent.clone();
+                if crate::store::store(cx).read(cx).sessions.contains_key(&id) {
+                    crate::store::store(cx).update(cx, |store, cx| store.show_tab(&id, cx));
+                    return;
+                }
                 session.view_agent(id, label, kind.unwrap_or_default(), transcript.clone(), window, cx);
                 return;
             }

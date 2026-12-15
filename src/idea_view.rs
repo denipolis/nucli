@@ -31,7 +31,7 @@ fn own<'a>(state: &'a Workspace, card: &'a Idea) -> Vec<&'a Idea> {
     let mut index = 0;
     while let Some(parent) = found.get(index).map(|parent| parent.id.as_str()) {
         let children = crate::ideas::children(&state.nucleus.ideas, parent);
-        found.extend(children.filter(|child| child.note.is_none() || parent == crate::ideas::PLAN));
+        found.extend(children.filter(|child| child.note.is_none() || child.hidden || parent == crate::ideas::PLAN));
         index += 1;
     }
     found
@@ -181,33 +181,43 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &Entry) -> (Kind, String
             _ => None,
         })
     };
-    let name = |actor: &Actor| match actor {
-        Actor::User => "you".to_string(),
-        Actor::Nucleus => "nucleus".to_string(),
-        Actor::Nucli => "nucli".to_string(),
-        Actor::Tab(tab) => family
+    let agent = |tab: &String| {
+        family
             .iter()
             .find(|known| known.tab.as_ref() == Some(tab))
-            .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone()),
-        Actor::Fork(_) => "idea chat".to_string(),
+            .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone())
     };
-    let who = name(&entry.by);
+    let subject = |actor: &Actor| match actor {
+        Actor::User => "You".to_string(),
+        Actor::Nucleus => "The Nucleus".to_string(),
+        Actor::Nucli => "Nucli".to_string(),
+        Actor::Tab(tab) => format!("Agent {}", agent(tab)),
+        Actor::Fork(_) => "The idea chat".to_string(),
+    };
+    let object = |actor: &Actor| match actor {
+        Actor::User => "you".to_string(),
+        Actor::Nucleus => "the Nucleus".to_string(),
+        Actor::Nucli => "Nucli".to_string(),
+        Actor::Tab(tab) => format!("agent {}", agent(tab)),
+        Actor::Fork(_) => "the idea chat".to_string(),
+    };
+    let who = subject(&entry.by);
     let (kind, what) = match &entry.event {
-        Event::Step { text, .. } => (Kind::Plan, format!("plans {text}")),
-        Event::Done { step } => (Kind::Done, format!("did {}", declared(step).unwrap_or_else(|| step.clone()))),
-        Event::Action { text } => (Kind::Action, text.clone()),
-        Event::Blocker { text, .. } => (Kind::Blocked, format!("is blocked: {text}")),
+        Event::Step { text, .. } => (Kind::Plan, format!("planned a step: {text}")),
+        Event::Done { step } => (Kind::Done, format!("completed {}", declared(step).unwrap_or_else(|| step.clone()))),
+        Event::Action { text } => (Kind::Action, format!("noted: {text}")),
+        Event::Blocker { text, .. } => (Kind::Blocked, format!("reported a blocker: {text}")),
         Event::Unblocked { blocker } => {
-            (Kind::Unblocked, format!("cleared {}", declared(blocker).unwrap_or_else(|| blocker.clone())))
+            (Kind::Unblocked, format!("cleared the blocker {}", declared(blocker).unwrap_or_else(|| blocker.clone())))
         }
-        Event::Result { text } => (Kind::Result, format!("result: {text}")),
-        Event::Question { text, .. } => (Kind::Asked, format!("asks: {text}")),
-        Event::Answer { text, .. } => (Kind::Decided, format!("decided: {text}")),
+        Event::Result { text } => (Kind::Result, format!("recorded a result: {text}")),
+        Event::Question { text, .. } => (Kind::Asked, format!("asked: {text}")),
+        Event::Answer { text, .. } => (Kind::Decided, format!("answered: {text}")),
         Event::Child { idea, .. } => {
             let child = family.iter().any(|known| known.id == *idea);
-            (Kind::Handoff, format!("hands off {idea}{}", if child { "" } else { " (gone)" }))
+            (Kind::Handoff, format!("handed the work to {idea}{}", if child { "" } else { " (gone)" }))
         }
-        Event::Message { to, text } => (Kind::Message, format!("→ {}: {text}", name(to))),
+        Event::Message { to, text } => (Kind::Message, format!("sent {} a message: {text}", object(to))),
     };
     (kind, format!("{who} {what}"))
 }
@@ -421,23 +431,75 @@ pub(crate) fn waiting_question(
     Some(block.into_any_element())
 }
 
-pub(crate) fn item_rows(
+pub(crate) fn is_waiting(tab: &str, cx: &App) -> bool {
+    crate::store::store(cx)
+        .read(cx)
+        .session(tab)
+        .is_some_and(|session| session.read(cx).activity == Activity::Waiting && session.read(cx).exit.is_none())
+}
+
+pub(crate) fn needs_rows(state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+    let Some(root) = family.first() else { return Vec::new() };
+    let theme = ui::theme(cx);
+    let mut rows = Vec::new();
+    for need in crate::ideas::needs(&state.nucleus.ideas, family, |tab| is_waiting(tab, cx)) {
+        match need {
+            crate::ideas::Need::Agent { owner, tab } => {
+                let who = (owner.id != root.id).then(|| owner.title().to_string());
+                rows.extend(waiting_question(state, tab, who, cx));
+            }
+            crate::ideas::Need::Question { owner, entry } => rows.push(question(state, owner, entry, cx)),
+            crate::ideas::Need::Blocker { owner, id, text } => {
+                let event = Event::Unblocked { blocker: id.to_string() };
+                let (owner_id, row_id) = (owner.id.clone(), SharedString::from(format!("idea-item-{}:{id}", owner.id)));
+                let subject = format!("blocker {id}: {text}");
+                let reply = Reply::new(state, &owner_id, subject, cx);
+                let reply_button =
+                    reply.as_ref().map(|reply| reply.button(format!("reply-{row_id}"), cx).into_any_element());
+                let menu = {
+                    let (owner, event, text) = (owner_id.clone(), event.clone(), prefixed(root, owner, text));
+                    move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, None, reply.as_ref())
+                };
+                let click = cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    resolve(view, &owner_id, &event, cx);
+                });
+                let clear = note_ui::icon_action(format!("clear-{row_id}"), icons::CHECK, "Clear blocker", &theme)
+                    .self_start()
+                    .cursor_pointer()
+                    .on_click(click)
+                    .into_any_element();
+                let who = (owner.id != root.id).then(|| owner.id.clone());
+                let buttons = reply_button.into_iter().chain([clear]).collect();
+                rows.push(
+                    attention_row(icons::CROSS, text.to_owned(), who, buttons, &theme)
+                        .nucleus_menu(menu)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    rows
+}
+
+pub(crate) fn step_rows(
     state: &Workspace,
     family: &[&Idea],
     note: Option<&Note>,
-    needs: &mut Vec<AnyElement>,
     steps: &mut Vec<AnyElement>,
     cx: &Context<WorkspaceView>,
 ) {
     let Some(idea) = family.first() else { return };
     let theme = ui::theme(cx);
     for item in open_items(family, note.is_none()) {
+        if !matches!(item.event, Event::Done { .. }) {
+            continue;
+        }
         let owner = item.idea.id.clone();
         let id = SharedString::from(format!("idea-item-{owner}:{}", item.id));
         let text = prefixed(idea, item.idea, item.text);
-        let step = matches!(item.event, Event::Done { .. });
-        let quote = note.filter(|_| step).map(|note| crate::nucleus::quoted(&note.name, &note.title, &text));
-        let subject = format!("{} {}: {}", if step { "step" } else { "blocker" }, item.id, item.text);
+        let quote = note.map(|note| crate::nucleus::quoted(&note.name, &note.title, &text));
+        let subject = format!("step {}: {}", item.id, item.text);
         let reply = Reply::new(state, &owner, subject, cx);
         let reply_button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx).into_any_element());
         let menu = {
@@ -448,36 +510,21 @@ pub(crate) fn item_rows(
             cx.stop_propagation();
             resolve(view, &owner, &item.event, cx);
         });
-        if step {
-            let mark = note_ui::mark("○", theme.muted)
-                .id(id.clone())
-                .cursor_pointer()
-                .hover(|style| style.text_color(theme.accent))
-                .tooltip(ui::tooltip("Complete step"))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(click);
-            steps.push(
-                note_ui::row(format!("idea-row-{id}"), &theme)
-                    .nucleus_menu(menu)
-                    .child(mark)
-                    .child(div().flex_1().min_w_0().text_color(theme.text).child(text))
-                    .children(reply_button)
-                    .into_any_element(),
-            );
-        } else {
-            let clear = note_ui::icon_action(format!("clear-{id}"), icons::CHECK, "Clear blocker", &theme)
-                .self_start()
-                .cursor_pointer()
-                .on_click(click)
-                .into_any_element();
-            let who = (item.idea.id != idea.id).then(|| item.idea.id.clone());
-            let buttons = reply_button.into_iter().chain([clear]).collect();
-            needs.push(
-                attention_row(icons::CROSS, item.text.to_owned(), who, buttons, &theme)
-                    .nucleus_menu(menu)
-                    .into_any_element(),
-            );
-        }
+        let mark = note_ui::mark("○", theme.muted)
+            .id(id.clone())
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.accent))
+            .tooltip(ui::tooltip("Complete step"))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(click);
+        steps.push(
+            note_ui::row(format!("idea-row-{id}"), &theme)
+                .nucleus_menu(menu)
+                .child(mark)
+                .child(div().flex_1().min_w_0().text_color(theme.text).child(text))
+                .children(reply_button)
+                .into_any_element(),
+        );
     }
 }
 
@@ -510,16 +557,7 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
             summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()),
         );
     }
-    let mut needs = Vec::new();
-    let mut asked = std::collections::HashSet::new();
-    for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, &family) {
-        needs.push(question(state, member, entry, cx));
-    }
-    for member in &family {
-        if let Some(tab) = member.tab.as_ref().filter(|tab| asked.insert(*tab)) {
-            needs.extend(waiting_question(state, tab, (member.id != idea.id).then(|| member.title().to_string()), cx));
-        }
-    }
+    let needs = needs_rows(state, &family, cx);
     if plan {
         if section(note, "Needs you", needs.len(), None, rows, cx) {
             rows.extend(needs);
@@ -527,7 +565,7 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
         return;
     }
     let mut steps = Vec::new();
-    item_rows(state, &family, Some(note), &mut needs, &mut steps, cx);
+    step_rows(state, &family, Some(note), &mut steps, cx);
     if section(note, "Needs you", needs.len(), None, rows, cx) {
         rows.extend(needs);
     }
@@ -700,7 +738,7 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
         .flatten();
     let moment = Moment {
         exit: session.exit,
-        activity: session.activity,
+        activity: session.shown_activity(),
         attention: session.attention,
         background: session.background,
         limited,
@@ -921,11 +959,12 @@ pub(crate) fn card_mark(
         .into_iter()
         .map(|member| {
             let session = member.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
-            let agent = session.filter(|session| session.exit.is_none()).and_then(|session| match session.activity {
-                Activity::Waiting => Some(CardState::NeedsYou),
-                Activity::Working => Some(CardState::Working),
-                Activity::Idle => session.limited_until().map(CardState::Limited),
-            });
+            let agent =
+                session.filter(|session| session.exit.is_none()).and_then(|session| match session.shown_activity() {
+                    Activity::Waiting => Some(CardState::NeedsYou),
+                    Activity::Working => Some(CardState::Working),
+                    Activity::Idle => session.limited_until().map(CardState::Limited),
+                });
             (member, agent)
         })
         .collect();
@@ -939,7 +978,6 @@ pub(crate) fn card_mark(
         CardState::Idle => {
             let words = match idea.status {
                 Planned::Todo => "to do",
-                Planned::Postponed => "postponed",
                 Planned::Review => "ready for review",
                 _ => "idle",
             };
@@ -1128,7 +1166,7 @@ fn idea_rows(
         .child(title)
         .child(note_ui::trail_with(id.clone(), Some(value.into_any_element()), actions));
     let tab = idea.tab.clone().filter(|tab| view.store(cx).session(tab).is_some());
-    let card = idea.note.clone().filter(|name| *name != note.name);
+    let card = idea.note.clone().filter(|name| *name != note.name && !idea.hidden);
     let row = match (card, tab) {
         (None, None) => row,
         (card, tab) => row.cursor_pointer().on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
@@ -1163,7 +1201,7 @@ fn idea_rows(
                 .into_any_element(),
         );
     }
-    if idea.note.is_none() {
+    if idea.note.is_none() || idea.hidden {
         rows.extend(text_rows(state, idea, depth, cx));
         let children: Vec<&Idea> = crate::ideas::children(&state.nucleus.ideas, &idea.id).collect();
         for child in children {
@@ -1438,7 +1476,7 @@ mod tests {
             .filter(|(_, entry)| entry.by == Actor::User)
             .map(|(idea, entry)| describe(&family, idea, entry).1)
             .collect();
-        assert_eq!(activity, ["you did Build", "you cleared No key"]);
+        assert_eq!(activity, ["You completed Build", "You cleared the blocker No key"]);
     }
 
     #[test]
@@ -1474,13 +1512,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let expected = [
-            "feature hands off docs",
-            "docs asks: Formal?",
-            "you decided: Yes",
-            "feature did Build the API",
-            "nucleus → feature: Ship it today.",
-            "feature → docs: Formal it is.",
-            "feature result: Ready",
+            "Agent feature handed the work to docs",
+            "Agent docs asked: Formal?",
+            "You answered: Yes",
+            "Agent feature completed Build the API",
+            "The Nucleus sent agent feature a message: Ship it today.",
+            "Agent feature sent agent docs a message: Formal it is.",
+            "Agent feature recorded a result: Ready",
         ];
         assert_eq!(lines(false), expected[1..]);
         assert_eq!(lines(true), expected);

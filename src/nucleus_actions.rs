@@ -3,7 +3,7 @@ use gpui::{App, AppContext, Context, Window};
 use crate::control::short;
 use crate::ideas::{Idea, Pick, Status};
 use crate::menu;
-use crate::palette::{self, Palette};
+use crate::palette::{self, Item, Palette};
 use crate::session::Activity;
 use crate::store::{self, Workspace};
 use crate::uplink::protocol::{NotePick, NucleusAction};
@@ -106,6 +106,69 @@ fn remove_item(workspace: &str, idea: &Idea, cx: &mut App) {
     let args = strings(&["idea", "remove", &idea.id]);
     let (title, id) = (idea.title().to_string(), idea.id.clone());
     run(workspace, args, cx, move |_, _| Some(removed(&title, &id)));
+}
+
+fn removal_prompt(removal: &crate::ideas::Removal) -> (String, String) {
+    let detail = match removal.children {
+        0 => "This cannot be undone.".to_string(),
+        1 => "1 child task goes with it. This cannot be undone.".to_string(),
+        count => format!("{count} child tasks go with it. This cannot be undone."),
+    };
+    (format!("Remove {}?", removal.title), detail)
+}
+
+fn confirm_remove(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    let Some(removal) = crate::ideas::removal(&state.nucleus.ideas, &idea.id) else { return };
+    let (title, detail) = removal_prompt(&removal);
+    let theme = crate::ui::theme(cx);
+    let workspace = view.workspace.clone();
+    let remove =
+        Item::new("Remove", move |_, _, cx| remove_item(&workspace, &idea, cx)).glyph(icons::TRASH, Some(theme.red));
+    let cancel = Item::new("Cancel", |_, _, _| {}).glyph(icons::CLOSE, None);
+    let palette = cx.new(|cx| Palette::new(&title, &detail, vec![remove, cancel], 1, cx));
+    view.show_palette(palette, window, cx);
+}
+
+pub fn show_card(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let workspace = view.workspace.clone();
+    store::store(cx).update(cx, |store, cx| store.set_card(&workspace, idea, true, cx));
+    nucleus::go_to_chat(view, window, cx);
+    let name = view
+        .state(cx)
+        .and_then(|state| find(state, idea))
+        .and_then(|idea| idea.note)
+        .unwrap_or_else(|| crate::ideas::PLAN.into());
+    crate::nucleus_view::flash(view, name, cx);
+}
+
+pub fn open_card(
+    view: &mut WorkspaceView,
+    idea: &str,
+    fallback: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let own = view.state(cx).and_then(|state| {
+        find(state, idea).map(|found| (crate::ideas::card_shown(&state.nucleus.notes, &found), found.note))
+    });
+    match own {
+        Some((false, Some(_))) if view.state(cx).is_some_and(|state| state.host.is_none()) => {
+            show_card(view, idea, window, cx)
+        }
+        Some((_, Some(name))) => {
+            nucleus::go_to_chat(view, window, cx);
+            crate::nucleus_view::flash(view, name, cx);
+        }
+        _ => {
+            nucleus::go_to_chat(view, window, cx);
+            crate::nucleus_view::flash(view, fallback.to_string(), cx);
+        }
+    }
+}
+
+fn hide_card(workspace: &str, idea: &str, cx: &mut App) {
+    store::store(cx).update(cx, |store, cx| store.set_card(workspace, idea, false, cx));
 }
 
 pub fn prompt_item(
@@ -404,11 +467,19 @@ pub fn idea_menu(view: &WorkspaceView, idea: &str, cx: &App) -> Vec<menu::Item> 
     let mut items = Vec::new();
     let local = state.host.is_none();
     let open = idea.status.open();
-    if let Some(name) = idea.note.clone() {
+    let shown = crate::ideas::card_shown(&state.nucleus.notes, &idea);
+    if shown && let Some(name) = idea.note.clone() {
         items.push(menu::action("Open Card", move |view, window, cx| {
             nucleus::go_to_chat(view, window, cx);
             crate::nucleus_view::flash(view, name.clone(), cx)
         }));
+    }
+    if local {
+        let id = idea.id.clone();
+        match shown {
+            true => items.push(menu::action("Hide Card", move |view, _, cx| hide_card(&view.workspace, &id, cx))),
+            false => items.push(menu::action("Show Card", move |view, window, cx| show_card(view, &id, window, cx))),
+        }
     }
     match idea.tab.as_ref().filter(|tab| store::store(cx).read(cx).session(tab).is_some()) {
         Some(tab) => items.extend(agent_menu(state, tab, None, true, cx)),
@@ -437,7 +508,9 @@ pub fn idea_menu(view: &WorkspaceView, idea: &str, cx: &App) -> Vec<menu::Item> 
     }
     if local {
         let gone = idea.clone();
-        items.push(menu::action("Remove Item", move |view, _, cx| remove_item(&view.workspace, &gone, cx)));
+        items.push(menu::action("Remove Item…", move |view, window, cx| {
+            confirm_remove(view, gone.clone(), window, cx)
+        }));
     }
     items.push(menu::Item::Separator);
     items.push(menu::copy("Copy Text", idea.title()));
@@ -530,6 +603,27 @@ pub fn agent_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Con
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirms_a_removal_with_the_task_and_its_children() {
+        let mut ideas = vec![
+            Idea { id: "plan".into(), ..Default::default() },
+            Idea { id: "a".into(), title: "Login".into(), parent: Some("plan".into()), ..Default::default() },
+            Idea { id: "b".into(), parent: Some("a".into()), ..Default::default() },
+            Idea { id: "c".into(), parent: Some("b".into()), ..Default::default() },
+        ];
+        let removal = crate::ideas::removal(&ideas, "a").unwrap();
+        let (title, detail) = removal_prompt(&removal);
+        assert_eq!(title, "Remove Login?");
+        assert_eq!(detail, "2 child tasks go with it. This cannot be undone.");
+        let leaf = crate::ideas::removal(&ideas, "c").unwrap();
+        assert_eq!(removal_prompt(&leaf).1, "This cannot be undone.");
+        ideas.truncate(2);
+        assert_eq!(
+            removal_prompt(&crate::ideas::removal(&ideas, "plan").unwrap()).1,
+            "1 child task goes with it. This cannot be undone."
+        );
+    }
 
     #[test]
     fn item_picks_follow_the_check_state() {

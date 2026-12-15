@@ -291,7 +291,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli tabs                              tabs you can reach: id, kind, program, agent profile,
                                           status, title; (branch <name>) marks a tab in a worktree
                                           of its own, (nucleus) the tabs the Nucleus started or
-                                          messaged, which report to it
+                                          messaged, which report to it, (subagent of <id>) a
+                                          subagent of that tab, shown as a tab of its own
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start, with the usage
                                           limits a running tab of the profile reports (for the
@@ -318,7 +319,9 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           (- reads the text from stdin); refused while the tab
                                           shows a question, menu or dialog; says whether the
                                           message reached the agent's conversation (not checked
-                                          for / and ! commands)
+                                          for / and ! commands); a subagent tab cannot be typed
+                                          into, so the message goes to its parent agent with a
+                                          mention of the subagent, and the reply says so
   nucli keys <tab> <key>...               press keys: enter, escape, up, down, tab, space, y, 1, ctrl-c
   nucli close <tab>                       close a tab
   nucli review [-p <project>] [--check <reported check>]... [--option <next step>]... <note> [file...]
@@ -335,7 +338,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
   nucli note <name> --move <item> --group <group>
                                           move a line and the lines under it to the end of a group
   nucli note <name> --remove <item>       remove a line and the lines under it
-  nucli note rm <name>... | --all         remove notes, with the ideas they show
+  nucli note rm <name>... | --all         remove notes; a card of an idea is hidden and its idea stays
   nucli notes                             the notes, with their text
   nucli idea help                         track all work as ideas: the plan, pieces of work, steps, statuses,
                                           checks, agents, questions and results
@@ -462,13 +465,18 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
                 let session = entity.read(cx);
                 let you = if caller == Some(session.id.as_str()) { " (you)" } else { "" };
                 let nucleus = if session.supervised { " (nucleus)" } else { "" };
+                let sub = session
+                    .subagent
+                    .as_ref()
+                    .map(|link| format!(" (subagent of {})", short(&link.parent)))
+                    .unwrap_or_default();
                 let branch = session
                     .worktree
                     .as_ref()
                     .map(|worktree| format!(" (branch {})", worktree.branch))
                     .unwrap_or_default();
                 format!(
-                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{you}",
+                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{sub}{you}",
                     short(&session.id),
                     kind_label(session),
                     program(session),
@@ -684,6 +692,16 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     let id = short(&session.id).to_string();
     if Some(session.id.as_str()) == caller {
         return Err("That is your own tab.".into());
+    }
+    if session.subagent.is_some() {
+        let full = session.id.clone();
+        let parent = store::store(cx).update(cx, |store, cx| store.tell_parent(&full, &text, cx));
+        let Some(parent) = parent else { return Err(format!("The parent agent of tab {id} is gone.")) };
+        let reply = format!(
+            "Tab {id} is a subagent and cannot be typed into: the message went to its parent agent {} with a mention of the subagent.",
+            short(&parent)
+        );
+        return Ok(Box::new(move || Ok(reply)));
     }
     if session.exit.is_some() {
         return Err(format!("Tab {id} has exited."));
@@ -1129,10 +1147,18 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         if !missing.is_empty() {
             return Err(format!("No note {}. Run `nucli notes`.", missing.join(", ")));
         }
+        let (mut gone, mut hidden) = (Vec::new(), Vec::new());
         for name in &names {
-            store.update(cx, |store, cx| store.remove_note(&workspace, name, cx));
+            match store.update(cx, |store, cx| store.remove_note(&workspace, name, cx)) {
+                crate::ideas::Removed::Card => hidden.push(name.clone()),
+                _ => gone.push(name.clone()),
+            }
         }
-        return Ok(format!("Removed {}.", if names.is_empty() { "no notes".into() } else { names.join(", ") }));
+        let mut reply = format!("Removed {}.", if gone.is_empty() { "no notes".into() } else { gone.join(", ") });
+        if !hidden.is_empty() {
+            reply.push_str(&format!(" Hid the cards {}; their ideas stay.", hidden.join(", ")));
+        }
+        return Ok(reply);
     }
     let mut rest = args.iter();
     let name = rest.next().filter(|name| !name.starts_with("--")).ok_or("Name the note: nucli note <name> [text].")?;
@@ -1222,6 +1248,14 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
             format!("{}{body}", head.join(" · "))
         })
         .collect();
+    let hidden: Vec<String> = state
+        .nucleus
+        .ideas
+        .iter()
+        .filter(|idea| idea.hidden)
+        .map(|idea| format!("{} · card of idea {} · hidden", idea.note.as_deref().unwrap_or(&idea.id), idea.id))
+        .collect();
+    let lines: Vec<String> = lines.into_iter().chain(hidden).collect();
     Ok(if lines.is_empty() { "No notes.".into() } else { lines.join("\n") })
 }
 

@@ -27,7 +27,6 @@ pub struct Flash {
 }
 
 pub fn flash(view: &mut WorkspaceView, name: String, cx: &mut Context<WorkspaceView>) {
-    view.maximized = None;
     view.flash.note = Some((name, std::time::Instant::now()));
     view.flash.scroll = true;
     cx.notify();
@@ -519,7 +518,7 @@ fn remove_note(view: &WorkspaceView, name: &str, cx: &mut App) {
 
 pub fn remove(workspace: &str, name: &str, cx: &mut App) {
     crate::store::store(cx).update(cx, |store, cx| {
-        if store.remove_note(workspace, name, cx) {
+        if store.remove_note(workspace, name, cx) == crate::ideas::Removed::Note {
             store.tell_nucleus(workspace, format!("[nucli] the user removed the note {name}."), cx);
         }
     });
@@ -547,7 +546,7 @@ pub fn open_note_editor(
     view.show_palette(palette, window, cx);
 }
 
-fn note_menu(note: &Note) -> Vec<menu::Item> {
+fn note_menu(note: &Note, card: bool) -> Vec<menu::Item> {
     let name = note.name.clone();
     let named = move || name.clone();
     let mut items = Vec::new();
@@ -595,7 +594,9 @@ fn note_menu(note: &Note) -> Vec<menu::Item> {
     }
     items.push(menu::Item::Separator);
     let remove = named();
-    items.push(menu::action("Remove", move |view, _, cx| remove_note(view, &remove, cx)));
+    items.push(menu::action(if card { "Hide Card" } else { "Remove" }, move |view, _, cx| {
+        remove_note(view, &remove, cx)
+    }));
     items
 }
 
@@ -768,13 +769,7 @@ fn change_lines(
     ]
 }
 
-fn note_card(
-    view: &WorkspaceView,
-    state: &Workspace,
-    note: &Note,
-    maximized: bool,
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
+fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match &note.changes {
@@ -802,7 +797,7 @@ fn note_card(
     let questions = idea
         .map_or(0, |idea| idea_view::family(state, idea).iter().map(|member| member.pending().len()).sum::<usize>());
     let (done, total) = if idea.is_some() { (0, 0) } else { progress(&note.text) };
-    let (fold, remove, grow) = (name.clone(), name.clone(), name.clone());
+    let (fold, remove) = (name.clone(), name.clone());
     let chevron = if note.folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let fold_note = cx.listener(move |view, _, _, cx| {
         cx.stop_propagation();
@@ -838,7 +833,7 @@ fn note_card(
             id.clone(),
             value,
             vec![
-                action("remove", icons::CLOSE, "Remove the note")
+                action("remove", icons::CLOSE, if idea.is_some() { "Hide the card" } else { "Remove the note" })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         remove_note(view, &remove, cx);
@@ -847,14 +842,10 @@ fn note_card(
             ],
         ))
         .cursor_pointer()
-        .child(chevron.id(SharedString::from(format!("note-fold-{name}"))).on_click(fold_note))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            cx.stop_propagation();
-            view.maximized = (!maximized).then(|| grow.clone());
-            cx.notify();
-        }));
+        .child(chevron)
+        .on_click(fold_note);
     let mut lines = Vec::new();
-    if maximized || !note.folded {
+    if !note.folded {
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
@@ -863,7 +854,7 @@ fn note_card(
         crate::idea_view::work_rows(view, state, note, &mut lines, cx);
         crate::idea_view::rows_bottom(view, state, note, &mut lines, cx);
     }
-    let mut items = note_menu(note);
+    let mut items = note_menu(note, idea.is_some());
     let mut own = Vec::new();
     if let Some(path) = &note.changes {
         own = crate::nucleus_menu::project(view, path, cx);
@@ -881,14 +872,9 @@ fn note_card(
     frame(id.clone(), tint, watched, &theme)
         .relative()
         .when(questions > 0, |this| this.border_color(theme.orange))
-        .when(!maximized, |this| {
-            this.on_drag(
-                DraggedNote { name: name.clone(), grab: Default::default() },
-                |drag: &DraggedNote, offset, _, cx| {
-                    drag.grab.set(offset);
-                    cx.new(|_| gpui::Empty)
-                },
-            )
+        .on_drag(DraggedNote { name: name.clone(), grab: Default::default() }, |drag: &DraggedNote, offset, _, cx| {
+            drag.grab.set(offset);
+            cx.new(|_| gpui::Empty)
         })
         .nucleus_menu(move |_, _| items.clone())
         .child(bar)
@@ -898,15 +884,13 @@ fn note_card(
                 div().flex().flex_col().gap(px(2.0)).px(px(note_ui::PAD)).pt(px(6.0)).pb(px(8.0)).children(lines),
             )
         })
-        .when(!maximized, |this| {
-            this.child(
-                canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-        })
+        .child(
+            canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
         .into_any_element()
 }
 
@@ -1026,7 +1010,7 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
     let [left_scroll, right_scroll] = &view.flash.columns;
     for note in shown {
-        let card = note_card(view, state, note, false, cx);
+        let card = note_card(view, state, note, cx);
         match position(note) {
             Some(at) => {
                 let x = at.x.min(area.width - width).max(px(0.0));
@@ -1258,27 +1242,6 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             .into_any_element();
     }
     let Notes { left, right, placed } = notes(view, &state, window, cx);
-    let maximized = view
-        .maximized
-        .as_ref()
-        .and_then(|name| state.nucleus.notes.iter().find(|note| &note.name == name))
-        .map(|note| note_card(view, &state, note, true, cx))
-        .map(|card| {
-            div()
-                .id("nucleus-maximized")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .flex_col()
-                .items_center()
-                .overflow_y_scroll()
-                .p(px(8.0))
-                .bg(theme.background)
-                .child(div().flex_none().w_full().max_w(px(900.0)).flex().flex_col().child(card))
-        });
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
     let overlay = matches!(active, Tab::Chat | Tab::Session(_));
@@ -1336,7 +1299,6 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             .children(right)
             .children(after)
             .children(placed)
-            .children(maximized)
             .when(cx.has_active_drag(), |this| {
                 this.child(
                     div().id("nucleus-drop").absolute().top_0().left_0().size_full().on_drop(

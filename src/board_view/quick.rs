@@ -20,7 +20,7 @@ enum Quick {
     OpenChat,
     Answer,
     Unblock,
-    Postpone,
+    MoveToTodo,
     Changes,
     Land,
     Approve,
@@ -61,7 +61,7 @@ fn actions(column: Column, available: &Available) -> Vec<Quick> {
             (work == Decision::Ask(Action::Answer)).then_some(Answer),
             (work == Decision::Ask(Action::Unblock)).then_some(Unblock),
             available.watch.then_some(Watch),
-            (target(Column::Todo) == Decision::Now(Action::Postpone)).then_some(Postpone),
+            (target(Column::Todo) == Decision::Now(Action::MoveToTodo)).then_some(MoveToTodo),
         ]
         .into_iter()
         .flatten()
@@ -90,7 +90,7 @@ impl Quick {
             Self::OpenChat => (icons::NUCLEUS, "Open in Chat"),
             Self::Answer => (icons::REPLY, "Answer question"),
             Self::Unblock => (icons::CONTINUE, "Clear blocker"),
-            Self::Postpone => (icons::CLOCK, "Postpone to To Do"),
+            Self::MoveToTodo => (icons::CLOCK, "Move to To do"),
             Self::Changes => (icons::CHANGES, "Review changes"),
             Self::Land => (icons::BRANCH, "Land branch"),
             Self::Approve => (icons::CHECK, "Approve review"),
@@ -182,7 +182,7 @@ fn run(view: &mut WorkspaceView, key: &str, action: Quick, window: &mut Window, 
                 nucleus_actions::message_agent(view, tab, window, cx);
             }
         }
-        Quick::Postpone => drag::postpone(view, key, cx),
+        Quick::MoveToTodo => drag::move_to_todo(view, key, cx),
         Quick::Changes => {
             if let Some(project) = changes(state, card) {
                 let tab = crate::nucleus_tabs::Tab::View(crate::persist::View::Changes, project);
@@ -213,10 +213,10 @@ mod tests {
         available.watch = true;
         available.send = true;
         assert_eq!(actions(Column::Working, &available), [Watch, Send, OpenChat]);
-        available.moves = [Now(Action::Postpone), Ask(Action::Answer), Refuse, Refuse, Refuse];
-        assert_eq!(actions(Column::NeedsYou, &available), [Answer, Watch, Postpone]);
+        available.moves = [Now(Action::MoveToTodo), Ask(Action::Answer), Refuse, Refuse, Refuse];
+        assert_eq!(actions(Column::NeedsYou, &available), [Answer, Watch, MoveToTodo]);
         available.moves[1] = Ask(Action::Unblock);
-        assert_eq!(actions(Column::NeedsYou, &available), [Unblock, Watch, Postpone]);
+        assert_eq!(actions(Column::NeedsYou, &available), [Unblock, Watch, MoveToTodo]);
         available.moves = [Refuse, Ask(Action::RequestChanges), Refuse, Refuse, Ask(Action::Approve)];
         available.changes = true;
         assert_eq!(actions(Column::Review, &available), [Changes, Approve, RequestChanges]);

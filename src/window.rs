@@ -53,7 +53,6 @@ pub struct WorkspaceView {
     pub nucleus_strip: gpui::ScrollHandle,
     pub board: crate::board_view::Board,
     pub flash: crate::nucleus_view::Flash,
-    pub maximized: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -239,7 +238,6 @@ impl WorkspaceView {
             nucleus_strip: Default::default(),
             board: crate::board_view::Board::new(cx),
             flash: Default::default(),
-            maximized: None,
             _subscriptions: subscriptions,
         }
     }

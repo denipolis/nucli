@@ -42,7 +42,7 @@ impl Parser<'_> {
             match block {
                 Block::Heading(title) => {
                     stack.clear();
-                    match Status::parse(title) {
+                    match Status::parse(title).or_else(|| Status::saved(title)) {
                         Some(status) => (group, custom) = (status, None),
                         None => {
                             let id = self.add(Idea { title: title.trim().into(), ..Default::default() }, parent);

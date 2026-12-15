@@ -4,21 +4,23 @@ use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::headline::{self, Tone, Worker, WorkerState};
 use super::{Card, Column, composer, idea_chat};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_ui, nucleus, nucleus_view, ui};
+use crate::{icons, idea_view, note_ui, ui};
 
 #[derive(Default)]
 pub(super) struct Detail {
     scroll: ScrollHandle,
     folded: HashSet<&'static str>,
+    activity: bool,
 }
 
 impl Card {
@@ -56,24 +58,24 @@ pub(super) fn back(
 #[derive(Default)]
 struct Content {
     needs: Vec<AnyElement>,
+    now: Vec<AnyElement>,
     steps: Vec<AnyElement>,
-    agents: Vec<AnyElement>,
     results: Vec<AnyElement>,
     activity: Vec<AnyElement>,
+    latest: Option<String>,
 }
 
 impl Content {
     fn ideas(&mut self, state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) {
         let Some(root) = family.first() else { return };
-        for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, family) {
-            self.needs.push(idea_view::question(state, member, entry, cx));
-        }
-        idea_view::item_rows(state, family, None, &mut self.needs, &mut self.steps, cx);
+        self.needs = idea_view::needs_rows(state, family, cx);
+        idea_view::step_rows(state, family, None, &mut self.steps, cx);
         for member in family {
             idea_view::checked_rows(state, root, member, &mut self.steps, true, cx);
             idea_view::checked_rows(state, root, member, &mut self.results, false, cx);
         }
         let mut entries = idea_view::activity(family);
+        self.latest = entries.last().map(|(member, entry)| idea_view::describe(family, member, entry).1);
         entries.reverse();
         idea_view::activity_rows(state, family, &entries, &mut self.activity, cx);
     }
@@ -86,17 +88,42 @@ impl Content {
         family: &[&Idea],
         cx: &mut Context<WorkspaceView>,
     ) {
+        let theme = ui::theme(cx);
         for tab in &card.tabs {
             let member = family.iter().copied().find(|idea| idea.tab.as_ref() == Some(tab));
-            let session = view.store(cx).session(tab).map(|session| session.read(cx));
-            let title =
-                member.map(|idea| idea.title().to_owned()).or_else(|| session.map(|session| session.display_title()));
-            self.needs.extend(idea_view::waiting_question(state, tab, title, cx));
             let progress = member.map(|idea| idea.progress()).unwrap_or_default();
             let owner = member.map_or(card.idea.as_str(), |idea| idea.id.as_str());
-            self.agents.push(preview::render(view, state, tab, member, owner, progress, cx));
+            let step = member.and_then(|idea| idea.steps().into_iter().find(|(_, done)| !done)).map(|(text, _)| text);
+            self.now.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when_some(step, |this, step| {
+                        this.child(div().text_color(theme.muted).child(format!("{} step: {step}", icons::ARROW_RIGHT)))
+                    })
+                    .child(preview::render(view, state, tab, member, owner, progress, cx))
+                    .into_any_element(),
+            );
         }
     }
+}
+
+fn workers(view: &WorkspaceView, card: &Card, cx: &App) -> Vec<Worker> {
+    card.tabs
+        .iter()
+        .map(|tab| {
+            let Some(session) = view.store(cx).session(tab).map(|session| session.read(cx)) else {
+                return Worker { name: "The agent".into(), state: WorkerState::Closed, action: None, ago: None };
+            };
+            Worker {
+                name: headline::agent_name(session),
+                state: headline::state_of(session),
+                action: headline::latest(session),
+                ago: session.output_age(),
+            }
+        })
+        .collect()
 }
 
 impl Detail {
@@ -159,7 +186,7 @@ impl Detail {
         let column = card.column;
         let (status, color, _) = column.labels(&theme);
         let tint = card.color.map_or(theme.accent, |color| color.color(theme.dark));
-        let chat = card.chat_note();
+        let (chat, idea) = (card.chat_note(), card.idea.clone());
         let action = |id: &'static str, glyph: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -193,10 +220,8 @@ impl Detail {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::BOLD)
-                    .cursor_pointer()
                     .tooltip(ui::tooltip(card.title.clone()))
-                    .child(card.title.clone())
-                    .on_click(cx.listener(move |view, _, window, cx| back(view, column, row, window, cx))),
+                    .child(card.title.clone()),
             )
             .when(!card.project.is_empty(), |bar| {
                 bar.child(
@@ -205,38 +230,95 @@ impl Detail {
             })
             .child(note_ui::meter(card.progress.0, card.progress.1, tint, &theme))
             .child(action("board-chat", icons::NUCLEUS, "Open in Chat").on_click(cx.listener(
-                move |view, _, window, cx| {
-                    nucleus::go_to_chat(view, window, cx);
-                    nucleus_view::flash(view, chat.clone(), cx);
-                },
+                move |view, _, window, cx| crate::nucleus_actions::open_card(view, &idea, &chat, window, cx),
             )));
         let mut content = Content::default();
         content.ideas(state, &family, cx);
         content.agents(view, state, card, &family, cx);
         let notes = idea_view::detail_rows(view, state, &card.idea, cx);
-        let has_work =
-            !content.needs.is_empty() || !content.steps.is_empty() || !notes.is_empty() || !content.results.is_empty();
+        let needs = crate::ideas::needs(&state.nucleus.ideas, &family, |tab| idea_view::is_waiting(tab, cx));
+        let (tone, line) = headline::headline(&needs, &workers(view, card, cx), column == Column::Done);
+        let (tone_color, tone_glyph) = match tone {
+            Tone::Attention => (theme.orange, icons::QUESTION),
+            Tone::Working => (theme.blue, icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()]),
+            Tone::Idle => (theme.muted, icons::DOT),
+            Tone::Done => (theme.green, icons::CHECK),
+        };
+        let status_line = div()
+            .id("board-status")
+            .flex_none()
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(6.0))
+            .bg(tone_color.opacity(0.08))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_none().text_color(tone_color).child(tone_glyph))
+            .child(div().flex_1().min_w_0().text_color(theme.text).child(line));
         let stack = || div().flex().flex_col().min_w_0().gap(px(12.0));
-        let work = stack()
+        let main_empty = content.needs.is_empty() && content.now.is_empty() && content.steps.is_empty();
+        let side_empty = notes.is_empty() && content.results.is_empty();
+        let main = stack()
             .children(detail.section("Needs you", theme.orange, content.needs, cx))
-            .children(detail.section("Steps", tint, content.steps, cx))
-            .children(detail.section("Task", tint, notes, cx))
-            .children(detail.section("Results", theme.green, content.results, cx));
-        let side = !content.agents.is_empty() || !content.activity.is_empty();
-        let people = stack()
-            .children(detail.section("Agents", theme.blue, content.agents, cx))
-            .children(detail.section("Activity", theme.muted, content.activity, cx));
-        let wide = has_work && window.viewport_size().width >= px(820.0);
+            .children(detail.section("Now", theme.blue, content.now, cx))
+            .children(detail.section("Steps", tint, content.steps, cx));
+        let side = stack().children(detail.section("Task", tint, notes, cx)).children(detail.section(
+            "Results",
+            theme.green,
+            content.results,
+            cx,
+        ));
+        let wide = !main_empty && !side_empty && window.viewport_size().width >= px(820.0);
         let body = div()
             .flex()
             .flex_none()
             .w_full()
             .max_w(px(1280.0))
-            .p(px(16.0))
+            .px(px(16.0))
+            .pt(px(16.0))
             .gap(px(12.0))
             .when(!wide, |body| body.flex_col())
-            .when(has_work, |body| body.child(work.when(wide, |work| work.flex_1())))
-            .when(side, |body| body.child(people.when(wide, |people| people.w(gpui::relative(0.4)))));
+            .when(!main_empty, |body| body.child(main.when(wide, |main| main.flex_1())))
+            .when(!side_empty, |body| body.child(side.when(wide, |side| side.w(gpui::relative(0.4)))));
+        let open = detail.activity;
+        let entries = content.activity.len();
+        let activity = (entries > 0).then(|| {
+            let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
+            let heading = div()
+                .id("board-activity")
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(note_ui::PAD))
+                .py(px(6.0))
+                .bg(theme.surface)
+                .cursor_pointer()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(detail) = &mut view.board.detail {
+                        detail.activity = !detail.activity;
+                        cx.notify();
+                    }
+                }))
+                .child(div().flex_none().text_color(theme.faint).child(chevron))
+                .child(div().flex_none().text_color(theme.muted).child(format!("Activity {entries}")))
+                .when(!open, |this| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.faint)
+                            .child(content.latest.clone().unwrap_or_default().replace(['\n', '\r'], " ")),
+                    )
+                });
+            div().flex_none().w_full().max_w(px(1280.0)).px(px(16.0)).pt(px(12.0)).child(
+                div().flex().flex_col().border_1().border_color(theme.border).child(heading).when(open, |this| {
+                    this.child(div().flex().flex_col().p(px(note_ui::PAD)).gap(px(4.0)).children(content.activity))
+                }),
+            )
+        });
         let key = card.key.clone();
         div()
             .id("board-detail")
@@ -249,6 +331,7 @@ impl Detail {
             .flex()
             .flex_col()
             .child(header)
+            .child(status_line)
             .child(
                 div()
                     .id("board-content")
@@ -260,6 +343,7 @@ impl Detail {
                     .flex_col()
                     .items_center()
                     .child(body)
+                    .children(activity)
                     .children(log)
                     .child(div().flex_none().h(padding)),
             )

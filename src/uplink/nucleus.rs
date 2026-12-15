@@ -25,6 +25,16 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         profile: nucleus.profile.clone(),
         starting: nucleus.starting,
         notes: nucleus.notes.iter().map(|note| note_out(note, &nucleus.ideas, store, cx)).collect(),
+        hidden: nucleus
+            .ideas
+            .iter()
+            .filter(|idea| idea.hidden)
+            .map(|idea| {
+                let name = idea.note.clone().unwrap_or_else(|| idea.id.clone());
+                let note = idea.parked_note.clone().unwrap_or_else(|| Note { name, ..Default::default() });
+                note_out(&note, &nucleus.ideas, store, cx)
+            })
+            .collect(),
         reviews: store
             .reviews
             .iter()
@@ -211,12 +221,18 @@ pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) 
     nucleus.tab = shared.tab.as_ref().map(|tab| mirror_id(key, &tab.id));
     nucleus.profile = shared.profile.clone();
     nucleus.starting = shared.starting;
-    nucleus.notes = shared.notes.iter().map(|note| note_in(note, key)).collect();
+    nucleus.notes = shared.notes.iter().chain(&shared.hidden).map(|note| note_in(note, key)).collect();
     nucleus.reviews = shared.reviews.clone();
     nucleus.ideas.clear();
     let tabs: Vec<String> = remote.all_projects().flat_map(|project| project.tabs.clone()).collect();
     let nucleus = &mut remote.nucleus;
     crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
+    let hidden: Vec<&str> = shared.hidden.iter().map(|note| note.name.as_str()).collect();
+    for idea in nucleus.ideas.iter_mut().filter(|idea| idea.note.as_deref().is_some_and(|name| hidden.contains(&name)))
+    {
+        idea.hidden = true;
+    }
+    nucleus.notes.retain(|note| !hidden.contains(&note.name.as_str()));
 }
 
 fn note_in(note: &RemoteNote, key: &Key) -> Note {
@@ -390,5 +406,60 @@ mod tests {
         assert_eq!(mirrored.hosted.and_then(|hosted| hosted.decides), Some(Duration::from_secs(90)));
         let notes = vec![note_in(&note, &key)];
         assert!(crate::note_text::target(&notes, "3f2a9c1d").is_some());
+    }
+
+    #[test]
+    fn mirrors_hidden_tasks_without_showing_their_cards() {
+        use crate::ideas::{Idea, sync_notes};
+        let mut notes = Vec::new();
+        let mut ideas = Vec::new();
+        crate::ideas::ensure_plan(&mut notes, &mut ideas);
+        let work = Idea {
+            id: "work".into(),
+            title: "Build login".into(),
+            parent: Some("plan".into()),
+            tab: Some("agent".into()),
+            ..Default::default()
+        };
+        ideas.push(work);
+        sync_notes(&mut notes, &mut ideas);
+        crate::ideas::hide(&mut notes, &mut ideas, "work");
+        let out = |name: &str, ideas: &[Idea]| {
+            let card = crate::ideas::of_note(ideas, name).unwrap();
+            RemoteNote { name: name.into(), text: crate::ideas::project(ideas, card), ..Default::default() }
+        };
+        let shared =
+            RemoteNucleus { notes: vec![out("plan", &ideas)], hidden: vec![out("work", &ideas)], ..Default::default() };
+        let mut remote = Workspace::new("Remote");
+        apply(&mut remote, Some(&shared), &[1; 32]);
+        let found = remote.nucleus.ideas.iter().find(|idea| idea.title() == "Build login").unwrap();
+        assert!(found.hidden);
+        assert!(crate::ideas::card_shown(&remote.nucleus.notes, &remote.nucleus.ideas[0]));
+        assert!(!crate::ideas::card_shown(&remote.nucleus.notes, found));
+        let old = RemoteNucleus { notes: shared.notes.clone(), ..Default::default() };
+        apply(&mut remote, Some(&old), &[1; 32]);
+        assert!(remote.nucleus.ideas.iter().all(|idea| !idea.hidden));
+        let wire = serde_json::to_string(&old).unwrap();
+        let without: serde_json::Value = {
+            let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            value.as_object_mut().unwrap().remove("hidden");
+            value
+        };
+        let read: RemoteNucleus = serde_json::from_value(without).unwrap();
+        assert!(read.hidden.is_empty());
+    }
+
+    #[test]
+    fn older_peers_group_moved_out_work_under_the_old_heading_as_todo() {
+        let text = "- [ ] Active\n\n## Postponed\n\n- [ ] Waiting task";
+        let shared = RemoteNucleus {
+            notes: vec![RemoteNote { name: "plan".into(), text: text.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut remote = Workspace::new("Remote");
+        apply(&mut remote, Some(&shared), &[1; 32]);
+        let task = remote.nucleus.ideas.iter().find(|idea| idea.title() == "Waiting task").unwrap();
+        assert_eq!(task.status, crate::ideas::Status::Todo);
+        assert!(task.status.open());
     }
 }
