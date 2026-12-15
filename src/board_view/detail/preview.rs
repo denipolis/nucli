@@ -105,7 +105,9 @@ pub(super) fn render(
         let screen = session.terminal.screen_lines();
         let pending = member.and_then(|idea| {
             idea.pending().into_iter().find_map(|entry| match &entry.event {
-                Event::Question { id, text, options } => Some((idea.id.as_str(), id.as_str(), text.as_str(), options)),
+                Event::Question { id, text, options, .. } => {
+                    Some((idea.id.as_str(), id.as_str(), text.as_str(), options))
+                }
                 _ => None,
             })
         });

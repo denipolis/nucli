@@ -94,12 +94,14 @@ struct Attention {
 }
 
 impl Attention {
-    fn for_idea(idea: &Idea) -> Option<(Status, Self)> {
-        let (status, text) = match idea.pending().first().map(|entry| &entry.event) {
-            Some(Event::Question { text, .. }) => (Status::Waiting, text.as_str()),
-            _ => (Status::Blocked, *idea.blockers().first()?),
+    fn for_member(idea: &Idea, question: Option<(&Idea, &crate::ideas::Entry)>) -> Option<(Status, Self)> {
+        let (status, owner, text) = match question {
+            Some((owner, crate::ideas::Entry { event: Event::Question { text, .. }, .. })) => {
+                (Status::Waiting, owner, text.as_str())
+            }
+            _ => (Status::Blocked, idea, *idea.blockers().first()?),
         };
-        Some((status, Self { owner: idea.id.clone(), text: text.to_owned() }))
+        Some((status, Self { owner: owner.id.clone(), text: text.to_owned() }))
     }
 }
 
@@ -158,7 +160,8 @@ fn card(state: &Workspace, idea: &Idea, status: &impl Fn(&str) -> Status) -> Car
     let mut tab = None;
     let mut members: Vec<String> = Vec::new();
     for member in &family {
-        let need = Attention::for_idea(member);
+        let questions = crate::ideas::pending_questions(ideas, &[*member]);
+        let need = Attention::for_member(member, questions.first().copied());
         let priority = need.as_ref().map_or(Status::Idle, |(status, _)| *status);
         let current = member.tab.as_deref().map_or(Status::Idle, status).max(priority);
         if let Some(id) = &member.tab
@@ -442,10 +445,13 @@ fn answer_target(state: &Workspace, card: &Card, waiting: impl Fn(&str) -> bool)
         return Some(Answer::Agent(tab.clone()));
     }
     let owner = &card.attention.as_ref()?.owner;
-    let idea = state.nucleus.ideas.iter().find(|idea| &idea.id == owner)?;
-    idea.pending().into_iter().find_map(|entry| match &entry.event {
-        Event::Question { id, .. } => Some(Answer::Idea(owner.clone(), id.clone())),
-        _ => None,
+    let root = state.nucleus.ideas.iter().find(|idea| idea.id == card.idea)?;
+    let family = crate::ideas::family(&state.nucleus.ideas, root);
+    crate::ideas::pending_questions(&state.nucleus.ideas, &family).into_iter().find_map(|(idea, entry)| {
+        match &entry.event {
+            Event::Question { id, .. } if &idea.id == owner => Some(Answer::Idea(owner.clone(), id.clone())),
+            _ => None,
+        }
     })
 }
 
@@ -953,7 +959,7 @@ mod tests {
         let card = |state: &Workspace| cards(state, |_| Status::Idle).remove(0);
         assert_eq!(answer_target(&state, &card(&state), |_| false), None);
         assert_eq!(answer_target(&state, &card(&state), |_| true), Some(Answer::Agent("writer".into())));
-        add(&mut state, Event::Question { id: "tone".into(), text: "Tone?".into(), options: vec![] });
+        add(&mut state, Event::Question { about: None, id: "tone".into(), text: "Tone?".into(), options: vec![] });
         assert_eq!(answer_target(&state, &card(&state), |_| false), Some(Answer::Idea("docs".into(), "tone".into())));
     }
 
@@ -989,7 +995,7 @@ mod tests {
         assert!(waiting[0].attention.is_none());
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::NeedsYou);
         add(&mut state, Event::Unblocked { blocker: "access".into() });
-        add(&mut state, Event::Question { id: "confirm".into(), text: "Ready?".into(), options: vec![] });
+        add(&mut state, Event::Question { about: None, id: "confirm".into(), text: "Ready?".into(), options: vec![] });
         let visible = cards(&state, |_| Status::Idle);
         assert_eq!(visible[0].column, Column::NeedsYou);
         assert_eq!(visible[0].tab.as_deref(), Some("writer"));
@@ -1078,7 +1084,12 @@ mod tests {
             &mut state.nucleus.ideas,
             "docs",
             Actor::Tab("writer".into()),
-            Event::Question { id: "tone".into(), text: "Which tone?".into(), options: vec!["Formal".into()] },
+            Event::Question {
+                about: None,
+                id: "tone".into(),
+                text: "Which tone?".into(),
+                options: vec!["Formal".into()],
+            },
         )
         .unwrap();
         let card = |state: &Workspace| cards(state, |_| Status::Waiting).remove(0);

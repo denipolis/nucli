@@ -66,10 +66,8 @@ impl Content {
     fn ideas(&mut self, state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) {
         let theme = ui::theme(cx);
         let Some(root) = family.first() else { return };
-        for member in family {
-            for entry in member.pending() {
-                self.needs.push(idea_view::question(state, member, entry, cx));
-            }
+        for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, family) {
+            self.needs.push(idea_view::question(state, member, entry, cx));
         }
         idea_view::item_rows(family, None, &mut self.needs, &mut self.steps, cx);
         for member in family {
@@ -293,5 +291,52 @@ impl Detail {
                 cx.stop_propagation();
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ideas::{self, Actor, Event};
+
+    #[test]
+    fn detail_shares_questions_and_options_with_their_owners() {
+        let mut state = Workspace::new("Sample");
+        let all = &mut state.nucleus.ideas;
+        for (id, parent) in [("plan", None), ("panel", Some("plan")), ("label", Some("panel"))] {
+            all.push(Idea { id: id.into(), parent: parent.map(String::from), ..Default::default() });
+        }
+        let options = vec!["Amber".into(), "Blue".into()];
+        for (owner, id, about) in [
+            ("plan", "contrast", Some("panel")),
+            ("plan", "spacing", None),
+            ("panel", "finish", None),
+            ("label", "color", None),
+        ] {
+            let event = Event::Question {
+                id: id.into(),
+                text: format!("Choose {id}"),
+                options: options.clone(),
+                about: about.map(String::from),
+            };
+            ideas::record(all, owner, Actor::Nucleus, event).unwrap();
+        }
+        let visible = |all: &[Idea], root| {
+            let family = ideas::family(all, &all[root]);
+            ideas::pending_questions(all, &family)
+                .into_iter()
+                .map(|(owner, entry)| match &entry.event {
+                    Event::Question { id, options, .. } => (owner.id.clone(), id.clone(), options.clone()),
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |owner: &str, id: &str| (owner.to_owned(), id.to_owned(), options.clone());
+        assert_eq!(visible(all, 1), [row("panel", "finish"), row("label", "color"), row("plan", "contrast")]);
+        assert_eq!(visible(all, 2), [row("label", "color")]);
+        let (owner, question, choices) = visible(all, 1).pop().unwrap();
+        ideas::record(all, &owner, Actor::User, Event::Answer { question, text: choices[1].clone() }).unwrap();
+        assert_eq!(visible(all, 1), [row("panel", "finish"), row("label", "color")]);
+        assert_eq!(visible(all, 0), [row("plan", "spacing"), row("panel", "finish"), row("label", "color")]);
     }
 }

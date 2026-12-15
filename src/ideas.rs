@@ -33,16 +33,45 @@ impl Actor {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Step { id: String, text: String },
-    Done { step: String },
-    Action { text: String },
-    Blocker { id: String, text: String },
-    Unblocked { blocker: String },
-    Result { text: String },
-    Question { id: String, text: String, options: Vec<String> },
-    Answer { question: String, text: String },
-    Child { idea: String, tab: String },
-    Message { to: Actor, text: String },
+    Step {
+        id: String,
+        text: String,
+    },
+    Done {
+        step: String,
+    },
+    Action {
+        text: String,
+    },
+    Blocker {
+        id: String,
+        text: String,
+    },
+    Unblocked {
+        blocker: String,
+    },
+    Result {
+        text: String,
+    },
+    Question {
+        id: String,
+        text: String,
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+    },
+    Answer {
+        question: String,
+        text: String,
+    },
+    Child {
+        idea: String,
+        tab: String,
+    },
+    Message {
+        to: Actor,
+        text: String,
+    },
 }
 
 impl Event {
@@ -308,6 +337,27 @@ pub fn family<'a>(ideas: &'a [Idea], root: &'a Idea) -> Vec<&'a Idea> {
     found
 }
 
+pub fn ancestors<'a>(ideas: &'a [Idea], idea: &'a Idea) -> impl Iterator<Item = &'a Idea> {
+    std::iter::successors(Some(idea), |member| {
+        let parent = member.parent.as_ref()?;
+        ideas.iter().find(|known| known.id == *parent)
+    })
+    .skip(1)
+}
+
+pub fn pending_questions<'a>(ideas: &'a [Idea], family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
+    let own = family.iter().flat_map(|&member| member.pending().into_iter().map(move |entry| (member, entry)));
+    let inherited = family.first().into_iter().flat_map(|root| {
+        ancestors(ideas, root).flat_map(move |owner| {
+            owner.pending().into_iter().filter_map(move |entry| match &entry.event {
+                Event::Question { about: Some(about), .. } if about == &root.id => Some((owner, entry)),
+                _ => None,
+            })
+        })
+    });
+    own.chain(inherited).collect()
+}
+
 pub fn children<'a>(ideas: &'a [Idea], parent: &'a str) -> impl Iterator<Item = &'a Idea> + 'a {
     ideas.iter().filter(move |idea| idea.parent.as_deref() == Some(parent))
 }
@@ -500,10 +550,10 @@ pub fn change<T>(
 
 pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<Recorded, String> {
     let at = next(ideas);
-    let idea = ideas.iter_mut().find(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
+    let index = ideas.iter().position(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
+    let idea = &ideas[index];
     let allowed = match &event {
         Event::Answer { .. } => by.manages(),
-        Event::Question { .. } => idea.assigned_to(&by),
         Event::Child { .. } | Event::Message { .. } => {
             return Err("Use `nucli idea child` to link a child agent.".into());
         }
@@ -515,6 +565,12 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
             _ => format!("Idea {id} is not assigned to you."),
         });
     }
+    if let Event::Question { about: Some(about), .. } = &event
+        && !ideas.iter().any(|target| target.id == *about && ancestors(ideas, target).any(|parent| parent.id == id))
+    {
+        return Err(format!("Idea {about} must be a descendant of {id}."));
+    }
+    let idea = &mut ideas[index];
     let same = |previous: &Entry| previous.by == by && previous.event == event;
     if let Some(key) = event.declares()
         && let Some(previous) = idea.declared(key)
@@ -633,7 +689,8 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
         session.update(cx, |session, _| session.inbox.push(line));
     }
     match &entry.event {
-        Event::Question { id, text, options } => {
+        Event::Question { id, text, options, about } if matches!(entry.by, Actor::Tab(_)) => {
+            let subject = about.as_ref().map_or_else(String::new, |about| format!(" about idea {about}"));
             let tab = tab.unwrap_or_default();
             let title = store.read(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
             let options = match options.is_empty() {
@@ -641,7 +698,7 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
                 false => format!(" (options: {})", options.join(" | ")),
             };
             let line = format!(
-                "[nucli] idea {idea}: tab {} ({title}) asks: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.",
+                "[nucli] idea {idea}: tab {} ({title}) asks{subject}: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.",
                 crate::control::short(tab)
             );
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
@@ -713,7 +770,12 @@ mod tests {
     #[test]
     fn answers_a_question_once() {
         let mut ideas = ideas();
-        let ask = Event::Question { id: "q".into(), text: "Which?".into(), options: vec!["A".into(), "B".into()] };
+        let ask = Event::Question {
+            about: None,
+            id: "q".into(),
+            text: "Which?".into(),
+            options: vec!["A".into(), "B".into()],
+        };
         assert!(matches!(record(&mut ideas, "feature", agent(), ask.clone()), Ok(Recorded::New(_))));
         assert!(matches!(record(&mut ideas, "feature", agent(), ask), Ok(Recorded::Repeated(_))));
         assert_eq!(ideas[0].pending().len(), 1);
@@ -870,7 +932,7 @@ mod tests {
     #[test]
     fn survives_a_restart() {
         let mut ideas = ideas();
-        let ask = Event::Question { id: "q".into(), text: "Which?".into(), options: Vec::new() };
+        let ask = Event::Question { about: None, id: "q".into(), text: "Which?".into(), options: Vec::new() };
         assert!(record(&mut ideas, "feature", agent(), ask).is_ok());
         let file = crate::persist::NucleusFile { ideas: ideas.clone(), ..Default::default() };
         let back: crate::persist::NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();

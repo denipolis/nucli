@@ -88,14 +88,6 @@ pub(crate) fn checked_line(text: &str, color: Hsla, theme: &crate::theme::Theme)
         .into_any_element()
 }
 
-fn ancestors<'a>(state: &'a Workspace, idea: &'a Idea) -> impl Iterator<Item = &'a Idea> {
-    std::iter::successors(Some(idea), |member| {
-        let parent = member.parent.as_ref()?;
-        state.nucleus.ideas.iter().find(|known| known.id == *parent)
-    })
-    .skip(1)
-}
-
 pub(crate) fn prefixed(root: &Idea, member: &Idea, text: &str) -> String {
     match member.id == root.id {
         true => text.to_string(),
@@ -229,11 +221,11 @@ fn section(
 }
 
 pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
-    let Event::Question { id, text, options } = &entry.event else { unreachable!() };
+    let Event::Question { id, text, options, about } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
     let menu = |initial| idea_question_menu(member, id, text, initial);
-    let block =
-        ask_block(text.clone(), member.parent.is_some().then(|| member.id.clone()), &theme).nucleus_menu(menu(0));
+    let who = about.clone().or_else(|| member.parent.is_some().then(|| member.id.clone()));
+    let block = ask_block(text.clone(), who, &theme).nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
     }
@@ -251,11 +243,13 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
     }
     let (idea, question) = (member.id.clone(), id.clone());
     let key = SharedString::from(format!("idea-other-{idea}:{question}"));
-    let other =
-        note_ui::option(key, icons::EDIT, "Other…", None, &theme).on_click(cx.listener(move |view, _, window, cx| {
+    let custom = options.len();
+    let other = note_ui::option(key, icons::EDIT, "Other…", None, &theme).nucleus_menu(menu(custom)).on_click(
+        cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
-            answer_dialog(view, &idea, &question, 0, window, cx);
-        }));
+            answer_dialog(view, &idea, &question, custom, window, cx);
+        }),
+    );
     block.child(other).into_any_element()
 }
 
@@ -470,10 +464,10 @@ pub fn rows_top(state: &Workspace, note: &Note, rows: &mut Vec<AnyElement>, cx: 
     }
     let mut needs = Vec::new();
     let mut asked = std::collections::HashSet::new();
+    for (member, entry) in crate::ideas::pending_questions(&state.nucleus.ideas, &family) {
+        needs.push(question(state, member, entry, cx));
+    }
     for member in &family {
-        for entry in member.pending() {
-            needs.push(question(state, member, entry, cx));
-        }
         if let Some(tab) = member.tab.as_ref().filter(|tab| asked.insert(*tab)) {
             needs.extend(waiting_question(state, tab, (member.id != idea.id).then(|| member.title().to_string()), cx));
         }
@@ -576,7 +570,7 @@ pub fn rows_bottom(
                 tab,
                 idea: Some(&member.id),
                 progress: member.progress(),
-                depth: ancestors(state, member).count().saturating_sub(1),
+                depth: crate::ideas::ancestors(&state.nucleus.ideas, member).count().saturating_sub(1),
             };
             rows.extend(agent_rows(view, state, agent, cx));
         }
@@ -1189,7 +1183,7 @@ fn asked(state: &Workspace) -> Vec<Asked> {
         .iter()
         .flat_map(|idea| {
             idea.pending().into_iter().filter_map(|entry| match &entry.event {
-                Event::Question { id, text, options } => Some(Asked {
+                Event::Question { id, text, options, .. } => Some(Asked {
                     idea: idea.id.clone(),
                     question: id.clone(),
                     tab: idea.tab.clone().unwrap_or_default(),
@@ -1243,7 +1237,8 @@ pub(crate) fn answer_then(
         return;
     };
     let title = format!("{} · {}", asked.idea, asked.text);
-    crate::answer::dialog(view, &title, &asked.options, initial, window, cx, move |view, reply, cx| {
+    let options = if initial < asked.options.len() { asked.options.clone() } else { Vec::new() };
+    crate::answer::dialog(view, &title, &options, initial, window, cx, move |view, reply, cx| {
         if answer(view, &asked.idea, &asked.question, reply.text, cx) {
             then(view, cx);
         }
@@ -1399,7 +1394,7 @@ mod tests {
         let step = Event::Step { id: "api".into(), text: "Build the API".into() };
         assert!(record(&mut ideas, "feature", lead.clone(), step).is_ok());
         assert!(assign(&mut ideas, idea("docs", "helper", Some("feature")), lead.clone()).is_ok());
-        let ask = Event::Question { id: "tone".into(), text: "Formal?".into(), options: Vec::new() };
+        let ask = Event::Question { about: None, id: "tone".into(), text: "Formal?".into(), options: Vec::new() };
         assert!(record(&mut ideas, "docs", Actor::Tab("helper".into()), ask).is_ok());
         let answer = Event::Answer { question: "tone".into(), text: "Yes".into() };
         assert!(matches!(record(&mut ideas, "docs", Actor::User, answer), Ok(Recorded::New(_))));

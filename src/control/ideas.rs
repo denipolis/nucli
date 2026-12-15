@@ -35,9 +35,11 @@ Replies are JSON, except tree.
   nucli idea block <idea> <blocker> <text>    report what blocks you
   nucli idea unblock <idea> <blocker>         clear a blocker
   nucli idea result <idea> <text>             report a result
-  nucli idea ask <idea> <question> <text> [<option>...]
-                                              ask the user, with suggested answers; the answer is typed
-                                              into your prompt as [nucli] idea <idea>: answer to ...
+  nucli idea ask <idea> [--about <descendant>] <question> <text> [<option>...]
+                                              ask on the idea that the decision concerns, with options
+                                              in order and the recommendation first; use --about when
+                                              asking from a parent about a descendant. The answer comes
+                                              back as [nucli] idea <idea>: answer to ...
   nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
 The plan card lists each piece of work by status. A direct child with steps or an agent also gets its own
@@ -46,6 +48,7 @@ An agent works on the ideas assigned to it and may move and describe them; the u
 Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
 IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
 and question IDs within their idea. Repeating a command changes nothing.
+Put every user decision on its idea with nucli idea ask. Keep decision options out of idea text and notes.
 Permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
 ";
 
@@ -219,15 +222,24 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
         }
         ["unblock", idea, blocker] => record(caller, actor, idea, Event::Unblocked { blocker: id(blocker)? }, cx),
         ["result", idea, words] => record(caller, actor, idea, Event::Result { text: text(words)? }, cx),
-        ["ask", idea, question, words, options @ ..] => {
-            let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
-            record(caller, actor, idea, Event::Question { id: id(question)?, text: text(words)?, options }, cx)
-        }
+        ["ask", idea, args @ ..] => record(caller, actor, idea, question_event(args)?, cx),
         ["answer", idea, question, words] => {
             record(caller, actor, idea, Event::Answer { question: id(question)?, text: text(words)? }, cx)
         }
         _ => Err("Run `nucli idea help` for the commands.".into()),
     }
+}
+
+fn question_event(args: &[&str]) -> Result<Event, String> {
+    let (about, args) = match args {
+        ["--about", target, rest @ ..] => (Some(id(target)?), rest),
+        _ => (None, args),
+    };
+    let [question, words, options @ ..] = args else {
+        return Err("Run `nucli idea help` for the question syntax.".into());
+    };
+    let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
+    Ok(Event::Question { id: id(question)?, text: text(words)?, options, about })
 }
 
 fn manages(actor: &Actor) -> Result<(), String> {
@@ -546,6 +558,21 @@ mod move_tests {
     use super::*;
 
     #[test]
+    fn ask_preserves_options_and_accepts_a_descendant() {
+        assert_eq!(
+            question_event(&["--about", "panel", "color", "Which color?", "Amber", "Blue"]),
+            Ok(Event::Question {
+                id: "color".into(),
+                text: "Which color?".into(),
+                options: vec!["Amber".into(), "Blue".into()],
+                about: Some("panel".into()),
+            }),
+        );
+        assert!(matches!(question_event(&["color", "Which color?"]), Ok(Event::Question { about: None, .. })));
+        assert!(question_event(&["--about", "panel", "color"]).is_err());
+    }
+
+    #[test]
     fn parent_accepts_each_form_for_a_top_level_idea() {
         for args in [&["-"][..], &["--none"], &[""], &["none"], &["--parent", "-"], &["--parent", ""]] {
             assert_eq!(parent_target(args), Ok(None));
@@ -567,7 +594,7 @@ mod move_tests {
             ..Default::default()
         };
         for event in [
-            Event::Question { id: "ask".into(), text: "Choose".into(), options: vec![] },
+            Event::Question { about: None, id: "ask".into(), text: "Choose".into(), options: vec![] },
             Event::Blocker { id: "access".into(), text: "Access".into() },
         ] {
             let mut family = vec![root.clone(), child.clone()];
