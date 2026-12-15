@@ -189,6 +189,7 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &Entry) -> (Kind, String
             .iter()
             .find(|known| known.tab.as_ref() == Some(tab))
             .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone()),
+        Actor::Fork(_) => "idea chat".to_string(),
     };
     let who = name(&entry.by);
     let (kind, what) = match &entry.event {

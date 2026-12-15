@@ -195,6 +195,15 @@ fn handle(request: Request, cx: &mut App) -> Answer {
     let mut args = request.args.into_iter();
     let command = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
+    if let Some(tab) = caller
+        && store.read(cx).session(tab).is_some_and(|session| session.read(cx).idea_fork)
+    {
+        return done(match command.as_str() {
+            "help" => Ok(ideas::FORK_HELP.into()),
+            "idea" => ideas::fork(tab, &args, cx),
+            _ => Err("Idea chat can only use scoped idea commands.".into()),
+        });
+    }
     seen(caller, &command, &args, cx);
     if let Some(reason) = nucleus_settings(caller, cx).and_then(|nucleus| switched_off(&command, &nucleus)) {
         return done(Err(reason.into()));

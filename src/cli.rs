@@ -57,7 +57,7 @@ fn reads_stdin(args: &[String]) -> bool {
         ["idea", "add", _, _, flags @ ..] => {
             matches!(flags.chunks(2).last(), Some(["--text"]))
         }
-        ["idea", "title" | "text" | "reject" | "report" | "result", _]
+        ["idea", "title" | "text" | "reject" | "report" | "result" | "propose", _]
         | ["idea", "step" | "block" | "answer", _, _]
         | ["idea", "ask", _, _, ..] => true,
         ["new", args @ ..] => {

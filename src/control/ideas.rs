@@ -191,7 +191,9 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
             let store = store::store(cx).read(cx);
             let ideas = &store.workspace(&workspace).ok_or("The workspace is closed.")?.nucleus.ideas;
-            json(ideas.iter().find(|known| known.id == *idea))
+            let mut idea = ideas.iter().find(|known| known.id == *idea).cloned().ok_or("The idea is gone.")?;
+            idea.fork = None;
+            json(idea)
         }
         ["assign", idea, tab, note @ ..] if note.len() <= 1 => {
             if !actor.manages() {
@@ -601,5 +603,144 @@ mod move_tests {
             ideas::record(&mut family, "child", Actor::Tab("child-agent".into()), event).unwrap();
             assert_eq!(todo_status(&family, &family[0], |_| false), Status::Postponed);
         }
+    }
+}
+
+pub(super) const FORK_HELP: &str = "Work on this idea and its subplan.
+  nucli idea list
+  nucli idea tree
+  nucli idea show <idea>
+  nucli idea title <idea> <title>
+  nucli idea text <idea> <text>
+  nucli idea step <idea> <step> <text>
+  nucli idea ask <idea> [--about <descendant>] <question> <text> <option>...
+  nucli idea propose <idea> <summary>
+Questions and proposals wait for the user's approval in the Board.";
+
+fn fork_target<'a>(family: &[&'a Idea], id: &str) -> Result<&'a Idea, String> {
+    family.iter().copied().find(|idea| idea.id == id).ok_or_else(|| "That idea is outside this idea chat.".into())
+}
+
+pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, String> {
+    let store = store::store(cx);
+    let (state, root, fork) = store.read(cx).fork_for_tab(tab).ok_or("The idea chat is gone.")?;
+    let family = ideas::family(&state.nucleus.ideas, root);
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let workspace = state.id.clone();
+    let root_id = root.id.clone();
+    let actor = Actor::Fork(fork.id.clone());
+    match words.as_slice() {
+        [] | ["help" | "--help" | "-h"] => Ok(FORK_HELP.into()),
+        ["tree"] => {
+            let mut lines = Vec::new();
+            branch(&state.nucleus.ideas, root, 0, &Actor::Nucleus, store.read(cx), &mut lines, cx);
+            Ok(lines.join("\n"))
+        }
+        ["list"] => json(
+            family
+                .iter()
+                .map(|idea| {
+                    let mut item = summary(idea);
+                    if idea.id == root_id {
+                        item.parent = None;
+                    }
+                    item
+                })
+                .collect::<Vec<_>>(),
+        ),
+        ["show", target] => {
+            let mut idea = fork_target(&family, target)?.clone();
+            if idea.id == root_id {
+                idea.parent = None;
+            }
+            idea.fork = None;
+            json(idea)
+        }
+        ["title" | "text", target, value] => {
+            let target = fork_target(&family, target)?.id.clone();
+            let title = words[0] == "title";
+            let value =
+                if title { text(value)?.trim().to_owned() } else { super::unescape(value).trim_end().to_owned() };
+            ideas::change(&workspace, cx, move |nucleus| {
+                let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == target).ok_or("The idea is gone.")?;
+                if title {
+                    idea.title = value;
+                } else {
+                    idea.text = value;
+                }
+                json(summary(idea))
+            })
+        }
+        ["step", target, step, words] => {
+            let target = fork_target(&family, target)?.id.clone();
+            let event = Event::Step { id: id(step)?, text: text(words)? };
+            match ideas::record_in(&workspace, &target, actor, event, cx)? {
+                Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
+            }
+        }
+        ["ask", target, args @ ..] => {
+            let target = fork_target(&family, target)?.id.clone();
+            let event = question_event(args)?;
+            if matches!(&event, Event::Question { options, .. } if options.is_empty()) {
+                return Err("Idea chat questions need at least one option.".into());
+            }
+            match ideas::record_in(&workspace, &target, actor, event, cx)? {
+                Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
+            }
+        }
+        ["propose", target, words] if *target == root_id => {
+            let text = text(words)?;
+            store.update(cx, |store, cx| {
+                let fork = store.fork_mut(&workspace, &root_id).ok_or("The idea chat is gone.")?;
+                if fork.proposal.as_ref().is_none_or(|proposal| proposal.text != text) {
+                    fork.proposal = Some(crate::idea_fork::Proposal { id: uuid::Uuid::new_v4().to_string(), text });
+                    store.changed(cx);
+                }
+                json("Decision ready for approval.")
+            })
+        }
+        _ => Err("Run `nucli idea help` for the scoped idea chat commands.".into()),
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+
+    #[test]
+    fn fork_scope_contains_only_the_root_and_its_descendants() {
+        let idea = |id: &str, parent: Option<&str>| Idea {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            ..Default::default()
+        };
+        let ideas = [
+            idea("plan", None),
+            idea("work", Some("plan")),
+            idea("step", Some("work")),
+            idea("detail", Some("step")),
+            idea("other", Some("plan")),
+            idea("other-step", Some("other")),
+        ];
+        let family = ideas::family(&ideas, &ideas[1]);
+        for id in ["work", "step", "detail"] {
+            assert!(fork_target(&family, id).is_ok());
+        }
+        for id in ["plan", "other", "other-step", "missing"] {
+            assert!(fork_target(&family, id).is_err());
+        }
+    }
+
+    #[test]
+    fn fork_questions_require_board_approval() {
+        let mut ideas = vec![Idea { id: "work".into(), ..Default::default() }];
+        let fork = Actor::Fork("chat".into());
+        let question = question_event(&["choice", "Which?", "One"]).unwrap();
+        assert!(ideas::record(&mut ideas, "work", fork.clone(), question).is_ok());
+        let answer = Event::Answer { question: "choice".into(), text: "One".into() };
+        for actor in [Actor::User, Actor::Nucleus, fork] {
+            assert!(ideas::record(&mut ideas, "work", actor, answer.clone()).is_err());
+        }
+        assert!(ideas::approve_fork_answer(&mut ideas, "work", "choice", "One".into()).is_ok());
     }
 }

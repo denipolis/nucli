@@ -1,4 +1,4 @@
-use gpui::{AppContext, Context};
+use gpui::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentKind, AgentProfile};
@@ -13,6 +13,7 @@ pub(crate) struct Fork {
     pub id: String,
     pub profile: String,
     pub model: Option<String>,
+    pub proposal: Option<Proposal>,
     conversation: Option<String>,
     earlier: Vec<Turn>,
     turns: Vec<Turn>,
@@ -22,6 +23,12 @@ pub(crate) struct Fork {
     pub starting: bool,
     #[serde(skip)]
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Proposal {
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,7 +214,7 @@ impl Store {
         Ok(())
     }
 
-    fn fork_mut(&mut self, workspace: &str, idea: &str) -> Option<&mut Fork> {
+    pub(crate) fn fork_mut(&mut self, workspace: &str, idea: &str) -> Option<&mut Fork> {
         let state = self.workspace_mut(workspace).filter(|state| !state.closed)?;
         let idea = state.nucleus.ideas.iter_mut().find(|known| known.id == idea)?;
         Some(idea.fork.get_or_insert_with(Fork::default))
@@ -247,6 +254,6 @@ impl Store {
 
 fn instructions(idea: &str) -> String {
     format!(
-        "# Idea chat\n\nWork on idea {idea} and its subplan only. Use `nucli idea show {idea}` to read it. Discuss the work and update its plan through `nucli idea`. Ask the user before making a decision that needs their input. Keep replies concise.\n"
+        "# Idea chat\n\nWork on idea {idea} and its subplan only. Use `nucli idea show {idea}` to read it. Discuss the work and update its plan through `nucli idea`. Ask for a decision with `nucli idea ask {idea} QUESTION TEXT OPTION...` and wait for an approved answer. Offer clear options. When a decision is ready for the Nucleus, stage a concise summary with `nucli idea propose {idea} SUMMARY`. Keep replies concise.\n"
     )
 }

@@ -22,6 +22,7 @@ pub enum Actor {
     Nucleus,
     Nucli,
     Tab(String),
+    Fork(String),
 }
 
 impl Actor {
@@ -281,10 +282,11 @@ impl Idea {
     }
 
     pub fn pending(&self) -> Vec<&Entry> {
-        self.log
-            .iter()
-            .filter(|entry| matches!(&entry.event, Event::Question { id, .. } if self.closed(id).is_none()))
-            .collect()
+        self.open_questions().filter(|entry| !matches!(entry.by, Actor::Fork(_))).collect()
+    }
+
+    pub(crate) fn open_questions(&self) -> impl Iterator<Item = &Entry> {
+        self.log.iter().filter(|entry| matches!(&entry.event, Event::Question { id, .. } if self.closed(id).is_none()))
     }
 }
 
@@ -551,12 +553,24 @@ pub fn change<T>(
 }
 
 pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<Recorded, String> {
+    record_with_approval(ideas, id, by, event, false)
+}
+
+fn record_with_approval(
+    ideas: &mut [Idea],
+    id: &str,
+    by: Actor,
+    event: Event,
+    approved: bool,
+) -> Result<Recorded, String> {
     let at = next(ideas);
     let index = ideas.iter().position(|idea| idea.id == id).ok_or_else(|| format!("No idea {id}."))?;
     let idea = &ideas[index];
-    let allowed = match &event {
-        Event::Answer { .. } => by.manages(),
-        Event::Child { .. } | Event::Message { .. } => {
+    let allowed = match (&by, &event) {
+        (Actor::Fork(_), Event::Step { .. } | Event::Question { .. }) => true,
+        (Actor::Fork(_), _) => false,
+        (_, Event::Answer { .. }) => by.manages(),
+        (_, Event::Child { .. } | Event::Message { .. }) => {
             return Err("Use `nucli idea child` to link a child agent.".into());
         }
         _ => by.manages() || idea.assigned_to(&by),
@@ -583,6 +597,12 @@ pub fn record(ideas: &mut [Idea], id: &str, by: Actor, event: Event) -> Result<R
         };
     }
     if let Some(key) = event.closes() {
+        if matches!(&event, Event::Answer { .. })
+            && let Some(declared) = idea.declared(key)
+            && matches!(declared.by, Actor::Fork(_)) != approved
+        {
+            return Err("Answer the idea chat question in its approval dialog.".into());
+        }
         if !idea.declared(key).is_some_and(|declared| event.pairs_with(&declared.event)) {
             return Err(format!("Nothing named {key} on idea {id} to close that way."));
         }
@@ -655,6 +675,15 @@ pub fn answer(workspace: &str, idea: &str, question: &str, text: String, cx: &mu
     record_in(workspace, idea, Actor::User, Event::Answer { question: question.into(), text }, cx)
 }
 
+pub(crate) fn approve_fork_answer(
+    ideas: &mut [Idea],
+    idea: &str,
+    question: &str,
+    text: String,
+) -> Result<Recorded, String> {
+    record_with_approval(ideas, idea, Actor::User, Event::Answer { question: question.into(), text }, true)
+}
+
 pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut App) -> Result<Recorded, String> {
     let store = store::store(cx);
     let (recorded, tab) = store.update(cx, |store, cx| {
@@ -667,7 +696,9 @@ pub fn record_in(workspace: &str, idea: &str, by: Actor, event: Event, cx: &mut 
         }
         Ok::<_, String>((recorded, tab))
     })?;
-    if let Recorded::New(entry) = &recorded {
+    if let Recorded::New(entry) = &recorded
+        && !matches!(entry.by, Actor::Fork(_))
+    {
         notify(workspace, idea, tab.as_deref(), entry, cx);
     }
     Ok(recorded)
