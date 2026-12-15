@@ -22,6 +22,10 @@ pub(super) struct Composer {
 }
 
 impl Composer {
+    pub(super) fn holding(input: Entity<TextInput>) -> Self {
+        Self { input: Some(input), ..Self::default() }
+    }
+
     pub(super) fn padding(&self) -> Pixels {
         if self.input.is_some() { self.height.get() + px(LIFT) } else { px(0.0) }
     }

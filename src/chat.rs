@@ -1997,6 +1997,7 @@ pub struct Look<'a> {
     pub opened: &'a HashSet<usize>,
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
+    pub replies: bool,
     pub paint: Paint<'a>,
 }
 
@@ -2402,6 +2403,44 @@ fn nucleus_tabs(session: &Session, cx: &App) -> crate::chat_text::Tabs {
         .collect()
 }
 
+pub(crate) fn transcript(
+    messages: &[Message],
+    session: gpui::WeakEntity<Session>,
+    code: &crate::chat_text::Code,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let theme = ui::theme(cx);
+    let runs = crate::chat_text::Runs::default();
+    let (opened, edits, links, tabs) = Default::default();
+    let look = Look {
+        theme: &theme,
+        project: String::new(),
+        live: usize::MAX,
+        queue: false,
+        pending_label: None,
+        last: usize::MAX,
+        spinner: icons::SPINNER[0],
+        opened: &opened,
+        edits: &edits,
+        subagents: &[],
+        replies: false,
+        paint: Paint {
+            theme: &theme,
+            range: None,
+            runs: &runs,
+            links: &links,
+            tabs: &tabs,
+            size: crate::settings::get(cx).ui_font_size(),
+            session,
+            query: "",
+            current: None,
+            code,
+            images: &[],
+        },
+    };
+    messages.iter().enumerate().map(|(index, message)| bubble(message, index, false, &look)).collect()
+}
+
 const PREVIEW_ROWS: usize = 12;
 
 struct ChatPreview {
@@ -2438,6 +2477,7 @@ impl gpui::Render for ChatPreview {
             opened: &opened,
             edits: &edits,
             subagents: &[],
+            replies: true,
             paint: Paint {
                 theme: &theme,
                 range: None,
@@ -3105,7 +3145,7 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
         .invisible()
         .group_hover(group, |style| style.visible())
         .child(copy)
-        .when(reply, |this| {
+        .when(reply && look.replies, |this| {
             this.child(div().flex().child(button(icons::REPLY, "reply").on_click(move |_, window, cx| {
                 let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
             })))
@@ -3958,6 +3998,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             opened: &opened,
             edits: &edits,
             subagents: &subagents,
+            replies: true,
             paint: Paint {
                 theme: &item_theme,
                 range,

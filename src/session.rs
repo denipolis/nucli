@@ -550,7 +550,7 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         .map(|(flag, model)| vec![flag.to_string(), model])
         .unwrap_or_default();
     let extra: Vec<String> = kind
-        .filter(|_| spec.nucleus)
+        .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| kind.nucleus_arguments(nucli_path().as_deref()))
         .unwrap_or_default()
         .into_iter()

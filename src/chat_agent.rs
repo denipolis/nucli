@@ -158,6 +158,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             opened: &opened,
             edits: &edits,
             subagents: &subagents,
+            replies: true,
             paint: Paint {
                 theme: &item_theme,
                 range: None,

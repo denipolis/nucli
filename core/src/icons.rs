@@ -36,6 +36,7 @@ pub const FOLDER_OPEN: &str = "\u{e5fe}";
 pub const FILE: &str = "\u{ea7b}";
 pub const TERMINAL: &str = "\u{f489}";
 pub const AGENT: &str = "\u{ec10}";
+pub const CHAT: &str = "\u{ea6b}";
 pub const NUCLEUS: &str = "\u{f0768}";
 pub const PLAN: &str = "\u{eab3}";
 pub const NOTE: &str = "\u{eb26}";

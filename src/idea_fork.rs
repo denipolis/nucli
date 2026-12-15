@@ -214,6 +214,24 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn answer_fork(
+        &mut self,
+        workspace: &str,
+        root: &str,
+        idea: &str,
+        question: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let state = self.workspace_mut(workspace).ok_or("The workspace is closed.")?;
+        let recorded = crate::ideas::approve_fork_answer(&mut state.nucleus.ideas, idea, question, text.clone())?;
+        if matches!(recorded, crate::ideas::Recorded::Repeated(_)) {
+            return Ok(());
+        }
+        self.changed(cx);
+        self.send_to_fork(workspace, root, format!("[nucli] idea {idea}: answer to question {question}: {text}"), cx)
+    }
+
     pub(crate) fn fork_mut(&mut self, workspace: &str, idea: &str) -> Option<&mut Fork> {
         let state = self.workspace_mut(workspace).filter(|state| !state.closed)?;
         let idea = state.nucleus.ideas.iter_mut().find(|known| known.id == idea)?;
@@ -240,9 +258,8 @@ impl Store {
         let ids: Vec<_> = self
             .sessions
             .iter()
-            .filter_map(|(id, session)| {
-                (session.read(cx).idea_fork && self.fork_for_tab(id).is_none()).then(|| id.clone())
-            })
+            .filter(|(id, session)| session.read(cx).idea_fork && self.fork_for_tab(id).is_none())
+            .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
             if let Some(session) = self.sessions.remove(&id) {

@@ -8,7 +8,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::{Card, Column, composer};
+use super::{Card, Column, composer, idea_chat};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
 use crate::store::Workspace;
@@ -151,7 +151,8 @@ impl Detail {
     ) -> AnyElement {
         let family = card.family(state);
         let context = family.first().map(|idea| idea_view::mention(idea));
-        let input = composer::render(view, context, window, cx);
+        let scroll = view.board.detail.as_ref().expect("board detail").scroll.clone();
+        let (log, input) = idea_chat::render(view, state, card, context, &scroll, window, cx);
         let padding = view.board.composer.padding();
         let detail = view.board.detail.as_ref().expect("board detail");
         let theme = ui::theme(cx);
@@ -259,6 +260,7 @@ impl Detail {
                     .flex_col()
                     .items_center()
                     .child(body)
+                    .children(log)
                     .child(div().flex_none().h(padding)),
             )
             .children(input)

@@ -1,6 +1,7 @@
 mod composer;
 mod detail;
 mod drag;
+mod idea_chat;
 mod quick;
 
 pub(crate) use composer::LeaveInput;
@@ -19,7 +20,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{idea_view, note_ui, nucleus, nucleus_view, resize, ui};
+use crate::{icons, idea_view, note_ui, nucleus, nucleus_view, resize, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -252,6 +253,7 @@ impl Widths {
 pub struct Board {
     pub focus: FocusHandle,
     composer: composer::Composer,
+    chat: idea_chat::Chat,
     selected: Option<String>,
     detail: Option<detail::Detail>,
     expanded: bool,
@@ -267,6 +269,7 @@ impl Board {
         Self {
             focus: cx.focus_handle(),
             composer: composer::Composer::default(),
+            chat: Default::default(),
             selected: None,
             detail: None,
             expanded: true,
@@ -276,6 +279,13 @@ impl Board {
             dragging: None,
             drop_hint: None,
         }
+    }
+}
+
+impl Board {
+    fn detail_idea(&self) -> Option<String> {
+        self.detail.as_ref()?;
+        self.selected.as_deref()?.strip_prefix("idea:").map(str::to_owned)
     }
 }
 
@@ -373,18 +383,21 @@ fn tile(
         |text: String| div().truncate().text_color(if card.postponed { theme.muted } else { theme.orange }).child(text);
     let rows = card.rows().map(|row| match row {
         CardRow::Title { progress } => {
-            let mark = state
-                .nucleus
-                .ideas
-                .iter()
-                .find(|idea| idea.id == card.idea)
-                .map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
+            let root = state.nucleus.ideas.iter().find(|idea| idea.id == card.idea);
+            let chat = root.and_then(|idea| idea.fork.as_ref()).filter(|fork| !fork.id.is_empty()).map(|_| {
+                let asks = card.family(state).iter().any(|member| {
+                    member.open_questions().any(|entry| matches!(entry.by, crate::ideas::Actor::Fork(_)))
+                });
+                div().flex_none().text_color(if asks { theme.orange } else { theme.muted }).child(icons::CHAT)
+            });
+            let mark = root.map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
             let actions = quick::buttons(view, state, card, &group, theme, cx);
             let action_width =
                 actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::GAP;
             line()
                 .children(mark)
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
+                .children(chat)
                 .when(progress || !actions.is_empty(), |row| {
                     row.child(
                         note_ui::trail_with(group.clone(), progress.then(|| meter().into_any_element()), actions)
