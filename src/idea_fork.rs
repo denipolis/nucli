@@ -256,6 +256,7 @@ impl Store {
         }
         self.changed(cx);
         self.send_to_fork(workspace, root, format!("[nucli] idea {idea}: answer to question {question}: {text}"), cx)
+            .map_err(|error| format!("The answer is saved, but the idea chat did not get it. {error}"))
     }
 
     pub(crate) fn hand_off(
@@ -354,6 +355,24 @@ fn instructions(idea: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launches_only_an_allowed_profile_and_model() {
+        let workspace = Workspace::new("Sample");
+        let mut settings = settings::Settings::default();
+        let profile =
+            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        settings.agents = vec![profile("open"), profile("closed")];
+        settings.nucleus.agents = Some(vec!["open".into()]);
+        settings.nucleus.models.insert("open".into(), vec!["opus".into(), "haiku".into()]);
+        let (chosen, model) = launch_profile(&workspace, &settings).unwrap();
+        assert_eq!((chosen.name.as_str(), model.as_deref()), ("open", Some("haiku")));
+        settings.nucleus.fork_model = Some("sonnet".into());
+        assert!(launch_profile(&workspace, &settings).is_err());
+        settings.nucleus.fork_model = None;
+        settings.nucleus.fork_profile = Some("closed".into());
+        assert!(launch_profile(&workspace, &settings).is_err());
+    }
 
     #[test]
     fn an_approval_is_queued_once_and_survives_a_restart() {
