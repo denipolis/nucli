@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn names_the_branch_after_the_task() {
         assert_eq!(slug("Faster search results!"), "faster-search-results");
-        assert_eq!(slug("  Über   fees_2 "), "ber-fees-2");
+        assert_eq!(slug("  Über   theme_2 "), "ber-theme-2");
         assert_eq!(slug("--"), "");
         assert!(slug(&"word ".repeat(20)).len() < 40);
     }
@@ -207,11 +207,11 @@ mod tests {
     #[test]
     fn makes_a_worktree_inside_the_project_hidden_from_git() {
         let dir = repo();
-        let worktree = add(&dir, "fees", "3f2a9c1d").unwrap();
-        assert_eq!(worktree, Worktree { path: dir.join(".worktrees/fees"), branch: "fees".into() });
+        let worktree = add(&dir, "theme", "3f2a9c1d").unwrap();
+        assert_eq!(worktree, Worktree { path: dir.join(".worktrees/theme"), branch: "theme".into() });
         assert!(worktree.path.join("a.txt").is_file());
-        let again = add(&dir, "fees", "3f2a9c1d").unwrap();
-        assert_eq!(again.branch, "fees-3f2a9c1d");
+        let again = add(&dir, "theme", "3f2a9c1d").unwrap();
+        assert_eq!(again.branch, "theme-3f2a9c1d");
         let excluded = std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap();
         assert_eq!(excluded.matches("/.worktrees/").count(), 1);
         assert_eq!(git::run_checked(&dir, &["status", "--porcelain"]).unwrap(), "");
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn brings_back_a_missing_worktree_on_its_branch() {
         let dir = repo();
-        let worktree = add(&dir, "fees", "id").unwrap();
+        let worktree = add(&dir, "theme", "id").unwrap();
         commit(&worktree.path, "b.txt", "b\n");
         assert_eq!(project_of(&worktree.path), Some(dir.as_path()));
         assert_eq!(of(&dir, &worktree.path), Some(worktree.clone()));
@@ -236,7 +236,7 @@ mod tests {
         std::fs::remove_dir_all(&worktree.path).unwrap();
         repair(&dir, &worktree).unwrap();
         assert!(worktree.path.join("b.txt").is_file());
-        assert_eq!(head(&worktree.path, "HEAD"), head(&dir, "fees"));
+        assert_eq!(head(&worktree.path, "HEAD"), head(&dir, "theme"));
         repair(&dir, &worktree).unwrap();
         let gone = Worktree { path: dir.join(".worktrees/gone"), branch: "gone".into() };
         repair(&dir, &gone).unwrap();
@@ -247,21 +247,21 @@ mod tests {
     #[test]
     fn lands_a_branch_on_the_current_branch() {
         let dir = repo();
-        let worktree = add(&dir, "fees", "id").unwrap();
+        let worktree = add(&dir, "theme", "id").unwrap();
         commit(&worktree.path, "b.txt", "b\n");
         commit(&dir, "c.txt", "c\n");
         assert_eq!(land(&dir, &worktree).unwrap(), Landed { target: "main".into(), commits: 1 });
-        assert_eq!(head(&dir, "main"), head(&dir, "fees"));
+        assert_eq!(head(&dir, "main"), head(&dir, "theme"));
         assert!(dir.join("b.txt").is_file() && dir.join("c.txt").is_file());
         remove(&dir, &worktree).unwrap();
-        assert!(!worktree.path.exists() && !has_branch(&dir, "fees"));
+        assert!(!worktree.path.exists() && !has_branch(&dir, "theme"));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
     fn refuses_to_land_onto_a_dirty_tree() {
         let dir = repo();
-        let worktree = add(&dir, "fees", "id").unwrap();
+        let worktree = add(&dir, "theme", "id").unwrap();
         commit(&worktree.path, "b.txt", "b\n");
         std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
         let before = head(&dir, "main");
@@ -269,7 +269,7 @@ mod tests {
         std::fs::write(dir.join("untracked.txt"), "x").unwrap();
         git::run_checked(&dir, &["checkout", "a.txt"]).unwrap();
         std::fs::write(worktree.path.join("loose.txt"), "x").unwrap();
-        assert!(land(&dir, &worktree).unwrap_err().contains("worktree of fees has uncommitted changes (loose.txt)"));
+        assert!(land(&dir, &worktree).unwrap_err().contains("worktree of theme has uncommitted changes (loose.txt)"));
         assert_eq!(head(&dir, "main"), before);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
@@ -277,13 +277,13 @@ mod tests {
     #[test]
     fn refuses_to_land_a_branch_that_conflicts() {
         let dir = repo();
-        let worktree = add(&dir, "fees", "id").unwrap();
-        commit(&worktree.path, "a.txt", "one\nfees\n");
+        let worktree = add(&dir, "theme", "id").unwrap();
+        commit(&worktree.path, "a.txt", "one\ntheme\n");
         commit(&dir, "a.txt", "one\nmain\n");
-        let (main, fees) = (head(&dir, "main"), head(&dir, "fees"));
+        let (main, theme) = (head(&dir, "main"), head(&dir, "theme"));
         let error = land(&dir, &worktree).unwrap_err();
         assert!(error.contains("conflicts in a.txt") && error.contains("git rebase main"), "{error}");
-        assert_eq!((head(&dir, "main"), head(&dir, "fees")), (main, fees));
+        assert_eq!((head(&dir, "main"), head(&dir, "theme")), (main, theme));
         assert!(dirty(&worktree.path, true).unwrap().is_empty());
         assert!(git::run(&worktree.path, &["symbolic-ref", "-q", "HEAD"]).is_some());
         git::run_checked(&dir, &["checkout", "-q", "--detach"]).unwrap();

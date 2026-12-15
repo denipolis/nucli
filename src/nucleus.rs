@@ -1055,7 +1055,7 @@ mod tests {
     #[test]
     fn quotes_a_note_or_one_of_its_items() {
         assert_eq!(quoted("plan", "", ""), "note plan");
-        assert_eq!(quoted("fees", "Late fees", "- [ ] Parse"), "note fees: Late fees\n- [ ] Parse");
+        assert_eq!(quoted("theme", "Dark theme", "- [ ] Parse"), "note theme: Dark theme\n- [ ] Parse");
         assert_eq!(quoted("plan", "", "Fix search"), "note plan\nFix search");
     }
 

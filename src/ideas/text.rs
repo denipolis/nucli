@@ -249,21 +249,29 @@ mod tests {
         Note { name: name.into(), text: text.into(), ..Default::default() }
     }
 
-    const PLAN_TEXT: &str = "Ship the fees work this week.\n\n## Working\n- [ ] Late fees · api @fees\n  - keep the old rates\n- [ ] Search · web @3f2a9c1d\n## Has Blockers\n- [ ] Decide the cap\n## Phase 2\n- [ ] Export\n## To Do\n- [ ] Docs\n```\n- [ ] Example\n```\n- [x] ~~Skip~~\n- [x] Read the spec";
+    const PLAN_TEXT: &str = "Ship the theme work this week.\n\n## Working\n- [ ] Dark theme · api @theme\n  - keep the old colors\n- [ ] Search · web @3f2a9c1d\n## Has Blockers\n- [ ] Decide the cap\n## Phase 2\n- [ ] Export\n## To Do\n- [ ] Docs\n```\n- [ ] Example\n```\n- [x] ~~Skip~~\n- [x] Read the spec";
 
     fn migrated() -> (Vec<Note>, Vec<Idea>) {
         let mut notes = vec![
             note("plan", PLAN_TEXT),
             Note {
                 color: Some(crate::theme::ItemColor::Teal),
-                ..note("fees", "- [x] Read\n- [ ] Test @tests\n> waits for rates")
+                ..note("theme", "- [x] Read\n- [ ] Test @tests\n> waits for colors")
             },
-            Note { tab: Some("abcdef12-tests".into()), title: "Fee tests".into(), ..note("tests", "- [ ] Edge cases") },
+            Note {
+                tab: Some("abcdef12-tests".into()),
+                title: "Theme tests".into(),
+                ..note("tests", "- [ ] Edge cases")
+            },
             Note { tab: Some("77aa".into()), title: "Loose task".into(), ..note("77aa", "") },
             note("user-1", "- [ ] my own list"),
         ];
-        let mut ideas =
-            vec![Idea { id: "late".into(), note: Some("fees".into()), tab: Some("lead".into()), ..Default::default() }];
+        let mut ideas = vec![Idea {
+            id: "dark".into(),
+            note: Some("theme".into()),
+            tab: Some("lead".into()),
+            ..Default::default()
+        }];
         let tabs = ["3f2a9c1d-0000".to_string(), "abcdef12-tests".to_string(), "77aa".to_string()];
         migrate(&mut notes, &mut ideas, &tabs);
         (notes, ideas)
@@ -278,7 +286,7 @@ mod tests {
         let (notes, ideas) = migrated();
         let kept: Vec<String> = ideas.iter().flat_map(|idea| [idea.title().to_string(), idea.text.clone()]).collect();
         let kept = kept.join("\n");
-        for line in PLAN_TEXT.lines().chain(["- [x] Read", "> waits for rates", "- [ ] Edge cases"]) {
+        for line in PLAN_TEXT.lines().chain(["- [x] Read", "> waits for colors", "- [ ] Edge cases"]) {
             let block = crate::chat_text::block(line);
             let text = match block {
                 Block::Heading(title) if Status::parse(title).is_some() => continue,
@@ -289,15 +297,15 @@ mod tests {
             assert!(kept.contains(&text), "lost {line:?}");
         }
         let plan = find(&ideas, "Plan");
-        assert_eq!(plan.text, "Ship the fees work this week.");
-        let fees = find(&ideas, "Late fees · api");
-        assert_eq!((fees.id.as_str(), fees.tab.as_deref(), fees.status), ("late", Some("lead"), Status::Working));
-        assert_eq!(fees.parent.as_deref(), Some(PLAN));
-        assert_eq!(fees.text, "- keep the old rates\n> waits for rates");
-        assert_eq!(fees.color, Some(crate::theme::ItemColor::Teal));
+        assert_eq!(plan.text, "Ship the theme work this week.");
+        let theme = find(&ideas, "Dark theme · api");
+        assert_eq!((theme.id.as_str(), theme.tab.as_deref(), theme.status), ("dark", Some("lead"), Status::Working));
+        assert_eq!(theme.parent.as_deref(), Some(PLAN));
+        assert_eq!(theme.text, "- keep the old colors\n> waits for colors");
+        assert_eq!(theme.color, Some(crate::theme::ItemColor::Teal));
         assert_eq!(find(&ideas, "Read").status, Status::Done);
         let tests = find(&ideas, "Test");
-        assert_eq!((tests.tab.as_deref(), tests.parent.as_deref()), (Some("abcdef12-tests"), Some("late")));
+        assert_eq!((tests.tab.as_deref(), tests.parent.as_deref()), (Some("abcdef12-tests"), Some("dark")));
         assert_eq!(find(&ideas, "Edge cases").parent.as_deref(), Some(tests.id.as_str()));
         assert_eq!(find(&ideas, "Search · web").tab.as_deref(), Some("3f2a9c1d-0000"));
         assert_eq!(find(&ideas, "Decide the cap").status, Status::Blocked);
@@ -309,7 +317,7 @@ mod tests {
         let loose = find(&ideas, "Loose task");
         assert_eq!((loose.tab.as_deref(), loose.parent.as_deref()), (Some("77aa"), Some(PLAN)));
         let names: Vec<&str> = notes.iter().map(|note| note.name.as_str()).collect();
-        assert_eq!(names, ["plan", "fees", "user-1"]);
+        assert_eq!(names, ["plan", "theme", "user-1"]);
         assert!(notes[0].text.is_empty() && notes[1].text.is_empty());
         assert_eq!(notes[2].text, "- [ ] my own list");
         let (mut again, mut same) = (notes.clone(), ideas.clone());

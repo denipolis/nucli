@@ -376,7 +376,7 @@ mod tests {
         Group { title, lines: lines.to_vec() }
     }
 
-    const PLAN: &str = "## Working\n- [ ] Fees · app @fees\n  - tests pass\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs\n```\n- [ ] Fake in code\n```\n\n## Notes\nprose";
+    const PLAN: &str = "## Working\n- [ ] Theme · app @theme\n  - tests pass\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs\n```\n- [ ] Fake in code\n```\n\n## Notes\nprose";
 
     fn edited(text: &str, change: Edit) -> String {
         edit(text, &change).unwrap()
@@ -384,12 +384,12 @@ mod tests {
 
     #[test]
     fn checks_an_item_by_its_text_or_a_unique_prefix() {
-        let done = edited(PLAN, Edit::Done("Fees".into()));
-        assert!(done.contains("- [x] Fees · app @fees\n  - tests pass\n- [ ] Search"));
-        assert_eq!(outline(&done)[3], group(Some(DONE), &["- [x] Fees · app @fees", "  - tests pass"]));
-        assert_eq!(edited(PLAN, Edit::Done("Fees · app".into())), done);
-        assert_eq!(edited(PLAN, Edit::Done("Fees · app @fees".into())), done);
-        assert_eq!(edited(&done, Edit::Done("Fees".into())), done);
+        let done = edited(PLAN, Edit::Done("Theme".into()));
+        assert!(done.contains("- [x] Theme · app @theme\n  - tests pass\n- [ ] Search"));
+        assert_eq!(outline(&done)[3], group(Some(DONE), &["- [x] Theme · app @theme", "  - tests pass"]));
+        assert_eq!(edited(PLAN, Edit::Done("Theme · app".into())), done);
+        assert_eq!(edited(PLAN, Edit::Done("Theme · app @theme".into())), done);
+        assert_eq!(edited(&done, Edit::Done("Theme".into())), done);
         assert!(edited("- plain", Edit::Done("plain".into())) == "- [x] plain");
         assert!(edit(PLAN, &Edit::Done("Fake".into())).unwrap_err().contains("No item \"Fake\""));
         assert!(edit(PLAN, &Edit::Done("".into())).is_err());
@@ -399,18 +399,18 @@ mod tests {
 
     #[test]
     fn refuses_a_prefix_that_matches_several_items() {
-        let text = "- [ ] Fix search\n- [ ] Fix fees";
+        let text = "- [ ] Fix search\n- [ ] Fix theme";
         let error = edit(text, &Edit::Done("Fix".into())).unwrap_err();
-        assert!(error.contains("several") && error.contains("Fix search") && error.contains("Fix fees"));
+        assert!(error.contains("several") && error.contains("Fix search") && error.contains("Fix theme"));
         let exact = format!("{text}\n- [ ] Fix");
-        assert_eq!(edited(&exact, Edit::Done("Fix".into())), "- [ ] Fix search\n- [ ] Fix fees\n- [x] Fix");
+        assert_eq!(edited(&exact, Edit::Done("Fix".into())), "- [ ] Fix search\n- [ ] Fix theme\n- [x] Fix");
     }
 
     #[test]
     fn adds_an_item_to_a_group() {
         let added = edited(PLAN, Edit::Add("Review".into(), Some("working".into())));
         assert!(added.starts_with(
-            "## Working\n- [ ] Fees · app @fees\n  - tests pass\n- [ ] Search · web @3f2a9c1d\n- [ ] Review\n\n## To Do"
+            "## Working\n- [ ] Theme · app @theme\n  - tests pass\n- [ ] Search · web @3f2a9c1d\n- [ ] Review\n\n## To Do"
         ));
         let blocked = edited(PLAN, Edit::Add("Keys".into(), Some("has blockers".into())));
         assert!(blocked.ends_with("prose\n\n## Has Blockers\n- [ ] Keys"));
@@ -422,20 +422,22 @@ mod tests {
 
     #[test]
     fn moves_an_item_with_its_lines() {
-        let moved = edited(PLAN, Edit::Move("Fees".into(), "To Do".into()));
-        assert!(moved.starts_with("## Working\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs\n```\n- [ ] Fake in code\n```\n- [ ] Fees · app @fees\n  - tests pass\n\n## Notes"));
+        let moved = edited(PLAN, Edit::Move("Theme".into(), "To Do".into()));
+        assert!(moved.starts_with("## Working\n- [ ] Search · web @3f2a9c1d\n\n## To Do\n- [ ] Docs\n```\n- [ ] Fake in code\n```\n- [ ] Theme · app @theme\n  - tests pass\n\n## Notes"));
         let done = edited(PLAN, Edit::Done("Search".into()));
         let back = edited(&done, Edit::Move("Search".into(), "Has Blockers".into()));
         assert!(back.ends_with("## Has Blockers\n- [ ] Search · web @3f2a9c1d"));
         assert_eq!(edited(PLAN, Edit::Move("Docs".into(), "done".into())), PLAN.replace("[ ] Docs", "[x] Docs"));
         let nested = edited(PLAN, Edit::Move("tests pass".into(), "To Do".into()));
-        assert!(nested.contains("- [ ] Fees · app @fees\n- [ ] Search") && nested.contains("```\n- [ ] tests pass\n"));
-        assert!(edit(PLAN, &Edit::Move("Fees".into(), "".into())).unwrap_err().contains("--group"));
+        assert!(
+            nested.contains("- [ ] Theme · app @theme\n- [ ] Search") && nested.contains("```\n- [ ] tests pass\n")
+        );
+        assert!(edit(PLAN, &Edit::Move("Theme".into(), "".into())).unwrap_err().contains("--group"));
     }
 
     #[test]
     fn removes_an_item_with_its_lines() {
-        let removed = edited(PLAN, Edit::Remove("Fees".into()));
+        let removed = edited(PLAN, Edit::Remove("Theme".into()));
         assert!(removed.starts_with("## Working\n- [ ] Search"));
         assert!(!removed.contains("tests pass"));
         assert_eq!(edited("- [ ] a\n- [ ] b", Edit::Remove("b".into())), "- [ ] a");

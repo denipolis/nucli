@@ -1372,20 +1372,20 @@ mod tests {
     fn question_and_item_menus_offer_only_available_actions() {
         use crate::nucleus_menu::labels;
         let answer: menu::Run = std::rc::Rc::new(|_, _, _| {});
-        let reply = Reply::to("fees", "step calc");
+        let reply = Reply::to("theme", "step preview");
         assert_eq!(
             labels(&question_menu(Some(answer), Some("tab".into()), "Which tone?", Some(&reply))),
             ["Answer…", "Look into the Agent", "Reply…", "-", "Copy Question"]
         );
         assert_eq!(labels(&question_menu(None, None, "Which tone?", None)), ["Copy Question"]);
-        let done = Event::Done { step: "calc".into() };
+        let done = Event::Done { step: "preview".into() };
         assert_eq!(
-            labels(&idea_item_menu("fees", &done, "Fee calculation", Some("note fees".into()), Some(&reply))),
+            labels(&idea_item_menu("theme", &done, "Color preview", Some("note theme".into()), Some(&reply))),
             ["Reply…", "Complete Step", "Mention in Chat", "-", "Copy Text"]
         );
-        let cleared = Event::Unblocked { blocker: "rates".into() };
+        let cleared = Event::Unblocked { blocker: "colors".into() };
         assert_eq!(
-            labels(&idea_item_menu("fees", &cleared, "No rates", None, Some(&reply))),
+            labels(&idea_item_menu("theme", &cleared, "No colors", None, Some(&reply))),
             ["Reply…", "Clear Blocker", "-", "Copy Text"]
         );
     }
@@ -1500,8 +1500,8 @@ mod tests {
     #[test]
     fn second_line_names_the_agent_its_status_and_branch() {
         assert_eq!(
-            second_line(Some("claude-personal"), Some("claude-opus-20250805"), Some("working 4m"), Some("fees")),
-            "claude-personal · opus · working 4m · fees"
+            second_line(Some("claude-personal"), Some("claude-opus-20250805"), Some("working 4m"), Some("theme")),
+            "claude-personal · opus · working 4m · theme"
         );
         assert_eq!(second_line(Some("codex"), None, Some("idle"), None), "codex · idle");
         assert_eq!(second_line(None, Some("gpt-5-codex"), Some("idle"), None), "gpt-5-codex · idle");
@@ -1537,7 +1537,7 @@ mod tests {
     fn summary_names_next_step_and_time_left() {
         let entry = |time, event| Entry { at: time, time, by: Actor::User, event };
         let step = |id: &str, text: &str| Event::Step { id: id.into(), text: text.into() };
-        let mut idea = Idea { id: "fees".into(), tab: Some("lead".into()), ..Default::default() };
+        let mut idea = Idea { id: "theme".into(), tab: Some("lead".into()), ..Default::default() };
         idea.log = vec![
             entry(1000, step("a", "Parse")),
             entry(1000, step("b", "Round per currency")),

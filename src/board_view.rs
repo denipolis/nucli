@@ -813,16 +813,16 @@ mod tests {
         card.progress = (0, 0);
         assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: false }]);
 
-        card.project = "Billing".into();
+        card.project = "Editor".into();
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: false }, CardRow::Project { name: "Billing", progress: false }]
+            [CardRow::Title { progress: false }, CardRow::Project { name: "Editor", progress: false }]
         );
 
         card.progress = (2, 3);
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: false }, CardRow::Project { name: "Billing", progress: true }]
+            [CardRow::Title { progress: false }, CardRow::Project { name: "Editor", progress: true }]
         );
 
         card.project = " ".into();
@@ -831,10 +831,10 @@ mod tests {
 
     #[test]
     fn card_rows_include_only_present_agent_and_attention() {
-        let state = planned(vec![note("plan", "- [ ] Release notes · Billing")], &[]);
+        let state = planned(vec![note("plan", "- [ ] Release notes · Editor")], &[]);
         let mut card = cards(&state, |_| Status::Idle).remove(0);
         let title = || CardRow::Title { progress: false };
-        let project = || CardRow::Project { name: "Billing", progress: true };
+        let project = || CardRow::Project { name: "Editor", progress: true };
         card.tab = Some("writer".into());
         assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
 
@@ -1032,8 +1032,8 @@ mod tests {
     fn board_and_note_panel_list_the_same_ideas() {
         let mut state = planned(
             vec![
-                note("plan", "## Working\n- [ ] Fees @fees\n## To Do\n- [ ] Docs\n- [x] Old"),
-                note("fees", "- [ ] Read\n- [ ] Test"),
+                note("plan", "## Working\n- [ ] Theme @theme\n## To Do\n- [ ] Docs\n- [x] Old"),
+                note("theme", "- [ ] Read\n- [ ] Test"),
                 Note { tab: Some("agent".into()), ..note("task", "") },
             ],
             &["agent"],
@@ -1044,15 +1044,15 @@ mod tests {
         state.nucleus.ideas.push(banner);
         let listed: Vec<String> = panel(&state).into_iter().map(|(id, _)| id).collect();
         assert_eq!(listed, board(&state));
-        assert_eq!(listed, ["fees", "docs", "old", "task", "banner"]);
+        assert_eq!(listed, ["theme", "docs", "old", "task", "banner"]);
     }
 
     #[test]
     fn removing_every_note_empties_the_board() {
         let mut state = planned(
             vec![
-                note("plan", "- [ ] Fees @fees\n- [ ] Docs"),
-                note("fees", "- [ ] Read"),
+                note("plan", "- [ ] Theme @theme\n- [ ] Docs"),
+                note("theme", "- [ ] Read"),
                 Note { tab: Some("agent".into()), ..note("task", "") },
             ],
             &["agent"],
@@ -1068,18 +1068,18 @@ mod tests {
 
     #[test]
     fn removing_an_idea_removes_it_everywhere() {
-        let mut state = planned(vec![note("plan", "- [ ] Fees @fees\n- [ ] Docs"), note("fees", "- [ ] Read")], &[]);
+        let mut state = planned(vec![note("plan", "- [ ] Theme @theme\n- [ ] Docs"), note("theme", "- [ ] Read")], &[]);
         let nucleus = &mut state.nucleus;
-        assert!(crate::ideas::remove(&mut nucleus.notes, &mut nucleus.ideas, "fees"));
+        assert!(crate::ideas::remove(&mut nucleus.notes, &mut nucleus.ideas, "theme"));
         assert_eq!(board(&state), ["docs"]);
         assert_eq!(panel(&state), [("docs".to_string(), Planned::Todo)]);
-        assert!(!state.nucleus.notes.iter().any(|note| note.name == "fees"));
+        assert!(!state.nucleus.notes.iter().any(|note| note.name == "theme"));
         assert!(!state.nucleus.ideas.iter().any(|idea| idea.title() == "Read"));
     }
 
     #[test]
     fn a_move_check_or_postpone_shows_in_both_views() {
-        let mut state = planned(vec![note("plan", "- [ ] Docs\n- [ ] Fees")], &[]);
+        let mut state = planned(vec![note("plan", "- [ ] Docs\n- [ ] Theme")], &[]);
         let column = |state: &Workspace| cards(state, |_| Status::Idle)[0].column;
         for (status, expected) in [
             (Planned::Working, Column::Working),
