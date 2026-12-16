@@ -385,6 +385,7 @@ fn apply(session: &mut Session, chat: RemoteChat) {
                 kind: subagent.kind,
                 latest: subagent.latest,
                 path: PathBuf::new(),
+                waiting: false,
             })
             .collect();
         session.chat.tasks.live = session.subagents.iter().map(|subagent| subagent.id.clone()).collect();

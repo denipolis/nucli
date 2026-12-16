@@ -29,15 +29,42 @@ pub fn codex_children(dir: &Path, ids: &[String]) -> Vec<Subagent> {
                 .iter()
                 .map(|(path, _)| path)
                 .find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id.as_str())))?;
+            if codex_finished(path) {
+                return None;
+            }
             Some(Subagent {
                 id: id.clone(),
                 description: codex_title(path).unwrap_or_else(|| "agent".into()),
                 kind: "codex".into(),
                 latest: None,
                 path: path.clone(),
+                waiting: false,
             })
         })
         .collect()
+}
+
+fn codex_finished(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(size.saturating_sub(65536))).is_err() || file.read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let kind = |line: &str| -> Option<bool> {
+        let json: serde_json::Value = serde_json::from_str(line).ok()?;
+        if json["type"] != "event_msg" {
+            return None;
+        }
+        match json["payload"]["type"].as_str()? {
+            "task_started" | "turn_started" => Some(false),
+            "task_complete" | "turn_complete" | "turn_aborted" => Some(true),
+            _ => None,
+        }
+    };
+    text.lines().rev().find_map(kind).unwrap_or(false)
 }
 
 fn codex_title(path: &Path) -> Option<String> {
@@ -439,5 +466,21 @@ mod tests {
         assert_eq!(found[0].kind, "codex");
         assert!(found[0].path.ends_with("rollout-2026-01-02T03-04-05-child-one.jsonl"));
         assert!(codex_children(&home, &[]).is_empty());
+        let event = |kind: &str| format!("{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\"}}}}\n");
+        let child = day.join("rollout-2026-01-02T03-04-05-child-one.jsonl");
+        let ids = ["child-one".to_string()];
+        std::fs::write(&child, format!("{line}\n{}", event("task_started"))).unwrap();
+        assert_eq!(codex_children(&home, &ids).len(), 1);
+        std::fs::write(&child, format!("{line}\n{}{}", event("task_started"), event("task_complete"))).unwrap();
+        assert!(codex_children(&home, &ids).is_empty());
+        std::fs::write(&child, format!("{line}\n{}{}", event("task_started"), event("turn_aborted"))).unwrap();
+        assert!(codex_children(&home, &ids).is_empty());
+        std::fs::write(
+            &child,
+            format!("{line}\n{}{}{}", event("task_started"), event("task_complete"), event("task_started")),
+        )
+        .unwrap();
+        assert_eq!(codex_children(&home, &ids).len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

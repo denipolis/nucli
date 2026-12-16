@@ -23,6 +23,7 @@ struct Job {
     conversation: Option<String>,
     taken: Vec<String>,
     screen: Option<String>,
+    footer: Option<claude::Footer>,
     nucleus: Option<(AgentKind, PathBuf, PathBuf)>,
     chat: Option<Option<u64>>,
     outputs: Vec<PathBuf>,
@@ -75,7 +76,13 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     });
     let subagents = folder
         .as_ref()
-        .map(|folder| claude::running_subagents(folder, process.as_ref().and_then(|info| info.started)))
+        .map(|folder| {
+            let evidence = claude::Evidence {
+                idle: claude.as_ref().is_some_and(|status| status.status == "idle"),
+                footer: job.footer,
+            };
+            claude::running_subagents(folder, process.as_ref().and_then(|info| info.started), &evidence)
+        })
         .unwrap_or_default();
     let nested = if job.nested { claude::subagent_tasks(&subagents) } else { Vec::new() };
     let viewed = job.viewing.as_ref().map(|path| crate::messages::read(path, crate::transcript::Format::Claude));
@@ -334,6 +341,9 @@ impl Store {
                         .collect(),
                     screen: (session.conversation.is_none() && session.kind == Kind::Agent)
                         .then(|| session.terminal.screen_lines().join("\n")),
+                    footer: (session.running_agent.is_some() && session.kind == Kind::Agent)
+                        .then(|| claude::footer(&session.terminal.screen_lines()))
+                        .flatten(),
                     nucleus: self
                         .nucleus_scope(&session.id)
                         .map(|(kind, dir)| (kind, dir.to_path_buf(), session.project.clone())),

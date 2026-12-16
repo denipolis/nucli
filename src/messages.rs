@@ -157,6 +157,67 @@ struct Tail {
     offset: u64,
     log: Log,
     tree: Tree,
+    notices: HashMap<String, Option<std::time::SystemTime>>,
+    agents: AgentCalls,
+}
+
+#[derive(Default)]
+pub struct AgentCalls {
+    open: HashMap<String, String>,
+    pub done: HashMap<String, Option<std::time::SystemTime>>,
+}
+
+impl AgentCalls {
+    fn note(&mut self, line: &str) {
+        if !line.contains("\"assistant\"") && !line.contains("\"user\"") {
+            return;
+        }
+        let Ok(json) = serde_json::from_str::<Value>(line) else { return };
+        if json["isSidechain"] == true {
+            return;
+        }
+        let assistant = json["type"] == "assistant";
+        let user = json["type"] == "user";
+        let prompt = user
+            && json["message"]["content"].is_string()
+            && json["isMeta"] != true
+            && !json["message"]["content"].as_str().unwrap_or_default().contains("<task-notification>");
+        let at = json["timestamp"].as_str().and_then(crate::usage::parse_time);
+        let content = json["message"]["content"].as_array();
+        let message = json["message"]["id"].as_str().unwrap_or_default().to_string();
+        if assistant {
+            let moved: Vec<String> =
+                self.open.iter().filter(|(_, at)| **at != message).map(|(id, _)| id.clone()).collect();
+            for id in moved {
+                self.open.remove(&id);
+                self.done.insert(id, at);
+            }
+        }
+        for block in content.into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_use") if matches!(block["name"].as_str(), Some("Agent" | "Task")) => {
+                    if let Some(id) = block["id"].as_str() {
+                        self.open.insert(id.to_string(), message.clone());
+                    }
+                }
+                Some("tool_result") => {
+                    let Some(id) = block["tool_use_id"].as_str() else { continue };
+                    if self.open.remove(id).is_none() {
+                        continue;
+                    }
+                    if json["toolUseResult"]["isAsync"] != true {
+                        self.done.insert(id.to_string(), at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if prompt {
+            for id in std::mem::take(&mut self.open).into_keys() {
+                self.done.insert(id, at);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -318,6 +379,10 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
             at = range.end + 1;
             let line = String::from_utf8_lossy(raw);
             let line = line.strip_suffix('\r').unwrap_or(&line);
+            if line.contains("<task-notification>") {
+                note_notices(line, &mut tail.notices);
+            }
+            tail.agents.note(line);
             forked |= tail.tree.add(format, line, range);
             tail.log.line(format, line);
         }
@@ -327,6 +392,42 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
         }
     }
     tail.log.messages.clone()
+}
+
+fn note_notices(line: &str, notices: &mut HashMap<String, Option<std::time::SystemTime>>) {
+    let at = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|json| json["timestamp"].as_str().and_then(crate::usage::parse_time));
+    let line = line.replace("\\n", "\n").replace("\\/", "/");
+    for block in line.split("<task-notification>").skip(1) {
+        let tag = |name: &str| -> Option<String> {
+            let (_, rest) = block.split_once(&format!("<{name}>"))?;
+            Some(rest.split_once(&format!("</{name}>"))?.0.trim().to_string())
+        };
+        if tag("status").is_some() {
+            for name in ["task-id", "tool-use-id"] {
+                if let Some(id) = tag(name) {
+                    let known = notices.entry(id).or_insert(at);
+                    *known = match (*known, at) {
+                        (Some(old), Some(new)) => Some(old.max(new)),
+                        _ => None,
+                    };
+                }
+            }
+        }
+    }
+}
+
+pub fn agent_calls(path: &Path) -> HashMap<String, Option<std::time::SystemTime>> {
+    read(path, Format::Claude);
+    let guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.as_ref().and_then(|tails| tails.get(path)).map(|tail| tail.agents.done.clone()).unwrap_or_default()
+}
+
+pub fn notices(path: &Path) -> HashMap<String, Option<std::time::SystemTime>> {
+    read(path, Format::Claude);
+    let guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.as_ref().and_then(|tails| tails.get(path)).map(|tail| tail.notices.clone()).unwrap_or_default()
 }
 
 fn wanted(format: Format, line: &str) -> bool {
