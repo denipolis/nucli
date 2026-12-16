@@ -105,6 +105,9 @@ pub fn variables(tab: &str, cx: &App) -> Vec<(String, String)> {
 }
 
 pub fn start(cx: &mut App) {
+    if cx.has_global::<Control>() {
+        return;
+    }
     let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else { return };
     let Ok(address) = listener.local_addr().map(|address| address.to_string()) else { return };
     let credentials = std::sync::Arc::new(Credentials::new());
@@ -187,6 +190,18 @@ fn later(run: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'stati
 }
 
 fn handle(request: Request, cx: &mut App) -> Answer {
+    let launching = request.tab.is_none() && request.args.first().is_some_and(|command| command == "launch");
+    if launching && crate::instance::is_leaving() {
+        return done(Err(crate::instance::QUITTING.into()));
+    }
+    if !cx.has_global::<store::StoreHandle>() {
+        return done(if launching {
+            cx.activate(true);
+            Ok(String::new())
+        } else {
+            Err("Nucli is still setting up.".into())
+        });
+    }
     let store = store::store(cx);
     let caller = request.tab.as_deref();
     if caller.is_some_and(|tab| !store.read(cx).sessions.contains_key(tab)) {
@@ -209,6 +224,11 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         return done(Err(reason.into()));
     }
     match command.as_str() {
+        "launch" if caller.is_none() => {
+            cx.activate(true);
+            crate::open_folders(args.iter().map(std::path::PathBuf::from).collect(), cx);
+            done(Ok(String::new()))
+        }
         "help" => done(Ok(help(caller, cx))),
         "tabs" => done(Ok(tabs(caller, cx))),
         "projects" => done(Ok(projects(caller, cx))),

@@ -105,6 +105,14 @@ fn target(cx: &App) -> Option<gpui::WindowHandle<crate::window::WorkspaceView>> 
 
 fn run(line: &str, cx: &mut App) {
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    if command == "quit" {
+        crate::actions::request_quit(cx);
+        return;
+    }
+    if command == "restart" {
+        crate::actions::request_restart(cx);
+        return;
+    }
     if command == "window" {
         if let Ok(mut target) = TARGET.lock() {
             *target = Some(rest.trim().to_string()).filter(|text| !text.is_empty());

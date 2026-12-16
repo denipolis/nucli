@@ -1098,11 +1098,11 @@ pub fn drop_folders(
 }
 
 pub fn request_quit(cx: &mut App) {
-    leave(cx, |cx| cx.quit());
+    leave(cx, crate::instance::quit);
 }
 
 pub fn request_restart(cx: &mut App) {
-    leave(cx, App::restart);
+    leave(cx, crate::instance::restart);
 }
 
 fn leave(cx: &mut App, finish: fn(&mut App)) {
@@ -1162,7 +1162,7 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
         window.remove_window();
         cx.defer(|cx| {
             if store::store(cx).read(cx).windows.is_empty() {
-                cx.quit();
+                crate::instance::quit(cx);
             }
         });
     };

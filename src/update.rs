@@ -302,15 +302,24 @@ pub fn apply_staged() {
     let _ = std::fs::remove_dir_all(&staging);
 }
 
+fn relaunch_command(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.args(std::env::args_os().skip(1));
+    for name in ["NUCLI_ADDRESS", "NUCLI_TOKEN", "NUCLI_TAB"] {
+        command.env_remove(name);
+    }
+    command
+}
+
 #[cfg(unix)]
 fn relaunch(exe: &Path) {
     use std::os::unix::process::CommandExt;
-    let _ = Command::new(exe).args(std::env::args_os().skip(1)).exec();
+    let _ = relaunch_command(exe).exec();
 }
 
 #[cfg(windows)]
 fn relaunch(exe: &Path) {
-    if Command::new(exe).args(std::env::args_os().skip(1)).spawn().is_ok() {
+    if relaunch_command(exe).spawn().is_ok() {
         std::process::exit(0);
     }
 }
@@ -465,6 +474,15 @@ pub fn check_now(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relaunch_drops_the_tab_variables() {
+        let command = relaunch_command(Path::new("nucli"));
+        let envs: Vec<_> = command.get_envs().collect();
+        for name in ["NUCLI_ADDRESS", "NUCLI_TOKEN", "NUCLI_TAB"] {
+            assert!(envs.contains(&(std::ffi::OsStr::new(name), None)), "{name}");
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nucli-update-{name}-{}", std::process::id()));

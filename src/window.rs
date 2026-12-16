@@ -100,7 +100,7 @@ pub fn open(workspace: &str, cx: &mut App) -> Option<WindowHandle<WorkspaceView>
             eprintln!("{text}");
             crate::notify::alert(&text);
             if cx.windows().is_empty() {
-                cx.quit();
+                crate::instance::quit(cx);
             }
             return None;
         }

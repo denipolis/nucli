@@ -41,6 +41,7 @@ mod idea_view;
 mod ideas;
 #[cfg(target_os = "macos")]
 mod import;
+mod instance;
 mod limit;
 mod menu;
 mod messages;
@@ -180,6 +181,7 @@ fn quit_on_terminate(cx: &mut App) {
     static TERMINATING: AtomicBool = AtomicBool::new(false);
     extern "C" fn terminating(_: libc::c_int) {
         TERMINATING.store(true, Ordering::Relaxed);
+        instance::LEAVING.store(true, Ordering::SeqCst);
     }
     unsafe {
         libc::signal(libc::SIGTERM, terminating as *const () as libc::sighandler_t);
@@ -188,7 +190,7 @@ fn quit_on_terminate(cx: &mut App) {
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
             if TERMINATING.load(Ordering::Relaxed) {
-                cx.update(|cx| cx.quit());
+                cx.update(instance::quit);
                 break;
             }
         }
@@ -250,6 +252,14 @@ fn open_folders(folders: Vec<std::path::PathBuf>, cx: &mut App) {
     });
 }
 
+fn folder_arguments() -> Vec<std::path::PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect()
+}
+
 pub fn launch(cx: &mut App) {
     control::start(cx);
     let store = store::init(cx);
@@ -288,11 +298,7 @@ pub fn launch(cx: &mut App) {
         window::open(&id, cx);
     }
     watch_config(cx);
-    let arguments: Vec<std::path::PathBuf> = std::env::args_os()
-        .skip(1)
-        .map(std::path::PathBuf::from)
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .collect();
+    let arguments = folder_arguments();
     if !arguments.is_empty() {
         open_folders(arguments, cx);
     }
@@ -317,8 +323,16 @@ fn clear_remote_cache(cx: &App) {
 }
 
 pub fn run() {
-    if let Some(args) = cli::arguments() {
+    if let cli::Launch::Command(args) = cli::launch() {
         std::process::exit(cli::run(args));
+    }
+    match instance::acquire(&folder_arguments()) {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("nucli: {error}");
+            std::process::exit(1);
+        }
     }
     update::apply_staged();
     let application = start_application();
@@ -350,7 +364,13 @@ pub fn run() {
         .detach();
         #[cfg(debug_assertions)]
         devtools::start(cx);
+        cx.on_app_quit(|_| {
+            instance::LEAVING.store(true, std::sync::atomic::Ordering::SeqCst);
+            async {}
+        })
+        .detach();
         if onboarding {
+            control::start(cx);
             onboarding::open(cx);
         } else {
             launch(cx);

@@ -4,17 +4,65 @@ use std::time::Duration;
 
 use crate::control::{Reply, Request};
 
+const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
+
 const COMMANDS: [&str; 16] = [
     "help", "tabs", "projects", "agents", "new", "land", "read", "screen", "send", "keys", "close", "review", "open",
     "note", "notes", "idea",
 ];
 
-pub fn arguments() -> Option<Vec<String>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    COMMANDS.contains(&args.first()?.as_str()).then_some(args)
+pub enum Launch {
+    App,
+    Command(Vec<String>),
+}
+
+pub fn launch() -> Launch {
+    let in_tab = !started_by_system()
+        && ["NUCLI_ADDRESS", "NUCLI_TOKEN", "NUCLI_TAB"].iter().any(|name| std::env::var_os(name).is_some());
+    decide(std::env::args().skip(1).collect(), in_tab, crate::paths::DEV, |argument| {
+        std::fs::canonicalize(argument).is_ok()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn started_by_system() -> bool {
+    unsafe { libc::getppid() == 1 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn started_by_system() -> bool {
+    false
+}
+
+fn decide(args: Vec<String>, in_tab: bool, dev: bool, is_path: impl Fn(&str) -> bool) -> Launch {
+    let Some(first) = args.first() else {
+        return if in_tab && !dev { Launch::Command(vec!["help".into()]) } else { Launch::App };
+    };
+    let opens_app = !in_tab
+        && !COMMANDS.contains(&first.as_str())
+        && args.iter().all(|argument| argument.starts_with("-psn_") || is_path(argument));
+    if opens_app { Launch::App } else { Launch::Command(args) }
 }
 
 pub fn run(mut args: Vec<String>) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("nucli {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Some("help" | "--help" | "-h") => {
+            match call(vec!["help".into()]) {
+                Ok(reply) if reply.ok => print!("{}", reply.text),
+                _ => print!("{}", crate::control::reference(None)),
+            }
+            return 0;
+        }
+        Some(command) if !COMMANDS.contains(&command) => {
+            eprintln!("nucli: unknown command \"{command}\". Run `nucli help`.");
+            return 2;
+        }
+        _ => {}
+    }
     if reads_stdin(&args) {
         let mut text = String::new();
         if std::io::stdin().read_to_string(&mut text).is_err() {
@@ -107,20 +155,40 @@ fn endpoint() -> Option<(String, String, Option<String>)> {
         (None, None, None) => {}
         _ => return None,
     }
+    file_endpoint()
+}
+
+fn file_endpoint() -> Option<(String, String, Option<String>)> {
     let text = std::fs::read_to_string(crate::control::file()).ok()?;
     let json: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some((json["address"].as_str()?.to_string(), json["token"].as_str()?.to_string(), None))
 }
 
 fn call(args: Vec<String>) -> Result<Reply, String> {
-    let (address, token, tab) = endpoint().ok_or("Nucli is not running.")?;
+    let (address, token, tab) = endpoint().ok_or(NOT_RUNNING)?;
     request(&address, Request { token, tab, args })
 }
 
+pub fn hand_off(folders: &[std::path::PathBuf]) -> crate::instance::Handoff {
+    use crate::instance::{Handoff, QUITTING};
+    let args =
+        std::iter::once("launch".to_string()).chain(folders.iter().map(|folder| folder.to_string_lossy().into_owned()));
+    let args: Vec<String> = args.collect();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let reply = file_endpoint().ok_or(NOT_RUNNING.to_string());
+        let _ = sender.send(reply.and_then(|(address, token, tab)| request(&address, Request { token, tab, args })));
+    });
+    match receiver.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(reply)) if reply.ok => Handoff::Opened,
+        Ok(Ok(reply)) if reply.text == QUITTING => Handoff::Quitting,
+        _ => Handoff::Unreachable,
+    }
+}
+
 pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> {
-    let address = address.parse().map_err(|_| "Nucli is not running.")?;
-    let mut stream =
-        TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| "Nucli is not running.")?;
+    let address = address.parse().map_err(|_| NOT_RUNNING)?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| NOT_RUNNING)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(stream, "{json}").map_err(|error| error.to_string())?;
@@ -132,6 +200,48 @@ pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn launches(args: &[&str], in_tab: bool) -> &'static str {
+        launches_in(args, in_tab, false)
+    }
+
+    fn launches_in(args: &[&str], in_tab: bool, dev: bool) -> &'static str {
+        let args = args.iter().map(|argument| argument.to_string()).collect();
+        match decide(args, in_tab, dev, |argument| argument.starts_with('/')) {
+            Launch::App => "app",
+            Launch::Command(_) => "command",
+        }
+    }
+
+    #[test]
+    fn a_bare_development_build_starts_the_app_inside_a_tab() {
+        assert_eq!(launches_in(&[], true, true), "app");
+        assert_eq!(launches_in(&[], true, false), "command");
+        for args in [&["--help"][..], &["-h"], &["--version"], &["tabs"], &["/work/a"]] {
+            assert_eq!(launches_in(args, true, true), "command", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn starts_the_app_only_for_a_launch() {
+        for (args, in_tab, expected) in [
+            (&[][..], false, "app"),
+            (&["/work/a", "/work/b"], false, "app"),
+            (&["-psn_0_1"], false, "app"),
+            (&[], true, "command"),
+            (&["/work/a"], true, "command"),
+            (&["--help"], false, "command"),
+            (&["-h"], false, "command"),
+            (&["--version"], false, "command"),
+            (&["help"], false, "command"),
+            (&["tabs"], false, "command"),
+            (&["bogus"], false, "command"),
+            (&["/work/a", "--bogus"], false, "command"),
+            (&["tabs", "/work/a"], false, "command"),
+        ] {
+            assert_eq!(launches(args, in_tab), expected, "{args:?} in_tab={in_tab}");
+        }
+    }
 
     #[test]
     fn reads_a_trailing_dash_only_in_text_arguments() {

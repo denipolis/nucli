@@ -82,7 +82,7 @@ pub fn open(cx: &mut App) {
         let text = format!("Nucli could not open a window: {error:#}");
         eprintln!("{text}");
         crate::notify::alert(&text);
-        cx.quit();
+        crate::instance::quit(cx);
     }
 }
 
@@ -124,7 +124,7 @@ impl Onboarding {
         ui::watch_appearance(window, cx);
         cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         window.on_window_should_close(cx, |_, cx| {
-            cx.quit();
+            crate::instance::quit(cx);
             true
         });
         let focus = cx.focus_handle();
