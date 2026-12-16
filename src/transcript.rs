@@ -325,6 +325,34 @@ fn claude_attachment(attachment: &Value, parsed: &mut Parsed) {
     }
 }
 
+fn codex_agent_statuses(statuses: &Value, parsed: &mut Parsed) {
+    let name = |status: &Value| -> Option<String> {
+        status.as_str().map(str::to_string).or_else(|| status.as_object()?.keys().next().cloned())
+    };
+    let entries: Vec<(String, Option<String>)> = match statuses {
+        Value::Object(map) => map.iter().map(|(id, status)| (id.clone(), name(status))).collect(),
+        Value::Array(list) => list
+            .iter()
+            .filter_map(|entry| {
+                let id = entry["thread_id"].as_str().or_else(|| entry["agent_thread_id"].as_str())?;
+                Some((id.to_string(), name(&entry["status"])))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (id, status) in entries {
+        let ended = status.is_some_and(|status| {
+            matches!(
+                status.to_lowercase().replace('_', "").as_str(),
+                "completed" | "errored" | "shutdown" | "notfound" | "interrupted"
+            )
+        });
+        if ended {
+            parsed.codex_agents.remove(&id);
+        }
+    }
+}
+
 fn codex_agent_activity(payload: &Value, parsed: &mut Parsed) {
     let Some(id) = payload["agent_thread_id"].as_str() else { return };
     match payload["kind"].as_str() {
@@ -357,6 +385,14 @@ fn codex(json: &Value, parsed: &mut Parsed) {
             parsed.turns += 1;
         }
         "event_msg" if payload["type"] == "sub_agent_activity" => codex_agent_activity(payload, parsed),
+        "event_msg" if payload["type"] == "collab_close_end" => {
+            if let Some(id) = payload["receiver_thread_id"].as_str() {
+                parsed.codex_agents.remove(id);
+            }
+        }
+        "event_msg" if payload["type"] == "collab_waiting_end" => {
+            codex_agent_statuses(&payload["agent_statuses"], parsed)
+        }
         "event_msg" if payload["type"] == "item_completed" && payload["item"]["type"] == "SubAgentActivity" => {
             codex_agent_activity(&payload["item"], parsed);
         }
@@ -581,6 +617,42 @@ mod tests {
         assert_eq!(run(&[("started", "a"), ("started", "b"), ("interacted", "a")]), ["a", "b"]);
         assert_eq!(run(&[("started", "a"), ("started", "b"), ("completed", "a")]), ["b"]);
         assert!(run(&[("started", "a"), ("interrupted", "a")]).is_empty());
+        assert_eq!(run(&[("started", "a"), ("unheard_of", "a")]), ["a"]);
+        let mut parsed = Parsed::default();
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"sub_agent_activity","kind":"started","agent_thread_id":"a"}}"#,
+            &mut parsed,
+        );
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"sub_agent_activity","kind":"started","agent_thread_id":"b"}}"#,
+            &mut parsed,
+        );
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"sub_agent_activity","kind":"started","agent_thread_id":"c"}}"#,
+            &mut parsed,
+        );
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"collab_waiting_end","agent_statuses":{"a":{"completed":"done"},"b":"running"}}}"#,
+            &mut parsed,
+        );
+        assert_eq!(parsed.codex_agents.len(), 2);
+        assert!(!parsed.codex_agents.contains("a"));
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"collab_close_end","receiver_thread_id":"b"}}"#,
+            &mut parsed,
+        );
+        assert_eq!(parsed.codex_agents.iter().collect::<Vec<_>>(), ["c"]);
+        parse_line(
+            Format::Codex,
+            r#"{"type":"event_msg","payload":{"type":"collab_waiting_end","agent_statuses":[{"thread_id":"c","status":"errored"}]}}"#,
+            &mut parsed,
+        );
+        assert!(parsed.codex_agents.is_empty());
         let wrapped = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started","agent_thread_id":"c"}}}"#;
         assert!(parse(Format::Codex, &[wrapped]).codex_agents.contains("c"));
     }
