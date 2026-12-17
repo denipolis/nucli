@@ -830,15 +830,9 @@ impl Store {
             SessionEvent::Attention(text) => self.mark_attention(&id, Some(text.clone()), cx),
             SessionEvent::OpenPath(path, line) => {
                 if let Some(window) = self.window_of(&id) {
-                    let (path, line, nucleus) = (path.clone(), *line, entity.read(cx).nucleus);
+                    let (path, line) = (path.clone(), *line);
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, window, cx| {
-                            if nucleus && crate::nucleus::shown(view, cx) {
-                                crate::nucleus_view::open_file(view, path, line, window, cx);
-                            } else {
-                                view.open_path(&path, line, window, cx);
-                            }
-                        });
+                        let _ = window.update(cx, |view, window, cx| view.open_path(&path, line, window, cx));
                     });
                 }
             }

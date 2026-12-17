@@ -268,15 +268,6 @@ pub(crate) fn for_agent(view: &WorkspaceView, state: &crate::store::Workspace, t
 }
 
 pub fn sync(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let stale: Vec<_> = view
-        .nucleus_diffs
-        .iter()
-        .filter(|(_, diff)| diff.review.is_some_and(|id| current_id(view, &diff.project, cx) != Some(id)))
-        .map(|(tab, _)| tab.clone())
-        .collect();
-    for tab in stale {
-        crate::nucleus::close_tab(view, &tab, window, cx);
-    }
     let Some(dialog) = view.review_dialog.take().filter(|_| view.palette.is_some()) else { return };
     match current_id(view, &dialog.project, cx) {
         Some(id) if id == dialog.id => view.review_dialog = Some(dialog),
@@ -500,8 +491,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                     .iter()
                     .enumerate()
                     .map(|(index, change)| {
-                        let open = crate::nucleus_view::active_diff(view, cx)
-                            .is_some_and(|diff| diff.project == root && diff.file == change.path);
+                        let open = crate::nucleus_view::shows_file(view, &root, &change.path, cx);
                         let row = div()
                             .id(SharedString::from(format!("review-{id}-file-{index}")))
                             .flex()

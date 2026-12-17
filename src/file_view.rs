@@ -70,6 +70,16 @@ pub fn editor_for(
     file: &str,
     cx: &mut Context<WorkspaceView>,
 ) -> Entity<Editor> {
+    editor_in(view, project, file, false, cx)
+}
+
+fn editor_in(
+    view: &mut WorkspaceView,
+    project: &Path,
+    file: &str,
+    plain: bool,
+    cx: &mut Context<WorkspaceView>,
+) -> Entity<Editor> {
     let id = key(project, file);
     if let Some(editor) = view.files.open.get(&id) {
         return editor.clone();
@@ -85,7 +95,7 @@ pub fn editor_for(
         true => crate::backend::Backend::Local(root.clone()),
         false => crate::backend::Backend::of(&view.workspace, &root, cx),
     };
-    let editor = cx.new(|cx| Editor::new(root, path, commit, language, backend, cx));
+    let editor = cx.new(|cx| Editor::new(root, path, commit, plain, language, backend, cx));
     cx.observe(&editor, |_, _, cx| cx.notify()).detach();
     cx.subscribe(&editor, |view, editor, event: &EditorEvent, cx| match event {
         EditorEvent::Menu(position) => {
@@ -555,8 +565,57 @@ pub fn open_file(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    open_as(view, project, relative, line, Open::File, window, cx);
+}
+
+pub fn open_changes(
+    view: &mut WorkspaceView,
+    project: &Path,
+    relative: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    open_as(view, project, relative, None, Open::Changes, window, cx);
+}
+
+pub fn mode_item(view: &WorkspaceView, project: &Path, file: &str, cx: &App) -> Option<crate::menu::Item> {
+    let editor = view.files.open.get(&key(project, file))?.clone();
+    let data = editor.read(cx);
+    if !data.changed() || data.deleted() || data.commit.is_some() {
+        return None;
+    }
+    let plain = data.plain;
+    Some(crate::menu::action(if plain { "Show Diff" } else { "Show File" }, move |_, _, cx| {
+        editor.update(cx, |editor, cx| editor.set_plain(!plain, cx))
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Open {
+    File,
+    Changes,
+}
+
+impl Open {
+    pub fn plain(self) -> bool {
+        self == Open::File
+    }
+}
+
+fn open_as(
+    view: &mut WorkspaceView,
+    project: &Path,
+    relative: &str,
+    line: Option<usize>,
+    open: Open,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     view.settings = None;
     if crate::nucleus::shown(view, cx) {
+        let plain = open.plain();
+        let editor = editor_in(view, project, relative, plain, cx);
+        editor.update(cx, |editor, cx| editor.set_plain(plain, cx));
         crate::nucleus::select_tab(view, Tab::file(project, relative), window, cx);
         if let Some(line) = line
             && let Some(editor) = active_editor(view, cx)
@@ -1662,4 +1721,15 @@ pub fn render(view: &mut WorkspaceView, _window: &mut Window, cx: &mut Context<W
         .child(crate::splits_view::area_probe(view))
         .children(preview)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_open_plain_and_changes_open_as_a_diff() {
+        assert!(Open::File.plain());
+        assert!(!Open::Changes.plain());
+    }
 }

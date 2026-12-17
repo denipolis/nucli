@@ -128,19 +128,10 @@ fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
         Tab::File(project, file) | Tab::Diff(project, file) => {
             let (path, _) = crate::file_view::spec_parts(file);
             let mut items = Vec::new();
-            if matches!(tab, Tab::File(..)) {
-                let (root, path) = (project.clone(), path.to_string());
-                items.push(menu::action("Show Diff", move |view, window, cx| {
-                    let tab = Tab::Diff(root.clone(), path.clone());
-                    if view.nucleus_diffs.contains_key(&tab) {
-                        nucleus::select_tab(view, tab, window, cx);
-                    } else {
-                        crate::nucleus_view::open_diff(view, root.clone(), path.clone(), None, window, cx);
-                    }
-                }));
-            } else {
+            if matches!(tab, Tab::Diff(..)) {
                 items.push(select("Select Tab"));
             }
+            items.extend(crate::file_view::mode_item(view, project, file, cx));
             items.extend(nucleus_menu::file(view, project, path, false, cx));
             items
         }

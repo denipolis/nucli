@@ -7,7 +7,7 @@ use crate::menu::{self, Item};
 use crate::nucleus_tabs::Tab;
 use crate::session::Session;
 use crate::window::WorkspaceView;
-use crate::{actions, file_view, nucleus, nucleus_view, review};
+use crate::{actions, file_view, nucleus, review};
 
 pub trait NucleusMenu: InteractiveElement {
     fn nucleus_menu(self, build: impl Fn(&WorkspaceView, &App) -> Vec<Item> + 'static) -> Self {
@@ -129,13 +129,12 @@ pub fn changed_file(
 ) -> Stateful<Div> {
     let (root, file_path) = (project.clone(), path.clone());
     let show = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
-        if let Some((id, status)) = review {
-            if review::current_id(view, &root, cx) == Some(id) {
-                nucleus_view::open_review_diff(view, root.clone(), file_path.clone(), id, status == 'U', window, cx);
-            }
-        } else {
-            nucleus_view::open_diff(view, root.clone(), file_path.clone(), None, window, cx);
+        if let Some((id, _)) = review
+            && review::current_id(view, &root, cx) != Some(id)
+        {
+            return;
         }
+        file_view::open_changes(view, &root, &file_path, window, cx);
     };
     let click = show.clone();
     row.on_click(cx.listener(move |view, _, window, cx| click(view, window, cx))).nucleus_menu(move |view, cx| {

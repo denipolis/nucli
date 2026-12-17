@@ -315,9 +315,10 @@ fn run(line: &str, cx: &mut App) {
         "scroll" => {
             let mut parts = rest.split_whitespace().filter_map(|part| part.parse::<f32>().ok());
             let (Some(x), Some(y), Some(dy)) = (parts.next(), parts.next(), parts.next()) else { return };
+            let dx = parts.next().unwrap_or(0.0);
             let event = gpui::ScrollEvent {
                 position: gpui::point(gpui::px(x), gpui::px(y)),
-                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(dy))),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(dx), gpui::px(dy))),
                 ..Default::default()
             };
             window.dispatch_event(event.to_platform_input(), cx);

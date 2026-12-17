@@ -408,11 +408,7 @@ fn open_change_diff(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    if crate::nucleus::shown(view, cx) {
-        crate::nucleus_view::open_diff(view, root.to_path_buf(), path.to_string(), None, window, cx);
-    } else {
-        crate::file_view::open_file(view, root, path, None, window, cx);
-    }
+    crate::file_view::open_changes(view, root, path, window, cx);
 }
 
 fn change_menu(

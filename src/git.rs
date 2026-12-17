@@ -303,8 +303,9 @@ fn parse_diff(diff: &str) -> Option<Vec<DiffLine>> {
     Some(lines)
 }
 
-pub fn plain_lines(path: &Path) -> Option<Vec<DiffLine>> {
-    read_text(path).map(|text| text_lines(&text))
+pub fn is_untracked(dir: &Path, path: &str) -> bool {
+    run(dir, &["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", path])
+        .is_some_and(|found| !found.trim().is_empty())
 }
 
 pub fn text_lines(text: &str) -> Vec<DiffLine> {

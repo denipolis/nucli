@@ -211,6 +211,12 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
         let old = rows.iter().rev().find_map(|row| row.old).map(|old| old + 1);
         rows.push(Row { kind: LineKind::Context, text: String::new(), old, new: Some(new) });
     }
+    if commit.is_none() && !Path::new(path).is_absolute() && git::is_untracked(project, path) {
+        for row in rows.iter_mut().filter(|row| row.kind == LineKind::Context) {
+            row.kind = LineKind::Added;
+            row.old = None;
+        }
+    }
     Loaded { content: Content::Text, trailing_newline: false, text: disk, rows, modified }
 }
 
@@ -225,6 +231,50 @@ pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
         text.push('\n');
     }
     text
+}
+
+pub struct Hidden {
+    after: Option<usize>,
+    rows: Vec<Row>,
+}
+
+fn all_removed(rows: &[Row]) -> bool {
+    !rows.is_empty() && rows.iter().all(|row| row.kind == LineKind::Removed)
+}
+
+fn hide_removed(rows: Vec<Row>) -> (Vec<Row>, Vec<Hidden>) {
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut hidden: Vec<Hidden> = Vec::new();
+    let mut after = None;
+    let mut open = false;
+    for row in rows {
+        if row.kind == LineKind::Removed {
+            match hidden.last_mut().filter(|_| open) {
+                Some(block) => block.rows.push(row),
+                None => hidden.push(Hidden { after, rows: vec![row] }),
+            }
+            open = true;
+        } else {
+            open = false;
+            after = row.old.or(after);
+            kept.push(row);
+        }
+    }
+    (kept, hidden)
+}
+
+fn restore_removed(mut rows: Vec<Row>, hidden: Vec<Hidden>) -> Vec<Row> {
+    for block in hidden {
+        let index = match block.after {
+            None => 0,
+            Some(after) => rows
+                .iter()
+                .rposition(|row| row.kind != LineKind::Removed && row.old.is_some_and(|old| old <= after))
+                .map_or(0, |index| index + 1),
+        };
+        rows.splice(index..index, block.rows);
+    }
+    rows
 }
 
 pub(crate) fn highlights(language: Option<&str>, rows: &[Row]) -> Vec<Vec<(Range<usize>, Token)>> {
@@ -370,6 +420,9 @@ pub struct Editor {
     pub project: PathBuf,
     pub path: String,
     pub commit: Option<String>,
+    pub plain: bool,
+    stash: Vec<Hidden>,
+    generation: u64,
     pub full: PathBuf,
     pub focus: FocusHandle,
     pub content: Content,
@@ -417,6 +470,7 @@ impl Editor {
         project: PathBuf,
         path: String,
         commit: Option<String>,
+        plain: bool,
         language: Option<&'static str>,
         backend: crate::backend::Backend,
         cx: &mut Context<Self>,
@@ -425,6 +479,9 @@ impl Editor {
         let writable = backend.writable(cx);
         let mut editor = Editor {
             find: None,
+            plain,
+            stash: Vec::new(),
+            generation: 0,
             project,
             path,
             commit,
@@ -899,11 +956,58 @@ impl Editor {
         self.commit.is_none() && self.content == Content::Text && self.writable
     }
 
+    pub fn changed(&self) -> bool {
+        self.added > 0 || self.removed > 0 || !self.stash.is_empty()
+    }
+
+    pub fn deleted(&self) -> bool {
+        all_removed(&self.rows)
+    }
+
+    pub fn set_plain(&mut self, plain: bool, cx: &mut Context<Self>) {
+        if self.plain == plain || self.commit.is_some() {
+            return;
+        }
+        self.plain = plain;
+        if !self.dirty {
+            self.reload(cx);
+            return;
+        }
+        let before = self.cursor.row;
+        let rows = std::mem::take(&mut self.rows);
+        let row = if plain {
+            let shift = rows[..before.min(rows.len())].iter().filter(|row| row.kind == LineKind::Removed).count();
+            let (rows, hidden) = hide_removed(rows);
+            self.rows = rows;
+            self.stash = hidden;
+            before.saturating_sub(shift)
+        } else {
+            let hidden = std::mem::take(&mut self.stash);
+            self.rows = restore_removed(rows, hidden);
+            let target = self.rows.iter().enumerate().filter(|(_, row)| row.kind != LineKind::Removed).nth(before);
+            target.map_or(before, |(index, _)| index)
+        };
+        self.undo.clear();
+        self.redo.clear();
+        self.anchor = None;
+        self.cursor.row = row.min(self.rows.len().saturating_sub(1));
+        self.cursor.col = self.clamp_col(self.cursor.row, self.cursor.col);
+        self.tokens = highlights(self.language, &self.rows);
+        self.outline = outline(self.language, &self.rows);
+        self.added = self.rows.iter().filter(|row| row.kind == LineKind::Added).count();
+        self.removed = self.rows.iter().filter(|row| row.kind == LineKind::Removed).count();
+        self.edits += 1;
+        cx.notify();
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.dirty {
             return;
         }
         let (project, path, commit) = (self.project.clone(), self.path.clone(), self.commit.clone());
+        let plain = self.plain && commit.is_none();
+        self.generation += 1;
+        let generation = self.generation;
         let language = self.current_language();
         self.writable = self.backend.writable(cx);
         let remote = self.backend.is_remote().then(|| {
@@ -920,17 +1024,25 @@ impl Editor {
                 })),
                 None => None,
             };
-            let (loaded, tokens, outline) = cx
+            let (loaded, tokens, outline, hidden) = cx
                 .background_executor()
                 .spawn(async move {
-                    let loaded = remote.unwrap_or_else(|| load(&project, &path, commit.as_deref()));
+                    let mut loaded = remote.unwrap_or_else(|| load(&project, &path, commit.as_deref()));
+                    let hidden = (plain && !all_removed(&loaded.rows)).then(|| {
+                        let (rows, hidden) = hide_removed(std::mem::take(&mut loaded.rows));
+                        loaded.rows = rows;
+                        hidden
+                    });
                     let tokens = highlights(language, &loaded.rows);
                     let outline = outline(language, &loaded.rows);
-                    (loaded, tokens, outline)
+                    (loaded, tokens, outline, hidden)
                 })
                 .await;
             let _ = this.update(cx, |editor, cx| {
-                editor.apply(loaded, tokens, outline, cx);
+                if editor.generation != generation {
+                    return;
+                }
+                editor.apply(loaded, tokens, outline, hidden, cx);
                 if editor.content == Content::Image {
                     editor.fetch_image(cx);
                 }
@@ -962,11 +1074,13 @@ impl Editor {
         loaded: Loaded,
         tokens: Vec<Vec<(Range<usize>, Token)>>,
         outline: Vec<OutlineItem>,
+        hidden: Option<Vec<Hidden>>,
         cx: &mut Context<Self>,
     ) {
         if self.dirty {
             return;
         }
+        self.stash = hidden.unwrap_or_default();
         let line = self.logical_line();
         if loaded.text != self.original {
             self.undo.clear();
@@ -999,7 +1113,7 @@ impl Editor {
         self.removed = self.rows.iter().filter(|row| row.kind == LineKind::Removed).count();
         if let Some((target, cols)) = self.pending_line.take() {
             self.goto(target, cols);
-        } else if self.first_load {
+        } else if self.first_load && !self.plain {
             if let Some(first) = self.rows.iter().position(|row| row.kind != LineKind::Context) {
                 self.cursor = Pos { row: first, col: 0 };
                 self.scroll.scroll_to_item(first, ScrollStrategy::Center);
@@ -1309,11 +1423,11 @@ impl Editor {
         let Some(line) = self.rows.get(row) else { return Pos { row: self.rows.len().saturating_sub(1), col: 0 } };
         let mut width = 0.0;
         for (index, character) in line.text.char_indices() {
-            let advance = char_width(character);
-            if width + advance / 2.0 > target {
+            let step = advance(width, character);
+            if width + step / 2.0 > target {
                 return Pos { row, col: index };
             }
-            width += advance;
+            width += step;
         }
         Pos { row, col: line.text.len() }
     }
@@ -1348,25 +1462,76 @@ impl Editor {
     }
 }
 
+const TAB: f32 = 4.0;
+
+static WIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
+static EMOJI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
+
+fn calibrate(window: &Window, cx: &App, cell: Pixels) {
+    let settings = settings::get(cx);
+    let system = window.text_system();
+    let font_id = system.resolve_font(&font(&settings.font, false, false, false));
+    for (slot, sample) in [(&WIDE, '日'), (&EMOJI, '🚀')] {
+        let measured = system
+            .advance(font_id, px(settings.font_size()), sample)
+            .map(|size| f32::from(size.width) / f32::from(cell))
+            .unwrap_or(0.0);
+        if (1.2..=3.0).contains(&measured) {
+            slot.store(measured.to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
 fn char_width(character: char) -> f32 {
-    let wide = matches!(character as u32,
+    let code = character as u32;
+    if matches!(code, 0x1F300..=0x1FAFF) {
+        return f32::from_bits(EMOJI.load(Ordering::Relaxed));
+    }
+    let wide = matches!(code,
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
         | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD);
-    if wide { 2.0 } else { 1.0 }
+        | 0x20000..=0x3FFFD);
+    if wide { f32::from_bits(WIDE.load(Ordering::Relaxed)) } else { 1.0 }
+}
+
+fn advance(width: f32, character: char) -> f32 {
+    if character == '\t' { TAB - width % TAB } else { char_width(character) }
+}
+
+fn expand_tabs(text: &str, runs: Vec<TextRun>) -> (String, Vec<TextRun>) {
+    let mut out = String::with_capacity(text.len());
+    let mut width = 0.0;
+    let mut at = 0;
+    let mut expanded = Vec::with_capacity(runs.len());
+    for run in runs {
+        let start = out.len();
+        for character in text[at..at + run.len].chars() {
+            if character == '\t' {
+                let spaces = advance(width, character);
+                out.extend(std::iter::repeat_n(' ', spaces as usize));
+                width += spaces;
+            } else {
+                out.push(character);
+                width += char_width(character);
+            }
+        }
+        at += run.len;
+        expanded.push(TextRun { len: out.len() - start, ..run });
+    }
+    (out, expanded)
 }
 
 const SCROLLBAR: f32 = 8.0;
 const SCROLLBAR_GAP: f32 = 4.0;
 
 fn text_width(text: &str) -> f32 {
-    text.chars().map(char_width).sum()
+    text.chars().fold(0.0, |width, character| width + advance(width, character))
 }
 
 fn widest_row(rows: &[Row]) -> usize {
     let mut widest = (0, 0.0);
     for (index, row) in rows.iter().enumerate() {
-        if row.text.len() as f32 > widest.1 {
+        if row.text.len() as f32 * TAB > widest.1 {
             let width = text_width(&row.text);
             if width > widest.1 {
                 widest = (index, width);
@@ -1382,7 +1547,9 @@ impl Render for Editor {
         let focused = self.focus.is_focused(window);
         let count = self.rows.len();
         let (font_size, cell) = cell_size(window, cx);
+        calibrate(window, cx, cell.width);
         let two_columns = self.removed > 0;
+        let plain = self.plain;
         let digits = self.rows.iter().filter_map(|row| row.new.or(row.old)).max().unwrap_or(1).to_string().len().max(3);
         let selection = self.selection();
         let cursor = self.cursor;
@@ -1404,13 +1571,14 @@ impl Render for Editor {
                 range
                     .map(|index| {
                         let row = &editor.rows[index];
-                        let background = match row.kind {
+                        let shown = if plain && row.kind == LineKind::Added { LineKind::Context } else { row.kind };
+                        let background = match shown {
                             LineKind::Added => Some(theme.added),
                             LineKind::Removed => Some(theme.removed),
                             LineKind::Context if index == cursor.row && selection.is_none() => Some(theme.hover),
                             LineKind::Context => None,
                         };
-                        let marker = match row.kind {
+                        let marker = match shown {
                             LineKind::Added => "+",
                             LineKind::Removed => "-",
                             LineKind::Context => " ",
@@ -1463,8 +1631,9 @@ impl Render for Editor {
                             .flat_map(|(first, second)| [first, second])
                             .filter(|pos| pos.row == index)
                             .map(|pos| {
-                                let width = row.text[pos.col..].chars().next().map_or(1.0, char_width);
-                                (text_width(&row.text[..pos.col]), width)
+                                let from = text_width(&row.text[..pos.col]);
+                                let width = row.text[pos.col..].chars().next().map_or(1.0, |c| advance(from, c));
+                                (from, width)
                             })
                             .collect();
                         let caret = (index == cursor.row && focused)
@@ -1475,6 +1644,12 @@ impl Render for Editor {
                         if let Some(link) = link {
                             runs = underline(runs, link.cols.clone(), theme.accent);
                         }
+                        let (text, runs) = if row.text.contains('\t') {
+                            let (expanded, runs) = expand_tabs(&row.text, runs);
+                            (SharedString::from(expanded), runs)
+                        } else {
+                            (text, runs)
+                        };
                         let pointer = link.is_some();
                         let this = cx.entity();
                         let marked = if index == cursor.row { editor.marked.clone() } else { None };
@@ -2203,6 +2378,53 @@ mod tests {
         assert_eq!(file_text(&rows, false), "a\nnew");
     }
 
+    fn numbered(items: &[(LineKind, &str, Option<usize>)]) -> Vec<Row> {
+        items
+            .iter()
+            .map(|(kind, text, old)| Row { kind: *kind, text: text.to_string(), old: *old, new: None })
+            .collect()
+    }
+
+    fn texts(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|row| format!("{:?}:{}", row.kind, row.text)).collect()
+    }
+
+    #[test]
+    fn the_plain_view_hides_removed_rows_and_keeps_edits_across_modes() {
+        let diff = numbered(&[
+            (LineKind::Context, "a", Some(1)),
+            (LineKind::Removed, "old", Some(2)),
+            (LineKind::Added, "new", None),
+            (LineKind::Context, "c", Some(3)),
+            (LineKind::Removed, "gone", Some(4)),
+            (LineKind::Context, "e", Some(5)),
+        ]);
+        let (mut plain, hidden) = hide_removed(diff.clone());
+        assert_eq!(texts(&plain), ["Context:a", "Added:new", "Context:c", "Context:e"]);
+        assert!(plain.iter().all(|row| row.kind != LineKind::Removed));
+        assert_eq!(restore_removed(plain.clone(), hide_removed(diff.clone()).1), diff);
+
+        plain[1].text = "typed".into();
+        plain.remove(0);
+        plain.insert(2, Row { kind: LineKind::Added, text: "fresh".into(), old: None, new: None });
+        let unsaved = file_text(&plain, false);
+        let back = restore_removed(plain, hidden);
+        assert_eq!(file_text(&back, false), unsaved);
+        assert_eq!(unsaved, "typed\nc\nfresh\ne");
+        let removed: Vec<&str> =
+            back.iter().filter(|row| row.kind == LineKind::Removed).map(|row| row.text.as_str()).collect();
+        assert_eq!(removed, ["old", "gone"]);
+        let (again, _) = hide_removed(back);
+        assert_eq!(file_text(&again, false), unsaved);
+    }
+
+    #[test]
+    fn a_deleted_file_has_only_the_diff() {
+        assert!(all_removed(&rows(&[(LineKind::Removed, "a"), (LineKind::Removed, "b")])));
+        assert!(!all_removed(&rows(&[(LineKind::Removed, "a"), (LineKind::Context, "b")])));
+        assert!(!all_removed(&[]));
+    }
+
     #[test]
     fn final_newline_is_an_empty_last_row() {
         let dir = std::env::temp_dir().join(format!("nucli-editor-test-{}", std::process::id()));
@@ -2214,6 +2436,66 @@ mod tests {
             assert_eq!(file_text(&loaded.rows, loaded.trailing_newline), text);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_file_view_loads_every_kind_of_file() {
+        let root = std::env::temp_dir().join(format!("nucli-load-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| git::run_checked(&root, args).unwrap();
+        git(&["init", "-q"]);
+        for (name, bytes) in
+            [("plain.txt", &b"one\ntwo\n"[..]), ("gone.txt", b"bye\n"), ("blob.bin", &[0, 1, 2]), ("pic.png", &[1])]
+        {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        git(&["add", "--", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=",
+            "commit",
+            "-qm",
+            "fixtures",
+        ]);
+        let kinds = |loaded: &Loaded| loaded.rows.iter().map(|row| row.kind).collect::<Vec<_>>();
+
+        let plain = load(&root, "plain.txt", None);
+        assert_eq!(plain.content, Content::Text);
+        assert_eq!(plain.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["one", "two", ""]);
+        assert!(kinds(&plain).iter().all(|kind| *kind == LineKind::Context));
+
+        std::fs::write(root.join("plain.txt"), "one\nchanged\n").unwrap();
+        let changed = load(&root, "plain.txt", None);
+        assert_eq!(changed.content, Content::Text);
+        assert!(kinds(&changed).contains(&LineKind::Removed) && kinds(&changed).contains(&LineKind::Added));
+        assert_eq!(changed.text, "one\nchanged\n");
+
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        let deleted = load(&root, "gone.txt", None);
+        assert_eq!(deleted.content, Content::Text);
+        assert_eq!(kinds(&deleted), [LineKind::Removed]);
+
+        std::fs::write(root.join("fresh.txt"), "x\ny\n").unwrap();
+        let fresh = load(&root, "fresh.txt", None);
+        assert_eq!(fresh.content, Content::Text);
+        assert!(kinds(&fresh).iter().all(|kind| *kind == LineKind::Added));
+        assert!(fresh.rows.iter().all(|row| row.old.is_none() && row.new.is_some()));
+        assert!(kinds(&load(&root, "pic.png", None)).is_empty());
+        assert!(kinds(&plain).iter().all(|kind| *kind == LineKind::Context));
+
+        assert_eq!(load(&root, "missing.txt", None).content, Content::Missing);
+        assert_eq!(load(&root, "blob.bin", None).content, Content::Binary(3));
+        assert_eq!(load(&root, "pic.png", None).content, Content::Image);
+
+        std::fs::write(root.join("huge.txt"), vec![b'a'; 4000001]).unwrap();
+        assert_eq!(load(&root, "huge.txt", None).content, Content::Binary(4000001));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2234,5 +2516,32 @@ mod tests {
     fn widths() {
         assert_eq!(text_width("ab"), 2.0);
         assert_eq!(text_width("你a"), 3.0);
+        assert_eq!(text_width("\t"), 4.0);
+        assert_eq!(text_width("a\tb"), 5.0);
+        assert_eq!(text_width("\t\t\t"), 12.0);
+        assert_eq!(text_width("abcd\te"), 9.0);
+        assert_eq!(text_width("你\t"), 4.0);
+        let rows = [
+            Row { kind: LineKind::Context, text: "ab".into(), old: None, new: None },
+            Row { kind: LineKind::Context, text: "\t\t\t\t".into(), old: None, new: None },
+        ];
+        assert_eq!(widest_row(&rows), 1);
+    }
+
+    #[test]
+    fn tabs_expand_to_spaces_with_their_runs() {
+        let base = TextRun {
+            len: 0,
+            font: font("Menlo", false, false, false),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = vec![TextRun { len: 3, ..base.clone() }, TextRun { len: 2, ..base }];
+        let (text, runs) = expand_tabs("a\tb\tc", runs);
+        assert_eq!(text, "a   b   c");
+        assert_eq!(runs.iter().map(|run| run.len).collect::<Vec<_>>(), [5, 4]);
+        assert_eq!(text.chars().count(), text_width("a\tb\tc") as usize);
     }
 }

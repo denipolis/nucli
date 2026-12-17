@@ -1013,13 +1013,10 @@ pub fn close_tab(view: &mut WorkspaceView, tab: &Tab, window: &mut Window, cx: &
         return;
     }
     match tab {
-        Tab::File(project, file) | Tab::Diff(project, file) if !view.nucleus_diffs.contains_key(tab) => {
+        Tab::File(project, file) | Tab::Diff(project, file) => {
             crate::file_view::close_nucleus_file(view, project, file, window, cx);
         }
-        _ => {
-            view.nucleus_diffs.remove(tab);
-            dismiss_tab(view, tab, window, cx);
-        }
+        _ => dismiss_tab(view, tab, window, cx),
     }
 }
 
