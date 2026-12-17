@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, prelude::*};
@@ -100,7 +100,7 @@ pub enum Fate {
 
 pub struct Known {
     pub id: String,
-    pub opened: bool,
+    pub selected: bool,
     pub running: bool,
     pub parent_alive: bool,
 }
@@ -111,8 +111,12 @@ pub fn settle(alive: &HashSet<String>, known: &[Known]) -> Vec<(String, Fate)> {
         .filter_map(|tab| {
             if !tab.parent_alive {
                 Some((tab.id.clone(), Fate::Remove))
-            } else if tab.running && !alive.contains(&tab.id) {
-                Some((tab.id.clone(), if tab.opened { Fate::Finish } else { Fate::Remove }))
+            } else if alive.contains(&tab.id) {
+                None
+            } else if !tab.selected {
+                Some((tab.id.clone(), Fate::Remove))
+            } else if tab.running {
+                Some((tab.id.clone(), Fate::Finish))
             } else {
                 None
             }
@@ -128,6 +132,65 @@ pub fn place(tabs: &mut Vec<String>, parent: &str, siblings: &HashSet<String>, i
     }
     tabs.insert(index, id.to_string());
     true
+}
+
+pub fn parents(store: &Store, ids: &[String], cx: &gpui::App) -> HashMap<String, String> {
+    ids.iter()
+        .filter_map(|id| {
+            let session = store.sessions.get(id)?.read(cx);
+            Some((id.clone(), session.subagent.as_ref()?.parent.clone()))
+        })
+        .collect()
+}
+
+pub fn nest(ids: &[String], parents: &HashMap<String, String>) -> Vec<(String, usize)> {
+    let mut rows = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::new();
+    for id in ids.iter().filter(|id| parents.get(*id).is_none_or(|parent| !ids.contains(parent))) {
+        visit(id, 0, ids, parents, &mut seen, &mut rows);
+    }
+    for id in ids {
+        visit(id, 0, ids, parents, &mut seen, &mut rows);
+    }
+    rows
+}
+
+fn visit(
+    id: &String,
+    depth: usize,
+    ids: &[String],
+    parents: &HashMap<String, String>,
+    seen: &mut HashSet<String>,
+    rows: &mut Vec<(String, usize)>,
+) {
+    if !seen.insert(id.clone()) {
+        return;
+    }
+    rows.push((id.clone(), depth));
+    for child in ids.iter().filter(|child| parents.get(*child) == Some(id)) {
+        visit(child, depth + 1, ids, parents, seen, rows);
+    }
+}
+
+pub fn family(ids: &[String], parents: &HashMap<String, String>, id: &str) -> Vec<String> {
+    let rows = nest(ids, parents);
+    let Some(start) = rows.iter().position(|(tab, _)| tab == id) else { return vec![id.to_string()] };
+    let depth = rows[start].1;
+    rows[start..]
+        .iter()
+        .enumerate()
+        .take_while(|(index, (_, d))| *index == 0 || *d > depth)
+        .map(|(_, (tab, _))| tab.clone())
+        .collect()
+}
+
+pub fn root(ids: &[String], parents: &HashMap<String, String>, id: &str) -> String {
+    let mut id = id;
+    for _ in 0..ids.len() {
+        let Some(parent) = parents.get(id).filter(|parent| ids.contains(parent)) else { break };
+        id = parent;
+    }
+    id.to_string()
 }
 
 impl Store {
@@ -243,13 +306,7 @@ impl Store {
             }
             let Some(parent_entity) = self.sessions.get(&parent).cloned() else { continue };
             let inherited = parent_entity.read(cx).inheritance();
-            let link = Link {
-                parent: parent.clone(),
-                id: subagent.id.clone(),
-                path: subagent.path.clone(),
-                kind,
-                opened: false,
-            };
+            let link = Link { parent: parent.clone(), id: subagent.id.clone(), path: subagent.path.clone(), kind };
             let entity = Session::for_subagent(inherited, link, &subagent.description, cx);
             self.sessions.insert(subagent.id.clone(), entity);
             self.place_subagent(&parent, &subagent.id, cx);
@@ -262,22 +319,12 @@ impl Store {
         for entity in self.sessions.values() {
             let session = entity.read(cx);
             let Some(link) = session.subagent.as_ref().filter(|_| session.remote.is_none()) else { continue };
-            let opened = link.opened || selected.contains(&session.id);
             known.push(Known {
                 id: session.id.clone(),
-                opened,
+                selected: selected.contains(&session.id),
                 running: session.exit.is_none(),
                 parent_alive: self.sessions.contains_key(&link.parent),
             });
-        }
-        for tab in &known {
-            if let Some(entity) = self.sessions.get(&tab.id).cloned() {
-                entity.update(cx, |session, _| {
-                    if let Some(link) = session.subagent.as_mut() {
-                        link.opened = tab.opened;
-                    }
-                });
-            }
         }
         for (id, fate) in settle(&alive, &known) {
             match fate {
@@ -387,8 +434,8 @@ mod tests {
         ids.iter().map(|id| id.to_string()).collect()
     }
 
-    fn tab(id: &str, opened: bool, running: bool, parent_alive: bool) -> Known {
-        Known { id: id.into(), opened, running, parent_alive }
+    fn tab(id: &str, selected: bool, running: bool, parent_alive: bool) -> Known {
+        Known { id: id.into(), selected, running, parent_alive }
     }
 
     #[test]
@@ -401,6 +448,59 @@ mod tests {
         }
         assert_eq!(tabs, ["a", "p", "s1", "s2", "s3", "z"]);
         assert!(!place(&mut tabs, "missing", &siblings, "s4"));
+    }
+
+    fn nested(tabs: &[&str], links: &[(&str, &str)]) -> Vec<(String, usize)> {
+        let ids: Vec<String> = tabs.iter().map(|id| id.to_string()).collect();
+        let parents = links.iter().map(|(child, parent)| (child.to_string(), parent.to_string())).collect();
+        nest(&ids, &parents)
+    }
+
+    fn rows(pairs: &[(&str, usize)]) -> Vec<(String, usize)> {
+        pairs.iter().map(|(id, depth)| (id.to_string(), *depth)).collect()
+    }
+
+    #[test]
+    fn a_parent_is_followed_by_its_subagents() {
+        let order = nested(&["p", "s1", "s2"], &[("s1", "p"), ("s2", "p")]);
+        assert_eq!(order, rows(&[("p", 0), ("s1", 1), ("s2", 1)]));
+    }
+
+    #[test]
+    fn two_parents_keep_their_own_subagents() {
+        let order = nested(&["a", "b", "b1", "a1"], &[("a1", "a"), ("b1", "b")]);
+        assert_eq!(order, rows(&[("a", 0), ("a1", 1), ("b", 0), ("b1", 1)]));
+    }
+
+    #[test]
+    fn a_subagent_without_its_parent_is_a_plain_row() {
+        let order = nested(&["x", "s1", "y"], &[("s1", "gone")]);
+        assert_eq!(order, rows(&[("x", 0), ("s1", 0), ("y", 0)]));
+    }
+
+    #[test]
+    fn a_subagent_of_a_subagent_goes_one_step_deeper() {
+        let order = nested(&["p", "s1", "s2", "s3"], &[("s1", "p"), ("s2", "s1"), ("s3", "p")]);
+        assert_eq!(order, rows(&[("p", 0), ("s1", 1), ("s2", 2), ("s3", 1)]));
+    }
+
+    #[test]
+    fn a_loop_of_parents_still_lists_every_tab_once() {
+        let order = nested(&["a", "b"], &[("a", "b"), ("b", "a")]);
+        assert_eq!(order, rows(&[("a", 0), ("b", 1)]));
+    }
+
+    #[test]
+    fn a_family_is_the_tab_and_everything_below_it() {
+        let ids: Vec<String> = ["p", "s1", "s2", "q"].iter().map(|id| id.to_string()).collect();
+        let parents: HashMap<String, String> =
+            [("s1", "p"), ("s2", "s1")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(family(&ids, &parents, "p"), ["p", "s1", "s2"]);
+        assert_eq!(family(&ids, &parents, "s1"), ["s1", "s2"]);
+        assert_eq!(family(&ids, &parents, "q"), ["q"]);
+        assert_eq!(family(&ids, &parents, "unknown"), ["unknown"]);
+        assert_eq!(root(&ids, &parents, "s2"), "p");
+        assert_eq!(root(&ids, &parents, "q"), "q");
     }
 
     #[test]
@@ -419,15 +519,24 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_subagent_that_was_never_opened_closes() {
+    fn a_finished_subagent_leaves_unless_it_is_shown() {
         let known = [tab("s1", false, true, true), tab("s2", true, true, true), tab("s3", false, true, true)];
         let fates = settle(&set(&["s3"]), &known);
         assert_eq!(fates, [("s1".to_string(), Fate::Remove), ("s2".to_string(), Fate::Finish)]);
     }
 
     #[test]
-    fn a_finished_tab_is_settled_once() {
-        assert!(settle(&set(&[]), &[tab("s1", true, false, true)]).is_empty());
+    fn a_finished_subagent_that_was_shown_leaves_once_another_tab_is_selected() {
+        let shown = [tab("s1", true, false, true)];
+        assert!(settle(&set(&[]), &shown).is_empty());
+        let left = [tab("s1", false, false, true)];
+        assert_eq!(settle(&set(&[]), &left), [("s1".to_string(), Fate::Remove)]);
+    }
+
+    #[test]
+    fn a_running_or_continued_subagent_stays() {
+        let known = [tab("s1", false, true, true), tab("s2", true, true, true), tab("s3", false, false, true)];
+        assert_eq!(settle(&set(&["s1", "s2", "s3"]), &known), []);
     }
 
     #[test]

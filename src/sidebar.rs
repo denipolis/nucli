@@ -305,6 +305,8 @@ fn gutter(link: Option<Link>, tick: bool, width: f32, theme: &crate::theme::Them
 }
 
 pub const TINT: f32 = 0.14;
+const NEST: f32 = 12.0;
+const MAX_NEST: usize = 3;
 
 pub fn stripe(color: Hsla) -> gpui::Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(color)
@@ -533,16 +535,18 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             continue;
         }
         let selected_group = state.selected_tab().and_then(|selected| crate::splits::group(&state.layouts, selected));
-        let group_of = |id: Option<&&String>| id.and_then(|id| crate::splits::group(&state.layouts, id));
+        let group_of = |id: Option<&(String, usize)>| id.and_then(|(id, _)| crate::splits::group(&state.layouts, id));
+        let ids: Vec<String> = tabs.iter().map(|id| (*id).clone()).collect();
+        let tabs = crate::subagents::nest(&ids, &crate::subagents::parents(view.store(cx), &ids, cx));
         let width = match loose {
             false => 12.0,
             true if tabs.iter().any(|id| group_of(Some(id)).is_some()) => 10.0,
             true => 0.0,
         };
         let indent = if loose { 6.0 } else { 26.0 };
-        for (index, id) in tabs.iter().enumerate() {
-            let Some((_, session)) = sessions.iter().find(|(tab, _)| tab == *id) else { continue };
-            let group = group_of(Some(id));
+        for (index, (id, depth)) in tabs.iter().enumerate() {
+            let Some((_, session)) = sessions.iter().find(|(tab, _)| tab == id) else { continue };
+            let group = group_of(tabs.get(index));
             let link = group.map(|group| Link {
                 first: group_of(index.checked_sub(1).and_then(|index| tabs.get(index))) != Some(group),
                 last: group_of(tabs.get(index + 1)) != Some(group),
@@ -552,9 +556,9 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             let theme = ui::theme(cx);
             let mut info = TabInfo::new(session.read(cx), &theme, tick);
             info.gutter = width;
-            info.indent = indent;
+            info.indent = indent + NEST * (*depth).min(MAX_NEST) as f32;
             info.watched = crate::uplink::sidebar::watched(id, cx);
-            info.parent = parent_of(view, id, cx);
+            info.parent = parent_of(view, id, cx).filter(|_| *depth == 0);
             rows.push(tab_row(view, project, info, selected, link, cx));
         }
     }
@@ -614,10 +618,14 @@ fn board(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> 
                 .child(format!("{title} {}", items.len() + others.len()))
                 .into_any_element(),
         );
-        for (id, session, path) in items {
-            let project = state.project(&path).cloned().unwrap_or_default();
+        let ids: Vec<String> = items.iter().map(|(id, ..)| id.clone()).collect();
+        let order = crate::subagents::nest(&ids, &crate::subagents::parents(view.store(cx), &ids, cx));
+        for (id, depth) in order {
+            let Some((_, session, path)) = items.iter().find(|(item, ..)| *item == id) else { continue };
+            let project = state.project(path).cloned().unwrap_or_default();
             let selected = state.selected_tab() == Some(id.as_str());
-            let info = TabInfo::new(session.read(cx), &theme, tick);
+            let mut info = TabInfo::new(session.read(cx), &theme, tick);
+            info.indent += NEST * depth.min(MAX_NEST) as f32;
             rows.push(tab_row(view, &project, info, selected, None, cx));
         }
         for (_, key, tab) in others {

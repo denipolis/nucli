@@ -633,12 +633,29 @@ pub fn move_tab(
     let project = project.to_path_buf();
     store::store(cx).update(cx, |store, cx| {
         let Some(source) = store.workspaces.iter().position(|state| state.project_of(&id).is_some()) else { return };
+        let Some(source_project) = store.workspaces[source].project_of(&id) else { return };
+        let source_tabs = source_project.tabs.clone();
+        let source_parents = crate::subagents::parents(store, &source_tabs, cx);
+        if source_parents.get(&id).is_some_and(|parent| source_tabs.contains(parent)) {
+            return;
+        }
+        let moved = crate::subagents::family(&source_tabs, &source_parents, &id);
+        let target_tabs = store
+            .workspace(&workspace)
+            .and_then(|state| state.project(&project))
+            .map(|target| target.tabs.clone())
+            .unwrap_or_default();
+        let target_parents = crate::subagents::parents(store, &target_tabs, cx);
+        let before = before.map(|before| crate::subagents::root(&target_tabs, &target_parents, &before));
+        if before.as_ref().is_some_and(|before| moved.contains(before)) {
+            return;
+        }
         let Some(source_project) = store.workspaces[source].project_of_mut(&id) else { return };
         let source_path = source_project.path.clone();
         let panel = source_project.terminals.contains(&id);
-        source_project.tabs.retain(|tab| *tab != id);
+        source_project.tabs.retain(|tab| !moved.contains(tab));
         source_project.terminals.retain(|tab| *tab != id);
-        if source_project.active_tab.as_deref() == Some(&id) {
+        if source_project.active_tab.as_ref().is_some_and(|tab| moved.contains(tab)) {
             source_project.active_tab = source_project.tabs.first().cloned();
         }
         if source_project.active_terminal.as_deref() == Some(&id) {
@@ -658,15 +675,19 @@ pub fn move_tab(
             let index = before
                 .and_then(|before| target.tabs.iter().position(|tab| *tab == before))
                 .unwrap_or(target.tabs.len());
-            target.tabs.insert(index, id.clone());
+            target.tabs.splice(index..index, moved.iter().cloned());
         }
         let cwd = target.cwd();
         let order = target.tabs.clone();
-        if let Some(session) = store.sessions.get(&id) {
-            session.update(cx, |session, _| session.project = cwd);
+        for tab in &moved {
+            if let Some(session) = store.sessions.get(tab) {
+                session.update(cx, |session, _| session.project = cwd.clone());
+            }
         }
         if let Some(state) = store.workspace_mut(&workspace) {
-            regroup(&mut state.layouts, &id, &order, source_path == project);
+            for tab in &moved {
+                regroup(&mut state.layouts, tab, &order, source_path == project);
+            }
         }
         store.changed(cx);
     });

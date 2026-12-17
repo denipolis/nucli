@@ -32,7 +32,6 @@ pub struct Link {
     pub id: String,
     pub path: PathBuf,
     pub kind: AgentKind,
-    pub opened: bool,
 }
 
 pub struct Spec {
@@ -352,7 +351,6 @@ impl Session {
             id: crate::uplink::plain_id(&self.id).to_string(),
             path: PathBuf::new(),
             kind: AgentKind::Claude,
-            opened: true,
         });
         let chat = self.chat.capable;
         self.chat.capable = tab.chat;
