@@ -14,3 +14,13 @@ Some agents keep these limits in local files. Others report them only through th
 | opencode | When opencode is signed in with a Claude plan (`anthropic`) or a ChatGPT plan (`openai`), the Claude one first: the same Anthropic or OpenAI usage endpoint as above, at most every 5 minutes | Yes, Anthropic or OpenAI only | The `access` token of that provider in `auth.json` in opencode's data folder (`~/.local/share/opencode`, or `$XDG_DATA_HOME/opencode`). An expired token is skipped. |
 
 Other agents (Qwen Code, Copilot CLI, Amp, Droid, Cursor Agent, crush, goose) do not report 5-hour and 7-day limits, so the chip does not show for them.
+
+## Profiles without a running tab
+
+The usage button in the title bar lists every agent profile. While the usage limits chip is on, Nucli asks for the numbers of profiles without a running tab every 5 minutes, with the same requests as in the table and the same sign-in tokens, for Claude Code, Gemini CLI, Antigravity CLI, pi and opencode. Antigravity CLI is run as `agy usage --json`. pi and Gemini CLI use the provider and model of the profile's last reply. Nothing is asked while the chip is off.
+
+- Codex has no source without a running session: its limits come from the session's rollout, and the one request before the first reply is made only for a running tab. The numbers carry the time of the rollout line they were read from (the line's own timestamp, else the time of the last reply Nucli parsed), never the time Nucli looked. An idle Codex profile shows the last numbers seen, with that age.
+- A Claude Code profile that points at another API is not asked, as for a tab.
+- One request runs per config folder at a time. A failed request keeps the old numbers, marks them stale, and the next try comes after 10, 20, 40 and at most 60 minutes. A success returns to 5 minutes.
+- The last numbers of each profile are saved in `usage.json` in Nucli's data folder: the limits with their reset times, when they were seen, until when the profile is limited, and the last model and provider names. A token is never written. The file is read again at the next start, so numbers show with their age before the first request returns.
+- Nothing is written into an agent's own folders and no agent hook is installed.
