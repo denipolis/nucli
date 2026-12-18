@@ -43,7 +43,7 @@ pub struct Agent {
     pub profile_markers: &'static [&'static str],
     pub conversation: ConversationId,
     pub resume: &'static [&'static str],
-    pub nucleus: fn(Option<&str>) -> Vec<String>,
+    pub nucleus: fn(Option<&str>, Option<&Path>) -> Vec<String>,
     pub format: Option<Format>,
     pub global_memory: &'static [&'static str],
     pub memory: &'static [&'static str],
@@ -92,18 +92,25 @@ pub const AGENTS: [&Agent; 14] = [
     &DROID,
 ];
 
-fn no_arguments(_: Option<&str>) -> Vec<String> {
+fn no_arguments(_: Option<&str>, _: Option<&Path>) -> Vec<String> {
     Vec::new()
 }
 
-fn claude_nucleus(nucli: Option<&str>) -> Vec<String> {
+fn claude_nucleus(nucli: Option<&str>, _: Option<&Path>) -> Vec<String> {
     let tools: Vec<String> =
         std::iter::once("Bash(nucli:*)".to_string()).chain(nucli.map(|path| format!("Bash({path}:*)"))).collect();
-    vec!["--allowedTools".into(), tools.join(",")]
+    vec!["--allowedTools".into(), tools.join(","), "--disallowedTools".into(), "ListAgents".into()]
 }
 
-fn codex_nucleus(_: Option<&str>) -> Vec<String> {
+fn codex_nucleus(_: Option<&str>, _: Option<&Path>) -> Vec<String> {
     vec!["-c".into(), "sandbox_workspace_write.network_access=true".into()]
+}
+
+fn pi_nucleus(_: Option<&str>, skills: Option<&Path>) -> Vec<String> {
+    match skills {
+        Some(skills) => vec!["--no-approve".into(), "--skill".into(), skills.to_string_lossy().into_owned()],
+        None => Vec::new(),
+    }
 }
 
 fn claude_queue(application: bool) -> &'static [u8] {
@@ -329,7 +336,7 @@ const PI: Agent = Agent {
     profile_markers: &[],
     conversation: ConversationId::Assigned("--session-id"),
     resume: &["--session-id"],
-    nucleus: no_arguments,
+    nucleus: pi_nucleus,
     format: Some(Format::Pi),
     global_memory: &["{config}/AGENTS.override.md|{config}/AGENTS.md|{config}/CLAUDE.md", "{config}/APPEND_SYSTEM.md"],
     memory: &["AGENTS.override.md|AGENTS.md|CLAUDE.md"],
@@ -688,8 +695,16 @@ impl AgentKind {
         resume.iter().map(|part| part.to_string()).chain(std::iter::once(id.to_string())).collect()
     }
 
-    pub fn nucleus_arguments(self, nucli: Option<&str>) -> Vec<String> {
-        (self.agent().nucleus)(nucli)
+    pub fn nucleus_arguments(self, nucli: Option<&str>, skills: Option<&Path>) -> Vec<String> {
+        (self.agent().nucleus)(nucli, skills)
+    }
+
+    pub fn instruction_file(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Gemini => Some("GEMINI.md"),
+            AgentKind::Qwen => Some("QWEN.md"),
+            _ => None,
+        }
     }
 }
 

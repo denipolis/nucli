@@ -335,10 +335,23 @@ mod tests {
             ..Default::default()
         };
         let tools = "Bash(nucli:*),Bash(C:\\Users\\Some One\\Nucli Dev\\nucli.exe:*)";
-        let extra = AgentKind::Claude.nucleus_arguments(Some("C:\\Users\\Some One\\Nucli Dev\\nucli.exe"));
-        assert_eq!(extra, ["--allowedTools", tools]);
-        assert_eq!(profile.windows_command(&extra), ["claude", "--model", "opus", "--allowedTools", tools]);
-        assert_eq!(profile.shell_command(&extra), format!("exec 'claude' --model  opus '--allowedTools' '{tools}'"));
-        assert_eq!(AgentKind::Claude.nucleus_arguments(None), ["--allowedTools", "Bash(nucli:*)"]);
+        let extra = AgentKind::Claude.nucleus_arguments(Some("C:\\Users\\Some One\\Nucli Dev\\nucli.exe"), None);
+        assert_eq!(extra, ["--allowedTools", tools, "--disallowedTools", "ListAgents"]);
+        assert_eq!(
+            profile.windows_command(&extra),
+            ["claude", "--model", "opus", "--allowedTools", tools, "--disallowedTools", "ListAgents"]
+        );
+        assert_eq!(
+            profile.shell_command(&extra),
+            format!("exec 'claude' --model  opus '--allowedTools' '{tools}' '--disallowedTools' 'ListAgents'")
+        );
+        assert_eq!(
+            AgentKind::Claude.nucleus_arguments(None, None),
+            ["--allowedTools", "Bash(nucli:*)", "--disallowedTools", "ListAgents"]
+        );
+        let skills = std::path::Path::new("/n/.pi/skills");
+        assert_eq!(AgentKind::Pi.nucleus_arguments(None, Some(skills)), ["--no-approve", "--skill", "/n/.pi/skills"]);
+        assert!(AgentKind::Pi.nucleus_arguments(None, None).is_empty());
+        assert!(AgentKind::Codex.nucleus_arguments(None, Some(skills)).iter().all(|argument| argument != "--skill"));
     }
 }

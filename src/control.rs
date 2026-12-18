@@ -229,7 +229,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
             crate::open_folders(args.iter().map(std::path::PathBuf::from).collect(), cx);
             done(Ok(String::new()))
         }
-        "help" => done(Ok(help(caller, cx))),
+        "help" => done(help(caller, &args, cx)),
         "tabs" => done(Ok(tabs(caller, cx))),
         "projects" => done(Ok(projects(caller, cx))),
         "agents" => done(Ok(profiles(caller, cx))),
@@ -249,13 +249,18 @@ fn handle(request: Request, cx: &mut App) -> Answer {
     }
 }
 
-fn help(caller: Option<&str>, cx: &App) -> String {
+fn help(caller: Option<&str>, args: &[String], cx: &App) -> Result<String, String> {
     let nucleus = nucleus_settings(caller, cx);
-    let mut text = reference(nucleus.as_ref());
-    if let (Some(agents), Some(nucleus)) = (nucleus_agents(caller, cx), &nucleus) {
-        text.push_str(&crate::nucleus::guide(&agents, nucleus));
-    }
-    text
+    let Some(topic) = args.first() else {
+        let mut text = reference(nucleus.as_ref());
+        if let Some(nucleus) = &nucleus {
+            text.push_str(&crate::nucleus::skills::index(nucleus));
+        }
+        return Ok(text);
+    };
+    nucleus
+        .and_then(|nucleus| crate::nucleus::skills::topic(topic, &nucleus))
+        .ok_or_else(|| format!("No help topic \"{topic}\". Run `nucli help`."))
 }
 
 fn nucleus_settings(caller: Option<&str>, cx: &App) -> Option<NucleusSettings> {
@@ -1307,9 +1312,8 @@ fn review_args(args: &[String]) -> Result<ReviewArgs, String> {
             _ => words.push(arg.clone()),
         }
     }
-    let (note, files) = words
-        .split_first()
-        .ok_or("Say what to review: nucli review [--option \"<next step>\"]... \"<note>\" [file...]")?;
+    let (note, files) =
+        words.split_first().ok_or("Say what to review: nucli review [--option '<next step>']... '<note>' [file...]")?;
     Ok(ReviewArgs { project, checks, options, note: note.clone(), files: files.to_vec() })
 }
 

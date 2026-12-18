@@ -6,7 +6,7 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-const COMMANDS: [&str; 16] = [
+pub(crate) const COMMANDS: [&str; 16] = [
     "help", "tabs", "projects", "agents", "new", "land", "read", "screen", "send", "keys", "close", "review", "open",
     "note", "notes", "idea",
 ];
@@ -51,8 +51,14 @@ pub fn run(mut args: Vec<String>) -> i32 {
             return 0;
         }
         Some("help" | "--help" | "-h") => {
-            match call(vec!["help".into()]) {
+            let mut request = args.clone();
+            request[0] = "help".into();
+            match call(request) {
                 Ok(reply) if reply.ok => print!("{}", reply.text),
+                Ok(reply) if args.len() > 1 => {
+                    eprintln!("nucli: {}", reply.text);
+                    return 1;
+                }
                 _ => print!("{}", crate::control::reference(None)),
             }
             return 0;

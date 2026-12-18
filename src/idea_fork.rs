@@ -185,7 +185,7 @@ impl Store {
             let ready = cx
                 .background_executor()
                 .spawn(async move {
-                    nucleus::prepare(&dir, &instructions)?;
+                    nucleus::skills::instructions(&dir, &instructions)?;
                     let (conversation, resume) = store::resume_target(&profile, &dir, conversation);
                     let mut spec = store::spec(Kind::Agent, Some(profile), None, conversation, resume, dir);
                     spec.idea_fork = true;

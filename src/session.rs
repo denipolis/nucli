@@ -614,7 +614,14 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         .unwrap_or_default();
     let extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
-        .map(|kind| kind.nucleus_arguments(nucli_path().as_deref()))
+        .map(|kind| {
+            let skills = spec
+                .nucleus
+                .then_some(&spec.cwd)
+                .and_then(|cwd| crate::nucleus::skills::directory(cwd, kind))
+                .filter(|path| path.is_dir());
+            kind.nucleus_arguments(nucli_path().as_deref(), skills.as_deref())
+        })
         .unwrap_or_default()
         .into_iter()
         .chain(model)
@@ -725,13 +732,14 @@ mod tests {
             assert!(
                 args[..3] == ["/C", "claude", "--allowedTools"]
                     && args[3].starts_with("Bash(nucli:*),Bash(")
-                    && args[4..] == ["--model", "opus", "--session-id", "id"],
+                    && args[4..] == ["--disallowedTools", "ListAgents", "--model", "opus", "--session-id", "id"],
                 "{args:?}"
             );
         } else {
             assert!(
                 line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*),Bash(/")
-                    && line.ends_with(":*)' '--model' 'opus' '--session-id' 'id' 'go'"),
+                    && line
+                        .ends_with(":*)' '--disallowedTools' 'ListAgents' '--model' 'opus' '--session-id' 'id' 'go'"),
                 "{line}"
             );
         }
