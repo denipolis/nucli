@@ -1,0 +1,270 @@
+use std::collections::HashSet;
+use std::time::SystemTime;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Anchor, AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative,
+};
+
+use crate::icons;
+use crate::limit;
+use crate::menu;
+use crate::settings;
+use crate::theme::Theme;
+use crate::ui;
+use crate::usage_board::{self, Alert, Row, State};
+use crate::window::WorkspaceView;
+
+const PANEL_WIDTH: f32 = 500.0;
+const PANEL_MARGIN: f32 = 16.0;
+const RESET_WIDTH: f32 = 164.0;
+const PERCENT_WIDTH: f32 = 40.0;
+
+fn collect(cx: &Context<WorkspaceView>) -> Vec<Row> {
+    let profiles = settings::get(cx).agents.clone();
+    let now = SystemTime::now();
+    usage_board::board(cx).map(|board| board.rows(&profiles, now)).unwrap_or_default()
+}
+
+fn active_profiles(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> HashSet<String> {
+    let store = view.store(cx);
+    let mut sessions: Vec<_> = view
+        .state(cx)
+        .into_iter()
+        .flat_map(|state| state.all_projects())
+        .flat_map(|project| project.tabs.iter().chain(&project.terminals))
+        .filter_map(|id| store.session(id).cloned())
+        .collect();
+    sessions.extend(crate::nucleus::session(view, cx));
+    sessions
+        .iter()
+        .map(|session| session.read(cx))
+        .filter(|session| session.is_running())
+        .filter_map(|session| session.profile.clone())
+        .collect()
+}
+
+fn age(seen: Option<SystemTime>) -> String {
+    match seen.map(crate::history::relative_age) {
+        Some(age) if age == "now" => age,
+        Some(age) => format!("{age} ago"),
+        None => String::new(),
+    }
+}
+
+fn stale(seen: Option<SystemTime>) -> String {
+    match seen {
+        Some(_) => format!("stale · {}", age(seen)),
+        None => "stale".to_string(),
+    }
+}
+
+pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
+    if remote || !settings::get(cx).usage_limits {
+        return None;
+    }
+    let rows = collect(cx);
+    if rows.is_empty() {
+        return None;
+    }
+    let theme = ui::theme(cx);
+    let now = SystemTime::now();
+    let (color, tip) = match usage_board::alert(&rows, &active_profiles(view, cx), now) {
+        Some(Alert::Limited { name, until }) => (theme.red, format!("{name} {}", limit::status(until))),
+        Some(Alert::Close { name, percent, window }) => {
+            (theme.orange, format!("{name} used {percent}% of its {window} limit"))
+        }
+        None => (theme.muted, "Usage limits: no active agent is near its limit".to_string()),
+    };
+    let open = view.usage_open;
+    let mut element = div()
+        .id("usage")
+        .occlude()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .px(px(8.0))
+        .when(open, |this| this.bg(theme.hover))
+        .hover(|style| style.bg(theme.hover))
+        .child(div().text_color(color).child(icons::GAUGE))
+        .tooltip(ui::tooltip(tip))
+        .capture_any_mouse_down(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+            if event.button == MouseButton::Left {
+                view.usage_open = !view.usage_open;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                let items = vec![
+                    menu::copy("Copy Usage", usage_board::text(&collect(cx), SystemTime::now())),
+                    menu::command("Settings…", "open_settings", cx),
+                ];
+                cx.stop_propagation();
+                view.usage_open = false;
+                view.open_menu(event.position, items, cx);
+            }),
+        );
+    if open {
+        let width = (f32::from(window.viewport_size().width) - PANEL_MARGIN).min(PANEL_WIDTH);
+        element = element.child(div().absolute().right_0().bottom_0().child(panel(&rows, width, now, cx)));
+    }
+    Some(element.into_any_element())
+}
+
+fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = ui::theme(cx);
+    let label_width = rows
+        .iter()
+        .filter(|row| matches!(row.state, State::Fresh | State::Stale))
+        .flat_map(|row| row.limits.iter().map(|limit| limit.label().chars().count()))
+        .max()
+        .unwrap_or(2);
+    let mut list = div()
+        .id("usage-list")
+        .occlude()
+        .w(px(width))
+        .max_h(px(560.0))
+        .overflow_y_scroll()
+        .bg(theme.elevated)
+        .border_1()
+        .border_color(theme.border)
+        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+            view.usage_open = false;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .px(px(10.0))
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(theme.border)
+                .text_color(theme.faint)
+                .child("Usage limits")
+                .child("refreshed every 5 minutes"),
+        );
+    for (index, row) in rows.iter().enumerate() {
+        list = list.child(profile(index, row, label_width, now, &theme));
+    }
+    deferred(
+        anchored()
+            .anchor(Anchor::TopRight)
+            .offset(point(px(0.0), px(1.0)))
+            .snap_to_window_with_margin(px(8.0))
+            .child(list),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
+fn profile(index: usize, row: &Row, label_width: usize, now: SystemTime, theme: &Theme) -> AnyElement {
+    let (badge, tone) = match (row.limited_until, row.state) {
+        (Some(until), _) => (limit::status(until), theme.red),
+        (None, State::Stale) => (stale(row.seen), theme.orange),
+        (None, State::Fresh) => (age(row.seen), theme.faint),
+        _ => (String::new(), theme.faint),
+    };
+    let mut block = div()
+        .id(("usage-profile", index))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .hover(|style| style.bg(theme.hover))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(div().text_color(theme.text).truncate().child(row.name.clone()))
+                        .child(div().flex_none().text_color(theme.faint).child(row.kind.clone())),
+                )
+                .child(div().flex_none().text_color(tone).child(badge)),
+        );
+    match row.state {
+        State::NoLimit => {
+            block = block.child(line("local model", "∞ no limit", theme.green, theme));
+        }
+        State::NotReported => {
+            block = block.child(line("not reported", row.hint, theme.faint, theme));
+        }
+        State::Fresh | State::Stale => {
+            for limit in &row.limits {
+                block = block.child(limit_line(limit, label_width, row.state == State::Stale, now, theme));
+            }
+        }
+    }
+    block.into_any_element()
+}
+
+fn line(left: &str, right: &str, tone: Hsla, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .justify_between()
+        .gap(px(12.0))
+        .child(div().text_color(theme.faint).child(left.to_string()))
+        .child(div().text_color(tone).child(right.to_string()))
+        .into_any_element()
+}
+
+fn limit_line(
+    limit: &crate::usage::Limit,
+    label_width: usize,
+    stale: bool,
+    now: SystemTime,
+    theme: &Theme,
+) -> AnyElement {
+    let label = div().flex_none().text_color(theme.muted).child(format!("{:<label_width$}", limit.label()));
+    if usage_board::passed(limit, now) {
+        return div()
+            .flex()
+            .gap(px(8.0))
+            .child(label)
+            .child(div().text_color(theme.faint).child("reset passed"))
+            .into_any_element();
+    }
+    let color = nucli_core::chips::level(limit.percent, theme);
+    let reset = limit.resets.map(|resets| format!("resets {}", limit::until(resets))).unwrap_or_default();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .when(stale, |this| this.opacity(0.55))
+        .child(label)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(40.0))
+                .h(px(10.0))
+                .bg(theme.border)
+                .child(div().h_full().w(relative(limit.percent.min(100) as f32 / 100.0)).bg(color)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(PERCENT_WIDTH))
+                .flex()
+                .justify_end()
+                .text_color(color)
+                .child(format!("{}%", limit.percent)),
+        )
+        .child(div().flex_none().w(px(RESET_WIDTH)).flex().justify_end().text_color(theme.faint).child(reset))
+        .into_any_element()
+}

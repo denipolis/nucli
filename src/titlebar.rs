@@ -486,6 +486,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .justify_end()
                 .child(status)
                 .children(update(view, cx))
+                .children(crate::usage_view::button(view, window, cx))
                 .child(keep_awake(view, cx))
                 .when(client_decorated, |this| {
                     let control = |id: &'static str, glyph: &'static str| {

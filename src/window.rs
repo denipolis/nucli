@@ -35,6 +35,7 @@ pub struct WorkspaceView {
     pub title_menu: Option<usize>,
     pub title_menu_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     pub status_open: bool,
+    pub usage_open: bool,
     pub prompt_text: String,
     pub switcher: Option<crate::switcher::Switcher>,
     pub panel: crate::panel::PanelState,
@@ -219,6 +220,7 @@ impl WorkspaceView {
             title_menu: None,
             title_menu_bounds: Default::default(),
             status_open: false,
+            usage_open: false,
             prompt_text: String::new(),
             switcher: None,
             panel: Default::default(),
@@ -518,7 +520,8 @@ impl Render for WorkspaceView {
                     && event.keystroke.modifiers == gpui::Modifiers::default()
                     && (view.switcher.take().is_some()
                         || view.menu.take().is_some()
-                        || std::mem::take(&mut view.status_open))
+                        || std::mem::take(&mut view.status_open)
+                        || std::mem::take(&mut view.usage_open))
                 {
                     cx.stop_propagation();
                     view.focus_current(window, cx);
