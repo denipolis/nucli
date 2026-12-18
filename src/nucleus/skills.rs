@@ -314,7 +314,7 @@ mod tests {
     fn describes_every_skill_for_all_agents() {
         let nucleus = NucleusSettings::default();
         let core = core("Work", "", &nucleus);
-        assert!(core.len() <= 4500, "{}", core.len());
+        assert!(core.len() <= 4700, "{}", core.len());
         for (index, skill) in SKILLS.iter().enumerate() {
             let name = skill.name;
             assert!(name.starts_with(PREFIX) && name.len() <= 64, "{name}");
@@ -326,7 +326,7 @@ mod tests {
             assert!(!description.contains(['<', '>', '#']) && !description.contains(": "), "{name}");
             assert!(core.contains(&format!("`{name}`: {}", skill.when)), "{name}");
             let text = topic(name, &nucleus).unwrap();
-            assert!(text.len() <= 4000 && text.starts_with("# "), "{name}");
+            assert!(text.len() <= 5500 && text.starts_with("# "), "{name}");
             assert_eq!(topic(name.strip_prefix(PREFIX).unwrap(), &nucleus), Some(text.clone()));
             let first = file(skill, &text);
             assert!(first.starts_with(&format!("---\nname: {name}\ndescription: ")) && owned_text(&first));
