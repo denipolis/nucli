@@ -191,7 +191,14 @@ fn remove_note(view: &WorkspaceView, name: &str, cx: &mut App) {
 pub fn remove(workspace: &str, name: &str, cx: &mut App) {
     crate::store::store(cx).update(cx, |store, cx| {
         if store.remove_note(workspace, name, cx) == crate::ideas::Removed::Note {
-            store.tell_nucleus(workspace, format!("[nucli] the user removed the note {name}."), cx);
+            store.tell_nucleus(
+                workspace,
+                format!(
+                    "[nucli] the user removed the note {name}.{}",
+                    crate::nucleus::skills::hint(crate::nucleus::skills::NOTES)
+                ),
+                cx,
+            );
         }
     });
 }
@@ -199,7 +206,14 @@ pub fn remove(workspace: &str, name: &str, cx: &mut App) {
 pub fn edit_text(workspace: &str, name: &str, text: String, cx: &mut App) {
     edit_note(workspace, name, cx, |note| note.text = text.clone());
     crate::store::store(cx).update(cx, |store, cx| {
-        store.tell_nucleus(workspace, format!("[nucli] the user edited the note {name}: {text}"), cx)
+        store.tell_nucleus(
+            workspace,
+            format!(
+                "[nucli] the user edited the note {name}: {text}{}",
+                crate::nucleus::skills::hint(crate::nucleus::skills::NOTES)
+            ),
+            cx,
+        )
     });
 }
 

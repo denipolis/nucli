@@ -103,18 +103,20 @@ impl Store {
     fn answer_review(&mut self, review: Review, text: String, cx: &mut Context<Self>) {
         let id = review.id;
         let line = format!("[nucli] review {id} {text}");
-        if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
-            session.update(cx, |session, _| session.inbox.push(line.clone()));
-        }
         let workspace = self.workspace(&review.workspace);
         let nucleus = workspace.and_then(|workspace| workspace.nucleus.tab.as_ref());
+        let for_nucleus = format!("{line}{}", crate::nucleus::skills::hint(crate::nucleus::skills::REVIEW));
+        let sent = if nucleus == review.requester.as_ref() { for_nucleus.clone() } else { line.clone() };
+        if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
+            session.update(cx, |session, _| session.inbox.push(sent));
+        }
         if nucleus != review.requester.as_ref() {
             let project = workspace.and_then(|workspace| workspace.project(&review.project));
             let project = project.map(|project| project.display_name()).unwrap_or_default();
             let requester = review.requester.as_deref().map(crate::control::short).unwrap_or("user");
             self.tell_nucleus(
                 &review.workspace,
-                format!("{line}\nProject: {project} · Requested by: {requester}\nReview note: {}", review.note),
+                format!("{for_nucleus}\nProject: {project} · Requested by: {requester}\nReview note: {}", review.note),
                 cx,
             );
         }

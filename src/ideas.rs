@@ -619,6 +619,10 @@ pub enum Pick {
     Reopen,
 }
 
+fn hint() -> String {
+    crate::nucleus::skills::hint(crate::nucleus::skills::IDEAS)
+}
+
 const VERIFY: &str = ": verify it, then confirm it with `nucli idea check <idea>` or refuse it with `nucli idea reject <idea> <reason>`.";
 
 pub fn pick(idea: &mut Idea, pick: Pick, verify: bool) -> String {
@@ -626,7 +630,7 @@ pub fn pick(idea: &mut Idea, pick: Pick, verify: bool) -> String {
     match pick {
         Pick::Check if verify => {
             idea.check = Some(Check::Pending);
-            format!("[nucli] the user checked {about}{}", VERIFY.replace("<idea>", &idea.id))
+            format!("[nucli] the user checked {about}{}{}", VERIFY.replace("<idea>", &idea.id), hint())
         }
         Pick::Check => {
             set_status(idea, Status::Done);
@@ -638,11 +642,11 @@ pub fn pick(idea: &mut Idea, pick: Pick, verify: bool) -> String {
         }
         Pick::Close => {
             set_status(idea, Status::Dropped);
-            format!("[nucli] the user closed {about} as not needed: stop the work on it.")
+            format!("[nucli] the user closed {about} as not needed: stop the work on it.{}", hint())
         }
         Pick::Reopen => {
             set_status(idea, Status::Todo);
-            format!("[nucli] the user reopened {about}.")
+            format!("[nucli] the user reopened {about}.{}", hint())
         }
     }
 }
@@ -857,8 +861,9 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
                 false => format!(" (options: {})", options.join(" | ")),
             };
             let line = format!(
-                "[nucli] idea {idea}: tab {} ({title}) asks{subject}: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.",
-                crate::control::short(tab)
+                "[nucli] idea {idea}: tab {} ({title}) asks{subject}: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.{}",
+                crate::control::short(tab),
+                hint()
             );
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
