@@ -310,6 +310,10 @@ impl Store {
         }
         let profiles = settings::get(cx).agents.clone();
         let usage = settings::get(cx).usage_limits;
+        let tabs = crate::usage_board::tabs(self.sessions.values().map(|entity| entity.read(cx)));
+        if crate::usage_board::refresh(tabs, cx) {
+            cx.notify();
+        }
         let conversations: Vec<(String, String)> = self
             .sessions
             .values()

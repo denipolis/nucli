@@ -96,6 +96,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.skills = skills(&parsed, &found);
     info.mcp = servers(&parsed, &found);
     info.models = found.models.clone();
+    info.provider = parsed.provider.clone();
     info.replied = parsed.replied;
     info.cache_ttl = parsed.cache_ttl;
     info.turn = parsed.turn;
@@ -104,7 +105,12 @@ pub fn probe(request: &Request) -> AgentInfo {
     info.codex_agents.sort();
     info.turns = parsed.turns;
     if request.usage {
-        info.limits = agent.limits.map_or_else(|| parsed.limits.clone(), |limits| limits(&config, &parsed));
+        let reading = agent.limits.map_or_else(
+            || crate::usage::Reading { limits: parsed.limits.clone(), seen: parsed.limits_at, failing: false },
+            |limits| limits(&config, &parsed),
+        );
+        info.limits = reading.limits;
+        info.limits_seen = reading.seen;
     }
     info.transcript = transcript;
     info

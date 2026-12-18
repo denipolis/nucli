@@ -3,7 +3,6 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::transcript::{Format, Parsed};
-use crate::usage::Limit;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,7 +50,7 @@ pub struct Agent {
     pub global_skills: &'static [&'static str],
     pub skills: &'static [&'static str],
     pub mcp: &'static [(&'static str, &'static str)],
-    pub limits: Option<fn(&Path, &Parsed) -> Vec<Limit>>,
+    pub limits: Option<fn(&Path, &Parsed) -> crate::usage::Reading>,
     pub history: bool,
     pub commands: &'static [(&'static str, &'static str)],
     pub screen_menu: bool,

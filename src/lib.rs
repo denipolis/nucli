@@ -91,6 +91,7 @@ mod ui;
 mod update;
 mod uplink;
 mod usage;
+mod usage_board;
 mod watcher;
 mod window;
 mod worktree;

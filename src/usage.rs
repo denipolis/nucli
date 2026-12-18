@@ -18,7 +18,39 @@ const CODE_ASSIST: &str = "https://cloudcode-pa.googleapis.com/v1internal";
 
 pub type Cache<T> = HashMap<String, (Option<Instant>, T)>;
 
-static ONLINE: Mutex<Option<Cache<Vec<Limit>>>> = Mutex::new(None);
+const BACKOFF_STEPS: u32 = 4;
+const BACKOFF_CAP: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub limits: Vec<Limit>,
+    pub seen: Option<SystemTime>,
+    pub failing: bool,
+}
+
+impl Reading {
+    pub fn now(limits: Vec<Limit>) -> Self {
+        Reading { limits, seen: Some(SystemTime::now()), failing: false }
+    }
+}
+
+#[derive(Default)]
+struct Online {
+    reading: Reading,
+    checked: Option<Instant>,
+    failures: u32,
+    running: bool,
+}
+
+static ONLINE: Mutex<Option<HashMap<String, Online>>> = Mutex::new(None);
+
+pub fn backoff(failures: u32) -> Duration {
+    (INTERVAL * 2u32.pow(failures.min(BACKOFF_STEPS))).min(BACKOFF_CAP)
+}
+
+fn due(entry: &Online, now: Instant) -> bool {
+    !entry.running && entry.checked.is_none_or(|checked| now.duration_since(checked) >= backoff(entry.failures))
+}
 
 pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
     env.contains_key("ANTHROPIC_API_KEY")
@@ -26,8 +58,27 @@ pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
         || env.get("ANTHROPIC_BASE_URL").is_some_and(|url| !url.contains("anthropic.com"))
 }
 
-pub fn online(key: String, fetch: impl FnOnce() -> Option<Vec<Limit>> + Send + 'static) -> Vec<Limit> {
-    fetched(&ONLINE, key, INTERVAL, fetch)
+pub fn online(key: String, fetch: impl FnOnce() -> Option<Vec<Limit>> + Send + 'static) -> Reading {
+    let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = guard.get_or_insert_with(HashMap::new).entry(key.clone()).or_default();
+    if due(entry, Instant::now()) {
+        entry.running = true;
+        entry.checked = Some(Instant::now());
+        std::thread::spawn(move || {
+            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fetch)).ok().flatten();
+            let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = guard.get_or_insert_with(HashMap::new).get_mut(&key) else { return };
+            entry.running = false;
+            match fetched {
+                Some(limits) => {
+                    entry.reading = Reading::now(limits);
+                    entry.failures = 0;
+                }
+                None => entry.failures += 1,
+            }
+        });
+    }
+    Reading { failing: entry.failures > 0, ..entry.reading.clone() }
 }
 
 pub fn fetched<T: Clone + Default + Send + 'static>(
@@ -51,14 +102,14 @@ pub fn fetched<T: Clone + Default + Send + 'static>(
     entry.1.clone()
 }
 
-pub fn claude(config: &Path, _: &Parsed) -> Vec<Limit> {
+pub fn claude(config: &Path, _: &Parsed) -> Reading {
     let config = config.to_path_buf();
     online(format!("claude {}", config.display()), move || anthropic(&claude_token(&config)?))
 }
 
-pub fn codex(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+pub fn codex(config: &Path, parsed: &Parsed) -> Reading {
     if !parsed.limits.is_empty() {
-        return parsed.limits.clone();
+        return Reading { limits: parsed.limits.clone(), seen: parsed.limits_at, failing: false };
     }
     let path = config.join("auth.json");
     online(format!("codex {}", path.display()), move || {
@@ -68,7 +119,7 @@ pub fn codex(config: &Path, parsed: &Parsed) -> Vec<Limit> {
     })
 }
 
-pub fn gemini(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+pub fn gemini(config: &Path, parsed: &Parsed) -> Reading {
     let model = parsed.model.clone();
     let path = config.join("oauth_creds.json");
     online(format!("gemini {} {model:?}", path.display()), move || {
@@ -80,11 +131,11 @@ pub fn gemini(config: &Path, parsed: &Parsed) -> Vec<Limit> {
     })
 }
 
-pub fn pi(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+pub fn pi(config: &Path, parsed: &Parsed) -> Reading {
     let provider = parsed.provider.clone();
     let known = ["anthropic", "openai-codex", "github-copilot"];
     let Some(provider) = provider.filter(|provider| known.contains(&provider.as_str())) else {
-        return Vec::new();
+        return Reading::default();
     };
     let path = config.join("auth.json");
     online(format!("pi {} {provider}", path.display()), move || {
@@ -103,7 +154,7 @@ pub fn pi(config: &Path, parsed: &Parsed) -> Vec<Limit> {
     })
 }
 
-pub fn opencode(_: &Path, _: &Parsed) -> Vec<Limit> {
+pub fn opencode(_: &Path, _: &Parsed) -> Reading {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let path = data.unwrap_or_else(|| crate::paths::home().join(".local/share")).join("opencode").join("auth.json");
     online(format!("opencode {}", path.display()), move || {
@@ -455,5 +506,64 @@ mod tests {
                 Limit { minutes: 10080, percent: 9, resets: at(1000000000), scope: String::new() },
             ]
         );
+    }
+
+    #[test]
+    fn backs_off_after_failures() {
+        assert_eq!(backoff(0), Duration::from_secs(300));
+        assert_eq!(backoff(1), Duration::from_secs(600));
+        assert_eq!(backoff(3), Duration::from_secs(2400));
+        assert_eq!(backoff(4), BACKOFF_CAP);
+        assert_eq!(backoff(40), BACKOFF_CAP);
+        let start = Instant::now();
+        let mut entry = Online::default();
+        assert!(due(&entry, start));
+        entry.checked = Some(start);
+        assert!(!due(&entry, start + Duration::from_secs(299)));
+        assert!(due(&entry, start + Duration::from_secs(300)));
+        entry.failures = 2;
+        assert!(!due(&entry, start + Duration::from_secs(1199)));
+        assert!(due(&entry, start + Duration::from_secs(1200)));
+        entry.running = true;
+        assert!(!due(&entry, start + Duration::from_secs(100000)));
+    }
+
+    #[test]
+    fn one_request_at_a_time_and_failures_keep_numbers() {
+        use std::sync::mpsc;
+        let key = "test one at a time".to_string();
+        let (release, wait) = mpsc::channel::<()>();
+        let first = online(key.clone(), move || {
+            wait.recv().ok();
+            Some(vec![Limit { minutes: 300, percent: 7, resets: None, scope: String::new() }])
+        });
+        assert!(first.limits.is_empty() && first.seen.is_none());
+        let second = online(key.clone(), || panic!("second request while one runs"));
+        assert!(second.limits.is_empty());
+        release.send(()).unwrap();
+        let reading = loop {
+            let reading = online(key.clone(), || None);
+            if reading.seen.is_some() {
+                break reading;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(reading.limits[0].percent, 7);
+        assert!(!reading.failing);
+        {
+            let mut guard = ONLINE.lock().unwrap();
+            let entry = guard.as_mut().unwrap().get_mut(&key).unwrap();
+            entry.checked = None;
+        }
+        online(key.clone(), || None);
+        let failed = loop {
+            let reading = online(key.clone(), || None);
+            if reading.failing {
+                break reading;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(failed.limits[0].percent, 7);
+        assert!(failed.seen.is_some());
     }
 }

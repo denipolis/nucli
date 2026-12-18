@@ -33,6 +33,7 @@ pub struct Parsed {
     pub calls: BTreeMap<String, usize>,
     pub compactions: usize,
     pub limits: Vec<crate::usage::Limit>,
+    pub limits_at: Option<std::time::SystemTime>,
     pub replied: Option<std::time::SystemTime>,
     pub cache_ttl: Option<u64>,
     pub turn: Option<bool>,
@@ -412,6 +413,7 @@ fn codex(json: &Value, parsed: &mut Parsed) {
             let limits = crate::usage::rollout(&payload["rate_limits"], at);
             if !limits.is_empty() {
                 parsed.limits = limits;
+                parsed.limits_at = at.or(parsed.replied);
             }
         }
         "response_item" => match payload["type"].as_str().unwrap_or_default() {

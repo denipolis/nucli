@@ -103,14 +103,16 @@ fn run(arguments: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub fn limits(config: &Path, parsed: &Parsed) -> Vec<Limit> {
+pub fn limits(config: &Path, parsed: &Parsed) -> crate::usage::Reading {
     let family = parsed.model.as_deref().and_then(|model| model.split('-').next()).unwrap_or_default().to_lowercase();
-    let all = crate::usage::online(format!("agy {}", config.display()), || {
+    let reading = crate::usage::online(format!("agy {}", config.display()), || {
         Some(quota(&serde_json::from_str(&run(&["usage", "--json"])?).ok()?))
     });
+    let all = reading.limits.clone();
     let current: Vec<Limit> = all.iter().filter(|limit| limit.scope.contains(&family)).cloned().collect();
     let chosen = if family.is_empty() || current.is_empty() { all } else { current };
-    chosen.into_iter().map(|limit| Limit { scope: String::new(), ..limit }).collect()
+    let limits = chosen.into_iter().map(|limit| Limit { scope: String::new(), ..limit }).collect();
+    crate::usage::Reading { limits, ..reading }
 }
 
 fn quota(json: &Value) -> Vec<Limit> {

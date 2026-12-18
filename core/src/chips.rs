@@ -25,6 +25,8 @@ pub struct AgentInfo {
     pub compactions: usize,
     pub compacting: bool,
     pub limits: Vec<Limit>,
+    pub limits_seen: Option<SystemTime>,
+    pub provider: Option<String>,
     pub models: Vec<Entry>,
     pub replied: Option<SystemTime>,
     pub cache_ttl: Option<u64>,
@@ -117,10 +119,12 @@ pub fn running(started: SystemTime) -> String {
     duration(SystemTime::now().duration_since(started).unwrap_or_default().as_secs())
 }
 
+pub const HIGH_USE: u64 = 80;
+
 pub fn level(percent: u64, theme: &Theme) -> Hsla {
     match percent {
         0..50 => theme.green,
-        50..80 => theme.orange,
+        50..HIGH_USE => theme.orange,
         _ => theme.red,
     }
 }
