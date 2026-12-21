@@ -338,7 +338,12 @@ impl Terminal {
         self.listener.write_bytes(bytes)
     }
 
-    pub fn write_remote(&self, bytes: &[u8]) {
+    pub fn write_remote(&self, bytes: &[u8], typing: bool) {
+        if typing {
+            let mut term = self.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+        }
         self.listener.write_bytes(bytes);
     }
 
@@ -416,10 +421,12 @@ impl Terminal {
 
     fn agree(&mut self) {
         let Backend::Pty { local, votes, .. } = &self.backend else { return };
-        let sizes = local.iter().map(|size| (size.cols, size.rows)).chain(votes.iter().copied());
-        let Some((cols, rows)) = sizes.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))) else { return };
-        let cell = local.unwrap_or(self.size);
-        self.apply_size(GridSize { cols, rows, ..cell });
+        if let Some(size) = local.or_else(|| {
+            let (cols, rows) = votes.iter().copied().reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))?;
+            Some(GridSize { cols, rows, ..self.size })
+        }) {
+            self.apply_size(size);
+        }
     }
 
     fn apply_size(&mut self, size: GridSize) {
@@ -822,21 +829,58 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn viewers_agree_on_the_smallest_size() {
-        let (mut terminal, _events) = run("/bin/sh", &[]);
+    fn remote_viewers_preserve_the_visible_host_grid() {
+        let (mut terminal, _events) = run("/bin/sh", &["-c", "sleep 30"]);
         let size = |terminal: &Terminal| (terminal.size().cols, terminal.size().rows);
         let local = GridSize { cols: 120, rows: 40, cell_width: 8.0, cell_height: 16.0 };
         terminal.resize(local);
-        terminal.set_votes(vec![(80, 50)]);
-        assert_eq!(size(&terminal), (80, 40));
-        terminal.resize(local);
-        assert_eq!(size(&terminal), (80, 40));
+        terminal.feed(&b"scrollback\r\n".repeat(100));
+        terminal.scroll(Scroll::Delta(10));
+        let (sent, received) = channel();
+        terminal.watch(Box::new(move |feed| sent.send(feed.clone()).is_ok()));
+        assert!(matches!(
+            received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            Feed::Start { cols: 120, rows: 40 }
+        ));
+        assert!(matches!(received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Feed::Bytes { .. }));
+        for votes in [vec![(80, 20)], Vec::new(), vec![(90, 50), (100, 25)]] {
+            terminal.set_votes(votes);
+            assert_eq!(size(&terminal), (120, 40));
+            assert_eq!(terminal.term.lock().grid().display_offset(), 10);
+        }
+        assert!(received.try_recv().is_err());
         terminal.hide();
-        assert_eq!(size(&terminal), (80, 50));
+        assert_eq!(size(&terminal), (90, 25));
         terminal.set_votes(Vec::new());
+        assert_eq!(size(&terminal), (90, 25));
+        terminal.set_votes(vec![(80, 50)]);
         assert_eq!(size(&terminal), (80, 50));
         terminal.resize(local);
         assert_eq!(size(&terminal), (120, 40));
+        terminal.kill();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_reports_preserve_host_scrollback_and_selection() {
+        use alacritty_terminal::index::Side;
+        use alacritty_terminal::selection::{Selection, SelectionType};
+
+        let (mut terminal, _events) = run("/bin/sh", &["-c", "stty -echo; printf 'ready'; sleep 30"]);
+        wait_for(&terminal, "ready");
+        terminal.feed(&b"scrollback\r\n".repeat(100));
+        terminal.scroll(Scroll::Delta(10));
+        let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(-10), Column(0)), Side::Left);
+        selection.update(Point::new(Line(-10), Column(3)), Side::Right);
+        terminal.term.lock().selection = Some(selection);
+        for report in [b"\x1b[I".as_slice(), b"\x1b[O", b"\x1b[<0;3;4M"] {
+            terminal.write_remote(report, false);
+            assert_eq!(terminal.term.lock().grid().display_offset(), 10);
+            assert_eq!(terminal.selection_text().as_deref(), Some("scro"));
+        }
+        terminal.write_remote(b"x", true);
+        assert_eq!(terminal.term.lock().grid().display_offset(), 0);
+        assert!(terminal.selection_text().is_none());
         terminal.kill();
     }
 

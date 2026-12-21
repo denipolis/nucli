@@ -106,10 +106,20 @@ impl Element for TerminalElement {
             super::GridSize { cols, rows, cell_width: f32::from(cell.width), cell_height: f32::from(cell.height) };
         let (family, ligatures) = (settings::get(cx).font.clone(), settings::get(cx).ligatures);
         let global_theme = ui::theme(cx);
-        let lift = self.session.update(cx, |session, _| {
+        let (lift, scale, rows) = self.session.update(cx, |session, _| {
             session.terminal.resize(grid);
-            cell.height * session.terminal.prompt_lift() as f32
+            let lift = cell.height * session.terminal.prompt_lift() as f32;
+            if session.remote.is_some() {
+                let remote = session.terminal.size();
+                let scale = (cols as f32 / remote.cols as f32).min(rows as f32 / remote.rows as f32).min(1.0);
+                let rows = (bounds.size.height / (cell.height * scale)).floor().max(remote.rows as f32) as usize;
+                (lift, scale, rows)
+            } else {
+                (lift, 1.0, rows)
+            }
         });
+        let cell = size(cell.width * scale, cell.height * scale);
+        let font_size = font_size * scale;
         let bounds = Bounds::new(point(bounds.origin.x, bounds.origin.y + lift), bounds.size);
         let (theme, marked, term, hover, cursor_hidden, found, current) = self.session.update(cx, |session, _| {
             session.view.layout = Some((bounds.origin, cell));

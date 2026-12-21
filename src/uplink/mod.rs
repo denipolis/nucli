@@ -973,15 +973,11 @@ impl Uplink {
             if session.exit.is_some() || session.reset_nucleus_from_terminal(data, cx) {
                 return;
             }
-            {
-                let mut term = session.terminal.term.lock();
-                term.scroll_display(alacritty_terminal::grid::Scroll::Bottom);
-                term.selection = None;
-            }
-            if typing(data) {
+            let typing = typing(data);
+            if typing {
                 session.typed = Some(Instant::now());
             }
-            session.terminal.write_remote(data);
+            session.terminal.write_remote(data, typing);
             cx.notify();
         });
     }
