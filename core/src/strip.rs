@@ -63,8 +63,8 @@ fn asks(lines: &[String], top: usize, last: usize) -> bool {
     let region = &lines[top.min(last)..=last];
     region.iter().filter(|line| numbered(line)).count() >= 2
         || region.iter().any(|line| {
-            let text = line.to_lowercase();
-            PROMPTS.iter().any(|prompt| text.contains(prompt))
+            let text = line.trim_start().to_lowercase();
+            !text.starts_with("esc to cancel  ") && PROMPTS.iter().any(|prompt| text.contains(prompt))
         })
 }
 
@@ -85,8 +85,26 @@ pub fn limit_wait(lines: &[String]) -> Option<String> {
     })
 }
 
+fn navigates(line: &str) -> bool {
+    line.trim_start().starts_with("↑/↓ Navigate · ")
+}
+
+fn navigated(lines: &[String]) -> Option<(usize, usize)> {
+    let hint = lines.iter().rposition(|line| navigates(line))?;
+    if lines[hint + 1..].iter().filter(|line| !blank(line)).count() > 1 {
+        return None;
+    }
+    let floor = hint.saturating_sub(30);
+    let near = |wanted: &dyn Fn(&str) -> bool| (floor..hint).rev().find(|&row| wanted(&lines[row]));
+    let top = near(&is_rule)
+        .map(|row| row + 1)
+        .or_else(|| near(&|line| line.trim_end().ends_with('?')))
+        .unwrap_or_else(|| block_start(lines, hint.saturating_sub(2)));
+    Some((top, hint))
+}
+
 pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
-    asks(lines, top, last) || options(lines, top, last).is_some()
+    navigates(&lines[last]) || asks(lines, top, last) || options(lines, top, last).is_some()
 }
 
 fn block_start(lines: &[String], mut row: usize) -> usize {
@@ -121,6 +139,9 @@ fn chain(rules: &[usize], below: usize) -> Option<usize> {
 }
 
 pub fn strip(lines: &[String], cursor: Option<usize>) -> Option<(usize, usize)> {
+    if let Some(menu) = navigated(lines) {
+        return Some(menu);
+    }
     let last = lines.iter().rposition(|line| !blank(line))?;
     let most = (lines.len() * 7 / 10).max(3);
     let floor = (last + 1).saturating_sub(most);
@@ -168,13 +189,13 @@ fn indent(line: &str) -> Option<usize> {
     line.chars().position(|character| !character.is_whitespace())
 }
 
-fn selected(line: &str) -> Option<(usize, Option<usize>)> {
+fn selected(line: &str, angle: bool) -> Option<(usize, Option<usize>)> {
     let lead = line.chars().take_while(|character| character.is_whitespace()).count();
     let mut chars = line.chars().skip(lead);
-    let marker = chars.next().filter(|marker| MARKERS.contains(marker))?;
+    let marker = chars.next().filter(|marker| MARKERS.contains(marker) || (angle && *marker == '>'))?;
     let gap = chars.clone().take_while(|character| *character == ' ').count();
     let text = chars.nth(gap)?;
-    let menu = MENU_MARKERS.contains(&marker) || (text.is_ascii_digit() && numbered(line));
+    let menu = marker == '>' || MENU_MARKERS.contains(&marker) || (text.is_ascii_digit() && numbered(line));
     let column = lead + 1 + gap;
     let mark = (!text.is_alphanumeric() && chars.next() == Some(' ')).then_some(column + 2);
     (gap > 0 && menu).then_some((column, mark))
@@ -185,7 +206,7 @@ pub fn options(lines: &[String], top: usize, last: usize) -> Option<(usize, Vec<
 }
 
 fn around(lines: &[String], top: usize, last: usize, current: usize) -> Option<(usize, Vec<usize>)> {
-    let (column, mark) = selected(&lines[current])?;
+    let (column, mark) = selected(&lines[current], navigates(&lines[last]))?;
     let deepest = mark.unwrap_or(column);
     let walk = |rows: &mut dyn Iterator<Item = usize>| {
         let mut found = Vec::new();
@@ -206,7 +227,7 @@ fn around(lines: &[String], top: usize, last: usize, current: usize) -> Option<(
 }
 
 pub fn label(line: &str) -> String {
-    line.trim_start().trim_start_matches(MARKERS).trim().to_string()
+    line.trim_start().trim_start_matches(MARKERS).trim_start_matches('>').trim().to_string()
 }
 
 pub struct Tabs {
@@ -387,7 +408,8 @@ pub fn choose(lines: &[String], top: usize, last: usize, row: usize, application
         (false, false) => b"\x1b[A",
     };
     let mut bytes = key.repeat((to - from).unsigned_abs());
-    bytes.push(b'\r');
+    let toggles = lines[last].contains("space Toggle") && ["[ ]", "[x]"].iter().any(|mark| lines[row].contains(mark));
+    bytes.push(if toggles { b' ' } else { b'\r' });
     Some(bytes)
 }
 
@@ -422,6 +444,39 @@ mod tests {
         let found = tabs("← ☐ Scope  ✔ Submit  →", 2..9).unwrap();
         assert_eq!((found.current, found.labels.len()), (0, 2));
         assert!(tabs("  12 + let ready = true;", 0..20).is_none());
+    }
+
+    #[test]
+    fn reads_antigravity_menus() {
+        let footer = "esc to cancel                         auto · Gemini Helium · high";
+        let ask = |rows: &str, hint: &str| {
+            screen(
+                &format!(
+                    "> earlier prompt\n\n  answer\n\nQuestion\n{RULE_LINE}\n\nQuestion 1/2: Which?\n\n{rows}\n\n  ↑/↓ Navigate · {hint}\n{footer}"
+                ),
+                30,
+            )
+        };
+        let one = ask("  1. Red\n> 2. Green\n  3. Write-in...", "→ Next · enter Select · esc Skip");
+        let (top, last) = strip(&one, None).unwrap();
+        assert_eq!((top, last), (6, 13));
+        assert_eq!(options(&one, top, last), Some((10, vec![9, 10, 11])));
+        assert_eq!(label(&one[10]), "2. Green");
+        assert_eq!(choose(&one, top, last, 9, false), Some(b"\x1b[A\r".to_vec()));
+        let many = ask("> 1. [x] Cheese\n  2. [ ] Ham\n  3. Write-in...", "space Toggle · enter Submit All · esc Skip");
+        assert_eq!(choose(&many, 6, 13, 10, false), Some(b"\x1b[B ".to_vec()));
+        assert_eq!(choose(&many, 6, 13, 11, false), Some(b"\x1b[B\x1b[B\r".to_vec()));
+        let trust = screen(
+            &format!(
+                "Accessing workspace:\n\n/work\n\nDo you trust the contents of this project?\n\nIt needs permission.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n{footer}"
+            ),
+            30,
+        );
+        assert_eq!(strip(&trust, None), Some((4, 11)));
+        assert!(dialog(&trust, 4, 11));
+        assert_eq!(options(&trust, 4, 11), Some((8, vec![8, 9])));
+        let done = screen(&format!("  ↑/↓ Navigate · enter Select\n{RULE_LINE}\n> \n{RULE_LINE}\n{footer}"), 30);
+        assert!(!strip(&done, None).is_some_and(|(top, last)| dialog(&done, top, last)));
     }
 
     #[test]

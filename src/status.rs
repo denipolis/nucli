@@ -644,7 +644,7 @@ impl Session {
         } else if agent_running && !self.nucleus && self.asks_trust() {
             self.activity = Activity::Waiting;
             self.pending = self.argument.take().or(self.pending.take());
-        } else if agent_running && self.codex_asks(&lines) {
+        } else if agent_running && (self.codex_asks(&lines) || self.agy_asks(&lines)) {
             self.activity = Activity::Waiting;
         } else if let Some(info) = self
             .agent_info

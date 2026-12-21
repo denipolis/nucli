@@ -1424,12 +1424,14 @@ fn antigravity(json: &Value, log: &mut Log) {
                 let Some(entry) = log.call(Some(&id), call["name"].as_str().unwrap_or("tool"), arguments) else {
                     continue;
                 };
-                let mut lines: Vec<String> = Vec::new();
+                let side = |value: &Value, sign: char| -> Vec<String> {
+                    value.as_str().unwrap_or_default().lines().map(|line| format!("{sign}{line}")).collect()
+                };
+                let mut lines = side(&arguments["Target"], '-');
+                lines.extend(side(&arguments["Replacement"], '+'));
                 for chunk in arguments["ReplacementChunks"].as_array().into_iter().flatten() {
-                    let side = |key: &str, sign: char| {
-                        chunk[key].as_str().unwrap_or_default().lines().map(move |line| format!("{sign}{line}"))
-                    };
-                    lines.extend(side("TargetContent", '-').chain(side("ReplacementContent", '+')));
+                    lines.extend(side(&chunk["TargetContent"], '-'));
+                    lines.extend(side(&chunk["ReplacementContent"], '+'));
                 }
                 lines.extend(
                     arguments["CodeContent"].as_str().unwrap_or_default().lines().map(|line| format!("+{line}")),
@@ -2194,6 +2196,9 @@ mod tests {
             (2, 1, vec!["-old".into(), "+new".into(), "+more".into()])
         );
         assert_eq!(messages[5].call.as_ref().unwrap().added, 1);
+        let real = r#"{"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": "/a.py", "Target": "a - b", "Replacement": "a + b"}}]}"#;
+        let edited = parse(Format::Antigravity, std::iter::once(real));
+        assert_eq!(edited[0].call.as_ref().unwrap().diff, vec!["-a - b".to_string(), "+a + b".into()]);
         let command = messages[1].call.as_ref().unwrap();
         assert_eq!((&*command.output, command.failed), ("a\nb", false));
         assert!(messages[2].call.as_ref().unwrap().failed);

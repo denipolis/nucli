@@ -1492,6 +1492,10 @@ impl Session {
         self.is_codex() && codex::nudges(lines)
     }
 
+    pub fn agy_asks(&self, lines: &[String]) -> bool {
+        self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy) && self.asked(lines).is_some()
+    }
+
     fn is_codex(&self) -> bool {
         self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Codex))
     }
@@ -2837,16 +2841,16 @@ fn tally(call: &Call) -> Tally {
         return Tally::Named("called", server.clone());
     }
     match call.name.as_str() {
-        "Bash" | "bash" | "shell" | "exec_command" | "local_shell" | "run_shell_command" => {
+        "Bash" | "bash" | "shell" | "exec_command" | "local_shell" | "run_shell_command" | "run_command" => {
             Tally::Count("ran", "command")
         }
         "Read" | "read" | "read_file" | "read_many_files" | "view_image" => Tally::Count("read", "file"),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "write" | "write_file" | "replace"
-        | "apply_patch" => Tally::Count("edited", "file"),
+        | "apply_patch" | "edit_file" | "write_to_file" => Tally::Count("edited", "file"),
         "Grep" | "Glob" | "grep" | "glob" | "find" | "ls" | "search_file_content" | "list_directory" => {
             Tally::Count("searched for", "pattern")
         }
-        "WebSearch" | "web_search" | "google_web_search" => Tally::Count("ran", "web search"),
+        "WebSearch" | "web_search" | "google_web_search" | "search_web" => Tally::Count("ran", "web search"),
         "WebFetch" | "web_fetch" => Tally::Count("fetched", "page"),
         "Skill" => Tally::Count("loaded", "skill"),
         "Agent" | "Task" => Tally::Count("ran", "agent"),
