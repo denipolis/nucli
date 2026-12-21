@@ -251,6 +251,9 @@ fn handle(request: Request, cx: &mut App) -> Answer {
 
 fn help(caller: Option<&str>, args: &[String], cx: &App) -> Result<String, String> {
     let nucleus = nucleus_settings(caller, cx);
+    if args.first().is_some_and(|topic| topic == crate::nucleus::skills::VISUALIZATION) {
+        return Ok(crate::nucleus::skills::visualization_help(args.get(1).is_some_and(|arg| arg == "examples")));
+    }
     let Some(topic) = args.first() else {
         let mut text = reference(nucleus.as_ref());
         if let Some(nucleus) = &nucleus {
@@ -310,6 +313,8 @@ pub fn reference(nucleus: Option<&NucleusSettings>) -> String {
 
 pub const HELP: &str = "
 nucli controls Nucli, the terminal this tab runs in.
+
+  nucli help nucli-visualization          draw charts, diagrams, tables, mockups and media in chat
 
 Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix works.
 

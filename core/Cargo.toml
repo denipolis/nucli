@@ -10,6 +10,7 @@ alacritty_terminal = "0.26.0"
 futures = "0.3"
 getrandom = "0.3.4"
 gpui.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 if-addrs = "0.15.0"
 mdns-sd = { version = "0.21.7", default-features = false }
 serde = { version = "1", features = ["derive"] }

@@ -6,9 +6,24 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-pub(crate) const COMMANDS: [&str; 16] = [
-    "help", "tabs", "projects", "agents", "new", "land", "read", "screen", "send", "keys", "close", "review", "open",
-    "note", "notes", "idea",
+pub(crate) const COMMANDS: [&str; 17] = [
+    "help",
+    "tabs",
+    "projects",
+    "agents",
+    "new",
+    "land",
+    "read",
+    "screen",
+    "send",
+    "keys",
+    "close",
+    "review",
+    "open",
+    "note",
+    "notes",
+    "idea",
+    crate::nucleus::visualization::STDIO_COMMAND,
 ];
 
 pub enum Launch {
@@ -46,11 +61,23 @@ fn decide(args: Vec<String>, in_tab: bool, dev: bool, is_path: impl Fn(&str) -> 
 
 pub fn run(mut args: Vec<String>) -> i32 {
     match args.first().map(String::as_str) {
+        Some(crate::nucleus::visualization::STDIO_COMMAND) => {
+            return i32::from(
+                crate::nucleus::visualization::serve(std::io::stdin().lock(), std::io::stdout().lock()).is_err(),
+            );
+        }
         Some("--version" | "-V") => {
             println!("nucli {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
         Some("help" | "--help" | "-h") => {
+            if args.get(1).is_some_and(|topic| topic == crate::nucleus::skills::VISUALIZATION) {
+                print!(
+                    "{}",
+                    crate::nucleus::skills::visualization_help(args.get(2).is_some_and(|arg| arg == "examples"))
+                );
+                return 0;
+            }
             let mut request = args.clone();
             request[0] = "help".into();
             match call(request) {

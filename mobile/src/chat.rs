@@ -10,6 +10,7 @@ const STUCK: Duration = Duration::from_secs(6);
 
 pub struct Shown {
     pub message: ChatMessage,
+    pub origin: Option<crate::viz_media::Origin>,
     pub pictures: Vec<(Arc<Image>, u32, u32)>,
 }
 
@@ -29,10 +30,11 @@ pub struct Chat {
     pub agent_messages: Vec<Shown>,
     pub sent: Vec<Sent>,
     pub expanded: HashSet<usize>,
+    pub media: HashMap<String, crate::viz_media::MediaState>,
     list: Option<ListState>,
 }
 
-fn shown(mut message: ChatMessage) -> Shown {
+fn shown(mut message: ChatMessage, origin: Option<crate::viz_media::Origin>) -> Shown {
     let pictures = std::mem::take(&mut message.images)
         .into_iter()
         .filter_map(|picture| {
@@ -41,7 +43,25 @@ fn shown(mut message: ChatMessage) -> Shown {
             Some((Arc::new(Image::from_bytes(format, bytes)), picture.width, picture.height))
         })
         .collect();
-    Shown { message, pictures }
+    Shown { message, pictures, origin }
+}
+
+fn replace_messages(
+    messages: &mut Vec<Shown>,
+    start: usize,
+    added: Vec<ChatMessage>,
+    origin: &Option<crate::viz_media::Origin>,
+) {
+    let start = start.min(messages.len());
+    let replaced = messages.split_off(start);
+    messages.extend(added.into_iter().enumerate().map(|(index, message)| {
+        let origin = replaced
+            .get(index)
+            .filter(|old| old.message.role == message.role && message.text.starts_with(&old.message.text))
+            .map(|old| old.origin.clone())
+            .unwrap_or_else(|| origin.clone());
+        shown(message, origin)
+    }));
 }
 
 fn said(text: &str) -> String {
@@ -89,7 +109,13 @@ impl Chat {
         }
     }
 
-    pub fn apply(&mut self, chat: RemoteChat) {
+    pub fn remeasure_media(&self) {
+        if let Some(list) = &self.list {
+            list.remeasure_items(0..list.item_count());
+        }
+    }
+
+    pub fn apply(&mut self, chat: RemoteChat, origin: Option<crate::viz_media::Origin>) {
         let mut first = usize::MAX;
         if let Some(links) = chat.links {
             self.links.extend(links.into_iter().map(|link| (link.token.clone(), link)));
@@ -104,17 +130,15 @@ impl Chat {
         if let Some(agent) = chat.agent
             && self.agent.as_ref() == Some(&agent.id)
         {
-            self.agent_messages.truncate(agent.start);
-            first = first.min(self.agent_messages.len());
-            self.agent_messages.extend(agent.messages.into_iter().map(shown));
+            first = first.min(agent.start.min(self.agent_messages.len()));
+            replace_messages(&mut self.agent_messages, agent.start, agent.messages, &origin);
         }
         if let Some(added) = chat.messages {
-            self.messages.truncate(chat.start);
             self.expanded.retain(|index| *index < chat.start);
             if self.agent.is_none() {
-                first = first.min(self.messages.len());
+                first = first.min(chat.start.min(self.messages.len()));
             }
-            self.messages.extend(added.into_iter().map(shown));
+            replace_messages(&mut self.messages, chat.start, added, &origin);
             let messages = &self.messages;
             self.sent.retain(|sent| {
                 !messages
@@ -166,14 +190,63 @@ mod tests {
     }
 
     #[test]
+    fn streamed_message_keeps_its_original_workspace_and_project() {
+        let mut chat = Chat::default();
+        let original = crate::viz_media::Origin {
+            key: [1; 32],
+            tab: "tab".into(),
+            project: "/old".into(),
+            workspace: "Workspace A".into(),
+        };
+        let moved =
+            crate::viz_media::Origin { project: "/new".into(), workspace: "Workspace B".into(), ..original.clone() };
+        let partial = ChatMessage { text: "Report\n```viz\nimage\nchart.png".into(), ..Default::default() };
+        chat.apply(RemoteChat { messages: Some(vec![partial.clone()]), ..Default::default() }, Some(original));
+        chat.apply(
+            RemoteChat {
+                messages: Some(vec![ChatMessage { text: format!("{}\n```", partial.text), ..partial }]),
+                ..Default::default()
+            },
+            Some(moved),
+        );
+        let origin = chat.messages[0].origin.as_ref().unwrap();
+        assert_eq!((&origin.project[..], &origin.workspace[..]), ("/old", "Workspace A"));
+    }
+
+    #[test]
+    fn streamed_visualization_history_preserves_original_messages() {
+        let partial = "Report\n```viz\nimage\nchart.png";
+        let complete = format!("{partial}\n```\n\n```viz\nvideo\nclip.mp4\n```\nFinished");
+        let mut chat = Chat::default();
+        for text in [partial, &complete] {
+            let update = RemoteChat {
+                start: 1,
+                messages: Some(vec![ChatMessage {
+                    text: text.into(),
+                    role: ChatRole::Assistant,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            };
+            if chat.messages.is_empty() {
+                chat.apply(RemoteChat { messages: Some(vec![user("Show the report")]), ..Default::default() }, None);
+            }
+            let wire = serde_json::to_string(&update).unwrap();
+            chat.apply(serde_json::from_str(&wire).unwrap(), None);
+            assert_eq!(chat.messages[0].message.text, "Show the report");
+            assert_eq!(chat.messages[1].message.text, text);
+        }
+    }
+
+    #[test]
     fn delivers_by_index_and_words() {
         let mut chat = Chat::default();
-        chat.apply(RemoteChat { messages: Some(vec![user("fix it")]), ..Default::default() });
+        chat.apply(RemoteChat { messages: Some(vec![user("fix it")]), ..Default::default() }, None);
         chat.send("fix   it");
         chat.send("! ls");
-        chat.apply(RemoteChat { start: 1, messages: Some(vec![user("fix it")]), ..Default::default() });
+        chat.apply(RemoteChat { start: 1, messages: Some(vec![user("fix it")]), ..Default::default() }, None);
         assert_eq!(chat.sent.iter().map(|sent| sent.text.as_str()).collect::<Vec<_>>(), vec!["! ls"]);
-        chat.apply(RemoteChat { start: 2, messages: Some(vec![user("!ls")]), ..Default::default() });
+        chat.apply(RemoteChat { start: 2, messages: Some(vec![user("!ls")]), ..Default::default() }, None);
         assert!(chat.sent.is_empty());
         assert!(!taken("", "anything"));
         assert_eq!(clear_input("a\nb"), vec![5, 21, 21, 21, 21, 21, 21, 21, 21]);
@@ -183,13 +256,16 @@ mod tests {
     fn keeps_what_did_not_change() {
         let mut chat = Chat::default();
         let link = ChatLink { token: "a.rs".into(), path: Some("/p/a.rs".into()), ..Default::default() };
-        chat.apply(RemoteChat {
-            messages: Some(vec![user("a"), user("b")]),
-            links: Some(vec![link]),
-            changed: Some(vec!["a.rs".into()]),
-            ..Default::default()
-        });
-        chat.apply(RemoteChat { start: 1, messages: Some(vec![user("c")]), ..Default::default() });
+        chat.apply(
+            RemoteChat {
+                messages: Some(vec![user("a"), user("b")]),
+                links: Some(vec![link]),
+                changed: Some(vec!["a.rs".into()]),
+                ..Default::default()
+            },
+            None,
+        );
+        chat.apply(RemoteChat { start: 1, messages: Some(vec![user("c")]), ..Default::default() }, None);
         let texts: Vec<&str> = chat.messages.iter().map(|shown| shown.message.text.as_str()).collect();
         assert_eq!(texts, vec!["a", "c"]);
         assert!(chat.links.contains_key("a.rs") && chat.changed == vec!["a.rs".to_string()]);
@@ -198,12 +274,12 @@ mod tests {
     #[test]
     fn shows_a_subagent_in_place_of_the_chat() {
         let mut chat = Chat::default();
-        chat.apply(RemoteChat { messages: Some(vec![user("a")]), ..Default::default() });
+        chat.apply(RemoteChat { messages: Some(vec![user("a")]), ..Default::default() }, None);
         chat.send("b");
         assert_eq!(chat.rows(), 2);
         chat.show_agent(Some("x".into()));
         let agent = nucli_core::uplink::protocol::AgentChat { id: "x".into(), start: 0, messages: vec![user("c")] };
-        chat.apply(RemoteChat { agent: Some(agent), ..Default::default() });
+        chat.apply(RemoteChat { agent: Some(agent), ..Default::default() }, None);
         assert_eq!((chat.rows(), chat.shown()[0].message.text.as_str()), (1, "c"));
         chat.show_agent(None);
         assert_eq!(chat.rows(), 2);

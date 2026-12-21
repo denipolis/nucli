@@ -44,14 +44,74 @@ fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let close = rest.find("](")?;
     let label = rest.get(1..close)?;
     let tail = rest.get(close + 2..)?;
-    let end = tail.find(')')?;
-    let url = &tail[..end];
+    let end = if tail.starts_with('<') {
+        tail.find(">)")? + 1
+    } else {
+        let mut depth = 0;
+        tail.char_indices().find_map(|(index, character)| match character {
+            '(' => {
+                depth += 1;
+                None
+            }
+            ')' if depth == 0 => Some(index),
+            ')' => {
+                depth -= 1;
+                None
+            }
+            _ => None,
+        })?
+    };
+    let raw = &tail[..end];
+    let enclosed = raw.strip_prefix('<').and_then(|path| path.strip_suffix('>'));
+    let url = enclosed.unwrap_or(raw);
     let fine = !label.is_empty()
         && !label.contains(['[', ']'])
-        && (url.starts_with("http") || url.starts_with("file://"))
-        && !url.contains(char::is_whitespace);
+        && (url.starts_with("http://") || url.starts_with("https://") || file_link(url).is_some())
+        && (enclosed.is_some() || !url.contains(char::is_whitespace));
     let label = label.strip_prefix('`').and_then(|inner| inner.strip_suffix('`')).unwrap_or(label);
     fine.then_some((label, url, close + 2 + end + 1))
+}
+
+pub fn file_link(url: &str) -> Option<(String, Option<usize>)> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    let absolute = path.starts_with('/') && !path.starts_with("//")
+        || path.starts_with("\\\\")
+        || path.as_bytes().get(0..3).is_some_and(|drive| {
+            drive[0].is_ascii_alphabetic() && drive[1] == b':' && matches!(drive[2], b'/' | b'\\')
+        });
+    if !absolute && !url.starts_with("file://") {
+        return None;
+    }
+    let (path, line) = if let Some((path, line)) =
+        path.rsplit_once("#L").and_then(|(path, fragment)| Some((path, fragment.split('-').next()?.parse().ok()?)))
+    {
+        (path, Some(line))
+    } else if let Some((path, line)) =
+        path.rsplit_once(':').and_then(|(path, line)| Some((path, line.parse::<usize>().ok()?)))
+    {
+        path.rsplit_once(':')
+            .and_then(|(path, number)| Some((path, Some(number.parse::<usize>().ok()?))))
+            .unwrap_or((path, Some(line)))
+    } else {
+        (path, None)
+    };
+    let mut decoded = Vec::with_capacity(path.len());
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(byte) = bytes
+                .get(index + 1..index + 3)
+                .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok())
+        {
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    Some((String::from_utf8_lossy(&decoded).into_owned(), line))
 }
 
 pub type Links = Vec<(Range<usize>, String)>;
@@ -233,6 +293,23 @@ mod tests {
         assert_eq!(marked("`[a](https://x)`").2, Vec::new());
         assert_eq!(marked("[a.rs](file:///x/a.rs#L5-L9)").0, "a.rs");
         assert_eq!(marked("[`12c06cc`](https://x)").0, "12c06cc");
+    }
+
+    #[test]
+    fn reads_absolute_file_links_in_agent_messages() {
+        let (text, _, links) = marked("[Desktop preview](/tmp/mixed.png) · [drawing guide](/tmp/example/guide.md:12)");
+        assert_eq!(text, "Desktop preview · drawing guide");
+        assert_eq!(links.len(), 2);
+        assert_eq!(file_link(&links[0].1), Some(("/tmp/mixed.png".into(), None)));
+        assert_eq!(file_link(&links[1].1), Some(("/tmp/example/guide.md".into(), Some(12))));
+        assert_eq!(file_link("/tmp/a.rs:12:4"), Some(("/tmp/a.rs".into(), Some(12))));
+        assert_eq!(marked("[report](</tmp/my report.md:3>)").0, "report");
+        assert_eq!(marked("[report](</tmp/report (draft).md:3>)").2[0].1, "/tmp/report (draft).md:3");
+        assert_eq!(marked("[report](/tmp/report(draft).md:3)").2[0].1, "/tmp/report(draft).md:3");
+        assert_eq!(file_link("/tmp/tag#Latest.md"), Some(("/tmp/tag#Latest.md".into(), None)));
+        assert_eq!(file_link("file:///tmp/my%20report.md#L3-L5"), Some(("/tmp/my report.md".into(), Some(3))));
+        assert_eq!(file_link(r"C:\work\file.rs:7"), Some((r"C:\work\file.rs".into(), Some(7))));
+        assert_eq!(file_link(r"\\server\share\file.rs:7"), Some((r"\\server\share\file.rs".into(), Some(7))));
     }
 
     #[test]

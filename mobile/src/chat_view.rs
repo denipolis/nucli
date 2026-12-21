@@ -245,6 +245,7 @@ impl Home {
                 })
             })
         };
+        let link_entity = link.clone();
         list(state, move |index, window, cx| {
             let theme = ui::theme(window, cx);
             let link = link.read(cx);
@@ -252,10 +253,19 @@ impl Home {
             let shown = chat.shown();
             let content = match shown.get(index) {
                 Some(item) => {
+                    let preview = crate::viz_media::Preview {
+                        link: &link_entity,
+                        origin: item.origin.clone(),
+                        media: &chat.media,
+                        accent: theme.accent,
+                    };
+                    let media = |video, path, caption, id| preview.render(video, path, caption, id);
                     let look = Look {
                         theme: &theme,
                         links: &chat.links,
                         open: open.clone(),
+                        media: &media,
+                        visual_scale: (crate::prefs::get(cx).ui_font_size / 13.).max(1.),
                         expand: expand.clone(),
                         agent: agent.clone(),
                         expanded: &chat.expanded,

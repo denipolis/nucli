@@ -25,8 +25,22 @@ pub struct Transfers {
 struct Own {
     key: Key,
     sink: Option<mpsc::UnboundedSender<Piece>>,
+    remaining: u64,
     stop: Arc<AtomicBool>,
     answer: oneshot::Sender<Response>,
+}
+
+impl Transfers {
+    fn drop_peer(&mut self, key: Key) {
+        self.uploads.retain(|(owner, _), _| *owner != key);
+        let ids: Vec<u64> = self.own.iter().filter(|(_, own)| own.key == key).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(own) = self.own.remove(&id) {
+                own.stop.store(true, Ordering::Release);
+                let _ = own.answer.send(failed("The computer went offline."));
+            }
+        }
+    }
 }
 
 fn failed(reason: impl Into<String>) -> Response {
@@ -154,9 +168,15 @@ impl Uplink {
     }
 
     pub(super) fn chunk(&mut self, key: Key, id: u64, data: Vec<u8>) {
-        if let Some(own) = self.transfers.own.get(&id).filter(|own| own.key == key) {
+        if let Some(own) = self.transfers.own.get_mut(&id).filter(|own| own.key == key) {
             if let Some(sink) = &own.sink {
-                let _ = sink.unbounded_send(Piece::Data(data));
+                if let Some(remaining) = own.remaining.checked_sub(data.len() as u64) {
+                    own.remaining = remaining;
+                    if sink.unbounded_send(Piece::Data(data)).is_ok() {
+                        return;
+                    }
+                }
+                self.answered(key, id, failed("The download exceeded its limit or stopped."));
             }
             return;
         }
@@ -190,14 +210,7 @@ impl Uplink {
     }
 
     pub(super) fn drop_transfers(&mut self, key: Key) {
-        self.transfers.uploads.retain(|(owner, _), _| *owner != key);
-        let ids: Vec<u64> = self.transfers.own.iter().filter(|(_, own)| own.key == key).map(|(id, _)| *id).collect();
-        for id in ids {
-            if let Some(own) = self.transfers.own.remove(&id) {
-                own.stop.store(true, Ordering::Release);
-                let _ = own.answer.send(failed("The computer went offline."));
-            }
-        }
+        self.transfers.drop_peer(key);
     }
 
     fn request(
@@ -211,7 +224,7 @@ impl Uplink {
         let id = self.transfers.next;
         let (answer, answered) = oneshot::channel();
         let stop = transfer::stopper();
-        self.transfers.own.insert(id, Own { key, sink, stop: stop.clone(), answer });
+        self.transfers.own.insert(id, Own { key, sink, remaining: u64::MAX, stop: stop.clone(), answer });
         outbox.send(&Message::Request { id, request });
         Ok((id, outbox, stop, answered))
     }
@@ -235,11 +248,29 @@ impl Uplink {
         target: PathBuf,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<PathBuf, String>> {
+        self.download_bounded(key, project, path, (target, u64::MAX), cx).1
+    }
+
+    pub fn cancel_download(&mut self, key: Key, id: u64) {
+        self.answered(key, id, failed("The transfer was stopped."));
+    }
+
+    pub fn download_bounded(
+        &mut self,
+        key: Key,
+        project: &str,
+        path: &str,
+        target: (PathBuf, u64),
+        cx: &mut Context<Self>,
+    ) -> (Option<u64>, oneshot::Receiver<Result<PathBuf, String>>) {
         let (result, received) = oneshot::channel();
-        let (sink, finished) = transfer::receive(target, true, u64::MAX, cx.background_executor());
+        let (sink, finished) = transfer::receive(target.0, true, target.1, cx.background_executor());
         let request = Request::Download { project: project.to_string(), path: path.to_string() };
-        match self.request(key, request, Some(sink)) {
-            Ok((_, _, _, answered)) => {
+        let id = match self.request(key, request, Some(sink)) {
+            Ok((id, _, _, answered)) => {
+                if let Some(own) = self.transfers.own.get_mut(&id) {
+                    own.remaining = target.1;
+                }
                 cx.background_executor()
                     .spawn(async move {
                         let outcome = match answered.await {
@@ -249,15 +280,21 @@ impl Uplink {
                             Ok(Response::Failed { reason }) => Err(reason),
                             _ => Err("The transfer stopped.".into()),
                         };
-                        let _ = result.send(outcome);
+                        if let Err(Ok(path)) = result.send(outcome)
+                            && target.1 != u64::MAX
+                        {
+                            let _ = std::fs::remove_file(path);
+                        }
                     })
                     .detach();
+                Some(id)
             }
             Err(reason) => {
                 let _ = result.send(Err(reason));
+                None
             }
-        }
-        received
+        };
+        (id, received)
     }
 
     pub fn upload(
@@ -325,5 +362,28 @@ impl Uplink {
             }
         }
         received
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnect_discards_only_the_originating_peer_download() {
+        let mut transfers = Transfers::default();
+        let (sink, mut pieces) = mpsc::unbounded();
+        let (answer, mut response) = oneshot::channel();
+        let stop = transfer::stopper();
+        transfers.own.insert(1, Own { key: [1; 32], sink: Some(sink), remaining: 16, stop: stop.clone(), answer });
+        let (answer, mut other) = oneshot::channel();
+        transfers.own.insert(2, Own { key: [2; 32], sink: None, remaining: 16, stop: transfer::stopper(), answer });
+        transfers.drop_peer([1; 32]);
+        assert!(stop.load(Ordering::Acquire));
+        assert!(matches!(response.try_recv(), Ok(Some(Response::Failed { .. }))));
+        assert!(pieces.try_recv().is_err());
+        assert!(other.try_recv().unwrap().is_none());
+        assert!(!transfers.own.contains_key(&1));
+        assert!(transfers.own.contains_key(&2));
     }
 }

@@ -19,6 +19,8 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
 pub(crate) mod codex;
+pub(crate) mod media;
+mod viz;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Peek {
@@ -219,6 +221,7 @@ const CACHE_CHOICES: [(&str, &str); 3] =
 
 #[derive(Default)]
 pub struct Chat {
+    pub(crate) remote_media_origins: std::collections::HashMap<Option<String>, Vec<media::RecordedOrigin>>,
     pub capable: bool,
     pub shown: bool,
     pub length: Option<u64>,
@@ -1945,11 +1948,24 @@ fn table(rows: &[(usize, Vec<String>)], aligns: &[(bool, bool)], index: usize, p
         .into_any_element()
 }
 
-fn markdown(text: &str, index: usize, offset: usize, paint: &Paint) -> gpui::Div {
+pub(crate) use nucli_core::viz::{assistant_visual, closing_fence, fence};
+
+fn fence_end(lines: &[&str], start: usize, marker: char, length: usize) -> usize {
+    lines[start..].iter().position(|line| closing_fence(line, marker, length)).map_or(lines.len(), |end| start + end)
+}
+
+fn fence_body<'a>(text: &'a str, lines: &[&str], start: usize, end: usize) -> &'a str {
+    let offset = |index: usize| lines.get(index).map_or(text.len(), |line| line.as_ptr().addr() - text.as_ptr().addr());
+    &text[offset(start)..offset(end)]
+}
+
+fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: bool, source: Option<bool>) -> gpui::Div {
     let theme = paint.theme;
+    let show_source = source.unwrap_or(false) || !paint.query.is_empty();
     let mut column = div().flex().flex_col();
     let lines: Vec<&str> = text.lines().collect();
     let mut at = 0;
+    let mut visual_count = 0;
     while at < lines.len() {
         let line = lines[at];
         at += 1;
@@ -1966,14 +1982,62 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint) -> gpui::Div
             column = column.child(table(&rows, &aligns, index, paint));
             continue;
         }
-        if let Some(language) = line.trim_start().strip_prefix("```") {
+        if let Some((marker, length, language)) = fence(line) {
             let start = at;
             let indent = line.len() - line.trim_start().len();
-            while lines.get(at).is_some_and(|line| !line.trim_start().starts_with("```")) {
+            at = fence_end(&lines, start, marker, length);
+            let raw_source = (line == "```viz").then(|| fence_body(text, &lines, start, at));
+            let visual = visuals
+                .then(|| assistant_visual(line, raw_source.unwrap_or_default(), lines.get(at).copied(), visual_count))
+                .flatten();
+            visual_count += usize::from(visual.is_some());
+            let toggle = (visual.is_some() && source.is_some() && paint.query.is_empty()).then(|| {
+                let session = paint.session.clone();
+                div()
+                    .id(SharedString::from(format!("viz-toggle-{index}-{start}")))
+                    .hover(|style| style.text_color(theme.accent))
+                    .cursor_pointer()
+                    .child(if show_source { "show preview" } else { "show source" })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = session.update(cx, |session, cx| {
+                            session.chat.toggle_message(index);
+                            cx.notify();
+                        });
+                    })
+            });
+            let has_preview = visual.is_some();
+            if !show_source && let Some(visual) = visual {
+                let source = raw_source.unwrap_or_default().to_string();
+                column = column.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div().flex().justify_end().gap(px(8.)).text_color(theme.text).children(toggle).child(
+                                div()
+                                    .id(SharedString::from(format!("viz-copy-{index}-{start}")))
+                                    .cursor_pointer()
+                                    .hover(|style| style.text_color(theme.accent))
+                                    .child(format!("{} copy source", icons::COPY))
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))
+                                    }),
+                            ),
+                        )
+                        .child(viz::render(
+                            visual,
+                            theme,
+                            format!("viz-{index}-{start}"),
+                            index,
+                            paint.session.clone(),
+                        )),
+                );
                 at += 1;
+                continue;
             }
             let rows: Vec<&str> = lines[start..at].iter().map(|line| crate::chat_text::dedent(line, indent)).collect();
-            let code: String = rows.join("\n");
+            let code: String = raw_source.map_or_else(|| rows.join("\n"), str::to_string);
             let shell = matches!(
                 language.trim().to_lowercase().as_str(),
                 "bash" | "sh" | "shell" | "zsh" | "fish" | "console" | "powershell" | "pwsh" | "ps1" | "cmd" | "bat"
@@ -2020,9 +2084,19 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint) -> gpui::Div
                             .border_b_1()
                             .border_color(theme.border)
                             .gap(px(8.0))
-                            .child(if language.trim().is_empty() { "code" } else { language.trim() }.to_string())
+                            .child(
+                                if visuals && line == "```viz" {
+                                    if has_preview { "viz source" } else { "viz source (preview unavailable)" }
+                                } else if language.trim().is_empty() {
+                                    "code"
+                                } else {
+                                    language.trim()
+                                }
+                                .to_string(),
+                            )
                             .child(div().flex_1())
                             .children(run)
+                            .children(toggle)
                             .child(
                                 div()
                                     .id(SharedString::from(format!("chat-code-{index}-{start}")))
@@ -2555,7 +2629,7 @@ impl gpui::Render for ChatPreview {
         let chat = &session.chat;
         let (glyph, color) = crate::sidebar::tab_glyph(session);
         let runs = crate::chat_text::Runs::default();
-        let (opened, edits, tabs) = (HashSet::new(), std::collections::HashMap::new(), Default::default());
+        let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
         let look = Look {
             theme: &theme,
             project: format!("{}/", session.project.display()),
@@ -2564,7 +2638,7 @@ impl gpui::Render for ChatPreview {
             pending_label: None,
             last: usize::MAX,
             spinner: icons::SPINNER[0],
-            opened: &opened,
+            opened: &chat.opened,
             edits: &edits,
             subagents: &[],
             replies: true,
@@ -2999,14 +3073,16 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                         .max_w(relative(0.85))
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .bg(theme.surface)
-                                .cursor(gpui::CursorStyle::IBeam)
-                                .child(markdown(&message.text, index, 0, &look.paint)),
-                        )
+                        .child(div().px(px(12.0)).py(px(6.0)).bg(theme.surface).cursor(gpui::CursorStyle::IBeam).child(
+                            markdown(
+                                &message.text,
+                                index,
+                                0,
+                                &look.paint,
+                                true,
+                                look.replies.then(|| look.opened.contains(&index)),
+                            ),
+                        ))
                         .children(turn_footer(message, index, look)),
                 )
                 .child(actions(message, index, true, group, look))
@@ -3104,7 +3180,7 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
     let folded = total > FOLD_LINES && !look.opened.contains(&index);
     let shown: Vec<&str> = message.output.lines().take(if folded { FOLD_SHOWN } else { total }).collect();
     let body = match command(&message.text) {
-        Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint).into_any_element(),
+        Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint, false, None).into_any_element(),
         _ => div()
             .children(shown.into_iter().enumerate().map(|(line, text)| {
                 div().min_h(px(4.0)).child(if text.contains('\x1b') {
@@ -3212,7 +3288,7 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
         div()
             .id(SharedString::from(format!("chat-{name}-{index}")))
             .flex_none()
-            .text_color(theme.faint)
+            .text_color(theme.text)
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(|style| style.text_color(theme.accent))
@@ -4384,6 +4460,8 @@ pub fn column(fresh: bool) -> gpui::Div {
 mod tests {
     use super::*;
     use crate::chat_text::Inline;
+
+    mod visual_replay;
 
     #[test]
     fn recalling_sent_messages_keeps_the_draft() {

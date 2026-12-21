@@ -18,6 +18,7 @@ use crate::ui;
 
 pub type Open = Rc<dyn Fn(ChatLink, &mut Window, &mut App)>;
 pub type Tap = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type Media<'a> = dyn Fn(bool, String, String, String) -> AnyElement + 'a;
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 const PICTURE: f32 = 220.0;
@@ -92,12 +93,8 @@ pub fn inline(
         }
     }
     for (range, url) in urls {
-        let link = match url.strip_prefix("file://") {
-            Some(path) => {
-                let (path, line) = path.split_once("#L").unwrap_or((path, ""));
-                let line = line.split('-').next().and_then(|line| line.parse().ok());
-                ChatLink { token: url.clone(), path: Some(path.to_string()), line, ..Default::default() }
-            }
+        let link = match nucli_core::markdown::file_link(&url) {
+            Some((path, line)) => ChatLink { token: url.clone(), path: Some(path), line, ..Default::default() },
             None => ChatLink { token: url.clone(), url: Some(url.clone()), ..Default::default() },
         };
         targets.push((range, link));
@@ -143,20 +140,57 @@ pub fn inline(
         .into_any_element()
 }
 
-pub fn markdown(id: &str, text: &str, links: &HashMap<String, ChatLink>, theme: &Theme, open: &Open) -> Div {
+pub fn markdown(
+    id: &str,
+    text: &str,
+    links: &HashMap<String, ChatLink>,
+    theme: &Theme,
+    open: &Open,
+    visual_scale: Option<f32>,
+    media: &Media<'_>,
+) -> Div {
     let mut body = div().flex().flex_col().gap(px(2.0)).min_w_0();
-    let mut code: Option<Vec<String>> = None;
+    let mut code: Option<(&str, char, usize, Vec<String>)> = None;
+    let mut count = 0;
     for (index, line) in text.lines().enumerate() {
         let id = SharedString::from(format!("{id}-{index}"));
-        if line.trim_start().starts_with("```") {
-            match code.take() {
-                Some(lines) => body = body.child(code_block(lines, theme)),
-                None => code = Some(Vec::new()),
+        if let Some((opening, marker, length, lines)) = code.as_mut() {
+            if nucli_core::viz::closing_fence(line, *marker, *length) {
+                let start = opening.as_ptr().addr() - text.as_ptr().addr();
+                let end = line.as_ptr().addr() - text.as_ptr().addr();
+                let body_start = text[start..].find('\n').map_or(end, |offset| start + offset + 1);
+                let source = &text[body_start..end];
+                let visual =
+                    visual_scale.and_then(|_| nucli_core::viz::assistant_visual(opening, source, Some(line), count));
+                if let Some(visual) = visual {
+                    count += 1;
+                    let preview =
+                        nucli_core::viz_view::render(visual, theme, id.to_string(), visual_scale.unwrap_or(1.), media);
+                    let source = text[start..end + line.len()].to_string();
+                    body = body.child(preview).child(
+                        div()
+                            .id(SharedString::from(format!("{id}-source")))
+                            .text_color(theme.accent)
+                            .child("Copy visualization source")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()))
+                            }),
+                    );
+                } else {
+                    if visual_scale.is_some() && *opening == "```viz" {
+                        lines.insert(0, opening.to_string());
+                        lines.push(line.to_string());
+                    }
+                    body = body.child(code_block(std::mem::take(lines), theme));
+                }
+                code = None;
+            } else {
+                lines.push(line.to_string());
             }
             continue;
         }
-        if let Some(lines) = code.as_mut() {
-            lines.push(line.to_string());
+        if let Some((marker, length, _)) = nucli_core::viz::fence(line) {
+            code = Some((line, marker, length, Vec::new()));
             continue;
         }
         if line.trim().is_empty() {
@@ -188,7 +222,10 @@ pub fn markdown(id: &str, text: &str, links: &HashMap<String, ChatLink>, theme: 
         };
         body = body.child(row);
     }
-    if let Some(lines) = code {
+    if let Some((opening, _, _, mut lines)) = code {
+        if visual_scale.is_some() && opening == "```viz" {
+            lines.insert(0, opening.to_string());
+        }
         body = body.child(code_block(lines, theme));
     }
     body
@@ -273,6 +310,8 @@ pub struct Look<'a> {
     pub theme: &'a Theme,
     pub links: &'a HashMap<String, ChatLink>,
     pub open: Open,
+    pub media: &'a Media<'a>,
+    pub visual_scale: f32,
     pub expand: Tap,
     pub agent: Pick,
     pub expanded: &'a HashSet<usize>,
@@ -385,7 +424,7 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                         .bg(theme.accent.opacity(0.14))
                         .children(pictures(shown))
                         .when(!text.trim().is_empty(), |this| {
-                            this.child(markdown(&id, &text, look.links, theme, &look.open))
+                            this.child(markdown(&id, &text, look.links, theme, &look.open, None, look.media))
                         }),
                 )
                 .into_any_element()
@@ -401,7 +440,15 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                     .py(px(8.0))
                     .bg(theme.surface)
                     .when(message.error, |this| this.text_color(theme.red))
-                    .child(markdown(&id, &message.text, look.links, theme, &look.open))
+                    .child(markdown(
+                        &id,
+                        &message.text,
+                        look.links,
+                        theme,
+                        &look.open,
+                        (message.role == ChatRole::Assistant).then_some(look.visual_scale),
+                        look.media,
+                    ))
                     .children(pictures(shown)),
             )
             .into_any_element(),
@@ -432,6 +479,37 @@ pub fn pending(text: &str, theme: &Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_report_renders_media_only_after_complete_assistant_fences() {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let received = seen.clone();
+        let media = move |video, path, _: String, _: String| {
+            received.borrow_mut().push((video, path));
+            div().into_any_element()
+        };
+        let open: Open = Rc::new(|_, _, _| {});
+        let text = include_str!("../../src/chat/fixtures/reports.md");
+        let mixed = format!(
+            "```viz\nimage\nchart.png\n```\n```viz\nvideo\nclip.mp4\n```\n{text}\n\n```viz\nimage\npartial.png"
+        );
+        for dark in [false, true] {
+            let theme = nucli_core::theme::resolve("auto", dark, &[]);
+            let _ = markdown("report", &mixed, &HashMap::new(), &theme, &open, Some(1.), &media);
+            assert!(seen.borrow().contains(&(false, "chart.png".into())));
+            assert!(seen.borrow().contains(&(true, "clip.mp4".into())));
+            assert!(!seen.borrow().contains(&(false, "partial.png".into())));
+            seen.borrow_mut().clear();
+            let _ = markdown("stream", "```viz\nimage\npartial.png", &HashMap::new(), &theme, &open, Some(1.), &media);
+            assert!(seen.borrow().is_empty());
+            let repeated = "```viz\nimage\nchart.png\n```\n".repeat(17);
+            let _ = markdown("limit", &repeated, &HashMap::new(), &theme, &open, Some(1.), &media);
+            assert_eq!(seen.borrow().len(), 16);
+            seen.borrow_mut().clear();
+            let _ = markdown("user", &mixed, &HashMap::new(), &theme, &open, None, &media);
+            assert!(seen.borrow().is_empty());
+        }
+    }
 
     #[test]
     fn finds_link_tokens_and_shortens_them() {

@@ -1,5 +1,6 @@
 mod conversation;
 pub mod skills;
+pub mod visualization;
 
 pub use conversation::Continuity;
 

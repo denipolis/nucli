@@ -1,4 +1,5 @@
 import Foundation
+import AVKit
 import PhotosUI
 import UIKit
 
@@ -71,4 +72,70 @@ public final class NucliPhotoPicker: NSObject, PHPickerViewControllerDelegate {
 @_cdecl("nucli_pick_photos")
 public func nucli_pick_photos(_ handler: @escaping @convention(block) ([String]) -> Void) {
     NucliPhotoPicker.pick(handler)
+}
+private final class NucliVideoPlayer: UIViewController {
+    private let localFile: URL
+    private let playback = AVPlayerViewController()
+
+    init(url: URL) {
+        localFile = url
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Video"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            systemItem: .done,
+            primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) }
+        )
+        playback.player = AVPlayer(url: localFile)
+        playback.player?.isMuted = true
+        playback.allowsPictureInPicturePlayback = false
+        addChild(playback)
+        view.addSubview(playback.view)
+        playback.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            playback.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            playback.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            playback.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            playback.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+        ])
+        playback.didMove(toParent: self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        playback.player?.play()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+            playback.player?.pause()
+            playback.player = nil
+            try? FileManager.default.removeItem(at: localFile)
+        }
+    }
+}
+
+@_cdecl("nucli_play_video")
+public func nucli_play_video(_ path: NSString) -> Bool {
+    let url = URL(fileURLWithPath: path as String)
+    return MainActor.assumeIsolated {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let root = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController,
+              root.presentedViewController == nil else {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        let controller = UINavigationController(rootViewController: NucliVideoPlayer(url: url))
+        controller.modalPresentationStyle = .pageSheet
+        root.present(controller, animated: true)
+        return true
+    }
 }

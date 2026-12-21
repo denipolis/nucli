@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui::Context;
@@ -14,6 +15,7 @@ pub struct Transfer {
     pub upload: bool,
     pub size: u64,
     pub done: u64,
+    limit: u64,
 }
 
 impl Link {
@@ -45,16 +47,31 @@ impl Link {
     }
 
     pub(crate) fn chunk(&mut self, id: u64, data: Vec<u8>) {
-        let Some(sink) = self.sinks.get(&id) else { return };
         if let Some(transfer) = self.transfers.get_mut(&id) {
-            transfer.done += data.len() as u64;
+            transfer.done = transfer.done.saturating_add(data.len() as u64);
+            if transfer.done > transfer.limit {
+                self.fail_download(id, "File exceeds the preview size limit.");
+                return;
+            }
         }
-        let _ = sink.unbounded_send(Piece::Data(data));
+        if let Some(sink) = self.sinks.get(&id) {
+            let _ = sink.unbounded_send(Piece::Data(data));
+        }
     }
 
     pub(crate) fn sending(&mut self, id: u64, size: u64) {
         if let Some(transfer) = self.transfers.get_mut(&id) {
             transfer.size = size;
+            if size > transfer.limit {
+                self.fail_download(id, "File exceeds the preview size limit.");
+            }
+        }
+    }
+
+    fn fail_download(&mut self, id: u64, reason: &str) {
+        self.sinks.remove(&id);
+        if let Some((_, sender)) = self.asks.remove(&id) {
+            let _ = sender.send(Response::Failed { reason: reason.into() });
         }
     }
 
@@ -65,16 +82,50 @@ impl Link {
         path: &str,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<PathBuf, String>> {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        self.download_to(key, project, path, (crate::picker::downloads().join(name), u64::MAX), cx)
+    }
+
+    pub fn download_to(
+        &mut self,
+        key: Key,
+        project: &str,
+        path: &str,
+        target: (PathBuf, u64),
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<PathBuf, String>> {
         let (result, received) = oneshot::channel();
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        let folder = crate::picker::downloads();
-        let _ = std::fs::create_dir_all(&folder);
-        let (sink, finished) = transfer::receive(folder.join(&name), false, u64::MAX, cx.background_executor());
+        let (target, limit) = target;
+        let (sink, finished) = transfer::receive(target, false, limit, cx.background_executor());
         let request = Request::Download { project: project.to_string(), path: path.to_string() };
         match self.raw(key, request) {
             Ok((id, _, answered)) => {
                 self.sinks.insert(id, sink);
-                self.transfers.insert(id, Transfer { name, upload: false, size: 0, done: 0 });
+                self.transfers.insert(id, Transfer { name, upload: false, size: 0, done: 0, limit });
+                if limit != u64::MAX {
+                    cx.spawn(async move |this, cx| {
+                        let mut previous = 0;
+                        loop {
+                            cx.background_executor().timer(Duration::from_secs(30)).await;
+                            let Ok(Some(progress)) = this.update(cx, |link, _| {
+                                if !link.asks.contains_key(&id) {
+                                    return None;
+                                }
+                                let progress = link.transfers.get(&id)?.done;
+                                if progress == previous {
+                                    link.fail_download(id, "Media transfer timed out.");
+                                    return None;
+                                }
+                                Some(progress)
+                            }) else {
+                                break;
+                            };
+                            previous = progress;
+                        }
+                    })
+                    .detach();
+                }
                 cx.spawn(async move |this, cx| {
                     let outcome = match answered.await {
                         Ok(Response::Done) => finished.await.unwrap_or_else(|_| Err("The transfer stopped.".into())),
@@ -137,7 +188,7 @@ impl Link {
             Ok((id, outbox, answered)) => {
                 let stop = transfer::stopper();
                 self.stops.insert(id, stop.clone());
-                self.transfers.insert(id, Transfer { name, upload: true, size, done: 0 });
+                self.transfers.insert(id, Transfer { name, upload: true, size, done: 0, limit: u64::MAX });
                 let executor = cx.background_executor().clone();
                 let sending = cx.background_executor().spawn(async move {
                     if transfer::send(&outbox, id, &file, &stop, &executor).await.is_ok() {

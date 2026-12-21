@@ -11,6 +11,15 @@ pub const IDEAS: &str = "nucli-ideas";
 pub const REVIEW: &str = "nucli-review";
 pub const NOTES: &str = "nucli-notes";
 
+pub const VISUALIZATION: &str = "nucli-visualization";
+pub const VISUALIZATION_BODY: &str = include_str!("skills/visualization.md");
+pub const VISUALIZATION_CUE: &str = "For charts, flowcharts, diagrams, tables, mockups, reports, images or videos in Nucli chat, run `nucli help nucli-visualization`.";
+const VISUALIZATION_EXAMPLES: &str = include_str!("skills/visualization-examples.md");
+
+pub fn visualization_help(examples: bool) -> String {
+    if examples { format!("{VISUALIZATION_BODY}\n{VISUALIZATION_EXAMPLES}") } else { VISUALIZATION_BODY.into() }
+}
+
 const PREFIX: &str = "nucli-";
 const OWNER: &str = "\n  generator: nucli\n";
 const SIGNATURE: &str = "# Nucleus\n\nYou are the Nucleus of the Nucli workspace";
@@ -25,7 +34,7 @@ pub struct Skill {
     body: &'static str,
 }
 
-pub const SKILLS: [Skill; 5] = [
+pub const SKILLS: [Skill; 6] = [
     Skill {
         name: START_AGENTS,
         description: "Start and brief agents for the Nucleus - choose the profile and model, the project and the task text, use a worktree, continue a running agent. Use before every nucli new or nucli send, and when the user asks for a new task.",
@@ -49,6 +58,12 @@ pub const SKILLS: [Skill; 5] = [
         description: "Ask the user to review uncommitted changes with nucli review and act on the decision. Use when an agent's work is ready for the user to look at, and when a [nucli] review line reports a decision.",
         when: "work is ready for the user to look at, or a review line reports a decision.",
         body: include_str!("skills/review.md"),
+    },
+    Skill {
+        name: VISUALIZATION,
+        description: "Draw charts, flowcharts, diagrams, tables, mockups, reports, images and videos in Nucli chat.",
+        when: "you draw charts, diagrams, mockups, tables, or visual reports with images or videos.",
+        body: VISUALIZATION_BODY,
     },
     Skill {
         name: NOTES,
@@ -173,6 +188,23 @@ fn remove_stale(root: &Path, keep: &[&str]) {
     }
 }
 
+pub fn write_visualization(dir: &Path) -> io::Result<()> {
+    let skill = SKILLS.iter().find(|skill| skill.name == VISUALIZATION).unwrap();
+    let mut folder = dir.to_path_buf();
+    for component in [".agents", "skills", VISUALIZATION] {
+        folder.push(component);
+        if folder.symlink_metadata().is_ok() && !plain(&folder) {
+            return Err(io::Error::other("Visualization skill directory is a link"));
+        }
+    }
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("SKILL.md");
+    if path.symlink_metadata().is_ok() && (!plain(&path) || !owned(&path)) {
+        return Err(io::Error::other("Visualization skill already exists"));
+    }
+    write_if_changed(&path, &file(skill, VISUALIZATION_BODY))
+}
+
 fn write_skills(dir: &Path, kind: Option<AgentKind>, nucleus: &NucleusSettings) -> io::Result<()> {
     let target = kind.and_then(|kind| directory(dir, kind));
     let mut keep: Vec<&str> = Vec::new();
@@ -187,7 +219,7 @@ fn write_skills(dir: &Path, kind: Option<AgentKind>, nucleus: &NucleusSettings) 
                 continue;
             }
             let path = folder.join("SKILL.md");
-            if path.exists() && !plain(&path) {
+            if path.symlink_metadata().is_ok() && (!plain(&path) || !owned(&path)) {
                 continue;
             }
             std::fs::create_dir_all(&folder)?;
@@ -263,6 +295,35 @@ mod tests {
     }
 
     #[test]
+    fn visualization_examples_parse() {
+        let short = visualization_help(false);
+        assert_eq!(short, VISUALIZATION_BODY);
+        let full = visualization_help(true);
+        assert!(full.starts_with(&short));
+        for (text, count) in [(&short, 1), (&full, 11)] {
+            let examples: Vec<_> =
+                text.split("```viz\n").skip(1).map(|part| part.split("\n```").next().unwrap()).collect();
+            assert_eq!(examples.len(), count);
+            for example in examples {
+                assert!(nucli_core::viz::parse(example).is_some(), "{example}");
+            }
+        }
+    }
+
+    #[test]
+    fn visualization_packaging_keeps_user_skill() {
+        let dir = scratch("visualization-user");
+        let folder = dir.join(".agents/skills").join(VISUALIZATION);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("SKILL.md");
+        std::fs::write(&file, "User-owned skill").unwrap();
+        assert!(write_visualization(&dir).is_err());
+        write(&dir, Some(AgentKind::Codex), "text\n", &NucleusSettings::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "User-owned skill");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn renders_cleanly_for_every_combination_of_the_switches() {
         let all = 1 << Feature::ALL.len();
         for mask in 0..all {
@@ -314,7 +375,7 @@ mod tests {
     fn describes_every_skill_for_all_agents() {
         let nucleus = NucleusSettings::default();
         let core = core("Work", "", &nucleus);
-        assert!(core.len() <= 4700, "{}", core.len());
+        assert!(core.len() <= 4900, "{}", core.len());
         for (index, skill) in SKILLS.iter().enumerate() {
             let name = skill.name;
             assert!(name.starts_with(PREFIX) && name.len() <= 64, "{name}");
@@ -396,10 +457,10 @@ mod tests {
         nucleus.features.insert(Feature::Reviews, false);
         write(&dir, Some(AgentKind::Claude), "text\n", &nucleus).unwrap();
         assert!(!names(&dir.join(".claude/skills")).contains(&REVIEW.to_string()));
-        assert_eq!(names(&dir.join(".claude/skills")).len(), 4);
+        assert_eq!(names(&dir.join(".claude/skills")).len(), 5);
         write(&dir, Some(AgentKind::Codex), "text\n", &nucleus).unwrap();
         assert!(names(&dir.join(".claude/skills")).is_empty());
-        assert_eq!(names(&dir.join(".agents/skills")).len(), 4);
+        assert_eq!(names(&dir.join(".agents/skills")).len(), 5);
         write(&dir, Some(AgentKind::Aider), "text\n", &nucleus).unwrap();
         assert!(names(&dir.join(".agents/skills")).is_empty());
         write(&dir, None, "text\n", &nucleus).unwrap();

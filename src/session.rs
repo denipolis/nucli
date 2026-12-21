@@ -154,12 +154,16 @@ pub fn is_working(running: bool, activity: Activity, output_age: Option<std::tim
 impl Session {
     pub fn spawn(spec: Spec, size: GridSize, cx: &mut App) -> anyhow::Result<Entity<Session>> {
         let id = spec.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let (program, args, mut profile_env) = command(&spec);
+        let chat = settings::get(cx).agent_chat;
+        let executor = cx.background_executor();
+        let (spec, (program, args, mut profile_env)) = futures::executor::block_on(executor.spawn(async move {
+            let command = command(&spec, chat);
+            (spec, command)
+        }));
         profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
-        let chat = settings.agent_chat;
         let (mut terminal, events) = Terminal::spawn(launch, size, cursor)?;
         terminal.anchor_prompt(spec.kind != Kind::Agent);
         if let Some(text) = spec.restored.as_deref().filter(|text| !text.trim().is_empty()) {
@@ -597,7 +601,7 @@ fn with_nucli(path: &std::ffi::OsStr) -> String {
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
 }
 
-fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
+fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String)>) {
     let extra: Vec<String> = match (&spec.profile, &spec.conversation) {
         (Some(profile), Some(id)) => match profile.kind() {
             Some(kind) if spec.resume => kind.resume_arguments(id),
@@ -612,6 +616,15 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         .zip(spec.model.clone())
         .map(|(flag, model)| vec![flag.to_string(), model])
         .unwrap_or_default();
+    let mut visualization = Vec::new();
+    if chat
+        && !spec.nucleus
+        && spec.kind == Kind::Agent
+        && let (Some(profile), Ok(executable)) = (&spec.profile, std::env::current_exe())
+    {
+        let cache = crate::paths::cache_dir();
+        visualization = crate::nucleus::visualization::arguments(profile, &spec.cwd, &executable, cache);
+    }
     let extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| {
@@ -624,6 +637,7 @@ fn command(spec: &Spec) -> (String, Vec<String>, Vec<(String, String)>) {
         })
         .unwrap_or_default()
         .into_iter()
+        .chain(visualization)
         .chain(model)
         .chain(extra)
         .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))
@@ -726,7 +740,7 @@ mod tests {
             idea_fork: false,
             model: Some("opus".into()),
         };
-        let (_, args, _) = command(&spec);
+        let (_, args, _) = command(&spec, true);
         let line = args.last().unwrap();
         if cfg!(windows) {
             assert!(
@@ -743,6 +757,67 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn visualization_discovery_is_part_of_agent_start_and_resume() {
+        let root = std::env::temp_dir().join(format!("nucli-launch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut spec = Spec {
+            id: None,
+            kind: Kind::Agent,
+            profile: None,
+            shell: None,
+            conversation: Some("conversation-id".into()),
+            resume: false,
+            cwd: root.clone(),
+            restored: None,
+            prompt: Some("caller prompt".into()),
+            nucleus: false,
+            idea_fork: false,
+            model: Some("model-name".into()),
+        };
+        let marker = "nucli_chat_visualization";
+        for (agent, flag) in [
+            ("claude", "--append-system-prompt"),
+            ("pi", "--append-system-prompt"),
+            ("codex", marker),
+            ("agy", "--add-dir"),
+        ] {
+            spec.profile = Some(AgentProfile {
+                executable: agent.into(),
+                config_dir: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            });
+            for resume in [false, true] {
+                spec.resume = resume;
+                let (_, args, _) = command(&spec, true);
+                let line = args.join(" ");
+                assert!(line.contains(flag), "{agent}: {line}");
+                assert!(line.contains("model-name"));
+                if resume {
+                    assert!(line.contains("conversation-id"), "{agent}: {line}");
+                }
+                if !cfg!(windows) {
+                    assert!(line.ends_with("'caller prompt'"), "{agent}: {line}");
+                }
+                let (_, args, _) = command(&spec, false);
+                assert!(!args.join(" ").contains(flag));
+            }
+        }
+        spec.profile = Some(AgentProfile { executable: "gemini".into(), ..Default::default() });
+        for resume in [false, true] {
+            spec.resume = resume;
+            let (_, args, env) = command(&spec, true);
+            let (_, off_args, off_env) = command(&spec, false);
+            assert!(args.join(" ").contains("--include-directories"));
+            assert!(args.join(" ").contains("model-name"));
+            assert!(!off_args.join(" ").contains("--include-directories"));
+            assert_eq!(env, off_env);
+        }
+        spec.profile = Some(AgentProfile { executable: "opencode".into(), ..Default::default() });
+        assert_eq!(command(&spec, true), command(&spec, false));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -3503,6 +3503,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gpui-pre",
  "if-addrs",
+ "image",
  "keyring",
  "mdns-sd",
  "serde",

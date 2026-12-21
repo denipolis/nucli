@@ -560,7 +560,18 @@ impl Link {
             }
             Message::Chat { tab, chat } => {
                 if self.chatting.contains(&(key, tab.clone())) {
-                    self.chats.entry((key, tab)).or_default().apply(chat);
+                    let origin = self
+                        .online
+                        .get(&key)
+                        .and_then(|online| online.catalog.tab(&tab))
+                        .filter(|tab| !tab.project.is_empty())
+                        .map(|remote| crate::viz_media::Origin {
+                            key,
+                            tab: tab.clone(),
+                            project: remote.project.clone(),
+                            workspace: remote.workspace.clone(),
+                        });
+                    self.chats.entry((key, tab)).or_default().apply(chat, origin);
                 }
             }
             Message::Response { id, response } => {

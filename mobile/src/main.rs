@@ -91,3 +91,5 @@ fn bounds(_: &App) -> Option<WindowBounds> {
 fn bounds(cx: &App) -> Option<WindowBounds> {
     Some(WindowBounds::Windowed(gpui::Bounds::centered(None, gpui::size(gpui::px(390.0), gpui::px(844.0)), cx)))
 }
+
+mod viz_media;

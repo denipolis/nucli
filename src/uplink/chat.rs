@@ -361,14 +361,15 @@ impl Uplink {
     pub(super) fn receive_chat(&mut self, key: Key, tab: &str, chat: RemoteChat, cx: &mut Context<Self>) {
         let id = mirror_id(&key, tab);
         let Some(session) = store::store(cx).read(cx).session(&id).cloned() else { return };
+        let origin = self.links.get(&key).and_then(|link| crate::chat::media::Origin::from_link(key, link, tab));
         session.update(cx, |session, cx| {
-            apply(session, chat);
+            apply(session, chat, origin);
             cx.notify();
         });
     }
 }
 
-fn apply(session: &mut Session, chat: RemoteChat) {
+fn apply(session: &mut Session, chat: RemoteChat, origin: Option<crate::chat::media::Origin>) {
     if let Some(links) = chat.links {
         let mut known = (*session.chat.links).clone();
         known.extend(links_in(links));
@@ -399,12 +400,22 @@ fn apply(session: &mut Session, chat: RemoteChat) {
     {
         let mut messages: Vec<Message> = known[..agent.start.min(known.len())].to_vec();
         messages.extend(agent.messages.into_iter().map(incoming));
+        crate::chat::media::record_origins(
+            session.chat.remote_media_origins.entry(Some(agent.id)).or_default(),
+            &messages,
+            origin.clone(),
+        );
         session.chat.show_agent(messages);
     }
     if let Some(added) = chat.messages {
         let known = &session.chat.messages;
         let mut messages: Vec<Message> = known[..chat.start.min(known.len())].to_vec();
         messages.extend(added.into_iter().map(incoming));
+        crate::chat::media::record_origins(
+            session.chat.remote_media_origins.entry(None).or_default(),
+            &messages,
+            origin,
+        );
         session.chat.update(0, messages);
     }
 }

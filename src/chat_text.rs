@@ -148,9 +148,8 @@ fn word(text: &str, offset: usize) -> (usize, usize) {
 }
 
 fn target(url: &str) -> Target {
-    let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
-    let line = fragment.strip_prefix('L').and_then(|lines| lines.split('-').next()?.parse().ok());
-    crate::folder_from_url(path).map_or_else(|| Target::Url(url.to_string()), |path| Target::File(path, line))
+    nucli_core::markdown::file_link(url)
+        .map_or_else(|| Target::Url(url.to_string()), |(path, line)| Target::File(path.into(), line))
 }
 
 pub fn file_label(token: &str, path: &std::path::Path) -> String {
@@ -277,7 +276,7 @@ fn rendered(text: &str, offset: usize, links: &HashMap<String, Target>) -> Vec<S
     let short = |text: &str| display(text, links);
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Shown> = Vec::new();
-    let mut fenced: Option<usize> = None;
+    let mut fenced: Option<(usize, char, usize)> = None;
     let mut at = 0;
     while at < lines.len() {
         let (index, line) = (offset + at, lines[at]);
@@ -301,15 +300,16 @@ fn rendered(text: &str, offset: usize, links: &HashMap<String, Target>) -> Vec<S
             }
             continue;
         }
-        if line.trim_start().starts_with("```") {
-            fenced = match fenced {
-                Some(_) => None,
-                None => Some(line.len() - line.trim_start().len()),
-            };
+        if let Some((indent, marker, length)) = fenced {
+            if crate::chat::closing_fence(line, marker, length) {
+                fenced = None;
+            } else {
+                out.push(((index, 0), dedent(line, indent).to_string(), Vec::new()));
+            }
             continue;
         }
-        if let Some(indent) = fenced {
-            out.push(((index, 0), dedent(line, indent).to_string(), Vec::new()));
+        if let Some((marker, length, _)) = crate::chat::fence(line) {
+            fenced = Some((line.len() - line.trim_start().len(), marker, length));
             continue;
         }
         if line.trim().is_empty() {
@@ -699,6 +699,19 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visualization_source_keeps_message_order_and_nested_fences() {
+        let text = "Before\n````markdown\n```viz\nbar\n1 Example\n```\n````\nBetween\n```viz\ntable\n|A|B|\n||a\\|b|\n```\nAfter";
+        let message = Message::new(Role::Assistant, text);
+        let lines = shown(&message, &HashMap::new());
+        let visible: Vec<_> = lines.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(
+            visible,
+            vec!["Before", "```viz", "bar", "1 Example", "```", "Between", "table", "|A|B|", "||a\\|b|", "After"]
+        );
+        assert_eq!(crate::chat::message_markdown(&message), text);
+    }
 
     #[test]
     fn hits_the_visible_run_at_shared_edges_and_snaps_only_while_dragging() {
