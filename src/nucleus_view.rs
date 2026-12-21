@@ -369,7 +369,7 @@ pub(crate) fn agent_actions(
         cx.stop_propagation();
         nucleus::watch(view, Some(watched.clone()), window, cx);
     }));
-    let actions = div().flex_none().self_center().flex().gap(px(note_ui::GAP)).child(show);
+    let actions = div().flex_none().self_center().flex().gap(px(note_ui::ACTION_GAP)).child(show);
     if nucleus::watch_only(view, cx) {
         return actions;
     }
@@ -566,9 +566,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         .child(bar)
         .children(idea.and_then(|idea| idea_view::progress_bar(&idea_view::family(state, idea), tint, &theme)))
         .when(!lines.is_empty(), |this| {
-            this.child(
-                div().flex().flex_col().gap(px(2.0)).px(px(note_ui::PAD)).pt(px(6.0)).pb(px(8.0)).children(lines),
-            )
+            this.child(div().flex().flex_col().gap(px(note_ui::ROW_GAP)).p(px(note_ui::PAD)).children(lines))
         })
         .child(
             canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})

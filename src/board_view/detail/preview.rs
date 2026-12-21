@@ -92,15 +92,15 @@ pub(super) fn render(
     owner: &str,
     (done, total): (usize, usize),
     cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     if state.host.is_some()
         && let Some(uplink) = crate::uplink::uplink(cx)
     {
         uplink.update(cx, |uplink, cx| uplink.watch_unseen(tab, cx));
     }
     let theme = ui::theme(cx);
-    let shown = idea_view::described(view, state, tab, member.map(|idea| idea.id.as_str()), cx);
-    let mut tools = div().flex().gap(px(note_ui::GAP));
+    let shown = idea_view::described(view, state, tab, member.map(|idea| idea.id.as_str()), cx)?;
+    let mut tools = div().flex_none().flex().gap(px(note_ui::ACTION_GAP));
     let mut body = None;
     if let Some(session) = view.store(cx).session(tab) {
         let session = session.read(cx);
@@ -173,7 +173,7 @@ pub(super) fn render(
         div()
             .flex()
             .items_center()
-            .gap(px(note_ui::GAP))
+            .gap(px(note_ui::ACTION_GAP))
             .when(total > 0, |row| row.child(note_ui::count(done, total, &theme)))
             .child(div().text_color(color).child(status))
             .child(tools),
@@ -194,45 +194,47 @@ pub(super) fn render(
                 nucleus::watch(view, Some(target.clone()), window, cx);
             }))
         });
-    div()
-        .id(format!("agent-preview-{tab}"))
-        .nucleus_menu(move |view, cx| {
-            let mut items = nucleus_actions::session_menu(view, &target, true, cx);
-            if let Some(reply) = &reply {
-                items.insert(0, reply.menu());
-            }
-            items
-        })
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .gap(px(4.0))
-        .p(px(note_ui::PAD))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .tooltip(ui::tooltip(shown.tooltip))
-        .child(heading)
-        .when_some(body, |card, body| {
-            let (lines, color) = match body {
-                Preview::Question(lines) => (lines, theme.orange),
-                Preview::Activity(lines) => (lines, theme.muted),
-                Preview::Screen(lines) => (lines, theme.faint),
-            };
-            let empty = lines.is_empty();
-            let text = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .min_h(px((size * 1.5).round() * 2.0))
-                .pl(note_ui::text_start(0))
-                .text_color(color)
-                .children(lines.into_iter().map(|line| div().truncate().child(line)))
-                .when(empty, |body| body.child(div().text_color(theme.faint).child("No activity yet")));
-            card.child(div().flex().gap(px(note_ui::GAP)).pr(px(note_ui::END)).child(text).children(button))
-        })
-        .into_any_element()
+    Some(
+        div()
+            .id(format!("agent-preview-{tab}"))
+            .nucleus_menu(move |view, cx| {
+                let mut items = nucleus_actions::session_menu(view, &target, true, cx);
+                if let Some(reply) = &reply {
+                    items.insert(0, reply.menu());
+                }
+                items
+            })
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(4.0))
+            .p(px(note_ui::PAD))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .tooltip(ui::tooltip(shown.tooltip))
+            .child(heading)
+            .when_some(body, |card, body| {
+                let (lines, color) = match body {
+                    Preview::Question(lines) => (lines, theme.orange),
+                    Preview::Activity(lines) => (lines, theme.muted),
+                    Preview::Screen(lines) => (lines, theme.faint),
+                };
+                let empty = lines.is_empty();
+                let text = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .min_h(px((size * 1.5).round() * 2.0))
+                    .pl(note_ui::text_start(0))
+                    .text_color(color)
+                    .children(lines.into_iter().map(|line| div().truncate().child(line)))
+                    .when(empty, |body| body.child(div().text_color(theme.faint).child("No activity yet")));
+                card.child(div().flex().gap(px(note_ui::GAP)).pr(px(note_ui::END)).child(text).children(button))
+            })
+            .into_any_element(),
+    )
 }
 
 fn open_chat(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {

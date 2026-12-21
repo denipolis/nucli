@@ -502,6 +502,17 @@ impl Store {
 }
 
 impl Session {
+    fn idea_chat_ready(&self) -> bool {
+        if self.running_agent.is_none() || !self.output_age().is_some_and(|age| age >= Duration::from_millis(1500)) {
+            return false;
+        }
+        let lines = self.terminal.screen_lines();
+        if self.asks_trust() || self.asked(&lines).is_some() {
+            return false;
+        }
+        idea_prompt_ready(self.agent, &lines)
+    }
+
     pub fn reset_nucleus(&self, text: &str, cx: &mut Context<Self>) -> bool {
         if !self.nucleus || !conversation::resets(text) {
             return false;
@@ -545,9 +556,24 @@ impl Session {
         if self.activity != Activity::Idle {
             return None;
         }
+        if self.idea_fork && !self.idea_chat_ready() {
+            return None;
+        }
         let text = std::mem::take(&mut self.inbox).join("\n");
         self.type_message(&text, cx);
         Some(text)
+    }
+}
+
+fn idea_prompt_ready(kind: Option<crate::agents::AgentKind>, lines: &[String]) -> bool {
+    use crate::agents::AgentKind;
+    match kind {
+        Some(AgentKind::Codex) => lines.iter().any(|line| line.trim_start().starts_with('›')),
+        Some(AgentKind::Claude) => {
+            crate::strip::input_rows(lines).is_some() || lines.iter().any(|line| line.trim_start().starts_with('❯'))
+        }
+        Some(AgentKind::Pi) => crate::strip::frame(lines).is_some(),
+        _ => true,
     }
 }
 
@@ -959,6 +985,16 @@ pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idea_chat_waits_for_the_agent_prompt() {
+        use crate::agents::AgentKind;
+        let starting = ["Starting agent".to_string()];
+        assert!(!idea_prompt_ready(Some(AgentKind::Codex), &starting));
+        assert!(!idea_prompt_ready(Some(AgentKind::Claude), &starting));
+        assert!(idea_prompt_ready(Some(AgentKind::Codex), &["› Ask Codex to do anything".into()]));
+        assert!(idea_prompt_ready(Some(AgentKind::Claude), &["❯ ".into()]));
+    }
 
     #[test]
     fn quotes_a_note_or_one_of_its_items() {

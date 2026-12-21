@@ -82,8 +82,7 @@ fn answer(
 }
 
 fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
-    let Event::Question { id, text, options, about } = &entry.event else { unreachable!() };
-    let subject = about.as_deref().unwrap_or(member);
+    let Event::Question { id, text, options, .. } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
     let choices = options.iter().enumerate().map(|(index, option)| (index, "○", option.clone())).chain([(
         0,
@@ -91,12 +90,8 @@ fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElem
         "Other…".to_owned(),
     )]);
     let rows = choices.enumerate().map(|(at, (initial, glyph, label))| {
-        let asked = Asked {
-            idea: member.to_owned(),
-            question: id.clone(),
-            title: format!("{subject} · {text}"),
-            options: options.clone(),
-        };
+        let asked =
+            Asked { idea: member.to_owned(), question: id.clone(), title: text.clone(), options: options.clone() };
         let key = SharedString::from(format!("idea-chat-option-{member}-{id}-{at}"));
         note_ui::option(key, glyph, label, None, &theme).on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
@@ -110,15 +105,14 @@ fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElem
         .border_l_2()
         .border_color(theme.orange)
         .bg(theme.orange.opacity(0.06))
-        .pl(px(note_ui::QUOTE))
-        .py(px(4.0))
+        .px(px(note_ui::QUOTE))
+        .py(px(note_ui::END))
         .child(
             div()
                 .flex()
                 .gap(px(note_ui::GAP))
                 .child(note_ui::mark(icons::QUESTION, theme.orange))
-                .child(div().flex_1().min_w_0().child(text.clone()))
-                .children(about.as_ref().map(|about| note_ui::chip("", about.clone(), theme.faint))),
+                .child(div().flex_1().min_w_0().child(text.clone())),
         )
         .children(rows)
         .into_any_element()
@@ -137,6 +131,7 @@ fn transcript(
     let session = fork.tab.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     let running = session.as_ref().filter(|session| session.read(cx).is_running());
     let mut messages: Vec<Message> = fork.messages().collect();
+    messages.extend(fork.queued.iter().map(|text| Message::new(Role::User, text.clone())));
     if let Some(session) = running {
         messages.extend(session.read(cx).inbox.iter().map(|text| Message::new(Role::User, text.clone())));
     }
@@ -177,7 +172,10 @@ fn transcript(
                 Some((format!("{} working", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
             }
             Some(_) => None,
-            None => Some(("stopped, the next message resumes it".into(), theme.faint)),
+            None => match session.as_ref().and_then(|session| session.read(cx).exit) {
+                Some(Some(code)) if code != 0 => Some((format!("Idea chat exited with code {code}"), theme.red)),
+                _ => Some(("stopped, the next message resumes it".into(), theme.faint)),
+            },
         }
     };
     let waiting = running.filter(|session| session.read(cx).activity == Activity::Waiting).map(|session| {

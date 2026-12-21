@@ -8,7 +8,7 @@ use gpui::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::headline::{self, Tone, Worker, WorkerState};
+use super::headline::{self, Tone, Worker};
 use super::{Card, Column, composer, idea_chat};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
@@ -94,6 +94,7 @@ impl Content {
             let progress = member.map(|idea| idea.progress()).unwrap_or_default();
             let owner = member.map_or(card.idea.as_str(), |idea| idea.id.as_str());
             let step = member.and_then(|idea| idea.steps().into_iter().find(|(_, done)| !done)).map(|(text, _)| text);
+            let Some(preview) = preview::render(view, state, tab, member, owner, progress, cx) else { continue };
             self.now.push(
                 div()
                     .flex()
@@ -102,7 +103,7 @@ impl Content {
                     .when_some(step, |this, step| {
                         this.child(div().text_color(theme.muted).child(format!("{} step: {step}", icons::ARROW_RIGHT)))
                     })
-                    .child(preview::render(view, state, tab, member, owner, progress, cx))
+                    .child(preview)
                     .into_any_element(),
             );
         }
@@ -112,16 +113,14 @@ impl Content {
 fn workers(view: &WorkspaceView, card: &Card, cx: &App) -> Vec<Worker> {
     card.tabs
         .iter()
-        .map(|tab| {
-            let Some(session) = view.store(cx).session(tab).map(|session| session.read(cx)) else {
-                return Worker { name: "The agent".into(), state: WorkerState::Closed, action: None, ago: None };
-            };
-            Worker {
+        .filter_map(|tab| {
+            let session = view.store(cx).session(tab)?.read(cx);
+            Some(Worker {
                 name: headline::agent_name(session),
                 state: headline::state_of(session),
                 action: headline::latest(session),
                 ago: session.output_age(),
-            }
+            })
         })
         .collect()
 }

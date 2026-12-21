@@ -7,13 +7,14 @@ use gpui::{
 use crate::icons;
 use crate::theme::Theme;
 
-pub const PAD: f32 = 10.0;
-pub const END: f32 = 4.0;
+pub const PAD: f32 = 14.0;
+pub const END: f32 = 6.0;
 pub const GAP: f32 = 6.0;
-pub const ROW_GAP: f32 = 2.0;
+pub const ACTION_GAP: f32 = 10.0;
+pub const ROW_GAP: f32 = 4.0;
 pub const MARK: f32 = 12.0;
 pub const INDENT: f32 = MARK + GAP;
-pub const QUOTE: f32 = 8.0;
+pub const QUOTE: f32 = 10.0;
 pub const TRAIL: f32 = 40.0;
 
 pub fn indent(depth: usize) -> Pixels {
@@ -49,7 +50,7 @@ pub fn trail_with(group: impl Into<SharedString>, value: Option<AnyElement>, act
     if actions.is_empty() {
         return trail(shown);
     }
-    let overlay = div().absolute().top_0().left_0().size_full().flex().items_center().justify_end().gap(px(GAP));
+    let overlay = div().absolute().top_0().left_0().size_full().flex().items_center().justify_end().gap(px(ACTION_GAP));
     trail(shown.group_hover(group, |style| style.invisible())).relative().child(overlay.children(actions))
 }
 
@@ -183,7 +184,9 @@ pub fn option(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(mark(glyph, theme.muted).group_hover(id, move |style| style.text_color(accent)))
         .child(div().flex_1().min_w_0().text_color(theme.text).child(text.into()))
-        .when_some(key, |this, key| this.child(trail(div().text_color(theme.faint).child(key.to_string()))))
+        .when_some(key, |this, key| {
+            this.child(trail(div().w(px(MARK)).text_center().text_color(theme.faint).child(key.to_string())))
+        })
 }
 
 pub fn confirm(

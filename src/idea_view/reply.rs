@@ -1,4 +1,4 @@
-use gpui::{App, AppContext, Context, Div, SharedString, Stateful, StatefulInteractiveElement, Styled, Window};
+use gpui::{App, AppContext, Context, Div, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, px};
 
 use crate::palette::{Item, Palette};
 use crate::store::Workspace;
@@ -29,12 +29,15 @@ impl Reply {
 
     pub fn button(&self, id: impl Into<SharedString>, cx: &Context<WorkspaceView>) -> Stateful<Div> {
         let reply = self.clone();
-        note_ui::icon_action(id, icons::REPLY, "Reply", &ui::theme(cx)).self_start().cursor_pointer().on_click(
-            cx.listener(move |view, _, window, cx| {
+        note_ui::icon_action(id, icons::REPLY, "Reply", &ui::theme(cx))
+            .w(px(note_ui::MARK))
+            .text_center()
+            .self_start()
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 reply.open(view, window, cx);
-            }),
-        )
+            }))
     }
 
     pub fn menu(&self) -> menu::Item {

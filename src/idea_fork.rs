@@ -24,6 +24,8 @@ pub(crate) struct Fork {
     pub starting: bool,
     #[serde(skip)]
     pub error: Option<String>,
+    #[serde(skip)]
+    pub queued: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,13 +170,16 @@ impl Store {
         }
         let fork = self.fork_mut(workspace, idea).ok_or("The idea is gone.")?;
         if fork.starting {
-            return Err("Idea chat is starting.".into());
+            fork.queued.push(text);
+            cx.notify();
+            return Ok(());
         }
         if fork.id.is_empty() {
             fork.id = uuid::Uuid::new_v4().to_string();
         }
         fork.starting = true;
         fork.error = None;
+        fork.queued.push(text);
         let key = fork.id.clone();
         let conversation = (fork.profile == profile.name).then(|| fork.conversation.clone()).flatten();
         let dir = nucleus::folder(workspace).join("ideas").join(&key);
@@ -217,9 +222,6 @@ impl Store {
                 if let Some(old) = tab {
                     store.sessions.remove(&old);
                 }
-                if let Some(session) = id.as_ref().and_then(|id| store.session(id)) {
-                    session.update(cx, |session, _| session.inbox.push(text));
-                }
                 let fork = store.fork_mut(&workspace, &idea).expect("idea chat exists");
                 if id.is_some() {
                     if !resume {
@@ -228,10 +230,14 @@ impl Store {
                     fork.profile = profile;
                     fork.model = model;
                     fork.conversation = conversation;
-                    fork.tab = id;
+                    fork.tab.clone_from(&id);
                 } else {
                     fork.tab = None;
                     fork.error = Some("Could not start idea chat.".into());
+                }
+                let queued = if id.is_some() { std::mem::take(&mut fork.queued) } else { Vec::new() };
+                if let Some(session) = id.as_ref().and_then(|id| store.session(id)) {
+                    session.update(cx, |session, _| session.inbox.extend(queued));
                 }
                 store.changed(cx);
             });
@@ -321,6 +327,10 @@ impl Store {
             for fork in workspace.nucleus.ideas.iter_mut().filter_map(|idea| idea.fork.as_mut()) {
                 if let Some(session) = fork.tab.as_ref().and_then(|id| self.sessions.get(id)) {
                     changed |= fork.capture(session.read(cx));
+                    if !session.read(cx).is_running() && !session.read(cx).inbox.is_empty() {
+                        fork.queued.extend(session.update(cx, |session, _| std::mem::take(&mut session.inbox)));
+                        changed = true;
+                    }
                 }
             }
         }

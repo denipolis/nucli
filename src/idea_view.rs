@@ -106,6 +106,8 @@ pub(crate) fn checked_rows(
         let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx));
         rows.push(
             note_ui::row(id, &theme)
+                .items_start()
+                .when(!steps, |row| row.px(px(note_ui::END)).py(px(note_ui::ROW_GAP)))
                 .when_some(reply, |row, reply| row.nucleus_menu(move |_, _| vec![reply.menu()]))
                 .child(note_ui::mark(icons::CHECK, theme.green))
                 .child(div().flex_1().min_w_0().text_color(color).child(prefixed(root, member, text)))
@@ -263,10 +265,9 @@ pub(crate) fn question(state: &Workspace, member: &Idea, entry: &Entry, cx: &Con
     let theme = ui::theme(cx);
     let reply = Reply::new(state, about.as_deref().unwrap_or(&member.id), format!("question {id}: {text}"), cx);
     let menu = |initial| idea_question_menu(member, id, text, initial, reply.clone());
-    let who = about.clone().or_else(|| member.parent.is_some().then(|| member.id.clone()));
     let button = reply.as_ref().map(|reply| reply.button(format!("reply-question-{}-{id}", member.id), cx));
     let buttons = button.map(IntoElement::into_any_element).into_iter().collect();
-    let block = attention_row(icons::QUESTION, text.clone(), who, buttons, &theme).nucleus_menu(menu(0));
+    let block = attention_row(icons::QUESTION, text.clone(), None, buttons, &theme).nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
     }
@@ -356,8 +357,8 @@ pub(crate) fn attention_row(
         .border_l_2()
         .border_color(theme.orange)
         .bg(theme.orange.opacity(0.06))
-        .pl(px(note_ui::QUOTE))
-        .py(px(4.0))
+        .px(px(note_ui::QUOTE))
+        .py(px(note_ui::END))
         .mb(px(4.0))
         .child(prompt)
 }
@@ -445,7 +446,7 @@ pub(crate) fn needs_rows(state: &Workspace, family: &[&Idea], cx: &Context<Works
     for need in crate::ideas::needs(&state.nucleus.ideas, family, |tab| is_waiting(tab, cx)) {
         match need {
             crate::ideas::Need::Agent { owner, tab } => {
-                let who = (owner.id != root.id).then(|| owner.title().to_string());
+                let who = (owner.id != root.id && !owner.title.is_empty()).then(|| owner.title.clone());
                 rows.extend(waiting_question(state, tab, who, cx));
             }
             crate::ideas::Need::Question { owner, entry } => rows.push(question(state, owner, entry, cx)),
@@ -652,8 +653,12 @@ pub fn rows_bottom(
     let theme = ui::theme(cx);
     let family = own(state, idea);
     let mut listed = std::collections::HashSet::new();
-    let agents: Vec<&&Idea> =
-        family.iter().filter(|member| member.tab.as_ref().is_some_and(|tab| listed.insert(tab))).collect();
+    let agents: Vec<&&Idea> = family
+        .iter()
+        .filter(|member| {
+            member.tab.as_ref().is_some_and(|tab| view.store(cx).session(tab).is_some() && listed.insert(tab))
+        })
+        .collect();
     if section(note, "Agents", agents.len(), None, rows, cx) {
         for member in agents {
             let Some(tab) = &member.tab else { continue };
@@ -709,24 +714,16 @@ pub struct Described {
     pub tooltip: String,
 }
 
-pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Option<&str>, cx: &App) -> Described {
+pub fn described(
+    view: &WorkspaceView,
+    state: &Workspace,
+    tab: &str,
+    idea: Option<&str>,
+    cx: &App,
+) -> Option<Described> {
     let theme = ui::theme(cx);
-    let session = crate::store::store(cx).read(cx).session(tab).map(|session| session.read(cx));
+    let session = view.store(cx).session(tab)?.read(cx);
     let tick = view.store(cx).tick_fast;
-    let Some(session) = session else {
-        let mut tooltip = vec![format!("tab: {tab}")];
-        tooltip.extend(idea.map(|idea| format!("idea: {idea}")));
-        return Described {
-            glyph: icons::AGENT,
-            color: theme.faint,
-            title: "closed tab".into(),
-            status: status_glyph(Status::Idle, tick, &theme),
-            second: "closed".into(),
-            details: String::new(),
-            status_time: None,
-            tooltip: tooltip.join("\n"),
-        };
-    };
     let (glyph, color) = crate::sidebar::tab_glyph(session);
     let limited = session.limited_until();
     let countdown = (session.exit.is_none() && session.activity == Activity::Waiting)
@@ -781,7 +778,7 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
     .into_iter()
     .filter_map(|(label, value)| value.map(|value| format!("{label}: {value}")))
     .collect();
-    Described {
+    Some(Described {
         glyph,
         color: color.map_or(theme.muted, |color| color.color(theme.dark)),
         title: session.display_title(),
@@ -794,7 +791,7 @@ pub fn described(view: &WorkspaceView, state: &Workspace, tab: &str, idea: Optio
         details,
         status_time,
         tooltip: tooltip.join("\n"),
-    }
+    })
 }
 
 struct Moment {
@@ -857,7 +854,7 @@ pub fn agent_rows(
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let size = crate::settings::get(cx).ui_font_size();
-    let shown = described(view, state, agent.tab, agent.idea, cx);
+    let Some(shown) = described(view, state, agent.tab, agent.idea, cx) else { return Vec::new() };
     let (done, total) = agent.progress;
     let tab = crate::store::store(cx).read(cx).session(agent.tab).is_some().then(|| agent.tab.to_string());
     let group = SharedString::from(format!("idea-agent-{}", agent.key));

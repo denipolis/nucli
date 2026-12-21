@@ -48,6 +48,7 @@ const COLUMNS: [Column; 5] = [Column::Todo, Column::Working, Column::NeedsYou, C
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
+    Missing,
     #[default]
     Idle,
     Working,
@@ -176,15 +177,17 @@ fn card(
             })
             .max()
             .unwrap_or(Status::Idle);
-        let current = member.tab.as_deref().map_or(Status::Idle, status).max(priority);
-        if let Some(id) = &member.tab
+        let agent = member.tab.as_deref().map(status);
+        let present = member.tab.as_ref().filter(|_| agent != Some(Status::Missing));
+        let current = agent.unwrap_or(Status::Idle).max(priority);
+        if let Some(id) = present
             && !members.contains(id)
         {
             members.push(id.clone());
         }
         if (current, priority) > (work.status, selected) || (tab.is_none() && work.status == current) {
             work.status = current;
-            tab = member.tab.clone().or(tab);
+            tab = present.cloned().or(tab);
             selected = priority;
         }
     }
@@ -261,7 +264,7 @@ pub fn needing_user(view: &WorkspaceView, cx: &App) -> usize {
 
 fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> Status {
     let store = view.store(cx);
-    let Some(session) = store.session(id) else { return Status::Idle };
+    let Some(session) = store.session(id) else { return Status::Missing };
     let session = session.read(cx);
     let review = crate::review::for_agent(view, state, id, cx).is_some();
     let activity = if session.exit.is_some() { Activity::Idle } else { session.activity };
@@ -401,10 +404,9 @@ fn agent_line(
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
-    if view.store(cx).session(id).is_none() {
-        return div().text_color(theme.faint).child("Closed tab").into_any_element();
-    }
-    let shown = idea_view::described(view, state, id, None, cx);
+    let Some(shown) = idea_view::described(view, state, id, None, cx) else {
+        return gpui::Empty.into_any_element();
+    };
     let (glyph, color) = shown.status;
     let trail = note_ui::trail(
         div().flex().items_center().gap(px(note_ui::GAP)).text_color(color).children(shown.status_time).child(glyph),
@@ -445,7 +447,7 @@ fn tile(
             let mark = root.map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
             let actions = quick::buttons(view, state, card, &group, theme, cx);
             let action_width =
-                actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::GAP;
+                actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::ACTION_GAP;
             line()
                 .children(mark)
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
@@ -988,6 +990,12 @@ mod tests {
         assert_eq!(card.tabs, ["abcdef", "helper"]);
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::Review);
         assert_eq!(cards(&state, |_| Status::Idle)[0].column, Column::Todo);
+        let visible = cards(&state, |id| if id == "helper" { Status::Missing } else { Status::Idle });
+        assert_eq!(visible[0].tabs, ["abcdef"]);
+        assert_eq!(visible[0].tab.as_deref(), Some("abcdef"));
+        let visible = cards(&state, |_| Status::Missing);
+        assert!(visible[0].tabs.is_empty());
+        assert!(visible[0].tab.is_none());
         set(&mut state, "Search", Planned::Done);
         assert_eq!(cards(&state, |_| Status::Waiting)[0].column, Column::Done);
     }
