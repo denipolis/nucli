@@ -3,6 +3,7 @@ pub use nucli_core::terminal::keys;
 pub mod links;
 pub mod snapshot;
 pub mod view;
+mod viewport;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;

@@ -130,7 +130,10 @@ impl Session {
         }
         let Some(find) = self.view.find.as_ref() else { return };
         if let Some((start, _)) = find.matches.get(find.current) {
-            self.terminal.term.lock().scroll_to_point(*start);
+            let mut term = self.terminal.term.lock();
+            term.scroll_to_point(*start);
+            let row = (start.line.0 + term.grid().display_offset() as i32).max(0) as usize;
+            self.view.viewport.reveal(start.column.0, row);
         }
     }
 

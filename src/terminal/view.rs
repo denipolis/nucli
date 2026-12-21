@@ -14,6 +14,7 @@ use gpui::{
     UTF16Selection, Window, anchored, deferred, div, img, point, px, relative, size,
 };
 
+use super::viewport::{self, Viewport};
 use crate::commands;
 use crate::session::{Session, SessionEvent};
 use crate::settings::{self};
@@ -29,6 +30,7 @@ pub use nucli_core::terminal::render::{color_table, font};
 #[derive(Default)]
 pub struct ViewState {
     pub layout: Option<(Point<Pixels>, Size<Pixels>)>,
+    pub(super) viewport: Viewport,
     pub marked: Option<String>,
     pub selecting: bool,
     pub scroll: f32,
@@ -106,21 +108,31 @@ impl Element for TerminalElement {
             super::GridSize { cols, rows, cell_width: f32::from(cell.width), cell_height: f32::from(cell.height) };
         let (family, ligatures) = (settings::get(cx).font.clone(), settings::get(cx).ligatures);
         let global_theme = ui::theme(cx);
-        let (lift, scale, rows) = self.session.update(cx, |session, _| {
+        let (lift, scale, rows, pan) = self.session.update(cx, |session, _| {
             session.terminal.resize(grid);
             let lift = cell.height * session.terminal.prompt_lift() as f32;
             if session.remote.is_some() {
-                let remote = session.terminal.size();
-                let scale = (cols as f32 / remote.cols as f32).min(rows as f32 / remote.rows as f32).min(1.0);
-                let rows = (bounds.size.height / (cell.height * scale)).floor().max(remote.rows as f32) as usize;
-                (lift, scale, rows)
+                let term = session.terminal.term.lock();
+                let remote = (term.columns(), term.screen_lines());
+                let scale = viewport::scale(f32::from(font_size), (cols, rows), remote);
+                let visible = (
+                    (bounds.size.width / (cell.width * scale)).floor().max(1.0) as usize,
+                    (bounds.size.height / (cell.height * scale)).floor().max(1.0) as usize,
+                );
+                let viewport = &mut session.view.viewport;
+                viewport.update(remote, visible, term.grid().cursor.point, term.grid().display_offset());
+                let pan = point(cell.width * scale * viewport.left as f32, cell.height * scale * viewport.top as f32);
+                (lift, scale, visible.1.max(remote.1), pan)
             } else {
-                (lift, 1.0, rows)
+                (lift, 1.0, rows, point(px(0.0), px(0.0)))
             }
         });
         let cell = size(cell.width * scale, cell.height * scale);
         let font_size = font_size * scale;
-        let bounds = Bounds::new(point(bounds.origin.x, bounds.origin.y + lift), bounds.size);
+        let bounds = Bounds::new(
+            point(bounds.origin.x - pan.x, bounds.origin.y + lift - pan.y),
+            size(bounds.size.width + pan.x, bounds.size.height + pan.y),
+        );
         let (theme, marked, term, hover, cursor_hidden, found, current) = self.session.update(cx, |session, _| {
             session.view.layout = Some((bounds.origin, cell));
             let (found, current) = match &session.view.find {
@@ -255,6 +267,7 @@ impl Session {
             term.selection = None;
         }
         self.view.cursor_hidden = false;
+        self.view.viewport.follow_cursor();
         self.typed = Some(std::time::Instant::now());
         self.terminal.write(bytes);
         cx.notify();
@@ -575,10 +588,25 @@ impl Session {
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(cell) = self.cell_size() else { return };
-        let lines = match event.delta {
-            ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(cell.height),
-            ScrollDelta::Lines(delta) => delta.y,
+        let (mut columns, mut lines) = match event.delta {
+            ScrollDelta::Pixels(delta) => (delta.x / cell.width, delta.y / cell.height),
+            ScrollDelta::Lines(delta) => (delta.x, delta.y),
         };
+        if self.remote.is_some() {
+            let viewport = &mut self.view.viewport;
+            if event.modifiers.shift {
+                if viewport.horizontal_overflow() {
+                    columns += lines;
+                    lines = 0.0;
+                } else {
+                    lines += columns;
+                    columns = 0.0;
+                }
+            }
+            if viewport.horizontal_overflow() && viewport.scroll_horizontal(columns) {
+                cx.notify();
+            }
+        }
         self.view.scroll += lines;
         let whole = self.view.scroll.trunc() as i32;
         if whole == 0 {
@@ -586,14 +614,18 @@ impl Session {
         }
         self.view.scroll -= whole as f32;
         let mode = self.terminal.mode();
-        if reports_mouse(self, &event.modifiers) {
+        let local_scroll = self.remote.as_ref().is_some_and(|remote| {
+            !remote.control
+                || (self.view.viewport.vertical_overflow() && (event.modifiers.alt || event.modifiers.shift))
+        });
+        if !local_scroll && reports_mouse(self, &event.modifiers) {
             let code = if whole > 0 { 64 } else { 65 };
             for _ in 0..whole.unsigned_abs().min(10) {
                 if let Some(bytes) = mouse_report(self, code, event.position, true, &event.modifiers) {
                     self.terminal.write(&bytes);
                 }
             }
-        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+        } else if !local_scroll && mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let key: &[u8] = match (whole > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -602,7 +634,14 @@ impl Session {
             };
             self.terminal.write(&key.repeat(whole.unsigned_abs() as usize));
         } else {
-            self.terminal.scroll(Scroll::Delta(whole));
+            if self.remote.is_some() {
+                let mut term = self.terminal.term.lock();
+                let history = term.grid().display_offset();
+                let remaining = self.view.viewport.scroll_vertical(whole, history);
+                term.scroll_display(Scroll::Delta(remaining));
+            } else {
+                self.terminal.scroll(Scroll::Delta(whole));
+            }
             cx.notify();
         }
     }
