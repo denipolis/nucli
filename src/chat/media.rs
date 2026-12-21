@@ -34,9 +34,11 @@ fn resolve(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     let absolute = path.is_absolute();
     let roots: Vec<_> = roots.iter().filter_map(|root| root.canonicalize().ok()).collect();
     let paths = if absolute { vec![path] } else { roots.iter().map(|root| root.join(&path)).collect() };
-    let mut temporary = vec![std::env::temp_dir()];
-    #[cfg(unix)]
-    temporary.push(PathBuf::from("/tmp"));
+    let temporary = [
+        std::env::temp_dir(),
+        #[cfg(unix)]
+        PathBuf::from("/tmp"),
+    ];
     let temporary: Vec<_> = temporary.into_iter().filter_map(|root| root.canonicalize().ok()).collect();
     paths.into_iter().find_map(|path| {
         let path = path.canonicalize().ok()?;
@@ -55,20 +57,12 @@ fn output(program: &str, args: &[&str], limit: usize, alive: &AtomicBool) -> Opt
         return None;
     }
     let name = if cfg!(windows) { format!("{program}.exe") } else { program.to_owned() };
-    let executable = crate::agents::find_in_path(&name).filter(|path| path.is_absolute()).or_else(|| {
-        #[cfg(target_os = "macos")]
-        {
-            ["/opt/homebrew/bin", "/usr/local/bin"]
-                .iter()
-                .map(|dir| Path::new(dir).join(&name))
-                .find(|path| path.is_file())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
-    })?;
-    let mut command = Command::new(executable);
+    let executable = crate::agents::find_in_path(&name).filter(|path| path.is_absolute());
+    #[cfg(target_os = "macos")]
+    let executable = executable.or_else(|| {
+        ["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|dir| Path::new(dir).join(&name)).find(|path| path.is_file())
+    });
+    let mut command = Command::new(executable?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
