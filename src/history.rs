@@ -32,6 +32,8 @@ pub struct Conversation {
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
     modified: SystemTime,
+    #[serde(default)]
+    length: Option<u64>,
     id: Option<String>,
     cwd: Option<PathBuf>,
     title: Option<String>,
@@ -261,11 +263,14 @@ fn jsonl_files(dir: &Path, depth: usize, files: &mut Vec<(PathBuf, SystemTime)>)
 }
 
 fn cached(path: &Path, modified: SystemTime, read: fn(&Path, SystemTime) -> Meta) -> Meta {
-    let hit = with_cache(|cache| cache.get(path).filter(|meta| meta.modified == modified).cloned());
+    let length = fs::metadata(path).ok().map(|metadata| metadata.len());
+    let hit =
+        with_cache(|cache| cache.get(path).filter(|meta| meta.modified == modified && meta.length == length).cloned());
     if let Some(meta) = hit {
         return meta;
     }
-    let meta = read(path, modified);
+    let mut meta = read(path, modified);
+    meta.length = length;
     with_cache(|cache| cache.insert(path.to_path_buf(), meta.clone()));
     CHANGED.store(true, Ordering::Relaxed);
     meta
@@ -324,7 +329,7 @@ fn claude_meta(path: &Path, modified: SystemTime) -> Meta {
             _ => {}
         }
     }
-    Meta { modified, id: None, cwd, title: custom.or(generated).or(prompt) }
+    Meta { modified, length: None, id: None, cwd, title: custom.or(generated).or(prompt) }
 }
 
 pub fn codex_thread(path: &Path) -> (Option<PathBuf>, Option<String>) {
@@ -334,7 +339,7 @@ pub fn codex_thread(path: &Path) -> (Option<PathBuf>, Option<String>) {
 }
 
 fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
-    let mut meta = Meta { modified, id: None, cwd: None, title: None };
+    let mut meta = Meta { modified, length: None, id: None, cwd: None, title: None };
     for line in read_prefix(path, 524288).lines() {
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
         let payload = &json["payload"];
@@ -360,7 +365,7 @@ fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
 }
 
 fn pi_meta(path: &Path, modified: SystemTime) -> Meta {
-    let mut meta = Meta { modified, id: None, cwd: None, title: None };
+    let mut meta = Meta { modified, length: None, id: None, cwd: None, title: None };
     let mut name = None;
     for line in read_prefix(path, 33554432).lines() {
         let wanted = (meta.id.is_none() && line.starts_with("{\"type\":\"session\""))

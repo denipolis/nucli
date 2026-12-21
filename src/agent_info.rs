@@ -1140,7 +1140,9 @@ mod tests {
         );
         assert_eq!(search(composer, &[]), Some(empty.clone()));
         assert_eq!(search("› Run the fixtures", &[]), Some(other.clone()));
+        let modified = fs::metadata(&other).unwrap().modified().unwrap();
         write(&other, meta);
+        File::options().write(true).open(&other).unwrap().set_modified(modified).unwrap();
         assert_eq!(search(composer, &[]), None);
         assert_eq!(search(composer, &["other".into()]), Some(empty.clone()));
         let status = format!("│ >_ Session status │\n│ Session: {id} │");
