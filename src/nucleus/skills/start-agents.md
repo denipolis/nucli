@@ -13,8 +13,8 @@
 
 ## Choose
 
-- Honor the user's explicit profile and model preferences, within the allowed profiles and each configured model list. When a requested option is restricted or unavailable, tell the user and ask before you substitute another.
-- Otherwise choose per task. Routine work such as a lookup or a small edit: an economical option that can do it. Complex work such as a cross-module change or a diagnosis: an option with the reasoning, context and tools it needs. Judge by the reported capability and capacity; never infer cost or capability from a name or from list order.
+- Honor the user's explicit profile, model and account usage preferences for this task and subsequent tasks in this conversation, within the allowed profiles and each configured model list. When a requested option is restricted or unavailable, tell the user and ask before you substitute another.
+- Otherwise choose the most economical suitable option, including for cross-module changes and diagnosis. Prefer a reported fast general-purpose coding model when it has the reasoning, context and tools the task needs. Use a more capable model when the task has a specific requirement the economical option cannot meet. Judge by the reported capability and capacity; never infer cost or capability from a name or from list order.
 - Prefer a candidate with enough reported capacity. Avoid one with a reported limit until it resets. A missing report means the capacity is unknown. When all suitable options are limited, queue the task.
 - When the capability is unknown, use the default profile. Omit `--model` to get its first configured model, or the CLI's own choice when the list is empty.
 
