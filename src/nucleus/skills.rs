@@ -301,6 +301,7 @@ mod tests {
         let full = visualization_help(true);
         assert!(full.starts_with(&short));
         for (text, count) in [(&short, 1), (&full, 11)] {
+            let text = text.replace("\r\n", "\n");
             let examples: Vec<_> =
                 text.split("```viz\n").skip(1).map(|part| part.split("\n```").next().unwrap()).collect();
             assert_eq!(examples.len(), count);
