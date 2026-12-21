@@ -69,7 +69,7 @@ fn id(value: &str) -> Result<String, String> {
 fn text(value: &str) -> Result<String, String> {
     match value.trim().is_empty() {
         true => Err("Give a text that is not empty.".into()),
-        false => Ok(value.into()),
+        false => Ok(super::unescape(value).trim_end().to_string()),
     }
 }
 
