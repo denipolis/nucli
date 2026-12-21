@@ -36,12 +36,11 @@ fn task_of(idea: &Idea) -> Option<Task> {
         .pending()
         .into_iter()
         .filter_map(|entry| match &entry.event {
-            Event::Question { id, text, .. } => Some(Entry { id: id.clone(), text: text.clone() }),
+            Event::Question { id, .. } => Some(Entry { id: id.clone(), text: entry.event.summary() }),
             _ => None,
         })
         .collect();
-    let blockers =
-        idea.open_blockers().into_iter().map(|(id, text)| Entry { id: id.into(), text: text.into() }).collect();
+    let blockers = idea.open_blockers().into_iter().map(|(id, text)| Entry { id: id.into(), text }).collect();
     let top = idea.parent.as_deref().is_none_or(|parent| parent == PLAN);
     Some(Task { title: idea.title().to_string(), standing, top, questions, blockers })
 }

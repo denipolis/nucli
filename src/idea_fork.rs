@@ -358,7 +358,7 @@ impl Store {
 
 fn instructions(idea: &str) -> String {
     format!(
-        "# Idea chat\n\nWork on idea {idea} and its subplan only. Use `nucli idea show {idea}` to read it. Discuss the work and update its plan through `nucli idea`. Ask for a decision with `nucli idea ask {idea} QUESTION TEXT OPTION...` and wait for an approved answer. Offer clear options. When a decision is ready for the Nucleus, stage a concise summary with `nucli idea propose {idea} SUMMARY`. Keep replies concise.\n"
+        "# Idea chat\n\nWork on idea {idea} and its subplan only. Use `nucli idea show {idea}` to read it. Discuss the work and update its plan through `nucli idea`. Ask for a decision with `nucli idea ask {idea} QUESTION TEXT OPTION...` and wait for an approved answer. Offer clear options. Add --summary to idea text, steps and questions (one sentence, up to 120 characters), and keep full details in the text. When a decision is ready for the Nucleus, stage a concise summary with `nucli idea propose {idea} SUMMARY`. Keep replies concise.\n"
     )
 }
 

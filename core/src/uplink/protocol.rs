@@ -270,6 +270,25 @@ pub struct RemoteNucleus {
     pub notes: Vec<RemoteNote>,
     pub hidden: Vec<RemoteNote>,
     pub reviews: Vec<RemoteReview>,
+    pub ideas: Option<Vec<RemoteIdea>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteIdea {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub summary: String,
+    pub tab: Option<String>,
+    pub status: crate::ideas::Status,
+    pub color: Option<ItemColor>,
+    pub note: Option<String>,
+    pub hidden: bool,
+    pub parked: bool,
+    pub parent: Option<String>,
+    pub log: Vec<crate::ideas::Entry>,
+    pub check: Option<RemoteCheck>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -590,6 +609,10 @@ pub enum NucleusAction {
         note: String,
         item: String,
         pick: NotePick,
+    },
+    IdeaEvent {
+        idea: String,
+        event: crate::ideas::Event,
     },
     New {
         text: String,

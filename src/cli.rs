@@ -96,23 +96,32 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         _ => {}
     }
-    if reads_stdin(&args) {
+    let stdin_at =
+        if args.first().is_some_and(|arg| arg == "idea") && args.len() >= 3 && args[args.len() - 2] == "--summary" {
+            reads_stdin(&args[..args.len() - 2]).then(|| args.len() - 3)
+        } else {
+            reads_stdin(&args).then(|| args.len() - 1)
+        };
+    if let Some(at) = stdin_at {
         let mut text = String::new();
         if std::io::stdin().read_to_string(&mut text).is_err() {
             eprintln!("nucli: could not read stdin");
             return 2;
         }
-        args.pop();
-        args.push(text);
+        args[at] = text;
     }
     if args.first().map(String::as_str) == Some("open")
         && let Some(path) = args.get(1).and_then(|path| std::fs::canonicalize(path).ok())
     {
         args[1] = path.to_string_lossy().into_owned();
     }
+    let hint = summary_hint(&args);
     match call(args) {
         Ok(reply) if reply.ok => {
             println!("{}", reply.text);
+            if hint {
+                eprintln!("Tip: add --summary with a short sentence (up to 120 characters) for the user.");
+            }
             0
         }
         Ok(reply) => {
@@ -124,6 +133,33 @@ pub fn run(mut args: Vec<String>) -> i32 {
             2
         }
     }
+}
+
+fn summary_hint(args: &[String]) -> bool {
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let text = match words.as_slice() {
+        ["idea", "add", _, _, flags @ ..] => {
+            if flags.chunks(2).any(|pair| matches!(pair, ["--summary", _])) {
+                return false;
+            }
+            flags.chunks(2).find_map(|pair| match pair {
+                ["--text", text] => Some(*text),
+                _ => None,
+            })
+        }
+        ["idea", "text" | "report" | "result", _, text] | ["idea", "step" | "block", _, _, text] => Some(*text),
+        ["idea", "ask", _, rest @ ..] => {
+            if matches!(rest, [.., "--summary", _]) {
+                return false;
+            }
+            match rest {
+                ["--about", _, _, text, ..] | [_, text, ..] => Some(*text),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    text.is_some_and(|text| text.chars().count() > nucli_core::ideas::SUMMARY_LIMIT)
 }
 
 fn reads_stdin(args: &[String]) -> bool {
@@ -244,6 +280,17 @@ mod tests {
             Launch::App => "app",
             Launch::Command(_) => "command",
         }
+    }
+
+    #[test]
+    fn hints_only_for_long_text_that_lacks_a_summary() {
+        let long = "word ".repeat(40);
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        assert!(summary_hint(&args(&["idea", "result", "sample", &long])));
+        assert!(!summary_hint(&args(&["idea", "result", "sample", &long, "--summary", "Short"])));
+        assert!(summary_hint(&args(&["idea", "ask", "sample", "--about", "child", "q", &long, "Yes"])));
+        assert!(summary_hint(&args(&["idea", "add", "sample", "Sample", "--text", &long])));
+        assert!(!summary_hint(&args(&["idea", "report", "sample", "Short"])));
     }
 
     #[test]

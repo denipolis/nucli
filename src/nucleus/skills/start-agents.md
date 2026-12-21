@@ -29,7 +29,7 @@
 
 - Start one agent per task. Omit `<agent>` for the default profile.
 - Start it in the project the task is about, where its code or data lives. When a task spans projects, start it in the main one and name the others in the task. Use a folder that holds other projects only when the user asks.
-- Word the task as under Words of the user.
+- Word the task as under Words of the user. Tell the agent to report on its idea using `--summary` (one sentence, up to 120 characters) and keep technical details in the full text.
 {{task_notes}}
 - `nucli new` adds an idea for the agent under the plan, named by its tab id, that shows its live status to the user. Title it with `--title` by the idea behind the task, in a few plain words such as 'Faster search results', never by the agent's session or commit name. To start an agent on an idea that exists, give `--idea <idea>` and no `--title`.
 {{/}}

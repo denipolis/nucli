@@ -535,7 +535,7 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
-        crate::idea_view::rows_top(state, note, &mut lines, cx);
+        crate::idea_view::rows_top(view, state, note, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, cx));
         crate::idea_view::work_rows(view, state, note, &mut lines, cx);
         crate::idea_view::rows_bottom(view, state, note, &mut lines, cx);

@@ -8,6 +8,7 @@ use crate::settings::{Feature, NucleusSettings};
 pub const START_AGENTS: &str = "nucli-start-agents";
 pub const AGENT_EVENTS: &str = "nucli-agent-events";
 pub const IDEAS: &str = "nucli-ideas";
+pub const SUMMARY_CUE: &str = "For every idea description, step, blocker, question, report and result, provide a meaningful --summary of at most 120 characters. Keep technical details, evidence and links in the full Markdown text.";
 pub const REVIEW: &str = "nucli-review";
 pub const NOTES: &str = "nucli-notes";
 
@@ -49,7 +50,7 @@ pub const SKILLS: [Skill; 6] = [
     },
     Skill {
         name: IDEAS,
-        description: "Track the workspace's work as ideas - the plan, pieces of work, steps, statuses, colors, assigning agents, answering idea questions and verifying an idea the user checked. Use when you add, move, check, assign or answer on an idea, or a [nucli] line says the user checked, closed or reopened an idea or an agent asks on one.",
+        description: "Track work as ideas with short user-facing summaries, full details, steps, statuses, results, blockers, questions and checks. Use when you add, move, check, assign or answer on an idea, or a [nucli] line says the user checked, closed or reopened an idea or an agent asks on one.",
         when: "you add, move, check, assign or answer on an idea, build the plan, or the user checked, closed or reopened an idea.",
         body: include_str!("skills/ideas.md"),
     },

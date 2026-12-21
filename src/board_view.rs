@@ -103,6 +103,7 @@ struct Attention {
 struct Card {
     key: String,
     title: String,
+    summary: String,
     project: String,
     color: Option<ItemColor>,
     note: Option<String>,
@@ -120,6 +121,7 @@ struct Card {
 #[derive(Debug, PartialEq, Eq)]
 enum CardRow<'a> {
     Title { progress: bool },
+    Summary(&'a str),
     Project { name: &'a str, progress: bool },
     Agent(&'a str),
     Attention { text: &'a str, more: usize },
@@ -152,6 +154,7 @@ impl Card {
         [
             Some(CardRow::Title { progress: progress && !project }),
             project.then_some(CardRow::Project { name: &self.project, progress }),
+            (!self.summary.is_empty()).then_some(CardRow::Summary(&self.summary)),
             self.tab.as_deref().map(CardRow::Agent),
             self.latest.as_deref().filter(|_| self.column == Column::Working).map(CardRow::Latest),
             notice,
@@ -224,6 +227,7 @@ fn card(
     Card {
         key: format!("idea:{}", idea.id),
         title: title.to_owned(),
+        summary: idea.summary(),
         project,
         color: crate::ideas::color(ideas, idea).or(shown.and_then(|note| note.color)),
         note,
@@ -481,6 +485,11 @@ fn tile(
         CardRow::Project { name, progress } => line()
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(name.to_owned()))
             .when(progress, |row| row.child(meter()))
+            .into_any_element(),
+        CardRow::Summary(text) => div()
+            .line_clamp(2)
+            .text_color(theme.muted)
+            .child(idea_view::content::inline(view, card.tab.as_deref(), format!("board-summary-{key}"), text, cx))
             .into_any_element(),
         CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
         CardRow::Attention { text, more } => {
@@ -1087,11 +1096,20 @@ mod tests {
         let add = |state: &mut Workspace, event| {
             record(&mut state.nucleus.ideas, "docs", Actor::Tab("writer".into()), event).unwrap();
         };
-        add(&mut state, Event::Blocker { id: "access".into(), text: "Access".into() });
+        add(&mut state, Event::Blocker { summary: String::new(), id: "access".into(), text: "Access".into() });
         let card = |state: &Workspace| cards(state, |_| Status::Idle).remove(0);
         assert_eq!(answer_target(&state, &card(&state), |_| false), None);
         assert_eq!(answer_target(&state, &card(&state), |_| true), Some(Answer::Agent("writer".into())));
-        add(&mut state, Event::Question { about: None, id: "tone".into(), text: "Tone?".into(), options: vec![] });
+        add(
+            &mut state,
+            Event::Question {
+                summary: String::new(),
+                about: None,
+                id: "tone".into(),
+                text: "Tone?".into(),
+                options: vec![],
+            },
+        );
         assert_eq!(answer_target(&state, &card(&state), |_| false), Some(Answer::Idea("docs".into(), "tone".into())));
     }
 
@@ -1114,12 +1132,12 @@ mod tests {
         let add = |state: &mut Workspace, event| {
             record(&mut state.nucleus.ideas, "docs", Actor::Tab("writer".into()), event).unwrap();
         };
-        add(&mut state, Event::Step { id: "publish".into(), text: "Publish".into() });
+        add(&mut state, Event::Step { summary: String::new(), id: "publish".into(), text: "Publish".into() });
         add(&mut state, Event::Done { step: "publish".into() });
         let visible = cards(&state, |_| Status::Idle);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].progress, (1, 2));
-        add(&mut state, Event::Blocker { id: "access".into(), text: "Access".into() });
+        add(&mut state, Event::Blocker { summary: String::new(), id: "access".into(), text: "Access".into() });
         let blocked = cards(&state, |_| Status::Idle);
         assert_eq!(blocked[0].attention.as_ref().unwrap().text, "Access");
         let waiting = cards(&state, |id| if id == "lead" { Status::Waiting } else { Status::Idle });
@@ -1128,7 +1146,16 @@ mod tests {
         assert_eq!(waiting[0].more, 1);
         assert_eq!(cards(&state, |_| Status::Review)[0].column, Column::NeedsYou);
         add(&mut state, Event::Unblocked { blocker: "access".into() });
-        add(&mut state, Event::Question { about: None, id: "confirm".into(), text: "Ready?".into(), options: vec![] });
+        add(
+            &mut state,
+            Event::Question {
+                summary: String::new(),
+                about: None,
+                id: "confirm".into(),
+                text: "Ready?".into(),
+                options: vec![],
+            },
+        );
         let visible = cards(&state, |_| Status::Idle);
         assert_eq!(visible[0].column, Column::NeedsYou);
         assert_eq!(visible[0].tab.as_deref(), Some("writer"));
@@ -1221,6 +1248,7 @@ mod tests {
             "docs",
             Actor::Tab("writer".into()),
             Event::Question {
+                summary: String::new(),
                 about: None,
                 id: "tone".into(),
                 text: "Which tone?".into(),

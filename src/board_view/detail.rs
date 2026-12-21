@@ -74,18 +74,18 @@ struct Content {
 }
 
 impl Content {
-    fn ideas(&mut self, state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) {
+    fn ideas(&mut self, view: &WorkspaceView, state: &Workspace, family: &[&Idea], cx: &Context<WorkspaceView>) {
         let Some(root) = family.first() else { return };
-        self.needs = idea_view::needs_rows(state, family, cx);
-        idea_view::step_rows(state, family, None, &mut self.steps, cx);
+        self.needs = idea_view::needs_rows(view, state, family, cx);
+        idea_view::step_rows(view, state, family, None, &mut self.steps, cx);
         for member in family {
-            idea_view::checked_rows(state, root, member, &mut self.steps, true, cx);
-            idea_view::checked_rows(state, root, member, &mut self.results, false, cx);
+            idea_view::checked_rows(view, state, root, member, &mut self.steps, true, cx);
+            idea_view::checked_rows(view, state, root, member, &mut self.results, false, cx);
         }
         let mut entries = idea_view::activity(family);
         self.latest = entries.last().map(|(member, entry)| idea_view::describe(family, member, entry).1);
         entries.reverse();
-        idea_view::activity_rows(state, family, &entries, &mut self.activity, cx);
+        idea_view::activity_rows(view, state, family, &entries, &mut self.activity, cx);
     }
 
     fn agents(
@@ -240,7 +240,7 @@ impl Detail {
                 move |view, _, window, cx| crate::nucleus_actions::open_card(view, &idea, &chat, window, cx),
             )));
         let mut content = Content::default();
-        content.ideas(state, &family, cx);
+        content.ideas(view, state, &family, cx);
         content.agents(view, state, card, &family, cx);
         let notes = idea_view::detail_rows(view, state, &card.idea, cx);
         let needs = crate::ideas::needs(&state.nucleus.ideas, &family, |tab| idea_view::is_waiting(tab, cx));
@@ -401,6 +401,7 @@ mod tests {
             ("label", "color", None),
         ] {
             let event = Event::Question {
+                summary: String::new(),
                 id: id.into(),
                 text: format!("Choose {id}"),
                 options: options.clone(),

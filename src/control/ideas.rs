@@ -10,10 +10,10 @@ pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, t
 Replies are JSON, except tree.
 
   nucli idea add <idea> <title> [--parent <idea>|-] [--tab <tab>] [--status <status>] [--color <color>]
-                 [--text <text>]             add an idea under <parent>, else under the plan (made when
+                 [--text <text>] [--summary <summary>]             add an idea under <parent>, else under the plan (made when
                                               missing); --parent - makes it a card of its own
   nucli idea title <idea> <title>             rename an idea
-  nucli idea text <idea> <text>               set its details (Markdown; \\n starts a new line)
+  nucli idea text <idea> <text> [--summary <summary>]               set its details (Markdown; \\n starts a new line)
   nucli idea move <idea> <status>             set its status: todo, working, blocked, review, done or
                                               dropped (not needed); todo keeps a question, blocker or
                                               waiting agent in To Do
@@ -32,13 +32,13 @@ Replies are JSON, except tree.
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
   nucli idea list                             the ideas you see: progress, blockers, results, open questions
   nucli idea show <idea>                      an idea and its activity, in order
-  nucli idea step <idea> <step> <text>        plan a step
+  nucli idea step <idea> <step> <text> [--summary <summary>]        plan a step
   nucli idea done <idea> <step>               complete a step
-  nucli idea report <idea> <text>             say in one line what you did
-  nucli idea block <idea> <blocker> <text>    report what blocks you
+  nucli idea report <idea> <text> [--summary <summary>]             record what you did
+  nucli idea block <idea> <blocker> <text> [--summary <summary>]    report what blocks you
   nucli idea unblock <idea> <blocker>         clear a blocker
-  nucli idea result <idea> <text>             report a result
-  nucli idea ask <idea> [--about <descendant>] <question> <text> [<option>...]
+  nucli idea result <idea> <text> [--summary <summary>]             report a result
+  nucli idea ask <idea> [--about <descendant>] <question> <text> [<option>...] [--summary <summary>]
                                               ask on the idea that the decision concerns, with options
                                               in order and the recommendation first; use --about when
                                               asking from a parent about a descendant. The answer comes
@@ -51,6 +51,7 @@ An agent works on the ideas assigned to it and may move and describe them; the u
 Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
 IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
 and question IDs within their idea. Repeating a command changes nothing.
+Use --summary for a single sentence (up to 120 characters) visible to the user. Keep full Markdown details in text.
 Put every user decision on its idea with nucli idea ask. Keep decision options out of idea text and notes.
 Permission prompts stay with nucli screen and nucli keys, change reviews with nucli review.
 ";
@@ -70,6 +71,39 @@ fn text(value: &str) -> Result<String, String> {
         true => Err("Give a text that is not empty.".into()),
         false => Ok(value.into()),
     }
+}
+
+fn validate_summary(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.contains(['\n', '\r']) || value.chars().count() > ideas::SUMMARY_LIMIT {
+        return Err(format!(
+            "--summary must be one nonempty line of at most {} characters. Shorten it.",
+            ideas::SUMMARY_LIMIT
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn summary_flag<'a>(args: &'a [&'a str]) -> Result<(&'a [&'a str], String), String> {
+    match args {
+        [rest @ .., "--summary", value] => Ok((rest, validate_summary(value)?)),
+        [.., "--summary"] => Err("--summary needs a short sentence.".into()),
+        _ => Ok((args, String::new())),
+    }
+}
+
+fn content(words: &str, rest: &[&str]) -> Result<(String, String), String> {
+    let (rest, summary) = summary_flag(rest)?;
+    if !rest.is_empty() {
+        return Err("Use <text> [--summary <summary>].".into());
+    }
+    Ok((words.to_string(), summary))
+}
+
+fn full_idea(mut idea: Idea) -> Idea {
+    idea.fork = None;
+    idea.fill_summaries();
+    idea
 }
 
 fn json(value: impl Serialize) -> Result<String, String> {
@@ -122,10 +156,11 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 Ok(())
             })
         }
-        ["text", idea, words] => {
-            let body = super::unescape(words).trim_end().to_string();
+        ["text", idea, words, rest @ ..] => {
+            let (body, summary) = content(words, rest)?;
             edit(caller, &actor, idea, false, cx, move |_, idea| {
-                idea.text = body;
+                idea.text = super::unescape(&body).trim_end().to_string();
+                idea.summary = summary;
                 Ok(())
             })
         }
@@ -208,9 +243,8 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
             let store = store::store(cx).read(cx);
             let ideas = &store.workspace(&workspace).ok_or("The workspace is closed.")?.nucleus.ideas;
-            let mut idea = ideas.iter().find(|known| known.id == *idea).cloned().ok_or("The idea is gone.")?;
-            idea.fork = None;
-            json(idea)
+            let idea = ideas.iter().find(|known| known.id == *idea).cloned().ok_or("The idea is gone.")?;
+            json(full_idea(idea))
         }
         ["assign", idea, tab, note @ ..] if note.len() <= 1 => {
             if !actor.manages() {
@@ -231,16 +265,28 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             }
             assign(caller, actor, id(idea)?, tab, None, Some(parent.to_string()), cx)
         }
-        ["step", idea, step, words] => {
-            record(caller, actor, idea, Event::Step { id: id(step)?, text: text(words)? }, cx)
+        ["step", idea, step, words, rest @ ..] => {
+            let (text, summary) = content(words, rest)?;
+            let text = self::text(&text)?;
+            record(caller, actor, idea, Event::Step { id: id(step)?, text, summary }, cx)
         }
         ["done", idea, step] => record(caller, actor, idea, Event::Done { step: id(step)? }, cx),
-        ["report", idea, words] => record(caller, actor, idea, Event::Action { text: text(words)? }, cx),
-        ["block", idea, blocker, words] => {
-            record(caller, actor, idea, Event::Blocker { id: id(blocker)?, text: text(words)? }, cx)
+        ["report", idea, words, rest @ ..] => {
+            let (text, summary) = content(words, rest)?;
+            let text = self::text(&text)?;
+            record(caller, actor, idea, Event::Action { text, summary }, cx)
+        }
+        ["block", idea, blocker, words, rest @ ..] => {
+            let (text, summary) = content(words, rest)?;
+            let text = self::text(&text)?;
+            record(caller, actor, idea, Event::Blocker { id: id(blocker)?, text, summary }, cx)
         }
         ["unblock", idea, blocker] => record(caller, actor, idea, Event::Unblocked { blocker: id(blocker)? }, cx),
-        ["result", idea, words] => record(caller, actor, idea, Event::Result { text: text(words)? }, cx),
+        ["result", idea, words, rest @ ..] => {
+            let (text, summary) = content(words, rest)?;
+            let text = self::text(&text)?;
+            record(caller, actor, idea, Event::Result { text, summary }, cx)
+        }
         ["ask", idea, args @ ..] => record(caller, actor, idea, question_event(args)?, cx),
         ["answer", idea, question, words] => {
             record(caller, actor, idea, Event::Answer { question: id(question)?, text: text(words)? }, cx)
@@ -257,8 +303,9 @@ fn question_event(args: &[&str]) -> Result<Event, String> {
     let [question, words, options @ ..] = args else {
         return Err("Run `nucli idea help` for the question syntax.".into());
     };
+    let (options, summary) = summary_flag(options)?;
     let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
-    Ok(Event::Question { id: id(question)?, text: text(words)?, options, about })
+    Ok(Event::Question { summary, id: id(question)?, text: text(words)?, options, about })
 }
 
 fn manages(actor: &Actor) -> Result<(), String> {
@@ -331,6 +378,10 @@ fn edit(
 struct Summary<'a> {
     id: &'a str,
     title: &'a str,
+    text: &'a str,
+    summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log: Option<Vec<ideas::Entry>>,
     status: &'a str,
     tab: Option<&'a str>,
     note: Option<&'a str>,
@@ -345,6 +396,9 @@ fn summary(idea: &Idea) -> Summary<'_> {
     Summary {
         id: &idea.id,
         title: idea.title(),
+        text: &idea.text,
+        summary: idea.summary(),
+        log: None,
         status: idea.status.name(),
         tab: idea.tab.as_deref().map(crate::control::short),
         note: idea.note.as_deref(),
@@ -375,8 +429,12 @@ fn add(
             "--status" => fresh.status = status_named(value)?,
             "--color" => fresh.color = Some(super::color_named(value)?),
             "--text" => fresh.text = super::unescape(value).trim_end().to_string(),
+            "--summary" => fresh.summary = validate_summary(value)?,
             _ => return Err(format!("Unknown option {flag}. Run `nucli idea help`.")),
         }
+    }
+    if fresh.text.is_empty() && !fresh.summary.is_empty() {
+        fresh.text = fresh.summary.clone();
     }
     fresh.parent = parent;
     let workspace = match &fresh.tab {
@@ -406,9 +464,12 @@ fn add(
     json(format!("Added idea {id}."))
 }
 
-fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
+pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
     if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
-        let line = format!("[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it.");
+        let line = format!(
+            "[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it. {}",
+            crate::nucleus::skills::SUMMARY_CUE
+        );
         session.update(cx, |session, _| session.inbox.push(line));
     }
 }
@@ -436,6 +497,8 @@ fn tree(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
 fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, store: &Store, lines: &mut Vec<String>, cx: &App) {
     if idea.visible_to(actor) {
         let mut parts = vec![format!("{}{} · {}", "  ".repeat(depth), idea.id, idea.title())];
+        let summary = idea.summary();
+        parts.extend((!summary.is_empty()).then_some(summary));
         parts.extend((idea.status != Status::Todo).then(|| idea.status.name().to_string()));
         parts.extend(idea.tab.as_ref().map(|tab| {
             let state = store.session(tab).map(|session| super::status(session.read(cx))).unwrap_or("closed".into());
@@ -460,6 +523,9 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
     struct Summary<'a> {
         id: &'a str,
         title: &'a str,
+        text: &'a str,
+        summary: String,
+        log: Vec<ideas::Entry>,
         status: &'a str,
         tab: Option<&'a str>,
         note: Option<&'a str>,
@@ -482,6 +548,9 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
         .map(|idea| Summary {
             id: &idea.id,
             title: idea.title(),
+            text: &idea.text,
+            summary: idea.summary(),
+            log: full_idea(idea.clone()).log,
             status: idea.status.name(),
             tab: idea.tab.as_deref().map(crate::control::short),
             note: idea.note.as_deref(),
@@ -582,10 +651,26 @@ mod move_tests {
     use super::*;
 
     #[test]
+    fn explicit_summary_is_validated_and_question_options_survive() {
+        let long = "x".repeat(ideas::SUMMARY_LIMIT + 1);
+        assert!(validate_summary(&long).unwrap_err().contains("120"));
+        assert!(validate_summary("two\nlines").is_err());
+        assert_eq!(validate_summary(&"é".repeat(ideas::SUMMARY_LIMIT)).unwrap().chars().count(), ideas::SUMMARY_LIMIT);
+        let event =
+            question_event(&["q", "Full question. Details.", "Yes", "No", "--summary", "Choose an option"]).unwrap();
+        assert_eq!(event.summary(), "Choose an option");
+        assert!(
+            matches!(event, Event::Question { options, text, .. } if options == ["Yes", "No"] && text == "Full question. Details.")
+        );
+        assert!(content("full", &["--summary", &long]).is_err());
+    }
+
+    #[test]
     fn ask_preserves_options_and_accepts_a_descendant() {
         assert_eq!(
             question_event(&["--about", "panel", "color", "Which color?", "Amber", "Blue"]),
             Ok(Event::Question {
+                summary: String::new(),
                 id: "color".into(),
                 text: "Which color?".into(),
                 options: vec!["Amber".into(), "Blue".into()],
@@ -618,8 +703,14 @@ mod move_tests {
             ..Default::default()
         };
         for event in [
-            Event::Question { about: None, id: "ask".into(), text: "Choose".into(), options: vec![] },
-            Event::Blocker { id: "access".into(), text: "Access".into() },
+            Event::Question {
+                summary: String::new(),
+                about: None,
+                id: "ask".into(),
+                text: "Choose".into(),
+                options: vec![],
+            },
+            Event::Blocker { summary: String::new(), id: "access".into(), text: "Access".into() },
         ] {
             let mut family = vec![root.clone(), child.clone()];
             ideas::record(&mut family, "child", Actor::Tab("child-agent".into()), event).unwrap();
@@ -633,9 +724,9 @@ pub(super) const FORK_HELP: &str = "Work on this idea and its subplan.
   nucli idea tree
   nucli idea show <idea>
   nucli idea title <idea> <title>
-  nucli idea text <idea> <text>
-  nucli idea step <idea> <step> <text>
-  nucli idea ask <idea> [--about <descendant>] <question> <text> <option>...
+  nucli idea text <idea> <text> [--summary <summary>]
+  nucli idea step <idea> <step> <text> [--summary <summary>]
+  nucli idea ask <idea> [--about <descendant>] <question> <text> <option>... [--summary <summary>]
   nucli idea propose <idea> <summary>
 Questions and proposals wait for the user's approval in the Board.";
 
@@ -663,6 +754,7 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
                 .iter()
                 .map(|idea| {
                     let mut item = summary(idea);
+                    item.log = Some(full_idea((*idea).clone()).log);
                     if idea.id == root_id {
                         item.parent = None;
                     }
@@ -675,27 +767,33 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
             if idea.id == root_id {
                 idea.parent = None;
             }
-            idea.fork = None;
-            json(idea)
+            json(full_idea(idea))
         }
-        ["title" | "text", target, value] => {
+        ["title" | "text", target, value, rest @ ..] => {
             let target = fork_target(&family, target)?.id.clone();
             let title = words[0] == "title";
-            let value =
-                if title { text(value)?.trim().to_owned() } else { super::unescape(value).trim_end().to_owned() };
+            let (value, summary) = if title && rest.is_empty() {
+                (text(value)?.trim().to_owned(), String::new())
+            } else if !title {
+                content(value, rest)?
+            } else {
+                return Err("Use title <idea> <title>.".into());
+            };
             ideas::change(&workspace, cx, move |nucleus| {
                 let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == target).ok_or("The idea is gone.")?;
                 if title {
                     idea.title = value;
                 } else {
-                    idea.text = value;
+                    idea.text = super::unescape(&value).trim_end().to_string();
+                    idea.summary = summary;
                 }
-                json(summary(idea))
+                json(self::summary(idea))
             })
         }
-        ["step", target, step, words] => {
+        ["step", target, step, words, rest @ ..] => {
             let target = fork_target(&family, target)?.id.clone();
-            let event = Event::Step { id: id(step)?, text: text(words)? };
+            let (text, summary) = content(words, rest)?;
+            let event = Event::Step { summary, id: id(step)?, text: self::text(&text)? };
             match ideas::record_in(&workspace, &target, actor, event, cx)? {
                 Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
             }

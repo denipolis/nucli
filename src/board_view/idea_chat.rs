@@ -81,8 +81,10 @@ fn answer(
     });
 }
 
-fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
-    let Event::Question { id, text, options, .. } = &entry.event else { unreachable!() };
+fn question(view: &WorkspaceView, idea: &crate::ideas::Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
+    let Event::Question { id, options, about, .. } = &entry.event else { unreachable!() };
+    let member = idea.id.as_str();
+    let subject = about.as_deref().unwrap_or(member);
     let theme = ui::theme(cx);
     let choices = options.iter().enumerate().map(|(index, option)| (index, "○", option.clone())).chain([(
         0,
@@ -90,8 +92,12 @@ fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElem
         "Other…".to_owned(),
     )]);
     let rows = choices.enumerate().map(|(at, (initial, glyph, label))| {
-        let asked =
-            Asked { idea: member.to_owned(), question: id.clone(), title: text.clone(), options: options.clone() };
+        let asked = Asked {
+            idea: member.to_owned(),
+            question: id.clone(),
+            title: format!("{subject} · {}", entry.event.summary()),
+            options: options.clone(),
+        };
         let key = SharedString::from(format!("idea-chat-option-{member}-{id}-{at}"));
         note_ui::option(key, glyph, label, None, &theme).on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
@@ -113,7 +119,14 @@ fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElem
                 .flex()
                 .gap(px(note_ui::GAP))
                 .child(note_ui::mark(icons::QUESTION, theme.orange))
-                .child(div().flex_1().min_w_0().child(text.clone())),
+                .child(div().flex_1().min_w_0().child(crate::idea_view::content::entry(
+                    view,
+                    idea,
+                    entry,
+                    entry.event.summary(),
+                    cx,
+                )))
+                .children(about.as_ref().map(|about| note_ui::chip("", about.clone(), theme.faint))),
         )
         .children(rows)
         .into_any_element()
@@ -146,9 +159,9 @@ fn transcript(
     let asked: Vec<AnyElement> = card
         .family(state)
         .into_iter()
-        .flat_map(|member| member.open_questions().map(move |entry| (member.id.as_str(), entry)))
+        .flat_map(|member| member.open_questions().map(move |entry| (member, entry)))
         .filter(|(_, entry)| matches!(entry.by, crate::ideas::Actor::Fork(_)))
-        .map(|(member, entry)| question(member, entry, cx))
+        .map(|(member, entry)| question(view, member, entry, cx))
         .collect();
     let handoffs = fork.handoffs.iter().map(|handoff| {
         let state = if handoff.sent { "Sent to Nucleus" } else { "Queued for Nucleus" };

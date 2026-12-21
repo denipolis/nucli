@@ -3,8 +3,9 @@
 The commands below cover the usual work; `nucli idea help` lists the rest. Replies are JSON, except `nucli idea tree`.
 
 - Read the work with `nucli idea tree`, `nucli idea list` (every idea with its status and tab, so it finds the idea of a tab) and `nucli idea show <idea>`.
-- Write with `nucli idea add <idea> '<title>' [--parent <idea>] [--text '<details>']`, `nucli idea text <idea> '<details>'`, `nucli idea report <idea> '<what you did>'` and `nucli idea result <idea> '<result>'`.
-- Track steps and blockers with `nucli idea step <idea> <step> '<text>'`, `nucli idea done <idea> <step>`, `nucli idea block <idea> <blocker> '<text>'` and `nucli idea unblock <idea> <blocker>`.
+- Give every description, step, blocker, question, report and result a one-sentence `--summary` of at most 120 characters. State the outcome or next action and where it applies. Keep implementation details, test evidence, commit references and links in the full Markdown text. Use `nucli idea show` or `list` for both. Use clickable Markdown links and absolute file paths with optional line numbers.
+- Write with `nucli idea add <idea> '<title>' [--parent <idea>] [--text '<details>'] [--summary '<short summary>']`, `nucli idea text <idea> '<details>' --summary '<short summary>'`, `nucli idea report <idea> '<what you did>' --summary '<short summary>'` and `nucli idea result <idea> '<result>' --summary '<short summary>'`.
+- Track steps and blockers with `nucli idea step <idea> <step> '<text>' --summary '<short summary>'`, `nucli idea done <idea> <step>`, `nucli idea block <idea> <blocker> '<text>' --summary '<short summary>'` and `nucli idea unblock <idea> <blocker>`.
 - Answer a routine idea question with `nucli idea answer <idea> <question> <answer>`; ask the user about the rest.
 {{plan}}
 

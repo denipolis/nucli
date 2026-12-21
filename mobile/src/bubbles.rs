@@ -32,15 +32,17 @@ pub fn label(link: &ChatLink) -> String {
     format!("{}{name}{suffix}", if link.token.starts_with('@') { "@" } else { "" })
 }
 
+pub(crate) fn link_word(word: &str) -> &str {
+    word.trim_start_matches(TRIM).trim_end_matches(|character| TRIM.contains(&character) || ".:…".contains(character))
+}
+
 fn tokens(line: &str, links: &HashMap<String, ChatLink>) -> Vec<(Range<usize>, ChatLink)> {
     let mut found = Vec::new();
     let mut at = 0;
     for word in line.split_whitespace() {
         let start = at + line[at..].find(word).unwrap_or(0);
         at = start + word.len();
-        let trimmed = word
-            .trim_start_matches(TRIM)
-            .trim_end_matches(|character| TRIM.contains(&character) || ".:".contains(character));
+        let trimmed = link_word(word);
         let offset = word.find(trimmed).unwrap_or(0);
         if let Some(link) = links.get(trimmed).or_else(|| links.get(word)) {
             let token = if links.contains_key(trimmed) { trimmed } else { word };

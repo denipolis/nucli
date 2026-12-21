@@ -205,6 +205,7 @@ mod tests {
         let mut state = Workspace::new("Test");
         state.nucleus.ideas.push(Idea { id: "banner".into(), tab: Some("web".into()), ..Default::default() });
         let event = Event::Question {
+            summary: String::new(),
             about: None,
             id: "tone".into(),
             text: "Tone?".into(),

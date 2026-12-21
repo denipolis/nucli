@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use gpui::App;
 
 use super::mirror_id;
-use super::protocol::{NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteNote, RemoteNucleus, RemoteReview};
+use super::protocol::{
+    NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteIdea, RemoteNote, RemoteNucleus, RemoteReview,
+};
 use super::wire::Key;
 use crate::ideas::Pick;
 use crate::persist::{Check, Hosted, Note, Side};
@@ -21,6 +23,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         tab,
         profile: nucleus.profile.clone(),
         starting: nucleus.starting,
+        ideas: Some(nucleus.ideas.iter().map(idea_out).collect()),
         notes: nucleus.notes.iter().map(|note| note_out(note, &nucleus.ideas, store, cx)).collect(),
         hidden: nucleus
             .ideas
@@ -38,6 +41,67 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
             .filter(|review| review.workspace == workspace.id)
             .map(|review| review_out(review, store, cx))
             .collect(),
+    }
+}
+
+fn idea_out(idea: &crate::ideas::Idea) -> RemoteIdea {
+    let check = match &idea.check {
+        Some(Check::Pending) => Some(RemoteCheck { item: idea.title().to_string(), reason: None }),
+        _ => idea
+            .rejected()
+            .map(|reason| RemoteCheck { item: idea.title().to_string(), reason: Some(reason.to_string()) }),
+    };
+    RemoteIdea {
+        id: idea.id.clone(),
+        title: idea.title.clone(),
+        text: idea.text.clone(),
+        summary: idea.summary.clone(),
+        tab: idea.tab.clone(),
+        status: idea.status,
+        color: idea.color,
+        note: idea.note.clone(),
+        hidden: idea.hidden,
+        parked: idea.parked,
+        parent: idea.parent.clone(),
+        log: idea.log.clone(),
+        check,
+    }
+}
+
+fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
+    use crate::ideas::{Actor, Event, Idea};
+    let mut log = idea.log.clone();
+    let actor = |actor: &mut Actor| {
+        if let Actor::Tab(tab) = actor {
+            *tab = mirror_id(key, tab);
+        }
+    };
+    for entry in &mut log {
+        actor(&mut entry.by);
+        match &mut entry.event {
+            Event::Message { to, .. } => actor(to),
+            Event::Child { tab, .. } => *tab = mirror_id(key, tab),
+            _ => {}
+        }
+    }
+    Idea {
+        id: idea.id.clone(),
+        title: idea.title.clone(),
+        text: idea.text.clone(),
+        summary: idea.summary.clone(),
+        tab: idea.tab.as_ref().map(|tab| mirror_id(key, tab)),
+        status: idea.status,
+        color: idea.color,
+        note: idea.note.clone(),
+        hidden: idea.hidden,
+        parked: idea.parked,
+        parent: idea.parent.clone(),
+        log,
+        check: idea.check.as_ref().map(|check| match &check.reason {
+            Some(reason) => Check::Rejected(reason.clone(), Instant::now()),
+            None => Check::Pending,
+        }),
+        ..Default::default()
     }
 }
 
@@ -179,6 +243,13 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
             };
             pick_item(&id, &note, &item, pick, cx)
         }
+        NucleusAction::IdeaEvent { idea, event } => {
+            use crate::ideas::{Actor, Event};
+            if !matches!(event, Event::Done { .. } | Event::Unblocked { .. } | Event::Answer { .. }) {
+                return Err("Unsupported idea action.".into());
+            }
+            crate::ideas::record_in(&id, &idea, Actor::User, event, cx)?;
+        }
         NucleusAction::New { text, position, left } => crate::nucleus::add_note(&id, text, position, side(left), cx),
         NucleusAction::Approve { review, said } => return crate::review::approve(&id, review, said, false, cx),
         NucleusAction::StageAndApprove { review, said } => {
@@ -223,7 +294,17 @@ pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) 
     nucleus.ideas.clear();
     let tabs: Vec<String> = remote.all_projects().flat_map(|project| project.tabs.clone()).collect();
     let nucleus = &mut remote.nucleus;
-    crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
+    if let Some(ideas) = &shared.ideas {
+        nucleus.ideas = ideas.iter().map(|idea| idea_in(idea, key)).collect();
+        for note in &mut nucleus.notes {
+            if nucleus.ideas.iter().any(|idea| idea.note.as_ref() == Some(&note.name)) {
+                note.text.clear();
+                note.checks.clear();
+            }
+        }
+    } else {
+        crate::ideas::migrate(&mut nucleus.notes, &mut nucleus.ideas, &tabs);
+    }
     let hidden: Vec<&str> = shared.hidden.iter().map(|note| note.name.as_str()).collect();
     for idea in nucleus.ideas.iter_mut().filter(|idea| idea.note.as_deref().is_some_and(|name| hidden.contains(&name)))
     {
@@ -304,6 +385,33 @@ pub fn note_changes(before: &Note, after: &Note) -> Vec<NucleusAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_ideas_keep_details_and_mirror_their_agents() {
+        use crate::ideas::{Actor, Entry, Event, Idea};
+        let key = [7; 32];
+        let idea = Idea {
+            id: "sample".into(),
+            text: "Full task description.".into(),
+            summary: "Review sample".into(),
+            tab: Some("worker".into()),
+            log: vec![Entry {
+                at: 1,
+                time: 0,
+                by: Actor::Tab("worker".into()),
+                event: Event::Result { text: "Full result with evidence.".into(), summary: "Ready".into() },
+            }],
+            ..Default::default()
+        };
+        let shared = RemoteNucleus { ideas: Some(vec![idea_out(&idea)]), ..Default::default() };
+        let shared: RemoteNucleus = serde_json::from_str(&serde_json::to_string(&shared).unwrap()).unwrap();
+        let remote = idea_in(&shared.ideas.unwrap()[0], &key);
+        assert_eq!(remote.text, idea.text);
+        assert_eq!(remote.summary, idea.summary);
+        assert_eq!(remote.tab.as_deref(), Some(mirror_id(&key, "worker").as_str()));
+        assert_eq!(remote.log[0].by, Actor::Tab(mirror_id(&key, "worker")));
+        assert_eq!(remote.log[0].event, idea.log[0].event);
+    }
 
     #[test]
     fn sends_only_what_the_user_changed_on_a_note() {

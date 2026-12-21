@@ -1031,6 +1031,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .unwrap_or(None),
             None => None,
         };
+        if let Some(task) = &task {
+            ideas::tell_assigned(task, &id, cx);
+        }
         let place = store
             .read(cx)
             .workspace(&workspace)

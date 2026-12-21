@@ -34,7 +34,7 @@ pub fn token_at(line: &[char], column: usize) -> Option<(usize, usize, String)> 
     while start < end && matches!(line[start], '(' | '[' | '{') {
         start += 1;
     }
-    while end > start && matches!(line[end], ')' | ']' | '}' | '.' | ',' | ';' | ':' | '!' | '?') {
+    while end > start && matches!(line[end], ')' | ']' | '}' | '.' | ',' | ';' | ':' | '!' | '?' | '…') {
         end -= 1;
     }
     if column < start || column > end {

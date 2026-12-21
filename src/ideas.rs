@@ -15,170 +15,7 @@ pub const PLAN: &str = "plan";
 pub const VERSION: u32 = 1;
 pub const REJECTED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Actor {
-    User,
-    Nucleus,
-    Nucli,
-    Tab(String),
-    Fork(String),
-}
-
-impl Actor {
-    pub fn manages(&self) -> bool {
-        matches!(self, Self::User | Self::Nucleus)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Event {
-    Step {
-        id: String,
-        text: String,
-    },
-    Done {
-        step: String,
-    },
-    Action {
-        text: String,
-    },
-    Blocker {
-        id: String,
-        text: String,
-    },
-    Unblocked {
-        blocker: String,
-    },
-    Result {
-        text: String,
-    },
-    Question {
-        id: String,
-        text: String,
-        options: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        about: Option<String>,
-    },
-    Answer {
-        question: String,
-        text: String,
-    },
-    Child {
-        idea: String,
-        tab: String,
-    },
-    Message {
-        to: Actor,
-        text: String,
-    },
-}
-
-impl Event {
-    fn declares(&self) -> Option<&str> {
-        match self {
-            Event::Step { id, .. } | Event::Blocker { id, .. } | Event::Question { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-
-    fn closes(&self) -> Option<&str> {
-        match self {
-            Event::Done { step: id } | Event::Unblocked { blocker: id } | Event::Answer { question: id, .. } => {
-                Some(id)
-            }
-            _ => None,
-        }
-    }
-
-    fn pairs_with(&self, declared: &Event) -> bool {
-        matches!(
-            (self, declared),
-            (Event::Done { .. }, Event::Step { .. })
-                | (Event::Unblocked { .. }, Event::Blocker { .. })
-                | (Event::Answer { .. }, Event::Question { .. })
-        )
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Entry {
-    pub at: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub time: u64,
-    pub by: Actor,
-    #[serde(flatten)]
-    pub event: Event,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    #[default]
-    #[serde(alias = "postponed")]
-    Todo,
-    Working,
-    Blocked,
-    Review,
-    Done,
-    Dropped,
-}
-
-impl Status {
-    pub const ALL: [Status; 6] =
-        [Status::Todo, Status::Working, Status::Blocked, Status::Review, Status::Done, Status::Dropped];
-    pub const GROUPS: [Status; 5] = [Status::Working, Status::Blocked, Status::Review, Status::Todo, Status::Done];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Status::Todo => "todo",
-            Status::Working => "working",
-            Status::Blocked => "blocked",
-            Status::Review => "review",
-            Status::Done => "done",
-            Status::Dropped => "dropped",
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Status::Todo => "To Do",
-            Status::Working => "Working",
-            Status::Blocked => "Has Blockers",
-            Status::Review => "Review",
-            Status::Done => "Done",
-            Status::Dropped => "Not needed",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Status> {
-        let text = text.trim().to_lowercase().replace(['-', '_'], " ");
-        let found = match text.as_str() {
-            "todo" | "to do" => Status::Todo,
-            "blocked" | "has blockers" | "needs you" => Status::Blocked,
-            "not needed" | "closed" => Status::Dropped,
-            _ => *Status::ALL.iter().find(|status| status.name() == text)?,
-        };
-        Some(found)
-    }
-
-    pub fn saved(text: &str) -> Option<Status> {
-        serde_json::from_value(text.trim().to_lowercase().into()).ok()
-    }
-
-    pub fn open(self) -> bool {
-        !matches!(self, Status::Done | Status::Dropped)
-    }
-
-    pub fn group(self) -> Status {
-        if self == Status::Dropped { Status::Done } else { self }
-    }
-
-    fn is_todo(&self) -> bool {
-        *self == Status::Todo
-    }
-}
+pub use nucli_core::ideas::{Actor, Entry, Event, SUMMARY_LIMIT, Status, preview};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Idea {
@@ -187,6 +24,8 @@ pub struct Idea {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
     #[serde(default, skip_serializing_if = "Status::is_todo")]
@@ -212,6 +51,17 @@ pub struct Idea {
 }
 
 impl Idea {
+    pub fn summary(&self) -> String {
+        preview(&self.text, &self.summary)
+    }
+
+    pub fn fill_summaries(&mut self) {
+        self.summary = self.summary();
+        for entry in &mut self.log {
+            entry.event.fill_summary();
+        }
+    }
+
     pub fn title(&self) -> &str {
         if self.title.is_empty() { &self.id } else { &self.title }
     }
@@ -243,11 +93,11 @@ impl Idea {
         self.log.iter().find(|entry| entry.event.closes() == Some(id))
     }
 
-    pub fn steps(&self) -> Vec<(&str, bool)> {
+    pub fn steps(&self) -> Vec<(String, bool)> {
         self.log
             .iter()
             .filter_map(|entry| match &entry.event {
-                Event::Step { id, text } => Some((text.as_str(), self.closed(id).is_some())),
+                Event::Step { id, .. } => Some((entry.event.summary(), self.closed(id).is_some())),
                 _ => None,
             })
             .collect()
@@ -262,17 +112,17 @@ impl Idea {
         self.log
             .iter()
             .filter_map(|entry| match &entry.event {
-                Event::Blocker { id, text } if self.closed(id).is_none() => Some(text.as_str()),
+                Event::Blocker { id, text, .. } if self.closed(id).is_none() => Some(text.as_str()),
                 _ => None,
             })
             .collect()
     }
 
-    pub fn open_blockers(&self) -> Vec<(&str, &str)> {
+    pub fn open_blockers(&self) -> Vec<(&str, String)> {
         self.log
             .iter()
             .filter_map(|entry| match &entry.event {
-                Event::Blocker { id, text } if self.closed(id).is_none() => Some((id.as_str(), text.as_str())),
+                Event::Blocker { id, .. } if self.closed(id).is_none() => Some((id.as_str(), entry.event.summary())),
                 _ => None,
             })
             .collect()
@@ -282,7 +132,7 @@ impl Idea {
         self.log
             .iter()
             .filter_map(|entry| match &entry.event {
-                Event::Result { text } => Some(text.as_str()),
+                Event::Result { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -300,10 +150,6 @@ impl Idea {
 pub enum Recorded {
     New(Entry),
     Repeated(Entry),
-}
-
-fn is_zero(value: &u64) -> bool {
-    *value == 0
 }
 
 fn now() -> u64 {
@@ -373,18 +219,14 @@ pub fn pending_questions<'a>(ideas: &'a [Idea], family: &[&'a Idea]) -> Vec<(&'a
 pub enum Need<'a> {
     Agent { owner: &'a Idea, tab: &'a str },
     Question { owner: &'a Idea, entry: &'a Entry },
-    Blocker { owner: &'a Idea, id: &'a str, text: &'a str },
+    Blocker { owner: &'a Idea, id: &'a str, text: &'a str, entry: &'a Entry },
 }
 
 impl Need<'_> {
     pub fn text(&self) -> String {
         match self {
             Need::Agent { owner, .. } => format!("{} waits for you", owner.title()),
-            Need::Question { entry, .. } => match &entry.event {
-                Event::Question { text, .. } => text.clone(),
-                _ => String::new(),
-            },
-            Need::Blocker { text, .. } => (*text).to_string(),
+            Need::Question { entry, .. } | Need::Blocker { entry, .. } => entry.event.summary(),
         }
     }
 
@@ -406,10 +248,10 @@ pub fn needs<'a>(ideas: &'a [Idea], family: &[&'a Idea], waiting: impl Fn(&str) 
     }
     for &owner in family {
         for entry in &owner.log {
-            if let Event::Blocker { id, text } = &entry.event
+            if let Event::Blocker { id, text, .. } = &entry.event
                 && owner.closed(id).is_none()
             {
-                found.push(Need::Blocker { owner, id, text });
+                found.push(Need::Blocker { owner, id, text, entry });
             }
         }
     }
@@ -852,7 +694,7 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
         session.update(cx, |session, _| session.inbox.push(line));
     }
     match &entry.event {
-        Event::Question { id, text, options, about } if matches!(entry.by, Actor::Tab(_)) => {
+        Event::Question { id, text, options, about, .. } if matches!(entry.by, Actor::Tab(_)) => {
             let subject = about.as_ref().map_or_else(String::new, |about| format!(" about idea {about}"));
             let tab = tab.unwrap_or_default();
             let title = store.read(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
@@ -911,7 +753,7 @@ mod tests {
             Idea { id: "work".into(), parent: Some(PLAN.into()), tab: Some("agent".into()), ..Default::default() };
         let step = Idea { id: "step".into(), parent: Some("work".into()), ..Default::default() };
         ideas.extend([work, step]);
-        let block = Event::Blocker { id: "key".into(), text: "No key".into() };
+        let block = Event::Blocker { summary: String::new(), id: "key".into(), text: "No key".into() };
         record(&mut ideas, "work", Actor::Nucleus, block).unwrap();
         sync_notes(&mut notes, &mut ideas);
         (notes, ideas)
@@ -920,9 +762,15 @@ mod tests {
     #[test]
     fn lists_every_question_blocker_and_waiting_agent_once() {
         let (_, mut ideas) = board();
-        let ask = Event::Question { about: None, id: "q".into(), text: "Which db?".into(), options: Vec::new() };
+        let ask = Event::Question {
+            summary: String::new(),
+            about: None,
+            id: "q".into(),
+            text: "Which db?".into(),
+            options: Vec::new(),
+        };
         record(&mut ideas, "step", Actor::Nucleus, ask).unwrap();
-        let more = Event::Blocker { id: "second".into(), text: "No access".into() };
+        let more = Event::Blocker { summary: String::new(), id: "second".into(), text: "No access".into() };
         record(&mut ideas, "work", Actor::Nucleus, more).unwrap();
         let family = family(&ideas, ideas.iter().find(|idea| idea.id == "work").unwrap());
         let kinds = |needs: &[Need]| {
@@ -978,9 +826,15 @@ mod tests {
     fn a_hidden_card_stays_hidden_when_its_idea_changes() {
         let (mut notes, mut ideas) = board();
         remove_note(&mut notes, &mut ideas, "work");
-        let ask = Event::Question { about: None, id: "q".into(), text: "Which?".into(), options: Vec::new() };
+        let ask = Event::Question {
+            summary: String::new(),
+            about: None,
+            id: "q".into(),
+            text: "Which?".into(),
+            options: Vec::new(),
+        };
         record(&mut ideas, "work", Actor::Nucleus, ask).unwrap();
-        let block = Event::Blocker { id: "second".into(), text: "No access".into() };
+        let block = Event::Blocker { summary: String::new(), id: "second".into(), text: "No access".into() };
         record(&mut ideas, "work", Actor::Nucleus, block).unwrap();
         sync_notes(&mut notes, &mut ideas);
         assert!(notes.iter().all(|note| note.name != "work"));
@@ -1080,6 +934,7 @@ mod tests {
     fn answers_a_question_once() {
         let mut ideas = ideas();
         let ask = Event::Question {
+            summary: String::new(),
             about: None,
             id: "q".into(),
             text: "Which?".into(),
@@ -1104,7 +959,7 @@ mod tests {
     fn reporting_follows_the_tab_assigned_by_a_manager() {
         let mut ideas = vec![Idea { id: "feature".into(), ..Default::default() }];
         let assignment = |tab: &str| Idea { id: "feature".into(), tab: Some(tab.into()), ..Default::default() };
-        let report = || Event::Action { text: "Ran the fixtures".into() };
+        let report = || Event::Action { summary: String::new(), text: "Ran the fixtures".into() };
         let first = Actor::Tab("first-agent-tab".into());
         let next = Actor::Tab("next-agent-tab".into());
         assert_eq!(assign(&mut ideas, assignment("first-agent-tab"), Actor::User), Ok(true));
@@ -1141,7 +996,7 @@ mod tests {
     fn tracks_steps_blockers_and_results() {
         let mut ideas = ideas();
         let mut run = |by: Actor, event: Event| record(&mut ideas, "feature", by, event);
-        let step = |id: &str, text: &str| Event::Step { id: id.into(), text: text.into() };
+        let step = |id: &str, text: &str| Event::Step { summary: String::new(), id: id.into(), text: text.into() };
         assert!(run(agent(), step("parse", "Parse")).is_ok());
         assert!(run(agent(), step("write", "Write")).is_ok());
         assert!(run(agent(), step("parse", "Other")).is_err());
@@ -1149,12 +1004,17 @@ mod tests {
         assert!(matches!(run(agent(), Event::Done { step: "parse".into() }), Ok(Recorded::New(_))));
         assert!(matches!(run(Actor::Nucleus, Event::Done { step: "parse".into() }), Ok(Recorded::Repeated(_))));
         assert!(run(agent(), Event::Unblocked { blocker: "parse".into() }).is_err());
-        assert!(run(agent(), Event::Blocker { id: "key".into(), text: "No key".into() }).is_ok());
-        assert!(run(agent(), Event::Result { text: "Parser done".into() }).is_ok());
-        assert!(run(agent(), Event::Action { text: "Read the loader".into() }).is_ok());
-        assert!(matches!(run(agent(), Event::Result { text: "Parser done".into() }), Ok(Recorded::Repeated(_))));
+        assert!(
+            run(agent(), Event::Blocker { summary: String::new(), id: "key".into(), text: "No key".into() }).is_ok()
+        );
+        assert!(run(agent(), Event::Result { summary: String::new(), text: "Parser done".into() }).is_ok());
+        assert!(run(agent(), Event::Action { summary: String::new(), text: "Read the loader".into() }).is_ok());
+        assert!(matches!(
+            run(agent(), Event::Result { summary: String::new(), text: "Parser done".into() }),
+            Ok(Recorded::Repeated(_))
+        ));
         assert_eq!(ideas[0].progress(), (1, 2));
-        assert_eq!(ideas[0].steps(), [("Parse", true), ("Write", false)]);
+        assert_eq!(ideas[0].steps(), [("Parse".to_string(), true), ("Write".to_string(), false)]);
         assert_eq!(ideas[0].blockers(), ["No key"]);
         assert_eq!(ideas[0].results(), ["Parser done"]);
         assert!(record(&mut ideas, "feature", agent(), Event::Unblocked { blocker: "key".into() }).is_ok());
@@ -1252,7 +1112,13 @@ mod tests {
     #[test]
     fn survives_a_restart() {
         let mut ideas = ideas();
-        let ask = Event::Question { about: None, id: "q".into(), text: "Which?".into(), options: Vec::new() };
+        let ask = Event::Question {
+            summary: String::new(),
+            about: None,
+            id: "q".into(),
+            text: "Which?".into(),
+            options: Vec::new(),
+        };
         assert!(record(&mut ideas, "feature", agent(), ask).is_ok());
         let file = crate::persist::NucleusFile { ideas: ideas.clone(), ..Default::default() };
         let back: crate::persist::NucleusFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
@@ -1277,7 +1143,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let step = Event::Step { id: "sample".into(), text: "Check sample".into() };
+        let step = Event::Step { summary: String::new(), id: "sample".into(), text: "Check sample".into() };
         record(&mut file.ideas, "alpha", Actor::User, step).unwrap();
         sync_notes(&mut file.notes, &mut file.ideas);
         assert_eq!(

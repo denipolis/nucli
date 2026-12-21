@@ -59,7 +59,7 @@ impl Reply {
         if nucleus::watch_only(view, cx) {
             return;
         }
-        let title = format!("Reply · {}", self.item.lines().next().unwrap_or(&self.idea));
+        let title = format!("Reply · {}", crate::ideas::preview(&self.item, ""));
         let reply = self.clone();
         if self.task {
             crate::answer::dialog(view, &title, &[], 0, window, cx, move |view, answer, cx| {

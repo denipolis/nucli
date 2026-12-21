@@ -180,13 +180,14 @@ mod tests {
                     at: 1,
                     time: 0,
                     by: Actor::Nucleus,
-                    event: Event::Blocker { id: "key".into(), text: "No key".into() },
+                    event: Event::Blocker { summary: String::new(), id: "key".into(), text: "No key".into() },
                 },
                 Entry {
                     at: 2,
                     time: 0,
                     by: Actor::Nucleus,
                     event: Event::Question {
+                        summary: String::new(),
                         id: "q".into(),
                         text: "Which db?".into(),
                         options: Vec::new(),

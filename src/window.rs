@@ -52,6 +52,7 @@ pub struct WorkspaceView {
     pub settings: Option<crate::settings_view::SettingsPage>,
     pub nucleus_strip: gpui::ScrollHandle,
     pub board: crate::board_view::Board,
+    pub idea_details: std::collections::HashSet<String>,
     pub flash: crate::nucleus_view::Flash,
     _subscriptions: Vec<Subscription>,
 }
@@ -237,6 +238,7 @@ impl WorkspaceView {
             settings: None,
             nucleus_strip: Default::default(),
             board: crate::board_view::Board::new(cx),
+            idea_details: Default::default(),
             flash: Default::default(),
             _subscriptions: subscriptions,
         }

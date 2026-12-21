@@ -13,7 +13,7 @@ Run `nucli read <tab>`, check the result against the task and send the agent wha
 - Work that needs no look from the user: check its idea at once with `nucli idea check <idea>`.
 {{/}}
 {{task_notes}}
-- Record the result on its idea: `nucli idea result <idea> '<result>'`.
+- Record the result on its idea: `nucli idea result <idea> '<full result>' --summary '<short outcome>'`.
 {{/}}
 - Tell the user in a line or two. When nothing changed, update the ideas and say nothing.
 {{reviews}}
