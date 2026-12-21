@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 const RULE: &str = "─━═╌╍┄┅┈┉-";
 const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤'];
 const MARKERS: &[char] = &['❯', '›', '▶', '→'];
@@ -207,6 +209,40 @@ pub fn label(line: &str) -> String {
     line.trim_start().trim_start_matches(MARKERS).trim().to_string()
 }
 
+pub struct Tabs {
+    pub title: Option<String>,
+    pub current: usize,
+    pub labels: Vec<String>,
+}
+
+pub fn tabs(line: &str, marked: Range<usize>) -> Option<Tabs> {
+    let characters: Vec<char> = line.chars().collect();
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    let mut gap = 2;
+    for (column, &character) in characters.iter().enumerate() {
+        if character.is_whitespace() || ARROWS.contains(&character) {
+            gap += 1;
+            continue;
+        }
+        match parts.last_mut() {
+            Some((_, part)) if gap < 2 => {
+                part.extend(std::iter::repeat_n(' ', gap));
+                part.push(character);
+            }
+            _ => parts.push((column, character.to_string())),
+        }
+        gap = 0;
+    }
+    if !parts.last()?.1.ends_with("Submit") {
+        return None;
+    }
+    let mut current =
+        parts.iter().position(|(start, part)| *start < marked.end && marked.start < start + part.chars().count())?;
+    let title = (current > 0 && parts[0].1 == "Ask").then(|| parts.remove(0).1);
+    current -= usize::from(title.is_some());
+    Some(Tabs { title, current, labels: parts.into_iter().map(|(_, part)| part).collect() })
+}
+
 pub fn activity(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
     let recent: Vec<&str> = lines[last.saturating_sub(15)..=last]
@@ -375,6 +411,17 @@ mod tests {
             "{RULE_LINE}\n\n  Settings  Status  Config\n\n  ╭{RULE_LINE}╮\n  │ ⌕ Search settings…\n  ╰{RULE_LINE}╯\n\n  ❯ Auto-compact   on\n    Show tips      on\n\n  Esc to go back"
         );
         assert_eq!(input_rows(&screen(&panel, 20)), None);
+    }
+
+    #[test]
+    fn reads_the_marked_question_tab() {
+        let found = tabs("  Ask  Scope ✔  Symlink   Deps check   Submit", 16..25).unwrap();
+        assert_eq!(found.title.as_deref(), Some("Ask"));
+        assert_eq!(found.labels, ["Scope ✔", "Symlink", "Deps check", "Submit"]);
+        assert_eq!(found.current, 1);
+        let found = tabs("← ☐ Scope  ✔ Submit  →", 2..9).unwrap();
+        assert_eq!((found.current, found.labels.len()), (0, 2));
+        assert!(tabs("  12 + let ready = true;", 0..20).is_none());
     }
 
     #[test]

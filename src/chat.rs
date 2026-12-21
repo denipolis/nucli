@@ -3393,6 +3393,7 @@ fn question(
     top: usize,
     last: usize,
     columns: usize,
+    marked: impl Fn(usize) -> Option<std::ops::Range<usize>>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
@@ -3435,6 +3436,9 @@ fn question(
         let word = lines[row].split_whitespace().next().map_or(0, |word| word.chars().count());
         previous + 1 + word > columns.saturating_sub(4)
     };
+    let tabs = (top..=last.min(first))
+        .find_map(|row| marked(row).and_then(|marked| crate::strip::tabs(&lines[row], marked)).map(|tabs| (row, tabs)));
+    let tabbed = tabs.is_some();
     let mut paragraph: Option<(usize, String)> = None;
     let mut gap = true;
     for (row, line) in lines.iter().enumerate().take(last + 1).skip(top) {
@@ -3454,6 +3458,10 @@ fn question(
             continue;
         }
         gap = false;
+        if let Some((_, tabs)) = tabs.as_ref().filter(|(tab_row, _)| *tab_row == row) {
+            card = card.children(paragraph.take().map(prose)).child(question_tabs(tabs, theme, cx));
+            continue;
+        }
         if let Some(index) = option {
             let selected = row == current;
             let entity = cx.entity();
@@ -3489,15 +3497,53 @@ fn question(
     }
     card = card.children(paragraph.take().map(prose));
     let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
+    let switch = if tabbed { "←→ tabs  " } else { "" };
     let hint = if options.is_some() {
         format!(
-            "{} move  {check} choose {enter}  {close} cancel {esc}  or click to review an option",
+            "{} move  {switch}{check} choose {enter}  {close} cancel {esc}  or click to review an option",
             icons::KEY_UP_DOWN
         )
     } else {
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+}
+
+fn question_tabs(tabs: &crate::strip::Tabs, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> AnyElement {
+    let current = tabs.current;
+    let labels = tabs.labels.iter().enumerate().map(|(index, label)| {
+        let selected = index == current;
+        div()
+            .id(SharedString::from(format!("chat-question-tab-{index}")))
+            .px(px(8.0))
+            .cursor_pointer()
+            .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent).font_weight(FontWeight::BOLD))
+            .when(!selected, |this| this.text_color(theme.muted).hover(|style| style.bg(theme.hover)))
+            .child(label.clone())
+            .on_click(cx.listener(move |session, _, _, cx| {
+                cx.stop_propagation();
+                if !crate::answer::can_answer(session) {
+                    return;
+                }
+                let key = if index > current { '→' } else { '←' };
+                let application = session.terminal.mode().contains(TermMode::APP_CURSOR);
+                for _ in 0..index.abs_diff(current) {
+                    session.input(&crate::strip::arrow(key, application), cx);
+                }
+            }))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.0))
+        .mb(px(6.0))
+        .pb(px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .children(tabs.title.clone().map(|title| div().pr(px(8.0)).font_weight(FontWeight::BOLD).child(title)))
+        .children(labels)
+        .into_any_element()
 }
 
 fn cache_dialog(
@@ -4290,7 +4336,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
     let input = match asked {
-        Some((top, last)) => question(&lines, top, last, session.terminal.size().cols, &theme, cx),
+        Some((top, last)) => {
+            let marked = |row| session.terminal.marked(row);
+            question(&lines, top, last, session.terminal.size().cols, marked, &theme, cx)
+        }
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
     let header = crate::subagents::header(session, &theme, cx);

@@ -6,6 +6,7 @@ pub mod view;
 mod viewport;
 
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -16,8 +17,9 @@ use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -533,6 +535,21 @@ impl Terminal {
                 (0..term.columns()).map(|column| row[Column(column)].c).collect::<String>().trim_end().to_string()
             })
             .collect()
+    }
+
+    pub fn marked(&self, row: usize) -> Option<Range<usize>> {
+        let term = self.term.lock();
+        if row >= term.screen_lines() {
+            return None;
+        }
+        let cells = &term.grid()[Line(row as i32)];
+        let marked = |column: usize| {
+            let cell = &cells[Column(column)];
+            cell.flags.contains(Flags::INVERSE) || cell.bg != Color::Named(NamedColor::Background)
+        };
+        let start = (0..term.columns()).find(|&column| marked(column))?;
+        let end = (start..term.columns()).find(|&column| !marked(column)).unwrap_or(term.columns());
+        Some(start..end)
     }
 
     pub fn selection_text(&self) -> Option<String> {
