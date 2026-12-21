@@ -100,12 +100,20 @@ struct SessionState {
 }
 
 impl SessionState {
+    fn silence(&self) -> Duration {
+        if self.fast { FAST_SILENCE } else { SILENCE }
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 
     fn close(&self) {
         let _heard = self.heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_socket();
+    }
+
+    fn close_socket(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
             self.changed.notify_all();
@@ -119,16 +127,27 @@ impl SessionState {
         }
     }
 
+    fn expire_if_silent(&self) -> bool {
+        let heard = self.heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if heard.elapsed() >= self.silence() {
+            self.close_socket();
+        }
+        self.is_closed()
+    }
+
     fn responsive(&self) -> bool {
-        if self.fast
-            && !self.is_closed()
-            && let Ok(heard) = self.heard.lock()
-        {
-            let before = *heard;
-            drop(
-                self.changed
-                    .wait_timeout_while(heard, FAST_SILENCE + FAST_PING, |heard| *heard == before && !self.is_closed()),
-            );
+        if !self.fast {
+            return !self.expire_if_silent();
+        }
+        let heard = self.heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = *heard;
+        let remaining = self.silence().saturating_sub(before.elapsed());
+        let (heard, _) = self
+            .changed
+            .wait_timeout_while(heard, remaining, |heard| *heard == before && !self.is_closed())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if heard.elapsed() >= self.silence() {
+            self.close_socket();
         }
         !self.is_closed()
     }
@@ -314,14 +333,15 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
         heard: Mutex::new(Instant::now()),
         changed: Condvar::new(),
     });
-    let silence = if fast { FAST_SILENCE } else { SILENCE };
-    session.stream.set_read_timeout(Some(silence))?;
-    session.stream.set_write_timeout(Some(silence))?;
+    let silence = session.silence();
+    reader.stream.set_read_timeout(Some(silence))?;
+    writer.stream.set_write_timeout(Some(silence))?;
     shared.admit(key, &session)?;
     if !initiator && let Err(error) = writer.write(&greeting) {
         session.close();
         return Err(error);
     }
+    session.received();
     let (sender, frames) = channel::<Vec<u8>>();
     let outbox = Outbox { sender, queued: Arc::new(AtomicUsize::new(0)), session };
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
@@ -345,7 +365,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
                 Err(RecvTimeoutError::Timeout) => (ping.clone(), false),
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            if writer.write(&frame).is_err() {
+            if writing.session.expire_if_silent() || writer.write(&frame).is_err() {
                 break;
             }
             if queued {
@@ -357,8 +377,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     let shared = shared.clone();
     let reading = outbox;
     std::thread::spawn(move || {
-        while let Ok(bytes) = reader.read() {
-            reading.session.received();
+        while let Ok(bytes) = reader.read_with_progress(|| reading.session.received()) {
             match protocol::decode(&bytes) {
                 Some(Frame::Feed(tab, feed)) => {
                     let route = routes.lock().ok().and_then(|routes| routes.get(&tab).cloned());
@@ -834,6 +853,25 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_closes_a_silent_socket_without_a_socket_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        assert_eq!(server.read_timeout().unwrap(), None);
+        let session = SessionState {
+            stream: server,
+            initiator: false,
+            fast: true,
+            closed: AtomicBool::new(false),
+            heard: Mutex::new(Instant::now() - FAST_SILENCE),
+            changed: Condvar::new(),
+        };
+        assert!(!session.responsive());
+        assert!(session.is_closed());
+        drop(client);
+    }
+
+    #[test]
     fn dialing_is_single_flight_even_before_the_application_receives_the_connection() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
@@ -971,7 +1009,7 @@ mod tests {
         let NetEvent::Connected(host_link) = next(&mut host_events) else { panic!("host not connected") };
         assert!(!guest_link.outbox.session.fast);
         assert!(!host_link.outbox.session.fast);
-        assert_eq!(host_link.outbox.session.stream.read_timeout().unwrap(), Some(SILENCE));
+        assert_eq!(host_link.outbox.session.silence(), SILENCE);
         guest_link.outbox.close();
     }
 

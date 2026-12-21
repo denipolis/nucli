@@ -88,7 +88,7 @@ fn send_frame(stream: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(&frame)
 }
 
-fn read_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+fn read_frame(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut length = [0u8; 2];
     stream.read_exact(&mut length)?;
     let mut bytes = vec![0u8; u16::from_be_bytes(length) as usize];
@@ -150,11 +150,31 @@ pub struct Reader {
     buffer: Vec<u8>,
 }
 
+struct Receiving<'a, F> {
+    stream: &'a mut TcpStream,
+    received: F,
+}
+
+impl<F: FnMut()> Read for Receiving<'_, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.stream.read(buffer)?;
+        if count > 0 {
+            (self.received)();
+        }
+        Ok(count)
+    }
+}
+
 impl Reader {
     pub fn read(&mut self) -> io::Result<Vec<u8>> {
+        self.read_with_progress(|| {})
+    }
+
+    pub(super) fn read_with_progress(&mut self, received: impl FnMut()) -> io::Result<Vec<u8>> {
+        let mut stream = Receiving { stream: &mut self.stream, received };
         let mut message = Vec::new();
         loop {
-            let frame = read_frame(&mut self.stream)?;
+            let frame = read_frame(&mut stream)?;
             self.buffer.resize(frame.len(), 0);
             let length = self.transport.read_message(self.nonce, &frame, &mut self.buffer).map_err(failed)?;
             self.nonce += 1;
@@ -430,7 +450,9 @@ mod tests {
         writer.write(&big).unwrap();
         writer.write(&[]).unwrap();
         assert_eq!(reader.read().unwrap(), b"hello");
-        assert_eq!(reader.read().unwrap(), big);
+        let mut reads = 0;
+        assert_eq!(reader.read_with_progress(|| reads += 1).unwrap(), big);
+        assert!(reads > 1);
         assert_eq!(reader.read().unwrap(), Vec::<u8>::new());
     }
 
