@@ -30,7 +30,6 @@ pub struct Online {
 }
 
 struct Dialing {
-    busy: bool,
     next: Instant,
     backoff: Duration,
     error: Option<String>,
@@ -70,6 +69,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         version: env!("CARGO_PKG_VERSION").into(),
         port: 0,
         protocol: nucli_core::uplink::protocol::PROTOCOL,
+        fast_heartbeat: true,
     };
     let shared = Shared::new(identity, hello, events);
     let browser = crate::nearby::start(&shared);
@@ -405,12 +405,8 @@ impl Link {
             if self.online.contains_key(&key) {
                 continue;
             }
-            let dialing = self.dialing.entry(key).or_insert(Dialing {
-                busy: false,
-                next: now,
-                backoff: Duration::from_secs(2),
-                error: None,
-            });
+            let dialing =
+                self.dialing.entry(key).or_insert(Dialing { next: now, backoff: Duration::from_secs(2), error: None });
             let mut addresses = device.manual.clone();
             for nearby in self.nearby.iter().filter(|nearby| nearby.key == key) {
                 addresses.extend(nearby.addresses.iter().map(|address| address.to_string()));
@@ -418,10 +414,9 @@ impl Link {
             addresses.extend(device.addresses.iter().cloned());
             let mut seen = std::collections::HashSet::new();
             addresses.retain(|address| seen.insert(address.clone()));
-            if dialing.busy || dialing.next > now || addresses.is_empty() {
+            if self.shared.is_dialing(&key) || dialing.next > now || addresses.is_empty() {
                 continue;
             }
-            dialing.busy = true;
             net::dial(key, addresses, PORT, &self.shared);
         }
     }
@@ -440,8 +435,10 @@ impl Link {
                 }
             }
             NetEvent::DialFailed(key, error) => {
-                if let Some(dialing) = self.dialing.get_mut(&key) {
-                    dialing.busy = false;
+                if !self.online.contains_key(&key)
+                    && !self.shared.is_dialing(&key)
+                    && let Some(dialing) = self.dialing.get_mut(&key)
+                {
                     dialing.next = Instant::now() + dialing.backoff;
                     dialing.backoff = (dialing.backoff * 2).min(Duration::from_secs(30));
                     dialing.error = Some(error);
@@ -458,7 +455,7 @@ impl Link {
             }
             NetEvent::Nearby(found) => {
                 if let Some(dialing) = self.dialing.get_mut(&found.key)
-                    && !dialing.busy
+                    && !self.shared.is_dialing(&found.key)
                 {
                     dialing.next = Instant::now();
                     dialing.backoff = Duration::from_secs(2);
@@ -492,9 +489,12 @@ impl Link {
     }
 
     fn connected(&mut self, connection: Connection) {
+        if connection.outbox.is_closed() {
+            return;
+        }
         let key = connection.key;
         if let Some(dialing) = self.dialing.get_mut(&key) {
-            dialing.busy = false;
+            dialing.next = Instant::now();
             dialing.backoff = Duration::from_secs(2);
             dialing.error = None;
         }

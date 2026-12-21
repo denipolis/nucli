@@ -17,6 +17,7 @@ pub struct Hello {
     pub version: String,
     pub port: u16,
     pub protocol: u32,
+    pub fast_heartbeat: bool,
 }
 
 impl Hello {
@@ -1018,6 +1019,7 @@ mod tests {
             version: "2".into(),
             port: 7,
             protocol: PROTOCOL,
+            fast_heartbeat: true,
         });
         assert!(matches!(decode(&message(&hello)), Some(Frame::Message(decoded)) if decoded == hello));
         let catalog = Message::Catalog(Catalog { tabs: vec![RemoteTab::default()], ..Default::default() });

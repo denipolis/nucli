@@ -532,6 +532,8 @@ Each paired device is one row: its system glyph, name, state (`online · address
 
 - **control** means typing into shared tabs, resizing them, clearing them and opening new tabs in shared projects. A device that can control a tab can run any command there. **view** means watching only; its keystrokes are ignored.
 
+A paired device with a live connection keeps that connection and its file transfers. Uplink checks a silent connection for activity before accepting a reconnect. For peers that support fast heartbeats, four seconds without TCP read progress closes the connection, and Uplink reconnects automatically. Older peers use a 45-second timeout. The device goes offline when its connection closes.
+
 Clicking a row opens its details: the fingerprint, **also reach it at**, and the buttons below.
 
 - **disconnect** drops the connection (it reconnects later), **block** refuses it until **unblock**, **forget** (confirmed) removes the pairing on this side and, when the device is online, on its side too; the device must pair again to reconnect. A device forgotten while offline is refused when it calls (`it refused this device`) until it is forgotten there too.

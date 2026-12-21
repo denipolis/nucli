@@ -3,7 +3,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -16,8 +16,10 @@ use crate::terminal::Feed;
 pub const SERVICE: &str = "_nucli-uplink._tcp.local.";
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(15);
+const FAST_PING: Duration = Duration::from_secs(1);
 const APPROVAL: Duration = Duration::from_secs(120);
 const SILENCE: Duration = Duration::from_secs(45);
+const FAST_SILENCE: Duration = Duration::from_secs(4);
 const DIAL: Duration = Duration::from_secs(4);
 const BACKLOG: usize = 8388608;
 const PIECE: usize = 1048576;
@@ -73,6 +75,63 @@ pub struct Shared {
     handshakes: AtomicUsize,
     asking: AtomicBool,
     outgoing: Mutex<Option<TcpStream>>,
+    peers: Mutex<HashMap<Key, Peer>>,
+}
+
+#[derive(Default)]
+struct Peer {
+    dialing: bool,
+    session: Weak<SessionState>,
+}
+
+impl Peer {
+    fn live(&self) -> Option<Arc<SessionState>> {
+        self.session.upgrade().filter(|session| !session.is_closed())
+    }
+}
+
+struct SessionState {
+    stream: TcpStream,
+    initiator: bool,
+    fast: bool,
+    closed: AtomicBool,
+    heard: Mutex<Instant>,
+    changed: Condvar,
+}
+
+impl SessionState {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn close(&self) {
+        let _heard = self.heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+            self.changed.notify_all();
+        }
+    }
+
+    fn received(&self) {
+        if let Ok(mut heard) = self.heard.lock() {
+            *heard = Instant::now();
+            self.changed.notify_all();
+        }
+    }
+
+    fn responsive(&self) -> bool {
+        if self.fast
+            && !self.is_closed()
+            && let Ok(heard) = self.heard.lock()
+        {
+            let before = *heard;
+            drop(
+                self.changed
+                    .wait_timeout_while(heard, FAST_SILENCE + FAST_PING, |heard| *heard == before && !self.is_closed()),
+            );
+        }
+        !self.is_closed()
+    }
 }
 
 impl Shared {
@@ -87,6 +146,7 @@ impl Shared {
             handshakes: AtomicUsize::new(0),
             asking: AtomicBool::new(false),
             outgoing: Mutex::new(None),
+            peers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -107,14 +167,66 @@ impl Shared {
     fn hello(&self) -> Hello {
         self.hello.lock().map(|hello| hello.clone()).unwrap_or_default()
     }
+
+    fn begin_dial(&self, key: Key) -> bool {
+        let Ok(mut peers) = self.peers.lock() else { return false };
+        peers.retain(|_, peer| peer.dialing || peer.live().is_some());
+        let peer = peers.entry(key).or_default();
+        if peer.dialing || peer.live().is_some() {
+            return false;
+        }
+        peer.dialing = true;
+        true
+    }
+
+    pub fn is_dialing(&self, key: &Key) -> bool {
+        self.peers.lock().is_ok_and(|peers| peers.get(key).is_some_and(|peer| peer.dialing))
+    }
+
+    fn has_session(&self, key: &Key) -> bool {
+        self.peers.lock().is_ok_and(|peers| peers.get(key).is_some_and(|peer| peer.live().is_some()))
+    }
+
+    fn finish_dial(&self, key: &Key) {
+        if let Ok(mut peers) = self.peers.lock()
+            && let Some(peer) = peers.get_mut(key)
+        {
+            peer.dialing = false;
+        }
+    }
+
+    fn admit(&self, key: Key, session: &Arc<SessionState>) -> io::Result<()> {
+        loop {
+            let existing = {
+                let mut peers = self.peers.lock().map_err(|_| io::Error::other("connection state unavailable"))?;
+                peers.retain(|_, peer| peer.dialing || peer.live().is_some());
+                let peer = peers.entry(key).or_default();
+                let Some(existing) = peer.live() else {
+                    peer.session = Arc::downgrade(session);
+                    return Ok(());
+                };
+                if peer.dialing
+                    && existing.initiator != session.initiator
+                    && session.initiator == (self.identity.public < key)
+                {
+                    existing.close();
+                    peer.session = Arc::downgrade(session);
+                    return Ok(());
+                }
+                existing
+            };
+            if existing.responsive() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "device already connected"));
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct Outbox {
     sender: Sender<Vec<u8>>,
     queued: Arc<AtomicUsize>,
-    closed: Arc<AtomicBool>,
-    stream: Arc<TcpStream>,
+    session: Arc<SessionState>,
 }
 
 impl Outbox {
@@ -151,7 +263,7 @@ impl Outbox {
     }
 
     fn push(&self, frame: Vec<u8>) -> bool {
-        if self.closed.load(Ordering::Acquire) {
+        if self.is_closed() {
             return false;
         }
         self.queued.fetch_add(frame.len(), Ordering::AcqRel);
@@ -159,13 +271,11 @@ impl Outbox {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.session.is_closed()
     }
 
     pub fn close(&self) {
-        if !self.closed.swap(true, Ordering::AcqRel) {
-            let _ = self.stream.shutdown(std::net::Shutdown::Both);
-        }
+        self.session.close();
     }
 }
 
@@ -185,17 +295,35 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Shared>) -> io::Result<()> {
     let key = link.remote;
-    let stream = Arc::new(link.stream.try_clone()?);
+    let stream = link.stream.try_clone()?;
     let (mut reader, mut writer) = link.split()?;
-    writer.write(&protocol::message(&Message::Hello(shared.hello())))?;
+    let ours = shared.hello();
+    let greeting = protocol::message(&Message::Hello(ours.clone()));
+    if initiator {
+        writer.write(&greeting)?;
+    }
     let Some(Frame::Message(Message::Hello(hello))) = protocol::decode(&reader.read()?) else {
         return Err(io::Error::other("unexpected greeting"));
     };
-    stream.set_read_timeout(Some(SILENCE))?;
-    stream.set_write_timeout(Some(SILENCE))?;
+    let fast = ours.fast_heartbeat && hello.fast_heartbeat;
+    let session = Arc::new(SessionState {
+        stream,
+        initiator,
+        fast,
+        closed: AtomicBool::new(false),
+        heard: Mutex::new(Instant::now()),
+        changed: Condvar::new(),
+    });
+    let silence = if fast { FAST_SILENCE } else { SILENCE };
+    session.stream.set_read_timeout(Some(silence))?;
+    session.stream.set_write_timeout(Some(silence))?;
+    shared.admit(key, &session)?;
+    if !initiator && let Err(error) = writer.write(&greeting) {
+        session.close();
+        return Err(error);
+    }
     let (sender, frames) = channel::<Vec<u8>>();
-    let outbox =
-        Outbox { sender, queued: Arc::new(AtomicUsize::new(0)), closed: Arc::new(AtomicBool::new(false)), stream };
+    let outbox = Outbox { sender, queued: Arc::new(AtomicUsize::new(0)), session };
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     shared.post(NetEvent::Connected(Connection {
@@ -210,8 +338,9 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     let writing = outbox.clone();
     std::thread::spawn(move || {
         let ping = protocol::message(&Message::Ping);
-        loop {
-            let (frame, queued) = match frames.recv_timeout(PING) {
+        let interval = if fast { FAST_PING } else { PING };
+        while !writing.is_closed() {
+            let (frame, queued) = match frames.recv_timeout(interval) {
                 Ok(frame) => (frame, true),
                 Err(RecvTimeoutError::Timeout) => (ping.clone(), false),
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -229,6 +358,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     let reading = outbox;
     std::thread::spawn(move || {
         while let Ok(bytes) = reader.read() {
+            reading.session.received();
             match protocol::decode(&bytes) {
                 Some(Frame::Feed(tab, feed)) => {
                     let route = routes.lock().ok().and_then(|routes| routes.get(&tab).cloned());
@@ -520,23 +650,36 @@ fn reason(error: &io::Error) -> String {
     }
 }
 
-pub fn dial(key: Key, addresses: Vec<String>, default_port: u16, shared: &Arc<Shared>) {
+pub fn dial(key: Key, addresses: Vec<String>, default_port: u16, shared: &Arc<Shared>) -> bool {
+    if !shared.begin_dial(key) {
+        return false;
+    }
     let shared = shared.clone();
     std::thread::spawn(move || {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
         for socket in sockets(&addresses, default_port) {
+            if shared.has_session(&key) {
+                break;
+            }
             let result = reach(&socket).and_then(|stream| {
                 let _watchdog = watchdog(&stream, HANDSHAKE)?;
                 let link = wire::connect(stream, &shared.identity, Mode::Session, Some(&key))?;
                 start(link, socket, true, &shared)
             });
             match result {
-                Ok(()) => return,
+                Ok(()) => {
+                    shared.finish_dial(&key);
+                    return;
+                }
                 Err(error) => last = error,
             }
         }
-        shared.post(NetEvent::DialFailed(key, reason(&last)));
+        shared.finish_dial(&key);
+        if !shared.has_session(&key) {
+            shared.post(NetEvent::DialFailed(key, reason(&last)));
+        }
     });
+    true
 }
 
 pub fn join(
@@ -663,6 +806,7 @@ impl Drop for Discovery {
 mod tests {
     use super::*;
     use crate::uplink::protocol::{Catalog, Request};
+    use crate::uplink::transfer::PIECE;
 
     fn next(events: &mut futures::channel::mpsc::UnboundedReceiver<NetEvent>) -> NetEvent {
         futures::executor::block_on(async {
@@ -679,8 +823,218 @@ mod tests {
 
     fn node(name: &str) -> (Arc<Shared>, futures::channel::mpsc::UnboundedReceiver<NetEvent>) {
         let (events, received) = futures::channel::mpsc::unbounded();
-        let hello = Hello { name: name.into(), os: "test".into(), version: "1".into(), ..Default::default() };
+        let hello = Hello {
+            name: name.into(),
+            os: "test".into(),
+            version: "1".into(),
+            fast_heartbeat: true,
+            ..Default::default()
+        };
         (Shared::new(Identity::generate(), hello, events), received)
+    }
+
+    #[test]
+    fn dialing_is_single_flight_even_before_the_application_receives_the_connection() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = || dial(host.identity.public, vec![address.to_string()], address.port(), &guest);
+        assert!(connect());
+        assert!(!connect());
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(host_link) = next(&mut host_events) else { panic!("host not connected") };
+        let deadline = Instant::now() + HANDSHAKE;
+        while guest.is_dialing(&host.identity.public) {
+            assert!(Instant::now() < deadline, "dial did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!connect());
+        let NetEvent::Connected(guest_link) = next(&mut guest_events) else { panic!("guest not connected") };
+        assert!(!connect());
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        guest_link.outbox.close();
+        assert!(matches!(next(&mut host_events), NetEvent::Closed(id) if id == host_link.id));
+        assert!(matches!(next(&mut guest_events), NetEvent::Closed(id) if id == guest_link.id));
+        listener.set_nonblocking(false).unwrap();
+        assert!(connect());
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(reconnected) = next(&mut guest_events) else { panic!("guest not reconnected") };
+        let NetEvent::Connected(accepted) = next(&mut host_events) else { panic!("host not reconnected") };
+        assert_ne!(reconnected.id, guest_link.id);
+        assert_ne!(accepted.id, host_link.id);
+        reconnected.outbox.close();
+    }
+
+    #[test]
+    fn simultaneous_dials_converge_on_one_connection() {
+        let (first, mut first_events) = node("first");
+        let (second, mut second_events) = node("second");
+        first.trusted.lock().unwrap().insert(second.identity.public);
+        second.trusted.lock().unwrap().insert(first.identity.public);
+        let first_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let second_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let first_address = first_listener.local_addr().unwrap();
+        let second_address = second_listener.local_addr().unwrap();
+        assert!(dial(second.identity.public, vec![second_address.to_string()], second_address.port(), &first));
+        assert!(dial(first.identity.public, vec![first_address.to_string()], first_address.port(), &second));
+        let (from_first, address) = second_listener.accept().unwrap();
+        incoming(from_first, address, &second);
+        let (from_second, address) = first_listener.accept().unwrap();
+        incoming(from_second, address, &first);
+
+        let deadline = Instant::now() + HANDSHAKE;
+        while first.is_dialing(&second.identity.public) || second.is_dialing(&first.identity.public) {
+            assert!(Instant::now() < deadline, "dials did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let first_session = first.peers.lock().unwrap()[&second.identity.public].live().unwrap();
+        let second_session = second.peers.lock().unwrap()[&first.identity.public].live().unwrap();
+        assert_ne!(first_session.initiator, second_session.initiator);
+        let connected = |events: &mut _, session: &Arc<SessionState>| loop {
+            if let NetEvent::Connected(connection) = next(events)
+                && Arc::ptr_eq(&connection.outbox.session, session)
+            {
+                break connection;
+            }
+        };
+        let first_link = connected(&mut first_events, &first_session);
+        let second_link = connected(&mut second_events, &second_session);
+        assert!(first_link.outbox.send(&Message::Watch { tab: "tab".into() }));
+        loop {
+            if let NetEvent::Message(id, Message::Watch { tab }) = next(&mut second_events) {
+                assert_eq!(id, second_link.id);
+                assert_eq!(tab, "tab");
+                break;
+            }
+        }
+        first_link.outbox.close();
+    }
+
+    #[test]
+    fn a_silent_connection_is_replaced_within_the_heartbeat_deadline() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let socket = TcpStream::connect(address).unwrap();
+        let (accepted, remote) = listener.accept().unwrap();
+        incoming(accepted, remote, &host);
+        let channel = wire::connect(socket, &guest.identity, Mode::Session, Some(&host.identity.public)).unwrap();
+        let (mut reader, mut writer) = channel.split().unwrap();
+        writer.write(&protocol::message(&Message::Hello(guest.hello()))).unwrap();
+        assert!(
+            matches!(protocol::decode(&reader.read().unwrap()), Some(Frame::Message(Message::Hello(hello))) if hello.fast_heartbeat)
+        );
+        let NetEvent::Connected(silent) = next(&mut host_events) else { panic!("host not connected") };
+        assert!(!silent.outbox.is_closed());
+
+        let started = Instant::now();
+        assert!(dial(host.identity.public, vec![address.to_string()], address.port(), &guest));
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(reconnected) = next(&mut guest_events) else { panic!("guest not reconnected") };
+        let mut closed = false;
+        let mut connected = false;
+        for _ in 0..2 {
+            match next(&mut host_events) {
+                NetEvent::Closed(id) => closed = id == silent.id,
+                NetEvent::Connected(accepted) => connected = accepted.id != silent.id,
+                _ => panic!("unexpected event"),
+            }
+        }
+        assert!(closed && connected);
+        assert!(started.elapsed() < FAST_SILENCE + Duration::from_secs(2));
+        assert!(silent.outbox.is_closed());
+        assert!(!reconnected.outbox.is_closed());
+        reconnected.outbox.close();
+        drop((reader, writer));
+    }
+
+    #[test]
+    fn a_peer_without_fast_heartbeats_keeps_the_legacy_timeout() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        guest.hello.lock().unwrap().fast_heartbeat = false;
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(dial(host.identity.public, vec![address.to_string()], address.port(), &guest));
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(guest_link) = next(&mut guest_events) else { panic!("guest not connected") };
+        let NetEvent::Connected(host_link) = next(&mut host_events) else { panic!("host not connected") };
+        assert!(!guest_link.outbox.session.fast);
+        assert!(!host_link.outbox.session.fast);
+        assert_eq!(host_link.outbox.session.stream.read_timeout().unwrap(), Some(SILENCE));
+        guest_link.outbox.close();
+    }
+
+    #[test]
+    fn duplicate_connection_keeps_the_original_file_transfer_alive() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        let (events, mut duplicate_events) = futures::channel::mpsc::unbounded();
+        let identity = Identity { secret: guest.identity.secret, public: guest.identity.public };
+        let duplicate = Shared::new(identity, guest.hello(), events);
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = |guest: &Arc<Shared>| {
+            dial(host.identity.public, vec![address.to_string()], address.port(), guest);
+            let (socket, address) = listener.accept().unwrap();
+            incoming(socket, address, &host);
+        };
+
+        connect(&guest);
+        let NetEvent::Connected(guest_link) = next(&mut guest_events) else { panic!("guest not connected") };
+        let NetEvent::Connected(host_link) = next(&mut host_events) else { panic!("host not connected") };
+        let data = [vec![42; PIECE], vec![7; PIECE]];
+        let request = Request::Attach { tab: "tab".into(), name: "file.bin".into(), size: (2 * PIECE) as u64 };
+        assert!(guest_link.outbox.send(&Message::Request { id: 1, request: request.clone() }));
+        assert!(
+            matches!(next(&mut host_events), NetEvent::Message(id, Message::Request { id: 1, request: received }) if id == host_link.id && received == request)
+        );
+        assert!(guest_link.outbox.chunk(1, &data[0]));
+        assert!(
+            matches!(next(&mut host_events), NetEvent::Chunk(id, 1, bytes) if id == host_link.id && bytes == data[0])
+        );
+
+        for _ in 0..3 {
+            connect(&duplicate);
+            assert!(matches!(next(&mut duplicate_events), NetEvent::DialFailed(key, _) if key == host.identity.public));
+        }
+        assert!(!host_link.outbox.is_closed());
+        assert!(!guest_link.outbox.is_closed());
+        assert!(host_events.try_recv().is_err());
+        assert!(guest_events.try_recv().is_err());
+
+        assert!(guest_link.outbox.chunk(1, &data[1]));
+        assert!(guest_link.outbox.send(&Message::Sent { id: 1 }));
+        assert!(
+            matches!(next(&mut host_events), NetEvent::Chunk(id, 1, bytes) if id == host_link.id && bytes == data[1])
+        );
+        assert!(matches!(next(&mut host_events), NetEvent::Message(id, Message::Sent { id: 1 }) if id == host_link.id));
+        let response = protocol::Response::Attached { text: "file.bin".into() };
+        assert!(host_link.outbox.send(&Message::Response { id: 1, response: response.clone() }));
+        assert!(
+            matches!(next(&mut guest_events), NetEvent::Message(id, Message::Response { id: 1, response: received }) if id == guest_link.id && received == response)
+        );
+
+        guest_link.outbox.close();
+        assert!(matches!(next(&mut host_events), NetEvent::Closed(id) if id == host_link.id));
+        assert!(matches!(next(&mut guest_events), NetEvent::Closed(id) if id == guest_link.id));
+        connect(&duplicate);
+        let NetEvent::Connected(reconnected) = next(&mut duplicate_events) else { panic!("guest not reconnected") };
+        let NetEvent::Connected(accepted) = next(&mut host_events) else { panic!("host not reconnected") };
+        assert_ne!(accepted.id, host_link.id);
+        assert_ne!(reconnected.id, guest_link.id);
+        reconnected.outbox.close();
     }
 
     #[test]

@@ -31,7 +31,6 @@ use protocol::{Catalog, Hello, Message, RemoteLauncher, RemoteProject, RemoteTab
 use wire::Key;
 
 pub const MIRROR: &str = "uplink:";
-const RACE: Duration = Duration::from_secs(5);
 const NEARBY: usize = 64;
 
 pub struct UplinkHandle(pub Entity<Uplink>);
@@ -83,7 +82,6 @@ pub struct Link {
     pub hello: Hello,
     pub address: std::net::SocketAddr,
     initiator: bool,
-    since: Instant,
     outbox: Outbox,
     routes: Routes,
     pub catalog: Option<Catalog>,
@@ -106,7 +104,6 @@ pub struct Target {
 }
 
 struct Dialing {
-    busy: bool,
     next: Instant,
     backoff: Duration,
     error: Option<String>,
@@ -259,6 +256,7 @@ impl Uplink {
             version: env!("CARGO_PKG_VERSION").into(),
             port: config.port,
             protocol: protocol::PROTOCOL,
+            fast_heartbeat: true,
         };
         let renamed = self.shared.hello.lock().map(|current| *current != hello).unwrap_or(true);
         if let Ok(mut current) = self.shared.hello.lock() {
@@ -381,7 +379,7 @@ impl Uplink {
                 if self.links.contains_key(&key) {
                     return None;
                 }
-                if self.dialing.get(&key).is_some_and(|dialing| dialing.busy || dialing.next > now) {
+                if self.shared.is_dialing(&key) || self.dialing.get(&key).is_some_and(|dialing| dialing.next > now) {
                     return None;
                 }
                 let mut addresses: Vec<String> = device.manual.clone();
@@ -395,13 +393,7 @@ impl Uplink {
             })
             .collect();
         for (key, addresses) in candidates {
-            let dialing = self.dialing.entry(key).or_insert(Dialing {
-                busy: false,
-                next: now,
-                backoff: Duration::from_secs(2),
-                error: None,
-            });
-            dialing.busy = true;
+            self.dialing.entry(key).or_insert(Dialing { next: now, backoff: Duration::from_secs(2), error: None });
             net::dial(key, addresses, port, &self.shared);
         }
     }
@@ -428,8 +420,10 @@ impl Uplink {
             }
             NetEvent::Closed(conn) => self.closed(conn, cx),
             NetEvent::DialFailed(key, error) => {
-                if let Some(dialing) = self.dialing.get_mut(&key) {
-                    dialing.busy = false;
+                if !self.links.contains_key(&key)
+                    && !self.shared.is_dialing(&key)
+                    && let Some(dialing) = self.dialing.get_mut(&key)
+                {
                     dialing.next = Instant::now() + dialing.backoff;
                     dialing.backoff = (dialing.backoff * 2).min(Duration::from_secs(30));
                     dialing.error = Some(error);
@@ -444,7 +438,7 @@ impl Uplink {
             NetEvent::JoinFailed(reason) => self.join_failed(reason, cx),
             NetEvent::Nearby(found) => {
                 if let Some(dialing) = self.dialing.get_mut(&found.key)
-                    && !dialing.busy
+                    && !self.shared.is_dialing(&found.key)
                 {
                     dialing.next = Instant::now();
                     dialing.backoff = Duration::from_secs(2);
@@ -464,29 +458,21 @@ impl Uplink {
 
     fn connected(&mut self, connection: Connection, cx: &mut Context<Self>) {
         let key = connection.key;
-        if connection.initiator
-            && let Some(dialing) = self.dialing.get_mut(&key)
-        {
-            dialing.busy = false;
-            dialing.next = Instant::now() + dialing.backoff;
-        }
         if !self.device(&key).is_some_and(|device| !device.blocked) {
             connection.outbox.close();
             return;
         }
-        let initiator = |link_initiator: bool| if link_initiator { *self.identity() } else { key };
+        if connection.outbox.is_closed() {
+            return;
+        }
         if let Some(existing) = self.links.get(&key) {
-            let (old, new) = (initiator(existing.initiator), initiator(connection.initiator));
-            if existing.since.elapsed() < RACE && old != new && old < new {
-                connection.outbox.close();
-                return;
-            }
             existing.outbox.close();
             let conn = existing.conn;
             self.drop_watchers(conn, cx);
             self.drop_transfers(key);
         }
         if let Some(dialing) = self.dialing.get_mut(&key) {
+            dialing.next = Instant::now();
             dialing.backoff = Duration::from_secs(2);
             dialing.error = None;
         }
@@ -516,7 +502,6 @@ impl Uplink {
                 hello: connection.hello,
                 address,
                 initiator: connection.initiator,
-                since: Instant::now(),
                 outbox: connection.outbox,
                 routes: connection.routes,
                 catalog: None,

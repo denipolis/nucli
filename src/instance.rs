@@ -37,18 +37,17 @@ pub enum Handoff {
 
 #[derive(Debug)]
 pub enum Taken {
-    Owner(Option<File>),
+    Owner(File),
     HandedOff,
 }
 
 pub fn acquire(folders: &[PathBuf]) -> Result<bool, String> {
     let path = paths::data_dir().join("lock");
-    let _ = std::fs::create_dir_all(paths::data_dir());
+    std::fs::create_dir_all(paths::data_dir())
+        .map_err(|error| format!("Could not create Nucli's data folder: {error}"))?;
     match take(&path, WAIT, || crate::cli::hand_off(folders))? {
         Taken::Owner(file) => {
-            if let Some(file) = file {
-                let _ = HELD.set(file);
-            }
+            let _ = HELD.set(file);
             Ok(true)
         }
         Taken::HandedOff => Ok(false),
@@ -56,23 +55,23 @@ pub fn acquire(folders: &[PathBuf]) -> Result<bool, String> {
 }
 
 pub fn take(path: &Path, wait: Duration, mut hand_off: impl FnMut() -> Handoff) -> Result<Taken, String> {
-    let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(path) else {
-        return Ok(Taken::Owner(None));
-    };
     let mut deadline = Instant::now() + wait;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Taken::Owner(Some(file))),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(_)) => return Ok(Taken::Owner(None)),
-        }
+        let error = match OpenOptions::new().create(true).truncate(false).write(true).open(path) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => return Ok(Taken::Owner(file)),
+                Err(std::fs::TryLockError::WouldBlock) => "Nucli is already running but did not answer.".into(),
+                Err(std::fs::TryLockError::Error(error)) => format!("Could not acquire Nucli's instance lock: {error}"),
+            },
+            Err(error) => format!("Could not open Nucli's instance lock: {error}"),
+        };
         match hand_off() {
             Handoff::Opened => return Ok(Taken::HandedOff),
             Handoff::Quitting => deadline = deadline.max(Instant::now() + QUIT_WAIT.max(wait)),
             Handoff::Unreachable => {}
         }
         if Instant::now() >= deadline {
-            return Err("Nucli is already running but did not answer.".into());
+            return Err(error);
         }
         std::thread::sleep(RETRY);
     }
@@ -90,7 +89,7 @@ mod tests {
     fn allows_one_owner_and_frees_the_lock_when_it_ends() {
         let path = scratch("owner");
         let first = take(&path, Duration::ZERO, || Handoff::Unreachable).unwrap();
-        assert!(matches!(first, Taken::Owner(Some(_))));
+        assert!(matches!(first, Taken::Owner(_)));
         assert!(take(&path, Duration::ZERO, || Handoff::Unreachable).is_err());
         assert!(matches!(take(&path, Duration::ZERO, || Handoff::Opened).unwrap(), Taken::HandedOff));
         let mut tries = 0;
@@ -101,7 +100,7 @@ mod tests {
         assert!(matches!(waited.unwrap(), Taken::HandedOff));
         drop(first);
         let again = take(&path, Duration::from_secs(5), || Handoff::Unreachable).unwrap();
-        assert!(matches!(again, Taken::Owner(Some(_))));
+        assert!(matches!(again, Taken::Owner(_)));
         let _ = std::fs::remove_file(path);
     }
 
@@ -121,7 +120,16 @@ mod tests {
         .unwrap();
         assert!(owner.is_none());
         assert!(tries >= 6);
-        assert!(matches!(taken, Taken::Owner(Some(_))));
+        assert!(matches!(taken, Taken::Owner(_)));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_unavailable_instance_lock_cannot_start_a_second_process() {
+        let path = scratch("unavailable");
+        std::fs::create_dir(&path).unwrap();
+        assert!(take(&path, Duration::ZERO, || Handoff::Unreachable).is_err());
+        assert!(matches!(take(&path, Duration::ZERO, || Handoff::Opened).unwrap(), Taken::HandedOff));
+        std::fs::remove_dir(path).unwrap();
     }
 }
