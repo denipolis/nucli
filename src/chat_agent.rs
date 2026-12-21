@@ -100,12 +100,11 @@ impl Session {
             crate::uplink::chat::watch_agent(self, agent, cx);
             return;
         }
+        let format =
+            self.agent().map_or(crate::transcript::Format::Claude, |agent| crate::subagents::format(agent.kind));
         cx.spawn(async move |session, cx| {
             let target = path.clone();
-            let messages = cx
-                .background_executor()
-                .spawn(async move { crate::messages::read(&target, crate::transcript::Format::Claude) })
-                .await;
+            let messages = cx.background_executor().spawn(async move { crate::messages::read(&target, format) }).await;
             let _ = session.update(cx, |session, cx| {
                 if session.chat.agent.as_ref().is_some_and(|agent| agent.path == path) {
                     session.chat.show_agent(messages);

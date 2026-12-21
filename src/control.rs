@@ -743,6 +743,10 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         .agent_info
         .as_ref()
         .and_then(|info| Some((info.transcript.clone()?, crate::agent_info::format(&info.agent)?)));
+    let codex = transcript.as_ref().and_then(|(_, format)| {
+        (*format == crate::transcript::Format::Codex)
+            .then(|| (user_count(&session.chat.messages), crate::terminal::now_ms()))
+    });
     let supervised = is_nucleus(caller, cx);
     entity.update(cx, |session, cx| {
         session.supervised |= supervised;
@@ -759,8 +763,14 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         let Some((path, format)) = transcript else {
             return Ok(format!("Typed into {id}; its conversation is unknown, so delivery is not checked."));
         };
-        let sent = crate::chat::Sent::new(&text);
-        let known = user_count(&messages::read(&path, format));
+        let (known, sent) = match codex {
+            Some((known, at)) => {
+                let mut sent = crate::chat::Sent::for_codex(&text, true);
+                sent.at = at;
+                (known, sent)
+            }
+            None => (user_count(&messages::read(&path, format)), crate::chat::Sent::new(&text)),
+        };
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(250));
@@ -1425,6 +1435,18 @@ mod tests {
         assert!(reached(&later, known, &sent));
         assert!(checks_delivery("continue"));
         assert!(!checks_delivery("/compact") && !checks_delivery("!ls"));
+    }
+
+    #[test]
+    fn confirms_a_codex_send_using_the_pre_dispatch_time() {
+        let at = |time| crate::usage::parse_time_precise(time).unwrap();
+        let user = |time| Message { at: Some(at(time)), ..message(Role::User, "continue") };
+        let mut sent = crate::chat::Sent::for_codex("continue", true);
+        sent.at = at("2026-12-20T09:32:27.500Z").duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let old = user("2026-12-20T09:32:27.100Z");
+        let new = user("2026-12-20T09:32:27.856Z");
+        assert!(!reached(std::slice::from_ref(&old), 0, &sent));
+        assert!(reached(&[old, new], 1, &sent));
     }
 
     #[test]

@@ -73,10 +73,15 @@ fn codex_title(path: &Path) -> Option<String> {
     BufReader::new(file).lines().map_while(Result::ok).take(200).find_map(|line| {
         let json: serde_json::Value = serde_json::from_str(&line).ok()?;
         let payload = &json["payload"];
-        if payload["type"] != "message" || payload["role"] != "user" {
-            return None;
-        }
-        payload["content"].as_array()?.iter().find_map(|part| first_line(part["text"].as_str()?))
+        let text = match payload["type"].as_str()? {
+            "message" if payload["role"] == "user" => crate::messages::text_of(&payload["content"]),
+            "item_completed" if payload["item"]["type"] == "UserMessage" => {
+                crate::messages::text_of(&payload["item"]["content"])
+            }
+            "user_message" => payload["message"].as_str()?.to_string(),
+            _ => return None,
+        };
+        first_line(&crate::messages::codex_user_text(&text)?)
     })
 }
 
@@ -591,5 +596,21 @@ mod tests {
         .unwrap();
         assert_eq!(codex_children(&home, &ids).len(), 1);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_child_titles_use_the_task_after_injected_instructions() {
+        let root = std::env::temp_dir().join(format!("nucli-subagent-title-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("child.jsonl");
+        let instructions = r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /work\nUse the project conventions."}]}}"##;
+        let environment = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\nLocal project\n</environment_context>"}]}}"#;
+        let modern = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Review the modern parser"}]}}}"#;
+        let legacy = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review the legacy parser"}]}}"#;
+        for (record, expected) in [(modern, "Review the modern parser"), (legacy, "Review the legacy parser")] {
+            std::fs::write(&path, format!("{instructions}\n{environment}\n{record}\n")).unwrap();
+            assert_eq!(codex_title(&path).as_deref(), Some(expected));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

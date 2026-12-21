@@ -18,7 +18,7 @@ use crate::session::{Activity, Session, SessionEvent};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
-mod codex;
+pub(crate) mod codex;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Peek {
@@ -70,6 +70,10 @@ impl Sent {
             now: false,
             codex: None,
         }
+    }
+
+    pub fn for_codex(text: &str, local: bool) -> Self {
+        Self { codex: Some(CodexSubmission::new(local)), ..Self::new(text) }
     }
 
     fn typed(&self) -> String {
@@ -506,19 +510,19 @@ impl Chat {
         let previous = std::mem::replace(&mut self.codex_screen, screen);
         let mut changed = self.follow_codex_queue();
         let mut seen = std::collections::HashMap::new();
-        for line in &previous {
-            *seen.entry(codex::screen_text(line)).or_insert(0) += 1;
+        for line in codex::receipt_lines(&previous) {
+            *seen.entry(line).or_insert(0) += 1;
         }
         let before = self.outgoing.len();
         let mut rejected = Vec::new();
-        for line in &self.codex_screen {
-            if let Some(count) = seen.get_mut(codex::screen_text(line)).filter(|count| **count > 0) {
+        for line in codex::receipt_lines(&self.codex_screen) {
+            if let Some(count) = seen.get_mut(&line).filter(|count| **count > 0) {
                 *count -= 1;
                 continue;
             }
             if let Some((index, result)) = self.outgoing.iter().enumerate().find_map(|(index, sent)| {
-                sent.codex.as_ref().filter(|codex| codex.dispatch.get() != Dispatch::Sending)?;
-                codex::receipt(&sent.text, line).map(|result| (index, result))
+                sent.codex.as_ref().filter(|codex| codex.dispatch.get() != Dispatch::Failed)?;
+                codex::receipt(&sent.text, &line).map(|result| (index, result))
             }) {
                 let sent = self.outgoing.remove(index);
                 if let Err(error) = result {
@@ -526,6 +530,16 @@ impl Chat {
                     rejected.push(sent);
                 }
             }
+        }
+        if self.messages.is_empty()
+            && let Some(index) = self.outgoing.iter().position(|sent| {
+                sent.text == "/new" && sent.codex.as_ref().is_some_and(|codex| codex.dispatch.get() != Dispatch::Failed)
+            })
+            && crate::agent_info::codex_screen_prompt(&self.codex_screen.join("\n"))
+                .is_some_and(|prompt| prompt.is_empty())
+            && !crate::agent_info::codex_screen_prompt(&previous.join("\n")).is_some_and(|prompt| prompt.is_empty())
+        {
+            self.outgoing.remove(index);
         }
         changed |= before != self.outgoing.len();
         if changed {
@@ -562,7 +576,7 @@ impl Chat {
         for sent in &mut self.outgoing {
             let text = words(&sent.typed());
             if let Some(codex) =
-                sent.codex.as_mut().filter(|codex| !codex.queued && codex.dispatch.get() == Dispatch::Unconfirmed)
+                sent.codex.as_mut().filter(|codex| !codex.queued && codex.dispatch.get() != Dispatch::Failed)
                 && let Some(count) = additions.get_mut(text.as_str()).filter(|count| **count > 0)
                 && let Some(remaining) = available.get_mut(text.as_str()).filter(|count| **count > 0)
             {
@@ -573,6 +587,19 @@ impl Chat {
             }
         }
         changed
+    }
+
+    fn recover_codex_draft(&mut self, screen: &[String]) -> Option<Sent> {
+        let queue = codex::queue(screen)?;
+        let draft = codex::draft(screen)?;
+        if queue.contains(&draft) {
+            return None;
+        }
+        let index = self
+            .outgoing
+            .iter()
+            .position(|sent| sent.codex.as_ref().is_some_and(|codex| codex.queued) && words(&sent.typed()) == draft)?;
+        Some(self.outgoing.remove(index))
     }
 
     fn toggle(&mut self, start: usize, row: usize) {
@@ -655,7 +682,57 @@ fn reply_prefix(reply: &str) -> String {
     reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n"
 }
 
+impl Chat {
+    fn switch_codex(&mut self, messages: &[Message], screen: Vec<String>) -> Vec<Sent> {
+        let mut outgoing = std::mem::take(&mut self.outgoing);
+        let switching = |sent: &Sent| matches!(sent.text.split_whitespace().next(), Some("/new" | "/resume" | "/fork"));
+        let later = outgoing.iter().rposition(switching).map(|index| outgoing.split_off(index + 1));
+        let mut used = HashSet::new();
+        outgoing.retain(|sent| {
+            !switching(sent)
+                && (later.is_some()
+                    || !messages.iter().enumerate().any(|(index, message)| {
+                        message.role == Role::User && sent.taken_by(message) && used.insert(index)
+                    }))
+        });
+        self.outgoing = later.unwrap_or_default();
+        for sent in &mut self.outgoing {
+            sent.after = Some(0);
+        }
+        self.length = None;
+        self.messages = Default::default();
+        self.rows.clear();
+        self.codex_screen = screen;
+        self.codex_queue.clear();
+        self.codex_error = None;
+        self.agent = None;
+        self.tasks = Default::default();
+        self.scanned = 0;
+        self.checked.clear();
+        self.links = Default::default();
+        self.opened.clear();
+        self.expanded.clear();
+        self.selection.clear();
+        self.found.clear();
+        self.reply = None;
+        self.unseen = 0;
+        self.stepped = None;
+        self.dismissed = None;
+        self.cache_gate = CacheGate::Closed;
+        self.cache_focus = None;
+        self.relist(0);
+        outgoing
+    }
+}
+
 impl Session {
+    pub(crate) fn switch_codex(&mut self, messages: &[Message], cx: &mut Context<Self>) {
+        let outgoing = self.chat.switch_codex(messages, self.terminal.screen_lines());
+        if !outgoing.is_empty() || self.chat.recall.is_some() {
+            self.take_back(outgoing, cx);
+        }
+    }
+
     pub fn mark_seen(&mut self, cx: &mut Context<Self>) {
         if !self.attention {
             return;
@@ -1405,17 +1482,17 @@ impl Session {
         if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some()) {
             return;
         }
-        let (changed, rejected) = self.chat.codex_screen(self.terminal.screen_lines());
-        if !rejected.is_empty() {
-            let lines = &self.chat.codex_screen;
-            if rejected.iter().any(|sent| {
-                lines
-                    .iter()
-                    .any(|line| line.trim_start().strip_prefix('›').is_some_and(|draft| draft.trim() == sent.text))
-            }) {
-                self.terminal.write(&clear_input(&rejected));
+        let screen = self.terminal.screen_lines();
+        let recovered = self.chat.shown.then(|| self.chat.recover_codex_draft(&screen)).flatten();
+        let (changed, mut unsent) = self.chat.codex_screen(screen);
+        unsent.extend(recovered);
+        if !unsent.is_empty() {
+            if let Some(draft) = codex::draft(&self.chat.codex_screen)
+                && unsent.iter().any(|sent| words(&sent.typed()) == draft)
+            {
+                self.terminal.write(&clear_input(&unsent));
             }
-            self.take_back(rejected, cx);
+            self.take_back(unsent, cx);
         }
         if changed {
             cx.notify();
@@ -4405,7 +4482,7 @@ mod tests {
             Sent {
                 codex: Some(codex),
                 after: Some(2),
-                at: crate::usage::parse_time("2026-12-01T10:00:02.500Z")
+                at: crate::usage::parse_time_precise("2026-12-01T10:00:02.500Z")
                     .unwrap()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
@@ -4467,6 +4544,52 @@ mod tests {
     }
 
     #[test]
+    fn codex_confirms_a_same_second_message_with_attachments_once() {
+        let at = |time| crate::usage::parse_time_precise(time).unwrap();
+        let mut chat = Chat::default();
+        let mut sent = Sent::for_codex("Check screenshots", true);
+        sent.at = at("2026-12-20T09:31:43.850Z").duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        sent.after = Some(0);
+        sent.images = vec!["/tmp/first.png".into(), "/tmp/image two.png".into()];
+        let message = |time| Message { at: Some(at(time)), ..Message::new(Role::User, sent.typed()) };
+        let old = message("2026-12-20T09:31:43.100Z");
+        let delivered = message("2026-12-20T09:31:43.960Z");
+        chat.outgoing = vec![sent.clone(), sent];
+        chat.update(1, vec![old.clone()]);
+        assert_eq!(chat.outgoing.len(), 2);
+        chat.update(2, vec![old.clone(), delivered.clone()]);
+        assert_eq!(chat.outgoing.len(), 1);
+        chat.update(2, vec![old, delivered]);
+        assert_eq!(chat.outgoing.len(), 1);
+    }
+
+    #[test]
+    fn codex_confirms_model_changes_and_rejects_unavailable_options() {
+        let mut chat = Chat {
+            outgoing: vec![
+                Sent::for_codex("/model gpt-6.2-sol --reasoning=xhigh", true),
+                Sent::for_codex("/model gpt-6.3-astra --reasoning=persistent", true),
+            ],
+            ..Chat::default()
+        };
+        let screen = |text: &str| text.lines().map(String::from).collect();
+        assert!(!chat.codex_screen(screen("• Model changed to gpt-6.2-sol low for this session only")).0);
+        assert!(chat.codex_screen(screen("• Model changed to gpt-6.2-sol xhigh for this session only")).0);
+        assert_eq!(chat.outgoing.len(), 1);
+        assert!(chat.codex_screen(screen("• Model changed to gpt-6.3-astra persistent\nfor this session only")).0);
+        assert!(chat.outgoing.is_empty());
+        chat.outgoing.push(Sent::for_codex("/model gpt-6.2-sol --reasoning=persistent", true));
+        let (changed, rejected) = chat.codex_screen(screen("■ Reasoning level 'persistent' is\nunavailable for gpt-6.2-sol. Available: low,\nmedium, high, xhigh, max, ultra."));
+        assert!(changed);
+        assert_eq!(rejected.len(), 1);
+        chat.outgoing.push(Sent::for_codex("/model not-a-model", true));
+        let (_, rejected) =
+            chat.codex_screen(screen("■ Model 'not-a-model' is unavailable. Use /model to see available models."));
+        assert_eq!(rejected.len(), 1);
+        assert!(chat.outgoing.is_empty());
+    }
+
+    #[test]
     fn codex_dialogs_wait_for_an_answer() {
         let screen = |text: &str| text.lines().map(String::from).collect::<Vec<String>>();
         let approval = screen(
@@ -4514,7 +4637,13 @@ mod tests {
         };
         let mut chat = Chat { outgoing: vec![pending("/silent"), pending("Check sample B.")], ..Chat::default() };
         let lines = |lines: &[&str]| lines.iter().map(|text| text.to_string()).collect();
-        let screen = ["• Working", "• Queued follow-up inputs", "  ↳ Check sample B.", "›"];
+        let screen = [
+            "• Working",
+            " • Messages to be submitted after next tool call (press esc to interrupt and send",
+            "  immediately)",
+            "  ↳ Check sample B.",
+            "›",
+        ];
         assert!(chat.codex_screen(lines(&screen)).0);
         assert_eq!(chat.outgoing[0].pending_label(), Some("unconfirmed"));
         assert_eq!(chat.outgoing[1].pending_label(), Some("queued"));
@@ -4531,6 +4660,47 @@ mod tests {
         assert!(changed);
         assert_eq!(rejected[0].text, "/silent");
         assert!(chat.outgoing.is_empty());
+    }
+
+    #[test]
+    fn codex_recovers_a_wrapped_queue_message_returned_to_the_prompt() {
+        let text = "A long follow-up queued while the first turn waits for its local connection to fail";
+        let mut chat = Chat { outgoing: vec![Sent::for_codex(text, true)], ..Chat::default() };
+        let screen = |text: &str| text.lines().map(String::from).collect::<Vec<_>>();
+        let queued = screen(
+            "• Queued follow-up inputs\n  ↳ A long follow-up queued while the first turn\n    waits for its local connection to fail\n    ⇧← edit last queued message\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work",
+        );
+        assert!(chat.codex_screen(queued.clone()).0);
+        assert!(chat.recover_codex_draft(&queued).is_none());
+        assert!(chat.outgoing[0].queued());
+        let returned = screen(
+            "■ Conversation interrupted - use /feedback if\nsomething went wrong\n\n› A long follow-up queued while the first turn\n  waits for its local connection to fail\n\n  GPT-6.2-Sol low · /work",
+        );
+        assert_eq!(chat.recover_codex_draft(&returned).unwrap().text, text);
+        assert!(chat.outgoing.is_empty());
+    }
+
+    #[test]
+    fn codex_switch_resets_the_chat_and_keeps_submissions_after_new() {
+        let mut chat = Chat::default();
+        chat.update(100, vec![Message::new(Role::User, "Old conversation")]);
+        chat.opened.insert(0);
+        chat.codex_queue.push("Same prompt".into());
+        chat.outgoing = vec![
+            Sent::for_codex("Same prompt", true),
+            Sent::for_codex("/new", true),
+            Sent { after: Some(1), ..Sent::for_codex("Same prompt", true) },
+        ];
+        let messages = vec![Message::new(Role::User, "Same prompt")];
+        let restored = chat.switch_codex(&messages, vec!["› Ask Codex to do anything".into()]);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].text, "Same prompt");
+        assert!(chat.messages.is_empty() && chat.opened.is_empty() && chat.codex_queue.is_empty());
+        assert_eq!(chat.length, None);
+        assert_eq!(chat.outgoing.len(), 1);
+        chat.update(100, messages);
+        assert!(chat.outgoing.is_empty());
+        assert_eq!(chat.messages[0].text, "Same prompt");
     }
 
     #[test]

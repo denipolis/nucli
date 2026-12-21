@@ -293,7 +293,10 @@ impl Uplink {
                     && let Some(path) = agent_path(session, &agent)
                 {
                     synced.reading = true;
-                    reads.push((*conn, tab.clone(), agent.clone(), path));
+                    let format = session
+                        .agent()
+                        .map_or(crate::transcript::Format::Claude, |agent| crate::subagents::format(agent.kind));
+                    reads.push((*conn, tab.clone(), agent.clone(), path, format));
                 }
                 if let Some((start, messages)) = synced.agent_shown.next(&synced.agent_read) {
                     chat.agent = Some(AgentChat { id: agent, start, messages });
@@ -312,12 +315,10 @@ impl Uplink {
                 }
             }
         }
-        for (conn, tab, agent, path) in reads {
+        for (conn, tab, agent, path, format) in reads {
             cx.spawn(async move |uplink, cx| {
-                let messages = cx
-                    .background_executor()
-                    .spawn(async move { crate::messages::read(&path, crate::transcript::Format::Claude) })
-                    .await;
+                let messages =
+                    cx.background_executor().spawn(async move { crate::messages::read(&path, format) }).await;
                 let _ = uplink.update(cx, |uplink, cx| {
                     let synced =
                         uplink.chats.get_mut(&(conn, tab)).filter(|synced| synced.agent.as_ref() == Some(&agent));

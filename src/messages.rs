@@ -535,7 +535,9 @@ impl Log {
             return;
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
-        self.time = json["timestamp"].as_str().or(json["created_at"].as_str()).and_then(crate::usage::parse_time);
+        let parse_time =
+            if format == Format::Codex { crate::usage::parse_time_precise } else { crate::usage::parse_time };
+        self.time = json["timestamp"].as_str().or(json["created_at"].as_str()).and_then(parse_time);
         match format {
             Format::Claude => claude(&json, self),
             Format::Codex => codex(&json, self),
@@ -645,7 +647,7 @@ impl Log {
     }
 }
 
-fn text_of(content: &Value) -> String {
+pub(crate) fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -1095,7 +1097,7 @@ fn claude(json: &Value, log: &mut Log) {
 }
 
 fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source: CodexSource) {
-    let text = if role == Role::User { user_text(text) } else { Some(text.trim().to_string()) };
+    let text = if role == Role::User { codex_user_text(text) } else { Some(text.trim().to_string()) };
     let Some(text) = text.filter(|text| !text.is_empty()) else { return };
     let id = id.filter(|id| !id.is_empty());
     if let Some(index) = id.and_then(|id| log.codex_ids.get(id)).copied() {
@@ -1125,6 +1127,11 @@ fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source
     }
     log.messages.push(Message { at: log.time, ..Message::new(role, text) });
     log.codex_previous = Some((index, source, id.is_some()));
+}
+
+pub(crate) fn codex_user_text(text: &str) -> Option<String> {
+    let text = user_text(text)?;
+    (!text.starts_with("# AGENTS.md instructions for ")).then_some(text)
 }
 
 fn codex_event(payload: &Value, log: &mut Log) {
@@ -1252,7 +1259,6 @@ fn codex(json: &Value, log: &mut Log) {
                     log.say(Role::User, &format!("!{}", tag(record, "command").unwrap_or_default()));
                     log.attach(Command::Shell, result.split_once("Output:").map_or("", |(_, output)| output));
                 }
-                None if text.starts_with("# AGENTS.md instructions for ") => {}
                 None => codex_message(log, Role::User, &text, id, CodexSource::Response),
             }
         }

@@ -25,10 +25,10 @@ struct Job {
     screen: Option<String>,
     footer: Option<claude::Footer>,
     nucleus: Option<(AgentKind, PathBuf, PathBuf)>,
-    chat: Option<Option<u64>>,
+    chat: Option<(Option<PathBuf>, Option<u64>)>,
     outputs: Vec<PathBuf>,
     nested: bool,
-    viewing: Option<PathBuf>,
+    viewing: Option<(PathBuf, crate::transcript::Format)>,
 }
 
 pub struct Probe {
@@ -85,7 +85,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         })
         .unwrap_or_default();
     let nested = if job.nested { claude::subagent_tasks(&subagents) } else { Vec::new() };
-    let viewed = job.viewing.as_ref().map(|path| crate::messages::read(path, crate::transcript::Format::Claude));
+    let viewed = job.viewing.as_ref().map(|(path, format)| crate::messages::read(path, *format));
     let branch = process.as_ref().and_then(|info| info.cwd.as_deref()).and_then(crate::git::current_branch);
     let info = process.as_ref().filter(|_| agents.contains(&name)).map(|info| {
         let own_kind = job.own.as_ref().and_then(AgentProfile::kind);
@@ -111,17 +111,22 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     });
     let subagents = match info.as_ref() {
         Some(info) if kind == Some(AgentKind::Codex) => crate::subagents::codex_children(
-            dirs.first().map(PathBuf::as_path).unwrap_or(std::path::Path::new("")),
+            dirs.iter()
+                .find(|dir| info.transcript.as_ref().is_some_and(|path| path.starts_with(dir)))
+                .or(dirs.first())
+                .map(PathBuf::as_path)
+                .unwrap_or(std::path::Path::new("")),
             &info.codex_agents,
         ),
         _ => subagents,
     };
-    let messages = job.chat.and_then(|known| {
+    let messages = job.chat.as_ref().and_then(|(previous, known)| {
         let info = info.as_ref()?;
         let path = info.transcript.as_ref()?;
         let format = agent_info::format(&info.agent)?;
         let length = std::fs::metadata(path).ok()?.len();
-        (Some(length) != known).then(|| (length, crate::messages::read(path, format)))
+        (previous.as_ref() != Some(path) || Some(length) != *known)
+            .then(|| (length, crate::messages::read(path, format)))
     });
     let outputs = job.outputs.iter().map(|path| (path.clone(), claude::output(path))).collect();
     let nucleus_conversation = job.nucleus.as_ref().and_then(|(agent, _, root)| {
@@ -343,16 +348,18 @@ impl Store {
                         .filter(|(id, _)| *id != session.id)
                         .map(|(_, conversation)| conversation.clone())
                         .collect(),
-                    screen: (session.conversation.is_none() && session.kind == Kind::Agent)
-                        .then(|| session.terminal.screen_lines().join("\n")),
+                    screen: ((session.conversation.is_none() && session.kind == Kind::Agent)
+                        || session.agent().is_some_and(|agent| agent.kind == AgentKind::Codex))
+                    .then(|| session.terminal.screen_lines().join("\n")),
                     footer: (session.running_agent.is_some() && session.kind == Kind::Agent)
                         .then(|| claude::footer(&session.terminal.screen_lines()))
                         .flatten(),
                     nucleus: self
                         .nucleus_scope(&session.id)
                         .map(|(kind, dir)| (kind, dir.to_path_buf(), session.project.clone())),
-                    chat: (session.kind == Kind::Agent || session.running_agent.is_some())
-                        .then_some(session.chat.length),
+                    chat: (session.kind == Kind::Agent || session.running_agent.is_some()).then(|| {
+                        (session.agent_info.as_ref().and_then(|info| info.transcript.clone()), session.chat.length)
+                    }),
                     outputs: session
                         .chat
                         .background()
@@ -361,7 +368,12 @@ impl Store {
                         .map(|task| task.output)
                         .collect(),
                     nested: session.chat.needs_nested(),
-                    viewing: session.chat.agent.as_ref().map(|agent| agent.path.clone()),
+                    viewing: session.chat.agent.as_ref().map(|agent| {
+                        let format = session
+                            .agent()
+                            .map_or(crate::transcript::Format::Claude, |agent| crate::subagents::format(agent.kind));
+                        (agent.path.clone(), format)
+                    }),
                 })
             })
             .collect();
@@ -557,6 +569,11 @@ impl Session {
             self.terminal.write(&keys);
         }
         let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
+        let switched_codex = self.agent_info.as_ref().zip(info.as_ref()).is_some_and(|(old, new)| {
+            AgentKind::from_executable(&new.agent) == Some(AgentKind::Codex)
+                && old.conversation.is_some()
+                && old.conversation != new.conversation
+        });
         let unseen_turn = self.agent_info.as_ref().zip(info.as_ref()).is_some_and(|(old, new)| {
             let before = if old.transcript == new.transcript {
                 old.turns
@@ -579,11 +596,14 @@ impl Session {
         self.running_agent = agent_running.then(|| name.clone().unwrap_or_default());
         self.cwd = probe.process.as_ref().and_then(|info| info.cwd.clone()).or(self.cwd.take());
         self.branch = probe.branch;
+        if switched_codex {
+            self.switch_codex(probe.messages.as_ref().map(|(_, messages)| messages.as_slice()).unwrap_or_default(), cx);
+        }
         self.subagents = subagents;
         self.outputs = probe.outputs;
         self.chat.tasks.nested = probe.nested;
         self.chat.tasks.live = self.subagents.iter().map(|subagent| subagent.id.clone()).collect();
-        if let Some(messages) = probe.viewed {
+        if !switched_codex && let Some(messages) = probe.viewed {
             self.chat.show_agent(messages);
         }
         self.agent_info = info;
@@ -604,9 +624,9 @@ impl Session {
         if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
             && reported.is_some()
             && AgentKind::from_executable(&info.agent) == reported
-            && let Some(id) = info.conversation.clone()
+            && (switched_codex || info.conversation.is_some())
         {
-            self.conversation = Some(id);
+            self.conversation = info.conversation.clone();
         }
         let previous = self.activity;
         let now = now_ms();

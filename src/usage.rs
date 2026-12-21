@@ -385,10 +385,22 @@ pub fn rollout(json: &Value, at: Option<SystemTime>) -> Vec<Limit> {
 }
 
 pub fn parse_time(text: &str) -> Option<SystemTime> {
+    parse_time_precise(text)
+        .map(|time| UNIX_EPOCH + Duration::from_secs(time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
+}
+
+pub fn parse_time_precise(text: &str) -> Option<SystemTime> {
     let number = |start: usize, end: usize| text.get(start..end)?.parse::<i64>().ok();
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    let zone = text.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let mut zone = text.get(19..)?;
+    let mut nanos = 0;
+    if let Some(fraction) = zone.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        let precision = digits.min(9);
+        nanos = fraction.get(..precision)?.parse::<u32>().ok()? * 10u32.pow(9 - precision as u32);
+        zone = &fraction[digits..];
+    }
     let offset = match zone.chars().next() {
         Some(sign @ ('+' | '-')) => {
             let minutes = zone.get(1..3)?.parse::<i64>().ok()? * 60 + zone.get(4..6)?.parse::<i64>().ok()?;
@@ -397,7 +409,7 @@ pub fn parse_time(text: &str) -> Option<SystemTime> {
         _ => 0,
     };
     let seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset;
-    Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).ok()?))
+    Some(UNIX_EPOCH + Duration::new(u64::try_from(seconds).ok()?, nanos))
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -438,7 +450,14 @@ mod tests {
     fn parses_times() {
         assert_eq!(parse_time("1970-01-01T00:00:00Z"), at(0));
         assert_eq!(parse_time("2001-09-09T01:46:40.5Z"), at(1000000000));
-        assert_eq!(parse_time("2001-09-09T03:46:40.106477+02:00"), at(1000000000));
+        assert_eq!(
+            parse_time_precise("2001-09-09T01:46:40.5Z"),
+            at(1000000000).map(|time| time + Duration::from_millis(500))
+        );
+        assert_eq!(
+            parse_time_precise("2001-09-09T03:46:40.106477+02:00"),
+            at(1000000000).map(|time| time + Duration::from_micros(106477))
+        );
         assert_eq!(parse_time("2001-09-08T20:16:40-05:30"), at(1000000000));
         assert_eq!(parse_time("2024-02-29T00:00:00+00:00"), at(1709164800));
         assert_eq!(parse_time("soon"), None);

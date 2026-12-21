@@ -328,7 +328,8 @@ fn claude_meta(path: &Path, modified: SystemTime) -> Meta {
 }
 
 pub fn codex_thread(path: &Path) -> (Option<PathBuf>, Option<String>) {
-    let meta = codex_meta(path, SystemTime::UNIX_EPOCH);
+    let modified = fs::metadata(path).and_then(|metadata| metadata.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+    let meta = cached(path, modified, codex_meta);
     (meta.cwd, meta.title)
 }
 

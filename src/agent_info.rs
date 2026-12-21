@@ -63,20 +63,36 @@ pub fn probe(request: &Request) -> AgentInfo {
     } else {
         request.dirs.clone()
     };
-    let transcript = agent.format.and_then(|format| locate(format, request, &dirs));
+    let (transcript, conversation) = if agent.kind == AgentKind::Codex {
+        locate_codex(request, &dirs)
+    } else {
+        (
+            agent.format.and_then(|format| locate(format, request, &dirs, request.conversation.as_deref())),
+            request.conversation.clone(),
+        )
+    };
     let config = transcript
         .as_ref()
         .and_then(|path| dirs.iter().find(|dir| path.starts_with(dir)))
         .or(dirs.first())
         .cloned()
         .unwrap_or_default();
-    let parsed = transcript
+    let mut parsed = transcript
         .as_ref()
         .zip(agent.format)
         .and_then(|(path, format)| transcript::read(path, format))
         .unwrap_or_default();
     let found = discover(agent, &config, &request.cwd);
-    info.window = window(&parsed, &found);
+    if agent.kind == AgentKind::Codex
+        && let Some((model, effort)) = request.screen.as_deref().and_then(|screen| codex_screen_model(screen, &found))
+    {
+        if parsed.model.as_deref() != Some(&model) {
+            parsed.window = None;
+        }
+        parsed.model = Some(model);
+        parsed.effort = effort;
+    }
+    info.window = window(&parsed, &found, agent.kind);
     info.model = parsed.model.clone();
     info.effort = parsed.effort.clone();
     info.efforts = agent.effort.as_ref().map_or_else(Vec::new, |effort| {
@@ -91,7 +107,7 @@ pub fn probe(request: &Request) -> AgentInfo {
         .or_else(|| {
             transcript.as_deref().filter(|_| agent.kind == AgentKind::Agy).and_then(crate::antigravity::conversation)
         })
-        .or_else(|| request.conversation.clone());
+        .or(conversation);
     info.memory = if parsed.memory.is_empty() { found.memory.clone() } else { parsed.memory.clone() };
     info.skills = skills(&parsed, &found);
     info.mcp = servers(&parsed, &found);
@@ -116,7 +132,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     info
 }
 
-fn window(parsed: &Parsed, found: &Found) -> Option<u64> {
+fn window(parsed: &Parsed, found: &Found, kind: AgentKind) -> Option<u64> {
     let model = parsed.model.as_deref().unwrap_or_default();
     let known = parsed
         .window
@@ -124,7 +140,7 @@ fn window(parsed: &Parsed, found: &Found) -> Option<u64> {
         .or_else(|| found.windows.get(model).copied())
         .or_else(|| family_window(model));
     match known {
-        Some(window) if parsed.peak > window && window < ONE_MILLION => Some(ONE_MILLION),
+        Some(window) if kind != AgentKind::Codex && parsed.peak > window && window < ONE_MILLION => Some(ONE_MILLION),
         other => other,
     }
 }
@@ -460,10 +476,12 @@ fn codex_models(config: &Path, found: &mut Found) {
             let percent = model["effective_context_window_percent"].as_u64().unwrap_or(100);
             found.windows.insert(id.to_string(), window * percent / 100);
         }
-        let levels = model["supported_reasoning_levels"].as_array().into_iter().flatten();
-        found
-            .efforts
-            .insert(id.to_string(), levels.filter_map(|level| level["effort"].as_str()).map(String::from).collect());
+        if let Some(levels) = model["supported_reasoning_levels"].as_array() {
+            found.efforts.insert(
+                id.to_string(),
+                levels.iter().filter_map(|level| level["effort"].as_str()).map(String::from).collect(),
+            );
+        }
         found.models.push(Entry {
             name: id.to_string(),
             detail: model["display_name"].as_str().unwrap_or(id).to_string(),
@@ -571,9 +589,8 @@ fn pi_listed(text: &str) -> Listed {
     listed
 }
 
-fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf> {
+fn locate(format: Format, request: &Request, dirs: &[PathBuf], id: Option<&str>) -> Option<PathBuf> {
     let since = request.started.map(|time| time - Duration::from_secs(5)).unwrap_or(UNIX_EPOCH);
-    let id = request.conversation.as_deref();
     if format == Format::Claude {
         let folders: Vec<PathBuf> = dirs.iter().map(|dir| history::claude_project_dir(dir, &request.cwd)).collect();
         return match id {
@@ -584,7 +601,7 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf
     if format == Format::Antigravity {
         return dirs.iter().find_map(|dir| crate::antigravity::transcript(dir, request.pid, since));
     }
-    let key = (request.pid, request.conversation.clone());
+    let key = (request.pid, id.map(String::from));
     let cached = LOCATED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -619,6 +636,65 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf]) -> Option<PathBuf
     }
     located.insert(key, found.clone());
     Some(found)
+}
+
+fn locate_codex(request: &Request, dirs: &[PathBuf]) -> (Option<PathBuf>, Option<String>) {
+    let screen = request.screen.as_deref();
+    let screen_id = screen.and_then(codex_screen_id);
+    let id = screen_id.or(request.conversation.as_deref());
+    let remember = |path: Option<&Path>| {
+        let mut located = LOCATED.lock().unwrap_or_else(PoisonError::into_inner);
+        let located = located.get_or_insert_with(HashMap::new);
+        let key = (request.pid, None);
+        if let Some(path) = path {
+            located.insert(key, path.to_path_buf());
+        } else {
+            located.remove(&key);
+        }
+    };
+    if screen_id.is_some_and(|id| request.taken.iter().any(|taken| taken == id)) {
+        remember(None);
+        return (None, None);
+    }
+    let path = locate(Format::Codex, request, dirs, id);
+    let Some(prompt) = screen.filter(|_| screen_id.is_none()).and_then(codex_screen_prompt) else {
+        if screen_id.is_some() {
+            remember(path.as_deref());
+        }
+        return (path, id.map(String::from));
+    };
+    if prompt.is_empty() {
+        if path.as_ref().is_some_and(|path| history::codex_thread(path).1.is_some()) {
+            if let Some(located) = LOCATED.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                located.retain(|(pid, _), _| *pid != request.pid);
+            }
+            return (None, None);
+        }
+        return (path, id.map(String::from));
+    }
+    let matches = |path: &Path| {
+        let (cwd, title) = history::codex_thread(path);
+        cwd.as_deref() == Some(&request.cwd)
+            && title.is_some_and(|title| {
+                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                !title.is_empty() && prompt.starts_with(&title)
+            })
+    };
+    if path.as_deref().is_some_and(matches) {
+        return (path, id.map(String::from));
+    }
+    let mut candidates = dirs
+        .iter()
+        .flat_map(|dir| history::codex_files(dir))
+        .map(|(path, _)| path)
+        .filter(|path| !claimed(path, &request.taken) && matches(path));
+    if let Some(candidate) = candidates.next()
+        && candidates.next().is_none()
+    {
+        remember(Some(&candidate));
+        return (Some(candidate), None);
+    }
+    (path, id.map(String::from))
 }
 
 fn newest_since(folder: &Path, since: SystemTime, accept: impl Fn(&str) -> bool) -> Option<PathBuf> {
@@ -656,13 +732,67 @@ fn shown(screen: &str, prompt: &str) -> bool {
     !prompt.is_empty() && words(screen).contains(&prompt)
 }
 
+fn codex_screen_model(screen: &str, found: &Found) -> Option<(String, Option<String>)> {
+    let lines: Vec<String> = screen.lines().map(String::from).collect();
+    let (name, effort) = if let Some(header) = lines.iter().rposition(|line| crate::chat::codex::status_panel(line)) {
+        let model =
+            lines[header + 1..].iter().find_map(|line| crate::chat::codex::screen_text(line).strip_prefix("Model:"))?;
+        let (name, details) = model.trim().split_once(" (reasoning ")?;
+        (name, details.split([',', ')']).next()?)
+    } else {
+        let bottom = crate::strip::input_rows(&lines)
+            .map(|(_, bottom)| bottom)
+            .or_else(|| lines.iter().rposition(|line| line.trim_start().starts_with('›')))?;
+        let (model, _) = lines.get(bottom + 1..)?.iter().find_map(|line| line.trim().split_once(" · "))?;
+        model.rsplit_once(' ')?
+    };
+    let known = found
+        .models
+        .iter()
+        .find(|model| model.detail.eq_ignore_ascii_case(name) || model.name.eq_ignore_ascii_case(name));
+    let effort = effort.trim();
+    let listed = known.and_then(|model| found.efforts.get(&model.name));
+    if !matches!(
+        effort,
+        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+    ) && !listed.is_some_and(|levels| levels.iter().any(|level| level == effort))
+    {
+        return None;
+    }
+    let model = known.map(|model| model.name.clone()).unwrap_or_else(|| name.to_lowercase().replace(' ', "-"));
+    Some((model, Some(effort.to_string())))
+}
+
 fn codex_screen_id(screen: &str) -> Option<&str> {
-    let lines = || screen.lines().map(|line| line.trim().trim_matches('│').trim());
-    lines().any(|line| line == ">_ Session status" || line.starts_with(">_ OpenAI Codex (")).then_some(())?;
-    lines().find_map(|line| {
+    let lines: Vec<&str> = screen.lines().map(crate::chat::codex::screen_text).collect();
+    let header = lines
+        .iter()
+        .rposition(|line| crate::chat::codex::status_panel(line) || line.starts_with(">_ OpenAI Codex ("))?;
+    lines[header + 1..].iter().find_map(|line| {
         let id = line.strip_prefix("Session ID:").or_else(|| line.strip_prefix("Session:"))?.trim();
         uuid::Uuid::try_parse(id).ok().map(|_| id)
     })
+}
+
+pub(crate) fn codex_screen_prompt(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(crate::chat::codex::screen_text).collect();
+    if lines.iter().any(|line| crate::chat::codex::status_panel(line)) {
+        return None;
+    }
+    let header = lines.iter().rposition(|line| line.starts_with(">_ OpenAI Codex ("))?;
+    let composer = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let history = lines.get(header + 1..composer)?;
+    if let Some(first) = history.iter().position(|line| line.starts_with('›')) {
+        let text = history[first].trim_start_matches('›');
+        let prompt = std::iter::once(text).chain(history[first + 1..].iter().copied()).collect::<Vec<_>>().join(" ");
+        return Some(prompt.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    let welcome = history.iter().filter(|line| !line.is_empty()).count() <= 1
+        || history.iter().any(|line| line.starts_with("Tip:") || line.starts_with("To get started,"));
+    (welcome
+        && lines[composer] == "› Ask Codex to do anything"
+        && !history.iter().any(|line| line.starts_with(['•', '■', '◦'])))
+    .then(String::new)
 }
 
 pub fn codex_conversation(
@@ -684,7 +814,7 @@ fn codex_rollout(
     taken: &[String],
     screen: Option<&str>,
 ) -> Option<PathBuf> {
-    let screen_id = screen.and_then(codex_screen_id).filter(|_| id.is_none());
+    let screen_id = screen.and_then(codex_screen_id);
     if screen_id.is_some_and(|id| taken.iter().any(|taken| taken == id)) {
         return None;
     }
@@ -704,13 +834,13 @@ fn codex_rollout(
         .collect();
     files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     let named = |path: &Path, id: &str| path.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(id));
-    if let Some(id) = id.or(screen_id) {
-        return files
-            .into_iter()
-            .map(|(_, path)| path)
-            .find(|path| named(path, id))
-            .or_else(|| history::codex_files(dir).into_iter().map(|(path, _)| path).find(|path| named(path, id)))
-            .filter(|path| screen_id.is_none() || history::codex_thread(path).0.as_deref() == Some(cwd));
+    if let Some(id) = screen_id.or(id) {
+        return files.into_iter().map(|(_, path)| path).find(|path| named(path, id)).or_else(|| {
+            history::newest(&dir.join("sessions"), usize::MAX, usize::MAX)
+                .into_iter()
+                .map(|(path, _)| path)
+                .find(|path| named(path, id))
+        });
     }
     let mut empty = Vec::new();
     for (modified, path) in files.into_iter().filter(|(_, path)| !claimed(path, taken)) {
@@ -816,6 +946,134 @@ mod tests {
         let found = discover(AgentKind::Codex.agent(), &home, &cwd);
         assert_eq!(found.windows.get("model-b"), Some(&95000));
         assert_eq!(found.efforts["model-b"], ["low", "high"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_codex_live_model_and_effort_from_the_footer() {
+        let root = temp_dir("codex-footer");
+        write(
+            &root.join("models_cache.json"),
+            r#"{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","supported_reasoning_levels":[{"effort":"persistent"}]},{"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","visibility":"list"}]}"#,
+        );
+        let screen = |model: &str| {
+            format!(
+                "  >_ OpenAI Codex (v0.179.0)\n──────────────────────────────\n› Ask Codex to do anything\n──────────────────────────────\n  {model} · ~/project\n  ← for agents · ? for shortcuts"
+            )
+        };
+        let mut request = Request {
+            agent: "codex".into(),
+            pid: 4243,
+            cwd: root.clone(),
+            started: Some(SystemTime::now()),
+            conversation: None,
+            taken: Vec::new(),
+            screen: Some(screen("GPT-6.3-Astra persistent")),
+            dirs: vec![root.clone()],
+            usage: false,
+        };
+        let info = probe(&request);
+        assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
+        assert_eq!(info.efforts, ["persistent"]);
+        request.screen = Some(screen("GPT-6.1 Terra high"));
+        let info = probe(&request);
+        assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.1-terra"), Some("high")));
+        assert!(info.efforts.contains(&"high".into()));
+        request.screen = Some("  >_ OpenAI Codex (v0.179.0)\n     /project\n\n› Ask Codex to do anything\n\n  GPT-6.3-Astra persistent · ~/project\n  ← for agents · ? for shortcuts\n  ∞ Persistent".into());
+        let info = probe(&request);
+        assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
+        request.screen = Some("  >_ Session status                                                                            v0.179.0\n  Overview   Configuration   Session\n  Model:               GPT-6.3-Astra (reasoning persistent, summaries auto)\n  esc close".into());
+        assert_eq!(probe(&request).effort.as_deref(), Some("persistent"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn follows_codex_conversation_switches_in_the_same_process() {
+        let root = temp_dir("codex-switches");
+        let now = SystemTime::now();
+        let (year, month, day) = civil(now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86400);
+        let folder = root.join(format!("sessions/{year:04}/{month:02}/{day:02}"));
+        let id_a = "01900000-0000-7000-8000-000000000001";
+        let id_b = "01900000-0000-7000-8000-000000000002";
+        let path_a = folder.join(format!("rollout-a-{id_a}.jsonl"));
+        let path_b = folder.join(format!("rollout-b-{id_b}.jsonl"));
+        for (path, id, prompt) in [(&path_a, id_a, "Local probe A"), (&path_b, id_b, "Local probe B")] {
+            write(
+                path,
+                &format!(
+                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/work\"}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"item_completed\",\"item\":{{\"type\":\"UserMessage\",\"content\":[{{\"type\":\"text\",\"text\":\"{prompt}\"}}]}}}}}}\n"
+                ),
+            );
+        }
+        assert_eq!(fs::metadata(&path_a).unwrap().len(), fs::metadata(&path_b).unwrap().len());
+        let screen = |history: &str| {
+            format!(
+                "  >_ OpenAI Codex (v0.179.0)\n     /work\n\n  Tip: Use the desktop app.\n\n{history}\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work\n  ← for agents · ? for shortcuts"
+            )
+        };
+        let mut request = Request {
+            agent: "codex".into(),
+            pid: 4244,
+            cwd: PathBuf::from("/work"),
+            started: Some(now),
+            conversation: Some(id_a.into()),
+            taken: Vec::new(),
+            screen: Some(screen("› Local probe A\n\n■ Conversation interrupted")),
+            dirs: vec![root.clone()],
+            usage: false,
+        };
+        let info = probe(&request);
+        assert_eq!(info.transcript.as_ref(), Some(&path_a));
+        request.screen = Some(screen("› Local probe B\n\n■ Conversation interrupted"));
+        let info = probe(&request);
+        assert_eq!(info.transcript.as_ref(), Some(&path_b));
+        assert_eq!(info.conversation.as_deref(), Some(id_b));
+        request.conversation = Some(id_b.into());
+        request.screen = Some(format!(
+            "  >_ Session status                                                                            v0.179.0\n  Overview   Configuration   Session\n  Session:             {id_a}\n  esc close"
+        ));
+        let info = probe(&request);
+        assert_eq!(info.transcript.as_ref(), Some(&path_a));
+        assert_eq!(info.conversation.as_deref(), Some(id_a));
+        request.conversation = Some(id_a.into());
+        request.screen = Some(screen(""));
+        let info = probe(&request);
+        assert!(info.transcript.is_none() && info.conversation.is_none());
+        request.conversation = None;
+        request.screen = Some(screen("› Local probe B\n\n■ Conversation interrupted"));
+        assert_eq!(probe(&request).conversation.as_deref(), Some(id_b));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locates_a_reported_codex_session_beyond_recent_history() {
+        let root = temp_dir("codex-older-switch");
+        let folder = root.join("sessions/2025/01/01");
+        let id = "01900000-0000-7000-8000-000000000003";
+        let path = folder.join(format!("rollout-old-{id}.jsonl"));
+        write(&path, "");
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1000000000))
+            .unwrap();
+        for index in 0..300 {
+            write(&folder.join(format!("rollout-newer-{index}.jsonl")), "");
+        }
+        assert!(!history::codex_files(&root).iter().any(|(file, _)| file == &path));
+        let screen = format!("  >_ Session status     v0.179.0\n  Session: {id}\n  esc close");
+        assert_eq!(
+            codex_rollout(
+                &root,
+                Path::new("/work"),
+                None,
+                SystemTime::now() - Duration::from_secs(5),
+                &[],
+                Some(&screen)
+            ),
+            Some(path)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1001,8 +1259,11 @@ mod tests {
     #[test]
     fn grows_unknown_windows() {
         let parsed = Parsed { model: Some("claude-sonnet".into()), peak: 250000, ..Default::default() };
-        assert_eq!(window(&parsed, &Found::default()), Some(1000000));
+        assert_eq!(window(&parsed, &Found::default(), AgentKind::Claude), Some(1000000));
         let parsed = Parsed { model: Some("local-model".into()), ..Default::default() };
-        assert_eq!(window(&parsed, &Found::default()), None);
+        assert_eq!(window(&parsed, &Found::default(), AgentKind::Claude), None);
+        let parsed =
+            Parsed { model: Some("gpt-6.2-sol".into()), peak: 800000, window: Some(400000), ..Default::default() };
+        assert_eq!(window(&parsed, &Found::default(), AgentKind::Codex), Some(400000));
     }
 }

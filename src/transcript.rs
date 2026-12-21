@@ -373,9 +373,22 @@ fn codex(json: &Value, parsed: &mut Parsed) {
         "session_meta" => parsed.conversation = payload["id"].as_str().map(String::from),
         "turn_context" => {
             if let Some(model) = payload["model"].as_str() {
+                if parsed.model.as_deref() != Some(model) {
+                    parsed.window = None;
+                }
                 parsed.model = Some(model.to_string());
             }
             parsed.effort = payload["effort"].as_str().map(String::from);
+        }
+        "event_msg" if payload["type"] == "thread_settings_applied" => {
+            let settings = &payload["thread_settings"];
+            if let Some(model) = settings["model"].as_str() {
+                if parsed.model.as_deref() != Some(model) {
+                    parsed.window = None;
+                }
+                parsed.model = Some(model.to_string());
+            }
+            parsed.effort = settings["reasoning_effort"].as_str().map(String::from);
         }
         "compacted" => parsed.compactions += 1,
         "event_msg" if matches!(payload["type"].as_str(), Some("task_started" | "turn_started")) => {
@@ -705,6 +718,32 @@ mod tests {
         let servers: Vec<_> = parsed.servers.iter().map(|(key, name)| (key.as_str(), name.as_str())).collect();
         assert_eq!(servers, [("claude_ai_Docs", "claude.ai Docs"), ("codegraph", "codegraph"), ("redis", "redis")]);
         assert_eq!(parsed.calls.get("redis"), Some(&1));
+    }
+
+    #[test]
+    fn codex_reads_thread_settings_before_and_during_turns() {
+        let mut parsed = Parsed::default();
+        let settings = |model: &str, effort: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"thread_settings_applied","thread_settings":{{"model":"{model}","reasoning_effort":"{effort}"}}}}}}"#
+            )
+        };
+        parse_line(Format::Codex, &settings("gpt-6.3-astra", "persistent"), &mut parsed);
+        assert_eq!((parsed.model.as_deref(), parsed.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
+        parse_line(
+            Format::Codex,
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}"#,
+            &mut parsed,
+        );
+        parse_line(Format::Codex, &settings("gpt-6.2-sol", "xhigh"), &mut parsed);
+        assert_eq!((parsed.model.as_deref(), parsed.effort.as_deref()), (Some("gpt-6.2-sol"), Some("xhigh")));
+        parsed.window = Some(200000);
+        parse_line(
+            Format::Codex,
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}"#,
+            &mut parsed,
+        );
+        assert_eq!(parsed.window, None);
     }
 
     #[test]
