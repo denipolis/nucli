@@ -38,38 +38,38 @@ pub struct Skill {
 pub const SKILLS: [Skill; 6] = [
     Skill {
         name: START_AGENTS,
-        description: "Start and brief agents for the Nucleus - choose the profile and model, the project and the task text, use a worktree, continue a running agent. Use before every nucli new or nucli send, and when the user asks for a new task.",
-        when: "you start an agent, choose its profile or model, word its task, use a worktree or continue a running agent.",
+        description: "Decide between a new agent and a running one, choose its profile, model, project and worktree, and word its brief. Use before every nucli new and nucli send.",
+        when: "before every `nucli new` and `nucli send`.",
         body: include_str!("skills/start-agents.md"),
     },
     Skill {
         name: AGENT_EVENTS,
-        description: "Handle a [nucli] line about an agent tab - finished, waiting for an answer, usage limit, exited, or the user did not answer - and land or close tabs. Use whenever a [nucli] tab line arrives.",
-        when: "a tab finished, waits, hit its usage limit, exited or got no answer from the user; you land or close a tab.",
+        description: "Handle a [nucli] line about an agent tab (finished, waiting, usage limit, exited, the user did not answer), and land or close tabs. Use whenever a [nucli] tab line arrives.",
+        when: "a `[nucli]` line about a tab arrives, or you land or close one.",
         body: include_str!("skills/agent-events.md"),
     },
     Skill {
         name: IDEAS,
-        description: "Track work as ideas with short user-facing summaries, full details, steps, statuses, results, blockers, questions and checks. Use when you add, move, check, assign or answer on an idea, or a [nucli] line says the user checked, closed or reopened an idea or an agent asks on one.",
-        when: "you add, move, check, assign or answer on an idea, build the plan, or the user checked, closed or reopened an idea.",
+        description: "Track work as ideas - the plan, steps, statuses, results, questions and the user's checks. Use when you change or answer on an idea, or a [nucli] line is about one.",
+        when: "you build the plan, change or answer on an idea, or a `[nucli]` line is about one.",
         body: include_str!("skills/ideas.md"),
     },
     Skill {
         name: REVIEW,
-        description: "Ask the user to review uncommitted changes with nucli review and act on the decision. Use when an agent's work is ready for the user to look at, and when a [nucli] review line reports a decision.",
-        when: "work is ready for the user to look at, or a review line reports a decision.",
+        description: "Ask the user to review changes with nucli review and act on the decision. Use when changes are ready for the user, or a [nucli] review line arrives.",
+        when: "changes are ready for the user, or a `[nucli]` review line arrives.",
         body: include_str!("skills/review.md"),
     },
     Skill {
         name: VISUALIZATION,
         description: "Draw charts, flowcharts, diagrams, tables, mockups, reports, images and videos in Nucli chat.",
-        when: "you draw charts, diagrams, mockups, tables, or visual reports with images or videos.",
+        when: "you show a chart, diagram, table, mockup, image or video.",
         body: VISUALIZATION_BODY,
     },
     Skill {
         name: NOTES,
-        description: "Show the user notes and cards beside the Nucleus chat - create, update, hide or remove them, and respect the user's own notes and layout. Use before any nucli note command and when a [nucli] line says the user added, edited or removed a note.",
-        when: "you show, change or remove a note or a card.",
+        description: "Show, change or remove notes and cards beside the Nucleus chat. Use before any nucli note command, or when a [nucli] line is about a note.",
+        when: "you show, change or remove a note or a card, or a `[nucli]` line is about one.",
         body: include_str!("skills/notes.md"),
     },
 ];
@@ -377,7 +377,7 @@ mod tests {
     fn describes_every_skill_for_all_agents() {
         let nucleus = NucleusSettings::default();
         let core = core("Work", "", &nucleus);
-        assert!(core.len() <= 4900, "{}", core.len());
+        assert!(core.len() <= 4300, "{}", core.len());
         for (index, skill) in SKILLS.iter().enumerate() {
             let name = skill.name;
             assert!(name.starts_with(PREFIX) && name.len() <= 64, "{name}");
@@ -389,7 +389,7 @@ mod tests {
             assert!(!description.contains(['<', '>', '#']) && !description.contains(": "), "{name}");
             assert!(core.contains(&format!("`{name}`: {}", skill.when)), "{name}");
             let text = topic(name, &nucleus).unwrap();
-            assert!(text.len() <= 5500 && text.starts_with("# "), "{name}");
+            assert!(text.len() <= 4000 && text.starts_with("# "), "{name}");
             assert_eq!(topic(name.strip_prefix(PREFIX).unwrap(), &nucleus), Some(text.clone()));
             let first = file(skill, &text);
             assert!(first.starts_with(&format!("---\nname: {name}\ndescription: ")) && owned_text(&first));
@@ -447,7 +447,7 @@ mod tests {
         write(&dir, Some(AgentKind::Claude), "text\n", &nucleus).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), first);
         let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("metadata:\n  generator: nucli\n---\n\n# Start and choose agents\n"));
+        assert!(content.contains("metadata:\n  generator: nucli\n---\n\n# Start and brief agents\n"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
