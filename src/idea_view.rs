@@ -357,7 +357,8 @@ pub(crate) fn attention_row(
         .border_l_2()
         .border_color(theme.orange)
         .bg(theme.orange.opacity(0.06))
-        .px(px(note_ui::QUOTE))
+        .pl(px(note_ui::PAD))
+        .pr(px(note_ui::PAD - note_ui::END))
         .py(px(note_ui::END))
         .mb(px(4.0))
         .child(prompt)
@@ -709,6 +710,7 @@ pub struct Described {
     pub title: String,
     pub status: (SharedString, Hsla),
     pub second: String,
+    pub summary: String,
     pub details: String,
     pub status_time: Option<String>,
     pub tooltip: String,
@@ -753,6 +755,7 @@ pub fn described(
     let branch = session.worktree.as_ref().map(|tree| tree.branch.clone());
     let details = second_line(profile.as_deref(), model.as_deref(), None, branch.as_deref());
     let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), branch.as_deref());
+    let summary = second_line(profile.as_deref(), model.as_deref(), Some(&words), None);
     let started = info.and_then(|info| info.started).unwrap_or(session.started);
     let context = info.and_then(|info| {
         let used = nucli_core::chips::tokens(info.tokens?);
@@ -783,11 +786,12 @@ pub fn described(
         color: color.map_or(theme.muted, |color| color.color(theme.dark)),
         title: session.display_title(),
         status: status_glyph(
-            status(session.exit, session.activity, session.attention, limited.is_some()),
+            status(session.exit, session.shown_activity(), session.attention, limited.is_some()),
             tick,
             &theme,
         ),
         second,
+        summary,
         details,
         status_time,
         tooltip: tooltip.join("\n"),
@@ -1027,7 +1031,9 @@ pub fn detail_rows(
     for child in crate::ideas::children(&state.nucleus.ideas, &idea.id) {
         idea_rows(view, state, &note, child, None, 0, &mut rows, cx);
     }
-    rows
+    rows.into_iter()
+        .map(|row| div().pl(px(note_ui::END)).py(px(note_ui::ROW_GAP)).child(row).into_any_element())
+        .collect()
 }
 
 fn text_rows(

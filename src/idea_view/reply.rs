@@ -10,6 +10,7 @@ pub(crate) struct Reply {
     idea: String,
     item: String,
     tab: Option<String>,
+    task: bool,
 }
 
 impl Reply {
@@ -19,7 +20,14 @@ impl Reply {
     }
 
     pub(super) fn to(idea: &str, item: impl Into<String>) -> Self {
-        Self { idea: idea.to_owned(), item: item.into(), tab: None }
+        Self { idea: idea.to_owned(), item: item.into(), tab: None, task: false }
+    }
+
+    pub fn for_task(state: &Workspace, idea: &str, title: &str, cx: &App) -> Option<Self> {
+        Self::new(state, idea, format!("task: {title}"), cx).map(|mut reply| {
+            reply.task = true;
+            reply
+        })
     }
 
     pub fn on_tab(mut self, tab: &str) -> Self {
@@ -29,7 +37,7 @@ impl Reply {
 
     pub fn button(&self, id: impl Into<SharedString>, cx: &Context<WorkspaceView>) -> Stateful<Div> {
         let reply = self.clone();
-        note_ui::icon_action(id, icons::REPLY, "Reply", &ui::theme(cx))
+        note_ui::icon_action(id, icons::REPLY, if self.task { "Reply to task" } else { "Reply" }, &ui::theme(cx))
             .w(px(note_ui::MARK))
             .text_center()
             .self_start()
@@ -42,7 +50,9 @@ impl Reply {
 
     pub fn menu(&self) -> menu::Item {
         let reply = self.clone();
-        menu::action("Reply…", move |view, window, cx| reply.open(view, window, cx))
+        menu::action(if self.task { "Reply to task…" } else { "Reply…" }, move |view, window, cx| {
+            reply.open(view, window, cx)
+        })
     }
 
     fn open(&self, view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -51,6 +61,12 @@ impl Reply {
         }
         let title = format!("Reply · {}", self.item.lines().next().unwrap_or(&self.idea));
         let reply = self.clone();
+        if self.task {
+            crate::answer::dialog(view, &title, &[], 0, window, cx, move |view, answer, cx| {
+                reply.send(view, &answer.text, cx);
+            });
+            return;
+        }
         let send = Item::new("Send reply", move |view, _, cx| reply.send(view, &view.prompt_text, cx));
         let palette = cx.new(|cx| Palette::note_editor(&title, "", send, cx));
         view.show_palette(palette, window, cx);

@@ -100,6 +100,16 @@ pub fn row(id: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     line(theme).id(id.clone()).group(id)
 }
 
+pub fn agent_head(glyph: &'static str, color: Hsla, title: impl Into<SharedString>, trail: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(GAP))
+        .child(mark(glyph, color))
+        .child(div().flex_1().min_w_0().truncate().child(title.into()))
+        .child(trail)
+}
+
 pub fn agent(
     glyph: &'static str,
     color: Hsla,
@@ -109,13 +119,7 @@ pub fn agent(
     size: f32,
     theme: &Theme,
 ) -> Div {
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(GAP))
-        .child(mark(glyph, color))
-        .child(div().flex_1().min_w_0().truncate().child(title.into()))
-        .child(trail);
+    let head = agent_head(glyph, color, title, trail);
     let small = (size * 0.85).round();
     let second = second.into();
     div().flex().flex_col().min_w_0().child(head).when(!second.trim().is_empty(), |agent| {

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -21,27 +23,102 @@ enum Status {
     Waiting,
     Done,
     Working,
+    Limited,
+    Idle,
 }
 
-fn agents(view: &WorkspaceView, cx: &App) -> Vec<(Status, Entity<Session>, String)> {
+struct AgentRow {
+    status: Status,
+    session: Entity<Session>,
+    project: String,
+    title: String,
+    depth: usize,
+}
+
+fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
+    let Some(state) = view.state(cx) else { return Vec::new() };
     let store = view.store(cx);
-    let mut agents = Vec::new();
-    for project in view.state(cx).into_iter().flat_map(|state| state.all_projects()) {
-        let name = if project.is_scratch() { String::new() } else { project.display_name() };
-        for session in project.tabs.iter().chain(&project.terminals).filter_map(|id| store.session(id)) {
+    let mut ids: Vec<_> = state
+        .all_projects()
+        .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
+        .chain(state.nucleus.tab.iter().cloned())
+        .chain(state.nucleus.ideas.iter().filter_map(|idea| idea.fork.as_ref()?.tab.clone()))
+        .collect();
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    let mut index = 0;
+    while let Some(parent) = ids.get(index).cloned() {
+        let mut children = crate::subagents::children(store, &parent, cx);
+        let ordered = store.session(&parent).map(|session| &session.read(cx).subagents);
+        children.sort_by_key(|child| {
+            (
+                ordered.and_then(|agents| agents.iter().position(|agent| &agent.id == child)).unwrap_or(usize::MAX),
+                child.clone(),
+            )
+        });
+        for child in children {
+            if seen.insert(child.clone()) {
+                ids.push(child);
+            }
+        }
+        index += 1;
+    }
+    ids.retain(|id| {
+        store.session(id).is_some_and(|session| {
             let data = session.read(cx);
-            let agent = data.kind == Kind::Agent || data.running_agent.is_some();
+            data.is_running() && (data.kind == Kind::Agent || data.running_agent.is_some())
+        })
+    });
+    let parents = crate::subagents::parents(store, &ids, cx);
+    crate::subagents::nest(&ids, &parents)
+        .into_iter()
+        .filter_map(|(id, depth)| {
+            let session = store.session(&id)?.clone();
+            let data = session.read(cx);
             let status = match data.activity {
                 Activity::Waiting => Status::Waiting,
                 Activity::Working => Status::Working,
-                Activity::Idle if data.attention && agent => Status::Done,
-                Activity::Idle => continue,
+                Activity::Idle if data.limited_until().is_some() => Status::Limited,
+                Activity::Idle if data.attention => Status::Done,
+                Activity::Idle => Status::Idle,
             };
-            agents.push((status, session.clone(), name.clone()));
-        }
+            let root = crate::subagents::root(&ids, &parents, &id);
+            let project = state
+                .project_of(&root)
+                .filter(|project| !project.is_scratch())
+                .map(|project| project.display_name())
+                .unwrap_or_default();
+            let title = if state.nucleus.tab.as_deref() == Some(id.as_str()) {
+                "Nucleus".into()
+            } else if let Some(idea) = state
+                .nucleus
+                .ideas
+                .iter()
+                .find(|idea| idea.fork.as_ref().and_then(|fork| fork.tab.as_deref()) == Some(id.as_str()))
+            {
+                format!("Idea chat · {}", idea.title())
+            } else {
+                data.display_title()
+            };
+            Some(AgentRow { status, session, project, title, depth })
+        })
+        .collect()
+}
+
+fn open_agent(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    if let Some(idea) = crate::ideas::work(&state.nucleus.ideas)
+        .into_iter()
+        .find(|idea| idea.fork.as_ref().and_then(|fork| fork.tab.as_deref()) == Some(id))
+    {
+        let idea = idea.id.clone();
+        crate::nucleus::open_task(view, &idea, window, cx);
+    } else if state.project_of(id).is_none() && state.nucleus.tab.as_deref() != Some(id) {
+        crate::nucleus::show(view, window, cx);
+        crate::nucleus::watch(view, Some(id.to_owned()), window, cx);
+    } else {
+        view.reveal_tab(id, window, cx);
     }
-    agents.sort_by_key(|(status, ..)| *status);
-    agents
 }
 
 fn messages(view: &WorkspaceView, cx: &App) -> Vec<String> {
@@ -66,7 +143,7 @@ fn messages(view: &WorkspaceView, cx: &App) -> Vec<String> {
 fn dropdown(
     view: &WorkspaceView,
     messages: &[String],
-    agents: &[(Status, Entity<Session>, String)],
+    agents: &[AgentRow],
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
@@ -99,32 +176,37 @@ fn dropdown(
                 .child(div().min_w_0().truncate().text_color(theme.muted).child(message.clone())),
         );
     }
-    for (index, (status, session, project)) in agents.iter().enumerate() {
-        let data = session.read(cx);
+    for row in agents {
+        let data = row.session.read(cx);
         let (glyph, color) =
-            crate::sidebar::status_glyph(data, &theme, tick).unwrap_or((icons::CHECK.into(), theme.green));
+            crate::sidebar::status_glyph(data, &theme, tick).unwrap_or((icons::DOT.into(), theme.muted));
         let (agent, agent_color) = crate::sidebar::tab_glyph(data);
         let agent_color = agent_color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
         let notice = data.notice.as_ref().filter(|_| data.attention);
-        let text = match (status, notice) {
+        let text = match (row.status, notice) {
             (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
             (Status::Working, _) => format!("working, {} subagents", data.subagents.len()),
             (_, Some((text, _))) => text.clone(),
             (Status::Waiting, None) => "waiting for input".to_string(),
             (Status::Done, None) => "finished".to_string(),
+            (Status::Limited, _) => data.limited_until().map(crate::limit::status).unwrap_or_else(|| "idle".into()),
+            (Status::Idle, None) if data.background => "background tasks running".into(),
+            (Status::Idle, None) => "idle".into(),
         };
         let age = notice.map(|(_, time)| crate::history::relative_age(*time));
         let id = data.id.clone();
         list = list.child(
             div()
-                .id(("status-agent", index))
+                .id(gpui::SharedString::from(format!("status-agent-{id}")))
                 .flex()
                 .flex_col()
-                .px(px(10.0))
+                .pl(px(10.0 + row.depth.min(3) as f32 * 12.0))
+                .pr(px(10.0))
                 .py(px(4.0))
                 .border_b_1()
                 .border_color(theme.border)
                 .hover(|style| style.bg(theme.hover))
+                .cursor_pointer()
                 .child(
                     div()
                         .flex()
@@ -132,7 +214,7 @@ fn dropdown(
                         .gap(px(6.0))
                         .child(div().flex_none().w(px(14.0)).text_color(color).child(glyph))
                         .child(div().flex_none().text_color(agent_color).child(agent))
-                        .child(div().flex_1().min_w_0().truncate().child(data.display_title()))
+                        .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                         .children(age.map(|age| div().flex_none().text_color(theme.faint).child(age))),
                 )
                 .child(
@@ -140,14 +222,14 @@ fn dropdown(
                         .flex()
                         .gap(px(6.0))
                         .pl(px(20.0))
-                        .when(!project.is_empty(), |this| {
-                            this.child(div().flex_none().text_color(theme.faint).child(project.clone()))
+                        .when(!row.project.is_empty(), |this| {
+                            this.child(div().flex_none().text_color(theme.faint).child(row.project.clone()))
                         })
                         .child(div().min_w_0().truncate().text_color(theme.muted).child(text)),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.status_open = false;
-                    view.reveal_tab(&id, window, cx);
+                    open_agent(view, &id, window, cx);
                     cx.notify();
                 })),
         );
@@ -208,7 +290,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             .when(others > 0, |this| this.child(div().flex_none().text_color(theme.faint).child(format!("+{others}"))));
     } else {
         let count = |status: Status, glyph: &'static str, color, label: &str| {
-            let count = agents.iter().filter(|(item, ..)| *item == status).count();
+            let count = agents.iter().filter(|row| row.status == status).count();
             (count > 0).then(|| {
                 div()
                     .flex()
@@ -223,7 +305,11 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
         chip = chip
             .children(count(Status::Working, spinner, theme.accent, "working"))
             .children(count(Status::Waiting, icons::QUESTION, theme.orange, "waiting"))
-            .children(count(Status::Done, icons::CHECK, theme.green, "done"));
+            .children(count(Status::Limited, icons::LIMITS, theme.orange, "limited"))
+            .children(count(Status::Done, icons::CHECK, theme.green, "done"))
+            .when(agents.iter().all(|row| row.status == Status::Idle), |chip| {
+                chip.children(count(Status::Idle, icons::DOT, theme.muted, "idle"))
+            });
     }
     if view.status_open {
         chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(view, &messages, &agents, cx)));

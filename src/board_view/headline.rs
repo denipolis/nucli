@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::ideas::Need;
-use crate::messages::Role;
+use crate::messages::{Message, Role};
 use crate::session::Session;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,32 +43,61 @@ pub(super) fn state_of(session: &Session) -> WorkerState {
     }
 }
 
-pub(super) fn phrase(role: Role, text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let line: String = line.chars().take(90).collect();
-    let (tool, rest) = line.split_once(' ').unwrap_or((&line, ""));
-    Some(match role {
-        Role::User => "reading a message".to_string(),
-        Role::Assistant => format!("replying: {line}"),
+fn command_phrase(command: &str) -> &'static str {
+    let words: Vec<_> = command
+        .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '&' | '|' | '(' | ')' | '='))
+        .collect();
+    if words.iter().any(|word| matches!(*word, "test" | "tests" | "pytest" | "jest" | "vitest" | "cargo-nextest")) {
+        "running tests"
+    } else if words.iter().any(|word| matches!(*word, "build" | "compile")) {
+        "building"
+    } else if words.iter().any(|word| matches!(*word, "clippy" | "lint" | "check" | "fmt")) {
+        "checking code"
+    } else if words.contains(&"gh") && words.contains(&"run") {
+        "checking CI"
+    } else if words.contains(&"git") {
+        "checking changes"
+    } else if words.iter().any(|word| matches!(*word, "rg" | "grep" | "find")) {
+        "searching files"
+    } else {
+        "running a command"
+    }
+}
+
+fn tool_phrase(tool: &str, detail: &str) -> &'static str {
+    match tool.to_ascii_lowercase().as_str() {
+        "apply_patch" | "edit" | "multiedit" | "notebookedit" | "edit_file" | "replace" => "editing files",
+        "write" | "write_file" => "writing files",
+        "read" | "read_file" => "reading files",
+        "bash" | "exec" | "exec_command" | "shell" | "run_shell_command" => command_phrase(detail),
+        "grep" | "glob" | "search" => "searching files",
+        "webfetch" | "websearch" | "web_search" | "web.run" => "browsing",
+        "task" | "agent" | "spawn_agent" => "delegating work",
+        "update_plan" | "todowrite" => "updating the plan",
+        _ => "using a tool",
+    }
+}
+
+pub(super) fn phrase(message: &Message) -> Option<&'static str> {
+    if let Some(call) = &message.call {
+        return Some(tool_phrase(&call.name, &call.detail));
+    }
+    let line = message.text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(match message.role {
+        Role::User if crate::messages::command(line) == Some(crate::messages::Command::Shell) => {
+            command_phrase(crate::messages::bare(line))
+        }
+        Role::User => "reading a message",
+        Role::Assistant => "replying",
         Role::Tool => {
-            let verb = match tool {
-                "Edit" | "MultiEdit" | "NotebookEdit" => "editing",
-                "Write" => "writing",
-                "Read" => "reading",
-                "Bash" => "running",
-                "Grep" | "Glob" => "searching",
-                "WebFetch" | "WebSearch" => "browsing",
-                "Task" | "Agent" => "delegating",
-                _ => return Some(format!("using {line}")),
-            };
-            if rest.is_empty() { verb.to_string() } else { format!("{verb} {rest}") }
+            let (tool, detail) = line.split_once(' ').unwrap_or((line, ""));
+            tool_phrase(tool, detail)
         }
     })
 }
 
 pub(super) fn latest(session: &Session) -> Option<String> {
-    let message = session.chat.messages.last()?;
-    phrase(message.role, &message.text)
+    session.chat.messages.iter().rev().find_map(phrase).map(str::to_owned)
 }
 
 pub(super) fn agent_name(session: &Session) -> String {
@@ -85,7 +114,7 @@ pub(super) fn headline(needs: &[Need], workers: &[Worker], done: bool) -> (Tone,
         let text = first.text();
         let line = match first {
             Need::Agent { .. } => text,
-            Need::Question { .. } => format!("Needs your decision: {text}"),
+            Need::Question { .. } => "Question awaiting your answer".into(),
             Need::Blocker { .. } => format!("Blocked: {text}"),
         };
         return (Tone::Attention, format!("{line}{}", more(needs.len(), "")));
@@ -171,25 +200,26 @@ mod tests {
         let family: Vec<&Idea> = ideas.iter().collect();
         let needs = crate::ideas::needs(&ideas, &family, |_| false);
         let busy = [worker("Claude", WorkerState::Working, None, 1)];
-        assert_eq!(
-            headline(&needs, &busy, false),
-            (Tone::Attention, "Needs your decision: Which db? (+1 more)".into())
-        );
+        assert_eq!(headline(&needs, &busy, false), (Tone::Attention, "Question awaiting your answer (+1 more)".into()));
         let only: Vec<_> = needs.into_iter().skip(1).collect();
         assert_eq!(headline(&only, &busy, false), (Tone::Attention, "Blocked: No key".into()));
     }
 
     #[test]
     fn words_the_latest_action_of_an_agent() {
-        assert_eq!(phrase(Role::Tool, "Edit src/file-9.rs").as_deref(), Some("editing src/file-9.rs"));
-        assert_eq!(phrase(Role::Tool, "Bash cargo test\nmore").as_deref(), Some("running cargo test"));
-        assert_eq!(phrase(Role::Tool, "Read a.rs").as_deref(), Some("reading a.rs"));
-        assert_eq!(
-            phrase(Role::Tool, "mcp__chrome__navigate https://a.b").as_deref(),
-            Some("using mcp__chrome__navigate https://a.b")
-        );
-        assert_eq!(phrase(Role::Assistant, "Done with it.").as_deref(), Some("replying: Done with it."));
-        assert_eq!(phrase(Role::User, "fix it").as_deref(), Some("reading a message"));
+        let phrase = |role, text| super::phrase(&Message::new(role, text));
+        assert_eq!(phrase(Role::Tool, "Edit src/file-9.rs"), Some("editing files"));
+        assert_eq!(phrase(Role::Tool, "Bash cargo test\nmore"), Some("running tests"));
+        assert_eq!(phrase(Role::Tool, "Read a.rs"), Some("reading files"));
+        assert_eq!(phrase(Role::Tool, "mcp__chrome__navigate https://a.b"), Some("using a tool"));
+        assert_eq!(phrase(Role::Assistant, "Done with it."), Some("replying"));
+        assert_eq!(phrase(Role::User, "fix it"), Some("reading a message"));
         assert_eq!(phrase(Role::Tool, "  \n"), None);
+        let call = crate::messages::Call {
+            name: "exec_command".into(),
+            detail: "cargo test --workspace".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::phrase(&Message { call: Some(call), ..Message::new(Role::Tool, "") }), Some("running tests"));
     }
 }

@@ -128,6 +128,14 @@ enum CardRow<'a> {
 }
 
 impl Card {
+    fn task_reply(&self, state: &Workspace, cx: &App) -> Option<Reply> {
+        let reply = Reply::for_task(state, &self.idea, &self.title, cx)?;
+        Some(match &self.tab {
+            Some(tab) => reply.on_tab(tab),
+            None => reply,
+        })
+    }
+
     fn reply(&self, state: &Workspace, cx: &App) -> Option<Reply> {
         self.attention.as_ref().and_then(|item| Reply::new(state, &item.owner, format!("notice: {}", item.text), cx))
     }
@@ -445,7 +453,17 @@ fn tile(
                 div().flex_none().text_color(if asks { theme.orange } else { theme.muted }).child(icons::CHAT)
             });
             let mark = root.map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
-            let actions = quick::buttons(view, state, card, &group, theme, cx);
+            let mut actions = quick::buttons(view, state, card, &group, theme, cx);
+            if let Some(reply) = card.task_reply(state, cx) {
+                actions.push(
+                    reply
+                        .button(format!("reply-task-{key}"), cx)
+                        .self_center()
+                        .invisible()
+                        .group_hover(group.clone(), |style| style.visible())
+                        .into_any_element(),
+                );
+            }
             let action_width =
                 actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::ACTION_GAP;
             line()
@@ -573,11 +591,12 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
         let key = card.key.clone();
         menu::action("Move to To Do", move |view, _, cx| drag::move_to_todo(view, &key, cx))
     });
-    let reply = card.reply(state, cx).map(|reply| reply.menu());
+    let reply = card.task_reply(state, cx).map(|reply| reply.menu());
+    let notice_reply = card.reply(state, cx).map(|reply| reply.menu());
     let own = crate::nucleus_actions::idea_menu(view, &card.idea, cx);
     sections([
         nav,
-        answer.into_iter().chain(reply).chain(to_todo).collect(),
+        answer.into_iter().chain(reply).chain(notice_reply).chain(to_todo).collect(),
         own,
         vec![menu::copy("Copy Title", card.title.clone())],
     ])

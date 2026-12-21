@@ -23,6 +23,14 @@ pub(super) struct Detail {
     activity: bool,
 }
 
+fn show_needs(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    if let Some(detail) = &mut view.board.detail {
+        detail.folded.remove("Needs you");
+        detail.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+}
+
 impl Card {
     pub(super) fn chat_note(&self) -> String {
         self.note.clone().unwrap_or_else(|| crate::ideas::PLAN.into())
@@ -91,10 +99,9 @@ impl Content {
         let theme = ui::theme(cx);
         for tab in &card.tabs {
             let member = family.iter().copied().find(|idea| idea.tab.as_ref() == Some(tab));
-            let progress = member.map(|idea| idea.progress()).unwrap_or_default();
             let owner = member.map_or(card.idea.as_str(), |idea| idea.id.as_str());
             let step = member.and_then(|idea| idea.steps().into_iter().find(|(_, done)| !done)).map(|(text, _)| text);
-            let Some(preview) = preview::render(view, state, tab, member, owner, progress, cx) else { continue };
+            let Some(preview) = preview::render(view, state, tab, member, owner, cx) else { continue };
             self.now.push(
                 div()
                     .flex()
@@ -228,6 +235,7 @@ impl Detail {
                 )
             })
             .child(note_ui::meter(card.progress.0, card.progress.1, tint, &theme))
+            .children(card.task_reply(state, cx).map(|reply| reply.button("board-task-reply", cx).self_center()))
             .child(action("board-chat", icons::NUCLEUS, "Open in Chat").on_click(cx.listener(
                 move |view, _, window, cx| crate::nucleus_actions::open_card(view, &idea, &chat, window, cx),
             )));

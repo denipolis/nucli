@@ -105,7 +105,8 @@ fn question(member: &str, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElem
         .border_l_2()
         .border_color(theme.orange)
         .bg(theme.orange.opacity(0.06))
-        .px(px(note_ui::QUOTE))
+        .pl(px(note_ui::PAD))
+        .pr(px(note_ui::PAD - note_ui::END))
         .py(px(note_ui::END))
         .child(
             div()
@@ -199,6 +200,7 @@ fn transcript(
             .w_full()
             .max_w(px(1280.0))
             .px(px(16.0))
+            .pt(px(12.0))
             .pb(px(16.0))
             .gap(px(4.0))
             .child(
