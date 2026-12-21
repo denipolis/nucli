@@ -348,9 +348,8 @@ impl Store {
                         .filter(|(id, _)| *id != session.id)
                         .map(|(_, conversation)| conversation.clone())
                         .collect(),
-                    screen: ((session.conversation.is_none() && session.kind == Kind::Agent)
-                        || session.agent().is_some_and(|agent| agent.kind == AgentKind::Codex))
-                    .then(|| session.terminal.screen_lines().join("\n")),
+                    screen: (session.kind == Kind::Agent || session.running_agent.is_some())
+                        .then(|| session.terminal.screen_lines().join("\n")),
                     footer: (session.running_agent.is_some() && session.kind == Kind::Agent)
                         .then(|| claude::footer(&session.terminal.screen_lines()))
                         .flatten(),
@@ -568,7 +567,10 @@ impl Session {
             self.trusted = true;
             self.terminal.write(&keys);
         }
-        let info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
+        let mut info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
+        if let Some((old, new)) = self.agent_info.as_ref().zip(info.as_mut()) {
+            agent_info::keep_model(old, new);
+        }
         let switched_codex = self.agent_info.as_ref().zip(info.as_ref()).is_some_and(|(old, new)| {
             AgentKind::from_executable(&new.agent) == Some(AgentKind::Codex)
                 && old.conversation.is_some()

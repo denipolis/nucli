@@ -83,6 +83,7 @@ pub fn parse_line(format: Format, line: &str, parsed: &mut Parsed) {
                 || line.contains("Base directory for this skill")
                 || line.contains("compact_boundary")
                 || line.contains(EFFORT_SET)
+                || line.contains(MODEL_SET)
         }
         Format::Codex => !line.contains("\"function_call_output\"") && !line.contains("\"reasoning\""),
         Format::Pi => !line.contains("\"role\":\"toolResult\""),
@@ -204,6 +205,7 @@ pub fn listing(content: &str) -> Vec<Entry> {
 }
 
 const EFFORT_SET: &str = "<local-command-stdout>Set effort level to ";
+const MODEL_SET: &str = "<local-command-stdout>Set model to `";
 
 fn claude(json: &Value, parsed: &mut Parsed) {
     if json["isSidechain"] == true {
@@ -246,6 +248,9 @@ fn claude(json: &Value, parsed: &mut Parsed) {
             let text = text(&json["message"]["content"]);
             if let Some((_, rest)) = text.split_once(EFFORT_SET) {
                 parsed.effort = rest.split([' ', ':']).next().filter(|level| !level.is_empty()).map(String::from);
+            }
+            if let Some((model, _)) = text.split_once(MODEL_SET).and_then(|(_, rest)| rest.split_once('`')) {
+                parsed.model = Some(model.to_string());
             }
         }
         "user" => {

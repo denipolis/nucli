@@ -67,6 +67,7 @@ mod process;
 mod prompt;
 mod resize;
 mod review;
+mod screen_model;
 mod search;
 mod search_view;
 mod session;

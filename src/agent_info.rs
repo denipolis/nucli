@@ -92,6 +92,20 @@ pub fn probe(request: &Request) -> AgentInfo {
         parsed.model = Some(model);
         parsed.effort = effort;
     }
+    if parsed.model.is_none() {
+        let reported = if agent.kind == AgentKind::Agy {
+            dirs.iter()
+                .find_map(|dir| crate::antigravity::selected_model(dir, request.pid, since(request)))
+                .map(|model| (model, None))
+        } else {
+            request.screen.as_deref().and_then(|screen| crate::screen_model::read(agent.kind, screen))
+        };
+        if let Some((model, effort)) = reported {
+            parsed.model = Some(model);
+            parsed.effort = parsed.effort.or(effort);
+        }
+    }
+    parsed.model = parsed.model.map(|model| model_id(model, &found.models));
     info.window = window(&parsed, &found, agent.kind);
     info.model = parsed.model.clone();
     info.effort = parsed.effort.clone();
@@ -130,6 +144,26 @@ pub fn probe(request: &Request) -> AgentInfo {
     }
     info.transcript = transcript;
     info
+}
+
+pub fn keep_model(old: &AgentInfo, new: &mut AgentInfo) {
+    let same = |info: &AgentInfo| (info.agent.clone(), info.started, info.conversation.clone());
+    if new.model.is_none() && same(old) == same(new) {
+        new.model = old.model.clone();
+        new.effort = new.effort.take().or(old.effort.clone());
+        new.efforts = old.efforts.clone();
+        new.window = old.window;
+    }
+}
+
+fn model_id(name: String, models: &[Entry]) -> String {
+    let slug = name.to_lowercase().replace(['(', ')'], "").replace(' ', "-");
+    let base = name.split(" (").next().unwrap_or_default();
+    models
+        .iter()
+        .find(|model| model.name == name || model.detail == name)
+        .or_else(|| models.iter().find(|model| model.name == slug || model.detail == base))
+        .map_or(name, |model| model.name.clone())
 }
 
 fn window(parsed: &Parsed, found: &Found, kind: AgentKind) -> Option<u64> {
@@ -589,8 +623,12 @@ fn pi_listed(text: &str) -> Listed {
     listed
 }
 
+fn since(request: &Request) -> SystemTime {
+    request.started.map(|time| time - Duration::from_secs(5)).unwrap_or(UNIX_EPOCH)
+}
+
 fn locate(format: Format, request: &Request, dirs: &[PathBuf], id: Option<&str>) -> Option<PathBuf> {
-    let since = request.started.map(|time| time - Duration::from_secs(5)).unwrap_or(UNIX_EPOCH);
+    let since = since(request);
     if format == Format::Claude {
         let folders: Vec<PathBuf> = dirs.iter().map(|dir| history::claude_project_dir(dir, &request.cwd)).collect();
         return match id {
@@ -744,7 +782,7 @@ fn codex_screen_model(screen: &str, found: &Found) -> Option<(String, Option<Str
             .map(|(_, bottom)| bottom)
             .or_else(|| lines.iter().rposition(|line| line.trim_start().starts_with('›')))?;
         let (model, _) = lines.get(bottom + 1..)?.iter().find_map(|line| line.trim().split_once(" · "))?;
-        model.rsplit_once(' ')?
+        model.strip_suffix(" fast").unwrap_or(model).rsplit_once(' ')?
     };
     let known = found
         .models
@@ -975,6 +1013,9 @@ mod tests {
         let info = probe(&request);
         assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
         assert_eq!(info.efforts, ["persistent"]);
+        request.screen = Some(screen("GPT-6.3-Astra persistent fast"));
+        let info = probe(&request);
+        assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
         request.screen = Some(screen("GPT-6.1 Terra high"));
         let info = probe(&request);
         assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("gpt-6.1-terra"), Some("high")));
@@ -1213,6 +1254,56 @@ mod tests {
     }
 
     #[test]
+    fn shows_the_model_of_a_new_claude_chat() {
+        let root = temp_dir("claude-new");
+        let (config, cwd) = (root.join("config"), root.join("work"));
+        write(
+            &config.join("cache/model-catalog/x.json"),
+            r#"{"catalog":{"config":{"models":[{"id":"claude-a-1","name":"A 1","section":"main","runtime":{"max_input_tokens":500000}},{"id":"claude-b-2","name":"B 2","section":"main"}]}}}"#,
+        );
+        let screen =
+            |model: &str| Some(format!(" ▐▛███▛█   Claude Code v2.1.354\n▝▜██████▀  {model} · Claude Max\n\n❯"));
+        let mut request = Request {
+            agent: "claude".into(),
+            pid: 1,
+            cwd: cwd.clone(),
+            started: None,
+            conversation: Some("s-1".into()),
+            taken: Vec::new(),
+            screen: screen("A 1 with high effort"),
+            dirs: vec![config.clone()],
+            usage: false,
+        };
+        let model = |info: &AgentInfo| info.model.clone().unwrap_or_default();
+        let fresh = probe(&request);
+        assert_eq!((model(&fresh).as_str(), fresh.effort.as_deref()), ("claude-a-1", Some("high")));
+        assert_eq!((fresh.window, fresh.transcript.as_ref()), (Some(500000), None));
+        request.screen = screen("Unlisted 9");
+        assert_eq!(model(&probe(&request)), "Unlisted 9");
+
+        request.screen = Some("❯ /help".into());
+        let mut scrolled = probe(&request);
+        assert_eq!(scrolled.model, None);
+        keep_model(&fresh, &mut scrolled);
+        assert_eq!((model(&scrolled).as_str(), scrolled.window), ("claude-a-1", Some(500000)));
+        let mut other = AgentInfo { conversation: Some("s-2".into()), ..probe(&request) };
+        keep_model(&fresh, &mut other);
+        assert_eq!(other.model, None);
+
+        let transcript = history::claude_project_dir(&config, &cwd).join("s-1.jsonl");
+        let mut lines = String::from(
+            "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-b-2\",\"usage\":{\"input_tokens\":7}}}\n",
+        );
+        write(&transcript, &lines);
+        request.screen = screen("A 1");
+        assert_eq!(model(&probe(&request)), "claude-b-2");
+        lines.push_str("{\"type\":\"user\",\"message\":{\"content\":\"<local-command-stdout>Set model to `A 1` and saved as your default for new sessions</local-command-stdout>\"}}\n");
+        write(&transcript, &lines);
+        assert_eq!(model(&probe(&request)), "claude-a-1");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn follows_antigravity_conversations() {
         let root = temp_dir("antigravity");
         let (home, cwd) = (root.join("agy"), root.join("work"));
@@ -1223,7 +1314,7 @@ mod tests {
         write(&home.join("log/cli-0.log"), "I1 server.go] Starting language server process with pid 1\n");
         write(
             &log,
-            "I1 server.go] Starting language server process with pid 4242\nI2 x.go] Streaming conversation a-1\n",
+            "I1 server.go] Starting language server process with pid 4242\nI2 m.go:379] Propagating selected model override to backend: label=\"Gemini C (High)\"\n",
         );
         write(&transcript("a-1"), &turn("gemini-a"));
         write(&transcript("b-2"), &turn("gemini-b"));
@@ -1239,6 +1330,11 @@ mod tests {
             usage: false,
         };
         let info = probe(&request);
+        assert_eq!((info.model.as_deref(), info.transcript), (Some("Gemini C (High)"), None));
+        let mut text = fs::read_to_string(&log).unwrap();
+        text.push_str("I2 x.go] Streaming conversation a-1\n");
+        fs::write(&log, text).unwrap();
+        let info = probe(&request);
         assert_eq!(info.transcript.as_deref(), Some(transcript("a-1").as_path()));
         assert_eq!((info.model.as_deref(), info.tokens, info.window), (Some("gemini-a"), Some(7), Some(1048576)));
         let mut text = fs::read_to_string(&log).unwrap();
@@ -1246,6 +1342,18 @@ mod tests {
         fs::write(&log, text).unwrap();
         assert_eq!(probe(&request).model.as_deref(), Some("gemini-b"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn names_reported_models_by_id() {
+        let entry = |name: &str, detail: &str| Entry { name: name.into(), detail: detail.into(), ..Default::default() };
+        let models = [entry("claude-a-1", "A 1"), entry("gemini-4-b-xhigh", "Gemini B (XHigh)")];
+        let id = |name: &str| model_id(name.into(), &models);
+        assert_eq!(id("claude-a-1"), "claude-a-1");
+        assert_eq!(id("A 1 (1M context)"), "claude-a-1");
+        assert_eq!(id("Gemini B (XHigh)"), "gemini-4-b-xhigh");
+        assert_eq!(id("Gemini 4 B (XHigh)"), "gemini-4-b-xhigh");
+        assert_eq!(id("Gemini 5 (High)"), "Gemini 5 (High)");
     }
 
     #[test]

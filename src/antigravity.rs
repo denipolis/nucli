@@ -11,7 +11,13 @@ use serde_json::Value;
 use crate::transcript::{Entry, Parsed};
 use crate::usage::{Cache, Limit};
 
-type Logs = HashMap<PathBuf, (u64, Option<String>)>;
+type Logs = HashMap<PathBuf, (u64, Shown)>;
+
+#[derive(Clone, Default)]
+struct Shown {
+    conversation: Option<String>,
+    model: Option<String>,
+}
 
 static LOGS: Mutex<Option<Logs>> = Mutex::new(None);
 static MODELS: Mutex<Option<Cache<Vec<Entry>>>> = Mutex::new(None);
@@ -23,15 +29,22 @@ pub struct Conversation {
     pub cwd: PathBuf,
 }
 
-pub fn transcript(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
+fn log(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
     let started = format!("pid {pid}");
-    let log = fs::read_dir(dir.join("log")).ok()?.flatten().map(|entry| entry.path()).find(|path| {
+    fs::read_dir(dir.join("log")).ok()?.flatten().map(|entry| entry.path()).find(|path| {
         let mut head = String::new();
         fs::metadata(path).and_then(|meta| meta.modified()).is_ok_and(|modified| modified >= since)
             && File::open(path).is_ok_and(|file| file.take(512).read_to_string(&mut head).is_ok())
             && head.lines().next().is_some_and(|line| line.ends_with(&started))
-    })?;
-    let id = shown_conversation(&log)?;
+    })
+}
+
+pub fn selected_model(dir: &Path, pid: u32, since: SystemTime) -> Option<String> {
+    shown(&log(dir, pid, since)?)?.model
+}
+
+pub fn transcript(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
+    let id = shown(&log(dir, pid, since)?)?.conversation?;
     let file = dir.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
     file.is_file().then_some(file)
 }
@@ -40,16 +53,16 @@ pub fn conversation(transcript: &Path) -> Option<String> {
     Some(transcript.ancestors().nth(3)?.file_name()?.to_string_lossy().into_owned())
 }
 
-fn shown_conversation(log: &Path) -> Option<String> {
+fn shown(log: &Path) -> Option<Shown> {
     let len = fs::metadata(log).ok()?.len();
     let mut guard = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
     let logs = guard.get_or_insert_with(HashMap::new);
     if logs.len() >= 64 && !logs.contains_key(log) {
         logs.clear();
     }
-    let (offset, id) = logs.entry(log.to_path_buf()).or_default();
+    let (offset, shown) = logs.entry(log.to_path_buf()).or_default();
     if len < *offset {
-        (*offset, *id) = (0, None);
+        (*offset, *shown) = (0, Shown::default());
     }
     let mut bytes = Vec::new();
     let mut file = File::open(log).ok()?;
@@ -62,12 +75,15 @@ fn shown_conversation(log: &Path) -> Option<String> {
                 .find_map(|marker| line.split_once(marker))
                 .and_then(|(_, rest)| rest.split_whitespace().next());
             if let Some(found) = found {
-                *id = Some(found.to_string());
+                shown.conversation = Some(found.to_string());
+            }
+            if let Some((_, label)) = line.split_once("] Propagating selected model override to backend: label=\"") {
+                shown.model = label.split('"').next().filter(|label| !label.is_empty()).map(String::from);
             }
         }
         *offset += end as u64 + 1;
     }
-    id.clone()
+    Some(shown.clone())
 }
 
 pub fn conversations(dir: &Path) -> Vec<Conversation> {
