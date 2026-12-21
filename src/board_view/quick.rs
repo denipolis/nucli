@@ -94,7 +94,7 @@ impl Quick {
             Self::Changes => (icons::CHANGES, "Review changes"),
             Self::Land => (icons::BRANCH, "Land branch"),
             Self::Approve => (icons::CHECK, "Approve review"),
-            Self::RequestChanges => (icons::REPLY, "Request changes"),
+            Self::RequestChanges => (icons::EDIT, "Request changes"),
             Self::Reopen => (icons::RESTART, "Reopen"),
         }
     }
@@ -128,6 +128,10 @@ fn available(view: &WorkspaceView, state: &Workspace, card: &Card, cx: &App) -> 
         changes: changes(state, card).is_some(),
         reopen: writable && card.column == Column::Done,
     }
+}
+
+pub(super) fn answers(view: &WorkspaceView, state: &Workspace, card: &Card, cx: &App) -> bool {
+    actions(card.column, &available(view, state, card, cx)).contains(&Quick::Answer)
 }
 
 pub(super) fn buttons(

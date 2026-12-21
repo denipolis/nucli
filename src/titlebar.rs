@@ -180,8 +180,6 @@ fn dropdown(
         let data = row.session.read(cx);
         let (glyph, color) =
             crate::sidebar::status_glyph(data, &theme, tick).unwrap_or((icons::DOT.into(), theme.muted));
-        let (agent, agent_color) = crate::sidebar::tab_glyph(data);
-        let agent_color = agent_color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
         let notice = data.notice.as_ref().filter(|_| data.attention);
         let text = match (row.status, notice) {
             (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
@@ -213,7 +211,6 @@ fn dropdown(
                         .items_center()
                         .gap(px(6.0))
                         .child(div().flex_none().w(px(14.0)).text_color(color).child(glyph))
-                        .child(div().flex_none().text_color(agent_color).child(agent))
                         .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                         .children(age.map(|age| div().flex_none().text_color(theme.faint).child(age))),
                 )

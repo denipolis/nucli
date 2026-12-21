@@ -454,7 +454,7 @@ fn tile(
             });
             let mark = root.map(|idea| idea_view::idea_mark(view, idea, None, format!("check-{key}").into(), cx));
             let mut actions = quick::buttons(view, state, card, &group, theme, cx);
-            if let Some(reply) = card.task_reply(state, cx) {
+            if let Some(reply) = card.task_reply(state, cx).filter(|_| !quick::answers(view, state, card, cx)) {
                 actions.push(
                     reply
                         .button(format!("reply-task-{key}"), cx)
@@ -484,7 +484,6 @@ fn tile(
             .into_any_element(),
         CardRow::Agent(id) => agent_line(view, state, &key, id, theme, cx),
         CardRow::Attention { text, more } => {
-            let reply = card.reply(state, cx).map(|reply| reply.button(format!("reply-{key}"), cx));
             let asked = card
                 .attention
                 .as_ref()
@@ -495,7 +494,6 @@ fn tile(
             line()
                 .child(notice(asked.unwrap_or_else(|| text.to_owned())).flex_1().min_w_0())
                 .when(more > 0, |row| row.child(div().flex_none().text_color(theme.faint).child(format!("+{more}"))))
-                .children(reply)
                 .into_any_element()
         }
         CardRow::Latest(text) => div().truncate().text_color(theme.muted).child(text.to_owned()).into_any_element(),
