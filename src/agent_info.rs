@@ -65,6 +65,10 @@ pub fn probe(request: &Request) -> AgentInfo {
     };
     let (transcript, conversation) = if agent.kind == AgentKind::Codex {
         locate_codex(request, &dirs)
+    } else if let Some(reported) =
+        (agent.kind == AgentKind::Pi).then(|| crate::pi::reported(request.pid, since(request))).flatten()
+    {
+        (reported.file.filter(|file| file.is_file()), Some(reported.id))
     } else {
         (
             agent.format.and_then(|format| locate(format, request, &dirs, request.conversation.as_deref())),

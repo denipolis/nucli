@@ -692,6 +692,11 @@ impl AgentKind {
         matches!(self.agent().conversation, ConversationId::Assigned(_))
     }
 
+    pub fn switches_conversations(self) -> bool {
+        self == AgentKind::Pi
+            || matches!(self.agent().conversation, ConversationId::Reported | ConversationId::LookedUp)
+    }
+
     pub fn model_flag(self) -> Option<&'static str> {
         self.agent().model_flag
     }

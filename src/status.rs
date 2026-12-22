@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime};
 use gpui::{App, Context};
 
 use crate::agent_info::{self, AgentInfo};
-use crate::agent_kind::ConversationId;
 use crate::agents::{self, AgentKind, AgentProfile};
 use crate::claude::{self, ClaudeProcess, Subagent};
 use crate::process::{self, ProcessInfo};
@@ -128,7 +127,8 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     let messages = job.chat.as_ref().and_then(|(previous, known)| {
         let info = info.as_ref()?;
         let Some(path) = info.transcript.as_ref() else {
-            return (kind == Some(AgentKind::Agy) && previous.is_some()).then(|| (0, Vec::new()));
+            return (matches!(kind, Some(AgentKind::Agy | AgentKind::Pi)) && previous.is_some())
+                .then(|| (0, Vec::new()));
         };
         let format = agent_info::format(&info.agent)?;
         let length = std::fs::metadata(path).ok()?.len();
@@ -627,9 +627,7 @@ impl Session {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();
         }
-        let reported = self
-            .agent
-            .filter(|kind| matches!(kind.agent().conversation, ConversationId::Reported | ConversationId::LookedUp));
+        let reported = self.agent.filter(|kind| kind.switches_conversations());
         if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
             && reported.is_some()
             && AgentKind::from_executable(&info.agent) == reported

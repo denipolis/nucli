@@ -62,6 +62,7 @@ mod palettes;
 mod panel;
 mod paths;
 mod persist;
+mod pi;
 mod picks;
 mod process;
 mod prompt;

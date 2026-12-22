@@ -651,6 +651,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .into_iter()
         .chain(visualization)
         .chain(log)
+        .chain(spec.profile.as_ref().filter(|_| spec.kind == Kind::Agent).map(crate::pi::arguments).unwrap_or_default())
         .chain(model)
         .chain(extra)
         .chain(prompt.into_iter().flatten())
