@@ -1445,7 +1445,9 @@ impl Session {
         }
         if self.is_running()
             && self.is_codex()
-            && let Some(top) = lines.iter().rposition(|line| codex::status_panel(line) || codex::resume_panel(line))
+            && let Some(top) = lines
+                .iter()
+                .rposition(|line| codex::status_panel(line) || codex::resume_panel(line) || codex::locked_panel(line))
         {
             return Some((top, lines.iter().rposition(|line| !line.trim().is_empty()).unwrap_or(top)));
         }
@@ -5021,6 +5023,7 @@ mod tests {
             " Resume a previous session\n\n Type to search\n\n  › 2m ago    Scratch conversation\n\n enter resume   ⌃a archive   esc exit\n ⌃o comfy   ⌃t preview   ⌃e exp   ↑/↓ browse",
         );
         assert!(codex::confirms(&resume));
+        assert!(codex::locked_panel("  🔒  This conversation is open in another app          r to retry"));
     }
 
     #[test]

@@ -871,6 +871,7 @@ fn codex_footer_title(screen: &str) -> Option<(String, bool)> {
     let start = (composer + 1..shortcut).find(|&row| lines[row].contains(" · "))?;
     let footer = lines[start..shortcut].join(" ");
     let title = footer.splitn(3, " · ").nth(2)?.trim();
+    let title = title.rsplit_once(" · ").filter(|(_, agent)| agent.ends_with(']')).map_or(title, |(title, _)| title);
     let truncated = title.ends_with('…') || title.ends_with("...");
     let title = title.trim_end_matches('…').trim_end_matches("...");
     (!title.is_empty()).then(|| (title.split_whitespace().collect::<Vec<_>>().join(" "), truncated))
@@ -959,6 +960,13 @@ mod tests {
     fn a_codex_welcome_with_its_logo_is_fresh() {
         let screen = ">_ OpenAI Codex (v0.179.0)\n   /tmp/project\n\n   ⢀⣀⣤⣶\n   ⠈⠻⣿⣿\n\n› Ask Codex to do anything";
         assert_eq!(codex_screen_prompt(screen), Some(String::new()));
+    }
+
+    #[test]
+    fn a_codex_footer_title_leaves_out_the_agent() {
+        let screen =
+            "› Ask Codex to do anything\n  model · /tmp/project ·\n  Run a helper · Main [default]\n  ? for shortcuts";
+        assert_eq!(codex_footer_title(screen), Some(("Run a helper".into(), false)));
     }
 
     #[test]

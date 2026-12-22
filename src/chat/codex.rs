@@ -10,6 +10,10 @@ pub(super) fn resume_panel(line: &str) -> bool {
     screen_text(line) == "Resume a previous session"
 }
 
+pub(super) fn locked_panel(line: &str) -> bool {
+    screen_text(line).contains("This conversation is open in another app")
+}
+
 pub(super) fn nudges(lines: &[String]) -> bool {
     lines.iter().any(|line| screen_text(line) == "Approaching rate limits")
 }
