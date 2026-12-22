@@ -323,7 +323,7 @@ impl WorkspaceView {
             return;
         }
         let id = self.workspace.clone();
-        self.settings = None;
+        crate::settings_view::leave(self, cx);
         store::store(cx).update(cx, |store, cx| store.select(&id, selected, cx));
         if let Some(path) = self.current_project_path(cx) {
             let path = path.clone();

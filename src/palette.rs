@@ -329,6 +329,7 @@ pub struct Palette {
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
     pub below: bool,
+    width: Option<f32>,
     everything: bool,
     scoped: bool,
     scroll: UniformListScrollHandle,
@@ -423,6 +424,7 @@ impl Palette {
             digits: false,
             anchor: None,
             below: false,
+            width: None,
             everything: false,
             scoped: false,
             scroll: UniformListScrollHandle::new(),
@@ -458,6 +460,10 @@ impl Palette {
         self.anchor = Some(position);
         self.below = true;
         self
+    }
+
+    pub fn dropdown(self, position: gpui::Point<gpui::Pixels>, width: f32) -> Self {
+        Self { width: Some(width), ..self.anchored_below(position) }
     }
 
     pub fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -848,10 +854,11 @@ impl Render for Palette {
         .h(line * (count.clamp(1, 14) as f32));
         let choices = self.prompt && self.choices != Choices::None;
         let title = if self.scoped { "commands" } else { self.title.as_ref() };
-        let width = match (self.anchor.is_some(), self.everything) {
-            (true, _) => 520.0,
-            (false, true) => 760.0,
-            (false, false) => 640.0,
+        let width = match (self.width, self.anchor.is_some(), self.everything) {
+            (Some(width), ..) => width,
+            (_, true, _) => 520.0,
+            (_, false, true) => 760.0,
+            (_, false, false) => 640.0,
         };
         let mut body = div()
             .w(px(width))
@@ -901,6 +908,9 @@ impl Render for Palette {
         }
         if self.choices.confirms() {
             return body.child(Self::footer("Confirm Enter".into(), &theme, cx));
+        }
+        if self.width.is_some() {
+            return body;
         }
         let hints = self.hints(choices, count);
         body.child(

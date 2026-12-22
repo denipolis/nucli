@@ -89,6 +89,9 @@ fn uplink(line: &str, cx: &mut App) {
 static TARGET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn target(cx: &App) -> Option<gpui::WindowHandle<crate::window::WorkspaceView>> {
+    if !cx.has_global::<crate::store::StoreHandle>() {
+        return None;
+    }
     let store = crate::store::store(cx).read(cx);
     let wanted = TARGET.lock().ok().and_then(|target| target.clone());
     let chosen = wanted.and_then(|wanted| {

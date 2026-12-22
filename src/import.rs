@@ -43,6 +43,7 @@ fn profile(value: &Value) -> Option<AgentProfile> {
         config_dir: text(value, "configDirectory"),
         env,
         theme: text(value, "theme"),
+        ..Default::default()
     })
 }
 
@@ -55,7 +56,7 @@ pub fn parse(root: &Value) -> Option<(Settings, StateFile)> {
     if let Some(shells) = dict.get("shells").and_then(Value::as_array) {
         settings.shells = shells
             .iter()
-            .map(|shell| ShellProfile { name: text(shell, "name"), path: text(shell, "path") })
+            .map(|shell| ShellProfile { name: text(shell, "name"), path: text(shell, "path"), ..Default::default() })
             .filter(|shell| !shell.path.is_empty())
             .collect();
     }

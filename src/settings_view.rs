@@ -1,170 +1,73 @@
+mod agents;
+mod chips;
+mod keys;
+pub mod look;
+mod nucleus;
+pub mod row;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, point, px,
 };
+use serde_json::Value;
 
-use crate::agents::{self, AgentProfile, ShellProfile};
-use crate::commands::{self, COMMANDS, Keys};
+use crate::commands::{self, Find};
+use crate::font_picker::FontPicker;
 use crate::icons;
-use crate::persist::SettingsSection;
-use crate::settings::{self, Appearance, AutoUpdate, CursorShape, Settings, StatusChips};
+use crate::menu;
+use crate::palette::{Item, Palette};
+use crate::settings::{self, SettingsError};
+use crate::settings_list::{Control, PAGES, Page, Setting};
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
-use crate::theme::{CustomTheme, Theme};
+use crate::theme::Theme;
 use crate::ui;
 use crate::window::WorkspaceView;
+use row::{Grid, Line, Parts, Press, Row, Sheet, act, icon, link};
+pub use row::{button, group};
 
-type Rows = Vec<Vec<Entity<TextInput>>>;
+type Save = Rc<dyn Fn(String, &mut App)>;
+type Undo = Rc<dyn Fn(&mut App)>;
 
-const SECTIONS: [(SettingsSection, &str, &str, &str); 10] = [
-    (
-        SettingsSection::General,
-        icons::SETTINGS,
-        "General",
-        "Startup, notifications and the files behind these settings.",
-    ),
-    (SettingsSection::Appearance, icons::THEME, "Appearance", "Theme, light or dark, and the size of the interface."),
-    (SettingsSection::Terminal, icons::TERMINAL, "Terminal", "Font and cursor of terminals and the file view."),
-    (SettingsSection::FileView, icons::FILE, "File View", "Breadcrumbs above files and code navigation."),
-    (SettingsSection::Agents, icons::AGENT, "Agents", "The agent CLIs you can start in a tab."),
-    (
-        SettingsSection::Nucleus,
-        icons::NUCLEUS,
-        "Nucleus",
-        "What the Nucleus of a workspace may do, the agents and models it may use, and your own instructions.",
-    ),
-    (SettingsSection::Shells, icons::COMMAND, "Shells", "The shells you can start in a tab."),
-    (
-        SettingsSection::StatusChips,
-        icons::GAUGE,
-        "Status Chips",
-        "The row of chips under a tab or file. Right-click a chip to hide it.",
-    ),
-    (
-        SettingsSection::Uplink,
-        icons::UPLINK,
-        "Uplink",
-        "Control the agents and terminals of your other computers, and let them control yours.",
-    ),
-    (SettingsSection::Keybindings, icons::KEYBOARD, "Keybindings", "Click a key, then press the new one."),
-];
-
-const WORKSPACE_SECTIONS: [SettingsSection; 2] = [SettingsSection::General, SettingsSection::Nucleus];
-
-const RADIUS: gpui::Pixels = px(8.0);
-
-fn keywords(section: SettingsSection) -> &'static str {
-    match section {
-        SettingsSection::General => {
-            "reopen restore tabs agents as chat notifications auto-ping usage limit updates settings file json"
-        }
-        SettingsSection::Appearance => "theme custom themes import folder mode system light dark interface size font",
-        SettingsSection::Terminal => "font size line height ligatures cursor block bar underline blinks",
-        SettingsSection::FileView => "breadcrumb icons symbols path",
-        SettingsSection::Agents => "profiles name executable arguments config folder add detect claude codex",
-        SettingsSection::Nucleus => {
-            "prompt instructions features worktrees land reviews plan notes agents default models"
-        }
-        SettingsSection::Shells => "name path add detect",
-        SettingsSection::StatusChips => "placement focused every pane chips hide usage limits model context branch",
-        SettingsSection::Uplink => "pair devices phone share port network name remote",
-        SettingsSection::Keybindings => "keys shortcuts keybindings json",
-    }
+struct Field {
+    row: SharedString,
+    input: Entity<TextInput>,
+    saved: String,
+    save: Save,
+    _subscriptions: [Subscription; 2],
 }
 
-fn matches(section: SettingsSection, title: &str, description: &str, query: &str) -> bool {
-    let hit = |text: &str| text.to_lowercase().contains(query);
-    query.is_empty()
-        || hit(title)
-        || hit(description)
-        || keywords(section).contains(query)
-        || section == SettingsSection::Keybindings
-            && COMMANDS.iter().any(|command| hit(command.title) || command.name.contains(query))
+struct Removed {
+    text: SharedString,
+    undo: Undo,
+    _expires: Task<()>,
 }
-
-const AGENT_FIELDS: [(&str, &str); 4] =
-    [("Name", "name"), ("Executable", "executable"), ("Arguments", "--arguments"), ("Config folder", "default")];
-const SHELL_FIELDS: [(&str, &str); 2] = [("Name", "name"), ("Path", "/bin/sh")];
-const THEME_COLUMNS: usize = 3;
 
 pub struct SettingsPage {
     pub focus: FocusHandle,
     pub scope: Option<String>,
     maximized: bool,
     filter: Entity<TextInput>,
+    selected: Option<SharedString>,
+    reveal: Rc<Cell<bool>>,
+    scroll: ScrollHandle,
+    lines: Vec<Line>,
+    fields: HashMap<SharedString, Field>,
+    order: Vec<SharedString>,
+    fresh: Option<SharedString>,
+    spots: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     recording: Option<(&'static str, Subscription)>,
-    font_picker: Entity<crate::font_picker::FontPicker>,
-    agents: Rows,
-    shells: Rows,
-    subscriptions: Vec<Subscription>,
-    pub uplink: Option<crate::uplink::page::Inputs>,
-    pub nucleus: Option<crate::settings_nucleus::Inputs>,
+    font_picker: Entity<FontPicker>,
+    removed: Option<Removed>,
+    pub device: Option<String>,
     _filter_subscription: Subscription,
-}
-
-fn agent_values(profile: &AgentProfile) -> Vec<String> {
-    vec![profile.name.clone(), profile.executable.clone(), profile.arguments.clone(), profile.config_dir.clone()]
-}
-
-fn shell_values(shell: &ShellProfile) -> Vec<String> {
-    vec![shell.name.clone(), shell.path.clone()]
-}
-
-fn texts(rows: &Rows, cx: &Context<WorkspaceView>) -> Vec<Vec<String>> {
-    rows.iter().map(|row| row.iter().map(|input| input.read(cx).text.clone()).collect()).collect()
-}
-
-fn set_section(section: SettingsSection, cx: &mut App) {
-    store::store(cx).update(cx, |store, cx| {
-        store.ui.settings_section = section;
-        store.changed(cx);
-    });
-}
-
-pub fn show(
-    view: &mut WorkspaceView,
-    section: Option<SettingsSection>,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) {
-    if let Some(section) = section {
-        set_section(section, cx);
-    }
-    if view.settings.is_none() {
-        let focus = cx.focus_handle();
-        let filter = cx.new(|cx| TextInput::new("search settings", cx));
-        let filter_subscription = cx.subscribe_in(&filter, window, |view, _, event, window, cx| match event {
-            InputEvent::Cancel => close(view, window, cx),
-            InputEvent::Submit => {}
-            _ => cx.notify(),
-        });
-        let remembered = cx.try_global::<Remembered>().cloned().unwrap_or_default();
-        view.settings = Some(SettingsPage {
-            focus,
-            scope: remembered.scope,
-            maximized: remembered.maximized,
-            filter,
-            recording: None,
-            font_picker: cx.new(|cx| crate::font_picker::FontPicker::new(window, cx)),
-            agents: Vec::new(),
-            shells: Vec::new(),
-            subscriptions: Vec::new(),
-            uplink: None,
-            nucleus: None,
-            _filter_subscription: filter_subscription,
-        });
-    }
-    view.focus_current(window, cx);
-    cx.notify();
-}
-
-pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.settings.is_some() {
-        close(view, window, cx);
-    } else {
-        show(view, None, window, cx);
-    }
 }
 
 #[derive(Clone, Default)]
@@ -179,1118 +82,1119 @@ fn remember(page: &SettingsPage, cx: &mut App) {
     cx.set_global(Remembered { scope: page.scope.clone(), maximized: page.maximized });
 }
 
-pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
-    window.focus(&page.filter.focus_handle(cx), cx);
+pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.settings.is_none() {
+        let filter = cx.new(|cx| TextInput::new("Search settings", cx));
+        let subscription = cx.subscribe_in(&filter, window, |view, filter, event, window, cx| match event {
+            InputEvent::Cancel if filter.read(cx).text.is_empty() => close(view, window, cx),
+            InputEvent::Cancel => filter.update(cx, |filter, cx| filter.clear(cx)),
+            InputEvent::Down | InputEvent::Submit => step(view, 1, window, cx),
+            InputEvent::NextField => turn(view, !window.modifiers().shift, cx),
+            InputEvent::Changed => {
+                if let Some(page) = &mut view.settings {
+                    page.selected = None;
+                    page.scroll.set_offset(point(px(0.0), px(0.0)));
+                }
+                cx.notify();
+            }
+            InputEvent::Up => {}
+        });
+        let remembered = cx.try_global::<Remembered>().cloned().unwrap_or_default();
+        view.settings = Some(SettingsPage {
+            focus: cx.focus_handle(),
+            scope: remembered.scope,
+            maximized: remembered.maximized,
+            filter,
+            selected: None,
+            reveal: Default::default(),
+            scroll: ScrollHandle::new(),
+            lines: Vec::new(),
+            fields: HashMap::new(),
+            order: Vec::new(),
+            fresh: None,
+            spots: Default::default(),
+            recording: None,
+            font_picker: cx.new(|cx| FontPicker::new(window, cx)),
+            removed: None,
+            device: None,
+            _filter_subscription: subscription,
+        });
+    }
+    if let Some(page) = page {
+        open_page(view, page, cx);
+    }
+    view.focus_current(window, cx);
+    cx.notify();
+}
+
+pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if view.settings.is_some() {
+        close(view, window, cx);
+    } else {
+        show(view, None, window, cx);
+    }
+}
+
+pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    let ids: Vec<SharedString> = view.settings.iter().flat_map(|page| page.fields.keys().cloned()).collect();
+    for id in ids {
+        commit(view, &id, cx);
+    }
+    view.settings = None;
 }
 
 pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    view.settings = None;
+    leave(view, cx);
     view.focus_current(window, cx);
     cx.notify();
 }
 
-fn store_fields(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) {
-    let Some(page) = &view.settings else { return };
-    let (agents, shells) = (texts(&page.agents, cx), texts(&page.shells, cx));
-    settings::update(cx, |settings| {
-        for (profile, row) in settings.agents.iter_mut().zip(agents) {
-            if let [name, executable, arguments, config_dir] = row.as_slice() {
-                profile.name.clone_from(name);
-                profile.executable.clone_from(executable);
-                profile.arguments.clone_from(arguments);
-                profile.config_dir.clone_from(config_dir);
-            }
-        }
-        for (shell, row) in settings.shells.iter_mut().zip(shells) {
-            if let [name, path] = row.as_slice() {
-                shell.name.clone_from(name);
-                shell.path.clone_from(path);
-            }
-        }
+pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
+    let handle = if page.selected.is_some() { page.focus.clone() } else { page.filter.focus_handle(cx) };
+    window.focus(&handle, cx);
+}
+
+fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceView>) {
+    if let Some(settings) = &mut view.settings {
+        settings.selected = None;
+        settings.recording = None;
+        settings.scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+    store::store(cx).update(cx, |store, cx| {
+        store.ui.settings_page = page;
+        store.changed(cx);
     });
 }
 
-fn build_rows(
-    values: Vec<Vec<String>>,
-    fields: &[(&str, &str)],
-    subscriptions: &mut Vec<Subscription>,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) -> Rows {
-    values
-        .into_iter()
-        .map(|row| {
-            row.iter()
-                .zip(fields)
-                .map(|(text, (_, placeholder))| {
-                    let input = cx.new(|cx| {
-                        let mut input = TextInput::new(placeholder, cx);
-                        input.set_text(text, cx);
-                        input
-                    });
-                    subscriptions.push(cx.subscribe_in(&input, window, |view, input, event, window, cx| match event {
-                        InputEvent::Changed => store_fields(view, cx),
-                        InputEvent::Submit | InputEvent::Cancel => view.focus_current(window, cx),
-                        InputEvent::NextField => focus_next_field(view, input, window, cx),
-                        _ => {}
-                    }));
-                    input
-                })
-                .collect()
-        })
-        .collect()
+fn open_scope(view: &mut WorkspaceView, scope: Option<String>, cx: &mut Context<WorkspaceView>) {
+    if let Some(page) = &mut view.settings {
+        page.scope = scope;
+        remember(page, cx);
+    }
+    cx.notify();
 }
 
-fn focus_next_field(view: &WorkspaceView, input: &Entity<TextInput>, window: &mut Window, cx: &mut App) {
+fn turn(view: &mut WorkspaceView, forward: bool, cx: &mut Context<WorkspaceView>) {
     let Some(page) = &view.settings else { return };
-    let rows = if page.agents.iter().flatten().any(|field| field == input) { &page.agents } else { &page.shells };
-    let fields: Vec<&Entity<TextInput>> = rows.iter().flatten().collect();
-    let Some(position) = fields.iter().position(|field| *field == input) else { return };
-    window.focus(&fields[(position + 1) % fields.len()].focus_handle(cx), cx);
+    let query = query(page, cx);
+    let pages: Vec<Page> = Page::all().filter(|page| found(*page, &query)).collect();
+    let Some(current) = shown_page(view, &query, cx).and_then(|page| pages.iter().position(|known| *known == page))
+    else {
+        return;
+    };
+    let next = if forward { current + 1 } else { current + pages.len() - 1 } % pages.len();
+    open_page(view, pages[next], cx);
 }
 
-fn sync_fields(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let current = settings::get(cx);
-    let agents: Vec<_> = current.agents.iter().map(agent_values).collect();
-    let shells: Vec<_> = current.shells.iter().map(shell_values).collect();
+fn step(view: &mut WorkspaceView, delta: isize, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(page) = &mut view.settings else { return };
+    let current = page.selected.as_ref().and_then(|id| page.lines.iter().position(|line| line.id == *id));
+    let next = match current {
+        Some(index) => index as isize + delta,
+        None if delta > 0 => 0,
+        None => -1,
+    };
+    if next < 0 {
+        page.selected = None;
+        page.scroll.set_offset(point(px(0.0), px(0.0)));
+    } else if let Some(line) = page.lines.get(next as usize) {
+        page.selected = Some(line.id.clone());
+        page.reveal.set(true);
+    }
+    focus(page, window, cx);
+    cx.notify();
+}
+
+fn press(view: &mut WorkspaceView, press: Press, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let line = view.settings.as_ref().and_then(|page| {
+        let id = page.selected.as_ref()?;
+        page.lines.iter().find(|line| line.id == *id)
+    });
+    if let Some(run) = line.and_then(|line| line.act.clone()) {
+        run(press, view, window, cx);
+        cx.notify();
+    }
+}
+
+fn key_down(view: &mut WorkspaceView, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(page) = &view.settings else { return };
-    if texts(&page.agents, cx) == agents && texts(&page.shells, cx) == shells {
+    let stroke = &event.keystroke;
+    if stroke.key == "escape" {
+        close(view, window, cx);
+        cx.stop_propagation();
         return;
     }
-    let mut subscriptions = Vec::new();
-    let agents = build_rows(agents, &AGENT_FIELDS, &mut subscriptions, window, cx);
-    let shells = build_rows(shells, &SHELL_FIELDS, &mut subscriptions, window, cx);
-    if let Some(page) = &mut view.settings {
-        (page.agents, page.shells, page.subscriptions) = (agents, shells, subscriptions);
+    let plain = !stroke.modifiers.control && !stroke.modifiers.alt && !stroke.modifiers.platform;
+    if !page.focus.is_focused(window) || !plain {
+        return;
+    }
+    match stroke.key.as_str() {
+        "up" => step(view, -1, window, cx),
+        "down" => step(view, 1, window, cx),
+        "enter" => press(view, Press::Open, window, cx),
+        "space" => press(view, Press::Toggle, window, cx),
+        "left" => press(view, Press::Less, window, cx),
+        "right" => press(view, Press::More, window, cx),
+        "tab" => turn(view, !stroke.modifiers.shift, cx),
+        "backspace" | "delete" => {
+            let selected = page.selected.as_ref();
+            let line = page.lines.iter().find(|line| Some(&line.id) == selected);
+            if let Some(reset) = line.and_then(|line| line.reset.clone()) {
+                reset(view, window, cx);
+                cx.notify();
+            }
+        }
+        _ => {
+            let Some(text) = stroke.key_char.clone().filter(|text| !text.chars().any(char::is_control)) else { return };
+            let filter = page.filter.clone();
+            window.focus(&filter.focus_handle(cx), cx);
+            filter.update(cx, |filter, cx| {
+                let end = filter.text.len();
+                filter.splice(end..end, &text, cx);
+                cx.emit(InputEvent::Changed);
+            });
+        }
+    }
+    cx.stop_propagation();
+}
+
+fn commit(view: &mut WorkspaceView, id: &SharedString, cx: &mut Context<WorkspaceView>) {
+    let Some(field) = view.settings.as_mut().and_then(|page| page.fields.get_mut(id)) else { return };
+    let text = field.input.read(cx).text.clone();
+    if text != field.saved {
+        field.saved.clone_from(&text);
+        let save = field.save.clone();
+        save(text, cx);
+        cx.notify();
     }
 }
 
-fn start_recording(view: &mut WorkspaceView, name: &'static str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let this = cx.entity().downgrade();
-    let subscription = cx.intercept_keystrokes(move |event, _, cx| {
-        let key = event.keystroke.unparse(cx.platform_info().os);
-        let escape = event.keystroke.key == "escape";
-        let _ = this.update(cx, |view, cx| finish_recording(view, (!escape).then_some(key.as_str()), cx));
-        cx.stop_propagation();
+fn select_row(view: &mut WorkspaceView, id: &SharedString, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    commit(view, id, cx);
+    let Some(page) = &mut view.settings else { return };
+    page.selected = page.fields.get(id).map(|field| field.row.clone());
+    focus(page, window, cx);
+    cx.notify();
+}
+
+fn next_field(view: &mut WorkspaceView, id: &SharedString, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    commit(view, id, cx);
+    let Some(page) = &view.settings else { return };
+    let back = window.modifiers().shift;
+    let Some(index) = page.order.iter().position(|known| known == id) else { return };
+    let count = page.order.len();
+    let next = &page.order[if back { index + count - 1 } else { index + 1 } % count];
+    if let Some(field) = page.fields.get(next) {
+        window.focus(&field.input.focus_handle(cx), cx);
+    }
+}
+
+pub struct Blank<'a> {
+    pub row: &'a SharedString,
+    pub id: SharedString,
+    pub text: String,
+    pub placeholder: &'a str,
+    pub multiline: bool,
+}
+
+pub fn field(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    blank: Blank,
+    save: impl Fn(String, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<Entity<TextInput>> {
+    let id = SharedString::from(format!("{}/{}", sheet.scope().unwrap_or_default(), blank.id));
+    let page = view.settings.as_mut()?;
+    sheet.fields.push(id.clone());
+    if let Some(field) = page.fields.get_mut(&id) {
+        let input = field.input.clone();
+        let idle = !input.focus_handle(cx).is_focused(window) && input.read(cx).text == field.saved;
+        if idle && field.saved != blank.text {
+            input.update(cx, |input, cx| input.set_text(&blank.text, cx));
+            field.saved = blank.text;
+        }
+        return Some(input);
+    }
+    let multiline = blank.multiline;
+    let input = cx.new(|cx| {
+        let input = TextInput::new(blank.placeholder, cx).with_text(&blank.text);
+        if multiline { input.multiline().with_text(&blank.text) } else { input }
+    });
+    let events = cx.subscribe_in(&input, window, {
+        let id = id.clone();
+        move |view, input, event, window, cx| match event {
+            InputEvent::Changed if multiline => commit(view, &id, cx),
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Submit if multiline => input.update(cx, |input, cx| {
+                let at = input.cursor_offset();
+                input.splice(at..at, "\n", cx);
+            }),
+            InputEvent::Submit => select_row(view, &id, window, cx),
+            InputEvent::Cancel => {
+                let saved = view.settings.as_ref().and_then(|page| page.fields.get(&id)).map(|field| &field.saved);
+                if let Some(saved) = saved.cloned() {
+                    input.update(cx, |input, cx| input.set_text(&saved, cx));
+                }
+                select_row(view, &id, window, cx);
+            }
+            InputEvent::NextField => next_field(view, &id, window, cx),
+            InputEvent::Up | InputEvent::Down if multiline => {}
+            InputEvent::Up | InputEvent::Down => {
+                select_row(view, &id, window, cx);
+                step(view, if matches!(event, InputEvent::Up) { -1 } else { 1 }, window, cx);
+            }
+        }
+    });
+    let blur = cx.on_blur(&input.focus_handle(cx), window, {
+        let id = id.clone();
+        move |view, _, cx| commit(view, &id, cx)
+    });
+    if page.fresh.take_if(|fresh| *fresh == blank.id).is_some() {
+        window.focus(&input.focus_handle(cx), cx);
+    }
+    page.fields.insert(
+        id,
+        Field {
+            row: blank.row.clone(),
+            input: input.clone(),
+            saved: blank.text,
+            save: Rc::new(save),
+            _subscriptions: [events, blur],
+        },
+    );
+    Some(input)
+}
+
+pub fn edit_field(view: &WorkspaceView, sheet_scope: Option<&str>, id: &str, window: &mut Window, cx: &mut App) {
+    let id = format!("{}/{id}", sheet_scope.unwrap_or_default());
+    let Some(field) = view.settings.as_ref().and_then(|page| page.fields.get(id.as_str())) else { return };
+    let input = field.input.clone();
+    if !input.read(cx).multiline {
+        let text = input.read(cx).text.clone();
+        input.update(cx, |input, cx| input.set_text(&text, cx));
+    }
+    window.focus(&input.focus_handle(cx), cx);
+}
+
+pub fn offer_undo(
+    view: &mut WorkspaceView,
+    text: impl Into<SharedString>,
+    undo: impl Fn(&mut App) + 'static,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let expires = cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(Duration::from_secs(10)).await;
+        let _ = view.update(cx, |view, cx| {
+            if let Some(page) = &mut view.settings {
+                page.removed = None;
+            }
+            cx.notify();
+        });
     });
     if let Some(page) = &mut view.settings {
-        page.recording = Some((name, subscription));
-    }
-    view.focus_current(window, cx);
-    cx.notify();
-}
-
-fn finish_recording(view: &mut WorkspaceView, key: Option<&str>, cx: &mut Context<WorkspaceView>) {
-    let Some((name, _)) = view.settings.as_mut().and_then(|page| page.recording.take()) else { return };
-    if key.is_some() {
-        commands::rebind(name, key);
-        crate::apply_keys(cx);
+        page.removed = Some(Removed { text: text.into(), undo: Rc::new(undo), _expires: expires });
     }
     cx.notify();
 }
 
-pub fn group(theme: &Theme) -> Div {
-    div().flex().flex_col().border_1().border_color(theme.border).bg(theme.surface)
-}
-
-pub fn row(label: &'static str, hint: impl Into<SharedString>, control: impl IntoElement, theme: &Theme) -> Div {
-    scoped_row(label, hint, None, control, theme)
-}
-
-pub fn scoped_row(
-    label: impl Into<SharedString>,
-    hint: impl Into<SharedString>,
-    origin: Option<AnyElement>,
-    control: impl IntoElement,
-    theme: &Theme,
-) -> Div {
-    let hint = hint.into();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(label.into())
-                .when(!hint.is_empty(), |this| this.child(div().text_color(theme.faint).child(hint)))
-                .children(origin),
-        )
-        .child(div().flex_none().child(control))
-}
-
-#[derive(Clone)]
-pub struct Scope {
-    pub workspace: Option<String>,
-    pub global: Settings,
-    pub current: Settings,
-    pub names: Vec<(String, String)>,
-}
-
-impl Scope {
-    fn name(&self, id: &str) -> Option<&str> {
-        self.names.iter().find(|(known, _)| known == id).map(|(_, name)| name.as_str())
+fn reset(
+    view: &mut WorkspaceView,
+    setting: &'static Setting,
+    workspace: Option<&str>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let path = setting.path();
+    let before = settings::value(workspace, &path, cx);
+    settings::reset(workspace, &path, cx);
+    if matches!(setting.control, Control::Text(_) | Control::Custom) {
+        let workspace = workspace.map(String::from);
+        offer_undo(
+            view,
+            format!(
+                "{} is back to {}",
+                setting.name,
+                if workspace.is_some() { "the shared value" } else { "the default" }
+            ),
+            move |cx| _ = settings::set(workspace.as_deref(), &path, before.clone(), cx),
+            cx,
+        );
     }
 }
 
-pub fn origin(scope: &Scope, path: &[&str], global: String, theme: &Theme) -> Option<AnyElement> {
-    let Some(workspace) = scope.workspace.clone() else {
-        let names: Vec<&str> = scope.global.overridden_in(path).iter().filter_map(|id| scope.name(id)).collect();
-        let text = match names.as_slice() {
-            [] => return None,
-            [one] => format!("{one} sets its own"),
-            many => format!("{} set their own", many.join(", ")),
-        };
-        return Some(div().text_color(theme.faint).child(text).into_any_element());
-    };
-    if !scope.global.overrides(&workspace, path) {
-        return Some(div().text_color(theme.faint).child(format!("from all workspaces: {global}")).into_any_element());
-    }
-    Some(
-        div()
-            .flex()
-            .gap(px(6.0))
-            .text_color(theme.faint)
-            .child(div().text_color(theme.accent).child("set here"))
-            .child(format!("· all workspaces: {global}"))
-            .child(
-                div()
-                    .id(SharedString::from(format!("inherit-{}", path.join("."))))
-                    .hover(|style| style.text_color(theme.accent))
-                    .child(icons::DISCARD)
-                    .tooltip(ui::tooltip("Use the value of All Workspaces"))
-                    .on_click({
-                        let path: Vec<String> = path.iter().map(|key| key.to_string()).collect();
-                        move |_, _, cx| {
-                            settings::inherit(&workspace, &path.iter().map(String::as_str).collect::<Vec<_>>(), cx)
-                        }
-                    }),
-            )
-            .into_any_element(),
-    )
-}
-
-pub fn on_off(on: bool) -> String {
-    if on { "on" } else { "off" }.into()
-}
-
-fn scoped_checkbox(
-    id: &'static str,
-    on: bool,
-    scope: &Scope,
-    set: fn(&mut Settings, bool),
-    theme: &Theme,
-) -> Stateful<Div> {
-    let workspace = scope.workspace.clone();
-    div()
-        .id(id)
-        .text_color(if on { theme.accent } else { theme.muted })
-        .hover(|style| style.text_color(theme.text))
-        .child(icons::checkbox(on))
-        .on_click(move |_, _, cx| settings::update_in(workspace.as_deref(), cx, |settings| set(settings, !on)))
-}
-
-fn switch_row(
-    (label, hint): (&'static str, &'static str),
-    key: &'static [&'static str],
-    scope: &Scope,
-    get: fn(&Settings) -> bool,
-    set: fn(&mut Settings, bool),
-    theme: &Theme,
-) -> Div {
-    let id = key.last().copied().unwrap_or_default();
-    let (on, global) = (get(&scope.current), get(&scope.global));
-    scoped_row(
-        label,
-        hint,
-        origin(scope, key, on_off(global), theme),
-        scoped_checkbox(id, on, scope, set, theme),
-        theme,
-    )
-}
-
-pub fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .px(px(8.0))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.elevated)
-        .text_color(theme.text)
-        .hover(|style| style.bg(theme.hover).border_color(theme.muted))
-        .child(label.into())
-}
-
-fn segments<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    options: &[(&'static str, T)],
-    current: T,
-    set: fn(&mut Settings, T),
-    theme: &Theme,
-) -> Div {
-    div().flex().gap(px(4.0)).children(options.iter().map(|(label, value)| {
-        let value = *value;
-        let active = value == current;
-        div()
-            .id(SharedString::from(format!("{id}-{label}")))
-            .px(px(8.0))
-            .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-            .when(!active, |this| this.text_color(theme.muted).hover(|style| style.text_color(theme.text)))
-            .child(*label)
-            .on_click(move |_, _, cx| settings::update(cx, |settings| set(settings, value)))
-    }))
-}
-
-fn stepper(id: &'static str, value: String, step: f32, change: fn(&mut Settings, f32), theme: &Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            button(format!("{id}-less"), icons::REMOVE, theme)
-                .on_click(move |_, _, cx| settings::update(cx, |settings| change(settings, -step))),
-        )
-        .child(div().min_w(px(32.0)).flex().justify_center().child(value))
-        .child(
-            button(format!("{id}-more"), icons::ADD, theme)
-                .on_click(move |_, _, cx| settings::update(cx, |settings| change(settings, step))),
-        )
-}
-
-pub fn checkbox(id: &'static str, on: bool, set: fn(&mut Settings, bool), theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .text_color(if on { theme.accent } else { theme.muted })
-        .hover(|style| style.text_color(theme.text))
-        .child(icons::checkbox(on))
-        .on_click(move |_, _, cx| settings::update(cx, |settings| set(settings, !on)))
-}
-
-fn theme_card(
-    id: SharedString,
-    name: SharedString,
-    current: &Settings,
-    custom: &[CustomTheme],
-    system_dark: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let selected = id == current.theme;
-    let preview = crate::theme::resolve(&id, system_dark, custom);
-    let swatches = [preview.accent, preview.red, preview.green, preview.yellow, preview.blue, preview.muted];
-    div()
-        .id(SharedString::from(format!("theme-{id}")))
-        .flex_1()
-        .min_w_0()
-        .p(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .bg(preview.background)
-        .text_color(preview.text)
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
-        .hover(|style| style.border_color(theme.muted))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .child(div().min_w_0().truncate().child(name))
-                .when(selected, |this| this.child(div().flex_none().child(icons::CHECK))),
-        )
-        .child(div().flex().gap(px(2.0)).children(swatches.map(|color| div().size(px(10.0)).bg(color))))
-        .on_click(move |_, _, cx| settings::update(cx, |settings| settings.theme = id.to_string()))
-}
-
-fn table(
-    id: &'static str,
-    fields: &[(&'static str, &str)],
-    rows: &Rows,
-    glyphs: Vec<Option<(&'static str, gpui::Hsla)>>,
-    remove: fn(&mut Settings, usize),
-    theme: &Theme,
-) -> Div {
-    let cell = || div().flex_1().min_w_0();
-    let heading = div()
-        .flex()
-        .gap(px(6.0))
-        .pl(px(32.0))
-        .pr(px(34.0))
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .text_color(theme.faint)
-        .children(fields.iter().map(|(label, _)| cell().child(*label)));
-    group(theme).child(heading).children(rows.iter().enumerate().map(|(index, inputs)| {
-        let glyph = glyphs.get(index).copied().flatten();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .pl(px(10.0))
-            .pr(px(6.0))
-            .py(px(4.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(16.0))
-                    .when_some(glyph, |this, (glyph, color)| this.text_color(color).child(glyph)),
-            )
-            .children(inputs.iter().map(|input| {
-                cell().px(px(4.0)).bg(theme.background).border_1().border_color(theme.border).child(input.clone())
-            }))
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-remove-{index}")))
-                    .flex_none()
-                    .w(px(22.0))
-                    .flex()
-                    .justify_center()
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.red))
-                    .child(icons::CLOSE)
-                    .on_click(move |_, _, cx| settings::update(cx, |settings| remove(settings, index))),
-            )
-    }))
-}
-
-fn reopen_row(scope: &Scope, theme: &Theme) -> Div {
-    switch_row(
-        ("Reopen tabs", "Reopen tabs and agent conversations from the last session"),
-        &["restore_tabs"],
-        scope,
-        |settings| settings.restore_tabs,
-        |settings, on| settings.restore_tabs = on,
-        theme,
-    )
-}
-
-pub fn auto_ping_row(scope: &Scope, theme: &Theme) -> Div {
-    switch_row(
-        ("Auto-ping", "Tell an agent to continue once its usage limit resets"),
-        &["auto_ping"],
-        scope,
-        |settings| settings.auto_ping,
-        |settings, on| settings.auto_ping = on,
-        theme,
-    )
-}
-
-fn workspace_general(scope: &Scope, theme: &Theme, cx: &App) -> Vec<AnyElement> {
-    let Some(id) = scope.workspace.clone() else { return Vec::new() };
-    let Some(state) = store::store(cx).read(cx).workspace(&id) else { return Vec::new() };
-    let only = |text: &'static str| Some(div().text_color(theme.faint).child(text).into_any_element());
-    let notify = state.notifications.unwrap_or(true);
-    let mut own = group(theme).child(scoped_row(
-        "Notifications",
-        "Notify for this workspace's agents; a project's or tab's own menu overrides it",
-        only("this workspace only"),
-        div()
-            .id("workspace-notifications")
-            .text_color(if notify { theme.accent } else { theme.muted })
-            .hover(|style| style.text_color(theme.text))
-            .child(icons::checkbox(notify))
-            .on_click({
-                let id = id.clone();
-                move |_, _, cx| crate::actions::set_workspace_notifications(&id, !notify, cx)
-            }),
-        theme,
-    ));
-    if crate::uplink::Uplink::enabled(cx) {
-        let shared = crate::uplink::workspace_shared(state, cx);
-        let global = on_off(scope.global.uplink.share);
-        let origin = match state.uplink {
-            Some(_) => div()
-                .flex()
-                .gap(px(6.0))
-                .text_color(theme.faint)
-                .child(div().text_color(theme.accent).child("set here"))
-                .child(format!("· all workspaces: {global}"))
-                .child(
-                    div()
-                        .id("inherit-uplink-share")
-                        .hover(|style| style.text_color(theme.accent))
-                        .child(icons::DISCARD)
-                        .tooltip(ui::tooltip("Use the value of All Workspaces"))
-                        .on_click({
-                            let id = id.clone();
-                            move |_, _, cx| {
-                                store::store(cx).update(cx, |store, cx| {
-                                    if let Some(workspace) = store.workspace_mut(&id) {
-                                        workspace.uplink = None;
-                                    }
-                                    store.changed(cx);
-                                })
-                            }
-                        }),
-                ),
-            None => div().text_color(theme.faint).child(format!("from all workspaces: {global}")),
-        };
-        own = own.child(scoped_row(
-            "Share over Uplink",
-            "Paired devices see this workspace; a project's or tab's own menu overrides it",
-            Some(origin.into_any_element()),
-            div()
-                .id("workspace-uplink-share")
-                .text_color(if shared { theme.accent } else { theme.muted })
-                .hover(|style| style.text_color(theme.text))
-                .child(icons::checkbox(shared))
-                .on_click(move |_, _, cx| crate::actions::set_workspace_shared(&id, !shared, cx)),
-            theme,
-        ));
-    }
-    vec![
-        group(theme).child(reopen_row(scope, theme)).child(auto_ping_row(scope, theme)).into_any_element(),
-        own.into_any_element(),
-    ]
-}
-
-fn general(current: &Settings, scope: &Scope, theme: &Theme) -> Vec<AnyElement> {
-    vec![
-        group(theme)
-            .child(reopen_row(scope, theme))
-            .child(row(
-                "Agents as chat",
-                "Show agent tabs as a chat with an input box, Chat or Terminal shows the whole terminal",
-                checkbox("agent-chat", current.agent_chat, |settings, on| settings.agent_chat = on, theme),
-                theme,
-            ))
-            .child(row(
-                "Notifications",
-                "Notify when an agent finishes or waits in the background",
-                checkbox("notifications", current.notifications, |settings, on| settings.notifications = on, theme),
-                theme,
-            ))
-            .child(auto_ping_row(scope, theme))
-            .child(row(
-                "Updates",
-                "Check GitHub for a new version. Install on restart downloads it in the background",
-                segments(
-                    "auto-update",
-                    &[
-                        ("Off", AutoUpdate::Off),
-                        ("Notify", AutoUpdate::Notify),
-                        ("Install on restart", AutoUpdate::Install),
-                    ],
-                    current.auto_update,
-                    |settings, value| settings.auto_update = value,
-                    theme,
-                ),
-                theme,
-            ))
-            .child(row(
-                "Settings file",
-                "Everything on these pages is stored here",
-                button("edit-settings", "settings.json", theme)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenSettingsFile), cx)),
-                theme,
-            ))
-            .into_any_element(),
-    ]
-}
-
-fn cards<T>(items: &[T], card: impl Fn(&T) -> Stateful<Div>) -> Div {
-    div().flex().flex_col().gap(px(8.0)).children(items.chunks(THEME_COLUMNS).map(|chunk| {
-        let spacers = THEME_COLUMNS - chunk.len();
-        div().flex().gap(px(8.0)).children(chunk.iter().map(&card)).children(
-            (0..spacers).map(|_| div().flex_1().p(px(8.0)).border_1().border_color(gpui::transparent_black())),
-        )
-    }))
-}
-
-pub fn theme_cards(current: &Settings, custom: &[CustomTheme], system_dark: bool, theme: &Theme) -> Div {
-    cards(&crate::theme::all(custom), |(id, name)| {
-        theme_card(id.clone(), name.clone(), current, custom, system_dark, theme)
-    })
-}
-
-pub fn appearance(current: &Settings, custom: &[CustomTheme], system_dark: bool, theme: &Theme) -> Vec<AnyElement> {
-    let modes = [("System", Appearance::System), ("Light", Appearance::Light), ("Dark", Appearance::Dark)];
-    vec![
-        theme_cards(current, custom, system_dark, theme).into_any_element(),
-        group(theme)
-            .child(row(
-                "Custom themes",
-                "JSON files in the themes folder",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(
-                        button("import-theme", "Import…", theme)
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::ImportTheme), cx)),
-                    )
-                    .child(
-                        button("themes-folder", "Open folder", theme)
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenThemesFolder), cx)),
-                    ),
-                theme,
-            ))
-            .child(row(
-                "Mode",
-                "Light or dark side of a theme",
-                segments(
-                    "appearance",
-                    &modes,
-                    current.appearance,
-                    |settings, value| settings.appearance = value,
-                    theme,
-                ),
-                theme,
-            ))
-            .child(row(
-                "Interface size",
-                "Text in the sidebar, panel and menus",
-                stepper(
-                    "ui-font-size",
-                    format!("{}", current.ui_font_size()),
-                    1.0,
-                    |settings, delta| settings.ui_font_size = (settings.ui_font_size + delta).clamp(8.0, 24.0),
-                    theme,
-                ),
-                theme,
-            ))
-            .into_any_element(),
-    ]
-}
-
-pub fn terminal(current: &Settings, font: AnyElement, theme: &Theme) -> Vec<AnyElement> {
-    let cursors = [("Block", CursorShape::Block), ("Bar", CursorShape::Bar), ("Underline", CursorShape::Underline)];
-    vec![
-        group(theme)
-            .child(row("Font", "", div().w(px(300.0)).child(font), theme))
-            .child(row(
-                "Font size",
-                "",
-                stepper(
-                    "font-size",
-                    format!("{}", current.font_size()),
-                    1.0,
-                    |settings, delta| settings.font_size = (settings.font_size + delta).clamp(6.0, 48.0),
-                    theme,
-                ),
-                theme,
-            ))
-            .child(row(
-                "Line height",
-                "",
-                stepper(
-                    "line-height",
-                    format!("{:.2}", current.line_height()),
-                    0.05,
-                    |settings, delta| {
-                        settings.line_height =
-                            (((settings.line_height + delta) * 100.0).round() / 100.0).clamp(1.0, 2.0)
-                    },
-                    theme,
-                ),
-                theme,
-            ))
-            .child(row(
-                "Ligatures",
-                "",
-                checkbox("ligatures", current.ligatures, |settings, on| settings.ligatures = on, theme),
-                theme,
-            ))
-            .into_any_element(),
-        group(theme)
-            .child(row(
-                "Cursor",
-                "",
-                segments("cursor", &cursors, current.cursor, |settings, value| settings.cursor = value, theme),
-                theme,
-            ))
-            .child(row(
-                "Cursor blinks",
-                "",
-                checkbox("cursor-blink", current.cursor_blink, |settings, on| settings.cursor_blink = on, theme),
-                theme,
-            ))
-            .into_any_element(),
-    ]
-}
-
-fn file_view(current: &Settings, theme: &Theme) -> Vec<AnyElement> {
-    vec![
-        group(theme)
-            .child(row(
-                "Breadcrumb icons",
-                "Folder, file and symbol glyphs in the path bar",
-                checkbox(
-                    "breadcrumb-icons",
-                    current.breadcrumb_icons,
-                    |settings, on| settings.breadcrumb_icons = on,
-                    theme,
-                ),
-                theme,
-            ))
-            .child(row(
-                "Breadcrumb symbols",
-                "The class, function or other symbol around the cursor after the file name",
-                checkbox(
-                    "breadcrumb-symbols",
-                    current.breadcrumb_symbols,
-                    |settings, on| settings.breadcrumb_symbols = on,
-                    theme,
-                ),
-                theme,
-            ))
-            .into_any_element(),
-    ]
-}
-
-fn agents_page(page: &SettingsPage, current: &Settings, theme: &Theme) -> Vec<AnyElement> {
-    let glyphs = current
-        .agents
-        .iter()
-        .map(|profile| {
-            let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
-            Some((glyph, color.color(theme.dark)))
+fn open_select(
+    view: &mut WorkspaceView,
+    setting: &'static Setting,
+    workspace: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Control::Select(options) = setting.control else { return };
+    let value = setting.value(workspace.as_deref(), cx);
+    let options = options(cx);
+    let initial = options.iter().position(|(_, option)| *option == value).unwrap_or(0);
+    let items = options
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, option))| {
+            let workspace = workspace.clone();
+            Item::new(label, move |_, window, cx| {
+                row::change(setting, workspace.as_deref(), option.clone(), window, cx);
+            })
+            .glyph(if index == initial { icons::CHECK } else { "" }, None)
         })
         .collect();
-    vec![
-        table(
-            "agent",
-            &AGENT_FIELDS,
-            &page.agents,
-            glyphs,
-            |settings, index| {
-                settings.agents.remove(index);
-            },
-            theme,
-        )
-        .into_any_element(),
-        div()
-            .flex()
-            .gap(px(6.0))
-            .child(button("agent-add", "Add", theme).on_click(|_, _, cx| {
-                settings::update(cx, |settings| {
-                    settings.agents.push(AgentProfile {
-                        name: "agent".into(),
-                        executable: "claude".into(),
-                        ..Default::default()
-                    })
-                })
-            }))
-            .child(
-                button("agent-detect", "Detect", theme)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::DetectAgents), cx)),
-            )
-            .into_any_element(),
-    ]
+    let spot =
+        view.settings.as_ref().and_then(|page| page.spots.borrow().get(setting.key).copied()).unwrap_or_default();
+    let below = point(spot.left(), spot.bottom() + px(2.0));
+    let width = f32::from(spot.size.width).max(settings::get(cx).ui_font_size() * 26.0);
+    if let Some(page) = &mut view.settings {
+        page.selected = Some(setting.key.into());
+    }
+    let palette = cx.new(|cx| Palette::new(setting.name, "type to filter", items, initial, cx).dropdown(below, width));
+    view.show_palette(palette, window, cx);
 }
 
-fn shells_page(page: &SettingsPage, current: &Settings, theme: &Theme) -> Vec<AnyElement> {
-    let glyphs = current.shells.iter().map(|_| Some((icons::TERMINAL, theme.muted))).collect();
-    vec![
-        table(
-            "shell",
-            &SHELL_FIELDS,
-            &page.shells,
-            glyphs,
-            |settings, index| {
-                settings.shells.remove(index);
-            },
-            theme,
-        )
-        .into_any_element(),
-        div()
-            .flex()
-            .gap(px(6.0))
-            .child(button("shell-add", "Add", theme).on_click(|_, _, cx| {
-                settings::update(cx, |settings| {
-                    settings.shells.push(ShellProfile { name: "shell".into(), path: "/bin/sh".into() })
-                })
-            }))
-            .child(
-                button("shell-detect", "Detect", theme)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::DetectShells), cx)),
-            )
-            .into_any_element(),
-    ]
+fn next_choice(choices: &[(&str, &str)], value: &Value, press: Press) -> Option<Value> {
+    let current = choices.iter().position(|(_, known)| value == known).unwrap_or(0);
+    let next = match press {
+        Press::Less => current.checked_sub(1)?,
+        Press::More => current + 1,
+        Press::Open | Press::Toggle => (current + 1) % choices.len(),
+    };
+    choices.get(next).map(|(_, value)| Value::from(*value))
 }
 
-fn keybindings(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
-    let Some(page) = &view.settings else { return Vec::new() };
-    let filter = page.filter.clone();
-    let recording = page.recording.as_ref().map(|(name, _)| *name);
-    let query = filter.read(cx).text.trim().to_lowercase();
-    let query = if keywords(SettingsSection::Keybindings).contains(&query) { String::new() } else { query };
-    let bound = cx.try_global::<Keys>().map(|keys| keys.by_name.clone()).unwrap_or_default();
-    let mut rows = Vec::new();
-    for command in COMMANDS {
-        let key = bound.get(command.name).cloned().unwrap_or_default();
-        let shown = commands::display(&key);
-        let hit = [command.title, command.name, shown.as_str()].iter().any(|text| text.to_lowercase().contains(&query));
-        if !query.is_empty() && !hit {
+fn press_setting(
+    setting: &'static Setting,
+    press: Press,
+    workspace: Option<&str>,
+    view: &mut WorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let value = setting.value(workspace, cx);
+    let next = match (setting.control, press) {
+        (Control::Switch, Press::Less) => Some(Value::Bool(false)),
+        (Control::Switch, Press::More) => Some(Value::Bool(true)),
+        (Control::Switch, _) => Some(Value::Bool(!value.as_bool().unwrap_or_default())),
+        (Control::Choice(choices), press) => next_choice(choices, &value, press),
+        (Control::Number { .. }, Press::Less) => row::stepped(setting, &value, -1.0),
+        (Control::Number { .. }, Press::More) => row::stepped(setting, &value, 1.0),
+        (Control::Number { .. } | Control::Text(_) | Control::Custom, Press::Open) => {
+            edit_field(view, workspace, setting.key, window, cx);
+            None
+        }
+        (Control::Select(_), Press::Open) => {
+            open_select(view, setting, workspace.map(String::from), window, cx);
+            None
+        }
+        (Control::Font, Press::Open) => {
+            if let Some(fonts) = view.settings.as_ref().map(|page| page.font_picker.clone()) {
+                fonts.update(cx, |fonts, cx| fonts.show(window, cx));
+            }
+            None
+        }
+        _ => None,
+    };
+    if let Some(next) = next.filter(|next| *next != value) {
+        row::change(setting, workspace, next, window, cx);
+    }
+}
+
+fn line_of(text: &str, path: &[&str]) -> Option<usize> {
+    let (mut line, mut depth, mut level) = (1, 0, 0);
+    let mut chars = text.char_indices();
+    while let Some((start, character)) = chars.next() {
+        match character {
+            '\n' => line += 1,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth < level + 1 && level > 0 {
+                    return None;
+                }
+            }
+            '"' => {
+                let mut escaped = false;
+                let end = chars.find(|(_, character)| {
+                    let ends = *character == '"' && !escaped;
+                    escaped = *character == '\\' && !escaped;
+                    ends
+                });
+                let (end, _) = end?;
+                let key = text[end + 1..].trim_start().starts_with(':');
+                if key && depth == level + 1 && text[start + 1..end] == *path[level] {
+                    level += 1;
+                    if level == path.len() {
+                        return Some(line);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn show_in_file(
+    view: &mut WorkspaceView,
+    path: &[&str],
+    workspace: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let file = crate::paths::settings_file();
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let own = workspace.and_then(|id| line_of(&text, &[&["workspaces", id], path].concat()));
+    crate::file_view::open_config(view, file, own.or_else(|| line_of(&text, path)), window, cx);
+}
+
+fn items(setting: &'static Setting, workspace: Option<&str>, names: &[(String, String)], cx: &App) -> Vec<menu::Item> {
+    let valued = |label: String, value: Value, run: menu::Run| menu::Item::Action {
+        label: label.into(),
+        key: setting.show(&value, cx),
+        run,
+    };
+    let path = setting.path();
+    let own = workspace.map(String::from);
+    let mut items = Vec::new();
+    if setting.changed(workspace, cx) {
+        let (label, value) = match workspace {
+            Some(_) => ("Same as all workspaces", settings::value(None, &path, cx)),
+            None => ("Reset to the default", settings::default_value(&path)),
+        };
+        let scope = own.clone();
+        items.push(valued(
+            format!("{} {label}", icons::DISCARD),
+            value,
+            Rc::new(move |view, _, cx| reset(view, setting, scope.as_deref(), cx)),
+        ));
+        if let Some(scope) = own.clone() {
+            items.push(menu::action(format!("{} Use for all workspaces", icons::CHECK), move |_, _, cx| {
+                let value = setting.value(Some(&scope), cx);
+                if settings::set(None, &setting.path(), value, cx) {
+                    settings::reset(Some(&scope), &setting.path(), cx);
+                }
+            }));
+        }
+        items.push(menu::Item::Separator);
+    }
+    if setting.per_workspace() && !names.is_empty() {
+        let general = workspace.map(|_| (None, "All workspaces".to_string(), icons::SETTINGS));
+        let others = names.iter().filter(|(id, _)| Some(id.as_str()) != workspace);
+        for (scope, name, glyph) in
+            general.into_iter().chain(others.map(|(id, name)| (Some(id.clone()), name.clone(), icons::WINDOW)))
+        {
+            let value = setting.value(scope.as_deref(), cx);
+            items.push(valued(
+                format!("{glyph} {name}"),
+                value,
+                Rc::new(move |view, _, cx| open_scope(view, scope.clone(), cx)),
+            ));
+        }
+        items.push(menu::Item::Separator);
+    }
+    items.push(menu::copy(format!("{} Copy {}", icons::COPY, setting.key), setting.key));
+    items.push(menu::action(format!("{} Show in settings.json", icons::CODE), move |view, window, cx| {
+        show_in_file(view, &setting.path(), own.as_deref(), window, cx)
+    }));
+    items
+}
+
+pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -> Row {
+    let workspace = sheet.workspace.clone();
+    let theme = &sheet.theme;
+    let path = setting.path();
+    let names = sheet.names.clone();
+    let changed = setting.changed(sheet.scope(), cx);
+    let mut row = row
+        .dim(workspace.is_some() && !changed)
+        .act(act({
+            let workspace = workspace.clone();
+            move |press, view, window, cx| press_setting(setting, press, workspace.as_deref(), view, window, cx)
+        }))
+        .menu({
+            let (workspace, names) = (workspace.clone(), names.clone());
+            move |cx| items(setting, workspace.as_deref(), &names, cx)
+        });
+    let fault = settings::fault(sheet.scope(), &path, cx);
+    let wrong = fault.is_some();
+    if let Some(fault) = fault {
+        row = row.warn("Wrong value in the file, not used", theme.red).help(fault);
+    } else if setting.key == "notifications" && workspace.is_some() && !settings::get(cx).notifications {
+        row = row.warn("Off for all workspaces", theme.orange);
+    }
+    if changed || wrong {
+        let (label, value) = match workspace {
+            Some(_) => ("Same as all workspaces", settings::value(None, &path, cx)),
+            None => ("Default", settings::default_value(&path)),
+        };
+        let value = setting.show(&value, cx);
+        let tip = if value.is_empty() { label.to_string() } else { format!("{label}: {value}") };
+        row = row.changed(tip, {
+            let workspace = workspace.clone();
+            move |view, _, cx| reset(view, setting, workspace.as_deref(), cx)
+        });
+    }
+    if workspace.is_none() && setting.per_workspace() {
+        for (id, name) in names.into_iter().filter(|(id, _)| settings::is_set(Some(id), &path, cx)) {
+            let tip = format!("{name} has its own: {}", setting.show(&setting.value(Some(&id), cx), cx));
+            row = row.icon(
+                div()
+                    .id(SharedString::from(format!("own-{id}")))
+                    .flex_none()
+                    .px(px(4.0))
+                    .text_color(theme.faint)
+                    .hover(|style| style.text_color(theme.accent))
+                    .child(if sheet.grid.notes { format!("{} {name}", icons::WINDOW) } else { icons::WINDOW.into() })
+                    .tooltip(ui::tooltip(tip))
+                    .on_click(elsewhere(id)),
+            );
+        }
+    }
+    row
+}
+
+fn elsewhere(id: String) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    move |_, window, cx| {
+        let id = id.clone();
+        if let Some(Some(view)) = window.root::<WorkspaceView>() {
+            view.update(cx, |view, cx| open_scope(view, Some(id), cx));
+        }
+    }
+}
+
+fn setting_row(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    setting: &'static Setting,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let theme = sheet.theme.clone();
+    let row = SharedString::from(setting.key);
+    let workspace = sheet.workspace.clone();
+    let input = match setting.control {
+        Control::Number { .. } | Control::Text(_) => {
+            let value = setting.value(sheet.scope(), cx);
+            let placeholder = if let Control::Text(placeholder) = setting.control { placeholder } else { "" };
+            let blank = Blank {
+                row: &row,
+                id: row.clone(),
+                text: row::text_of(setting, &value),
+                placeholder,
+                multiline: false,
+            };
+            let save = move |text: String, cx: &mut App| {
+                if let Some(value) = row::typed(setting, &text) {
+                    settings::set(workspace.as_deref(), &setting.path(), value, cx);
+                }
+            };
+            field(view, sheet, blank, save, window, cx)
+        }
+        _ => None,
+    };
+    let Some(page) = &view.settings else { return };
+    let parts = Parts { input: input.as_ref(), fonts: Some(&page.font_picker) };
+    let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);
+    if matches!(setting.control, Control::Select(_)) {
+        let spots = page.spots.clone();
+        let workspace = sheet.workspace.clone();
+        control = div()
+            .id(SharedString::from(format!("{}-select", setting.key)))
+            .relative()
+            .child(control)
+            .child(
+                canvas(move |bounds, _, _| _ = spots.borrow_mut().insert(setting.key, bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                open_select(view, setting, workspace.clone(), window, cx);
+            }))
+            .into_any_element();
+    }
+    let row = Row::new(setting.key, setting.name, control).note(setting.note).help(setting.help);
+    let row = frame_row(setting, row, sheet, cx);
+    sheet.push(row, cx);
+}
+
+fn custom(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    setting: &'static Setting,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    match setting.key {
+        "theme" => look::theme_row(sheet, setting, cx),
+        "agents" => agents::agents(view, sheet, window, cx),
+        "shells" => agents::shells(view, sheet, window, cx),
+        "hidden_chips" => chips::chips(sheet, cx),
+        "chip_order" => chips::order(sheet, setting, cx),
+        "nucleus.prompt" => nucleus::prompt(view, sheet, setting, window, cx),
+        "nucleus.agents" => nucleus::agents(view, sheet, window, cx),
+        "uplink.excluded_networks" => crate::uplink::page::networks(sheet, setting, cx),
+        _ => {}
+    }
+}
+
+fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    match page {
+        Page::Keybindings => return keys::keys(view, sheet, cx),
+        Page::Terminal if sheet.query.is_empty() && (sheet.workspace.is_none() || page.differs()) => {
+            look::sample(sheet, cx)
+        }
+        _ => {}
+    }
+    let mut group = "";
+    let mut shared = 0;
+    let query = sheet.query.clone();
+    for setting in page.settings().filter(|setting| setting.matches(&query)) {
+        if sheet.workspace.is_some() && !setting.per_workspace() {
+            shared += 1;
             continue;
         }
-        let name = command.name;
-        let active = recording == Some(name);
-        let conflict = !key.is_empty()
-            && COMMANDS.iter().any(|other| {
-                other.name != name && other.context == command.context && bound.get(other.name) == Some(&key)
-            });
-        let changed = key != commands::default_key(command);
-        let color = if conflict { theme.red } else { theme.text };
-        rows.push(
+        if setting.page == Page::Uplink
+            && sheet.workspace.is_none()
+            && setting.key != "uplink.enabled"
+            && !settings::get(cx).uplink.enabled
+        {
+            continue;
+        }
+        let own = matches!(setting.control, Control::Custom);
+        if setting.group != group && !own {
+            sheet.heading(setting.group, Vec::new());
+        }
+        group = setting.group;
+        if own {
+            custom(view, sheet, setting, window, cx)
+        } else {
+            setting_row(view, sheet, setting, window, cx)
+        }
+        if setting.key == "uplink.enabled" {
+            crate::uplink::page::render(view, sheet, window, cx);
+        }
+    }
+    if page == Page::Appearance && sheet.query.is_empty() && sheet.workspace.is_none() {
+        look::font_link(sheet, cx);
+    }
+    if shared > 0 {
+        let theme = sheet.theme.clone();
+        let text = match (shared, sheet.body.is_empty()) {
+            (1, true) => "This is the same in every workspace".to_string(),
+            (_, true) => "These settings are the same in every workspace".to_string(),
+            (1, false) => "1 more is the same in every workspace".to_string(),
+            (count, false) => format!("{count} more are the same in every workspace"),
+        };
+        sheet.body.push(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .px(px(12.0))
-                .py(px(3.0))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().min_w_0().truncate().child(command.title))
+                .flex_wrap()
+                .gap_x(px(16.0))
+                .pl(px(12.0))
+                .pt(px(sheet.grid.line))
+                .child(div().text_color(theme.faint).child(text))
                 .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("key-reset-{name}")))
-                                .w(px(16.0))
-                                .text_color(theme.faint)
-                                .hover(|style| style.text_color(theme.accent))
-                                .when(changed && !active, |this| {
-                                    this.child(icons::DISCARD).on_click(cx.listener(move |_, _, _, cx| {
-                                        commands::rebind(name, None);
-                                        crate::apply_keys(cx);
-                                        cx.notify();
-                                    }))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("key-{name}")))
-                                .min_w(px(90.0))
-                                .flex()
-                                .justify_center()
-                                .px(px(6.0))
-                                .border_1()
-                                .border_color(if active { theme.accent } else { theme.border })
-                                .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                                .when(!active, |this| {
-                                    this.bg(theme.elevated)
-                                        .text_color(if key.is_empty() { theme.faint } else { color })
-                                        .hover(|style| style.border_color(theme.muted))
-                                })
-                                .child(if active {
-                                    "press keys".to_string()
-                                } else if key.is_empty() {
-                                    "none".to_string()
-                                } else {
-                                    shown.clone()
-                                })
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    if view.settings.as_ref().is_some_and(|page| page.recording.is_none()) {
-                                        start_recording(view, name, window, cx);
-                                    }
-                                })),
-                        ),
+                    link("all-workspaces", "All workspaces", &theme)
+                        .on_click(cx.listener(|view, _, _, cx| open_scope(view, None, cx))),
                 )
                 .into_any_element(),
         );
     }
-    vec![
-        div()
-            .flex()
-            .child(
-                button("edit-keybindings", "keybindings.json", theme)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenKeybindingsFile), cx)),
-            )
-            .into_any_element(),
-        group(theme).children(rows).into_any_element(),
-    ]
 }
 
-fn chips_page(current: &Settings, theme: &Theme, cx: &App) -> Vec<AnyElement> {
-    use crate::statusbar::Chip;
-    let mut pages = vec![
-        group(theme)
-            .child(row(
-                "Placement",
-                "Under the focused pane only, or under every pane of a split",
-                segments(
-                    "status-chips",
-                    &[("Focused", StatusChips::Focused), ("Every pane", StatusChips::EveryPane)],
-                    current.status_chips,
-                    |settings, value| settings.status_chips = value,
-                    theme,
-                ),
-                theme,
-            ))
-            .into_any_element(),
-    ];
-    for name in ["Agent", "Terminal", "File view"] {
-        let mut chips = group(theme).child(
-            div().px(px(12.0)).py(px(4.0)).border_b_1().border_color(theme.border).text_color(theme.faint).child(name),
-        );
-        for chip in Chip::ALL.into_iter().filter(|chip| chip.group() == name) {
-            let on = chip.shown(cx);
-            chips = chips.child(row(
-                chip.title(),
-                chip.hint(),
-                div()
-                    .id(SharedString::from(format!("chip-{}", chip.id())))
-                    .text_color(if on { theme.accent } else { theme.muted })
-                    .hover(|style| style.text_color(theme.text))
-                    .child(icons::checkbox(on))
-                    .on_click(move |_, window, cx| chip.toggle(window, cx)),
-                theme,
-            ));
-        }
-        pages.push(chips.into_any_element());
-    }
-    pages
+fn query(page: &SettingsPage, cx: &App) -> String {
+    page.filter.read(cx).text.trim().to_lowercase()
 }
 
-pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    sync_fields(view, window, cx);
-    if view.store(cx).ui.settings_section == SettingsSection::Uplink {
-        crate::uplink::page::ensure(view, window, cx);
+fn titled(page: Page, query: &str) -> bool {
+    page.title().to_lowercase().contains(query)
+}
+
+fn found(page: Page, query: &str) -> bool {
+    titled(page, query)
+        || page.settings().any(|setting| setting.matches(query))
+        || page == Page::Keybindings && keys::found(query)
+}
+
+fn shown_page(view: &WorkspaceView, query: &str, cx: &App) -> Option<Page> {
+    let stored = view.store(cx).ui.settings_page;
+    let known = |page: Page| Page::all().any(|other| other == page) && found(page, query);
+    if known(stored) { Some(stored) } else { Page::all().find(|page| found(*page, query)) }
+}
+
+struct Frame {
+    size: f32,
+    width: f32,
+    full: bool,
+    wide_nav: bool,
+}
+
+impl Frame {
+    fn new(view: &WorkspaceView, window: &Window, cx: &App) -> Frame {
+        let size = settings::get(cx).ui_font_size();
+        let scale = size / 13.0;
+        let available = f32::from(window.viewport_size().width);
+        let full = view.settings.as_ref().is_some_and(|page| page.maximized) || available < 900.0 * scale;
+        let width = if full { available } else { (available * 0.84).clamp(860.0 * scale, 1240.0 * scale) };
+        Frame { size, width, full, wide_nav: width >= 800.0 * scale }
     }
-    let theme = ui::theme(cx);
-    let names: Vec<(String, String)> =
-        view.store(cx).workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone())).collect();
-    let workspace = view
-        .settings
-        .as_ref()
-        .and_then(|page| page.scope.clone())
-        .filter(|scope| names.iter().any(|(id, _)| id == scope));
-    let current = match &workspace {
-        Some(id) => settings::of(cx, id).clone(),
-        None => settings::get(cx).clone(),
-    };
-    let scope = Scope {
-        workspace: workspace.clone(),
-        global: settings::get(cx).clone(),
-        current: current.clone(),
-        names: names.clone(),
-    };
-    crate::settings_nucleus::sync(view, workspace.clone(), window, cx);
-    let system_dark = ui::system_dark(cx);
-    let custom = crate::theme::custom(cx).to_vec();
-    let query = view.settings.as_ref().map(|page| page.filter.read(cx).text.trim().to_lowercase()).unwrap_or_default();
-    let shown: Vec<&(SettingsSection, &str, &str, &str)> = SECTIONS
-        .iter()
-        .filter(|(id, ..)| workspace.is_none() || WORKSPACE_SECTIONS.contains(id))
-        .filter(|(id, _, title, description)| matches(*id, title, description, &query))
-        .collect();
-    let stored = view.store(cx).ui.settings_section;
-    let section = match shown.iter().find(|(id, ..)| *id == stored).or(shown.first()) {
-        Some((id, ..)) => *id,
-        None => stored,
-    };
-    let (title, description) = shown
-        .iter()
-        .find(|(id, ..)| *id == section)
-        .map(|(_, _, title, description)| (*title, *description))
-        .unwrap_or(("Nothing matches", "No setting matches the search."));
-    let maximized = view.settings.as_ref().is_some_and(|page| page.maximized);
-    let nav = div()
+
+    fn nav(&self) -> f32 {
+        self.size * if self.wide_nav { 16.0 } else { 3.2 }
+    }
+}
+
+fn nav(
+    frame: &Frame,
+    current: Option<Page>,
+    query: &str,
+    scope: Option<&str>,
+    theme: &Theme,
+    cx: &Context<WorkspaceView>,
+) -> AnyElement {
+    let mut list = div()
         .id("settings-nav")
-        .when(!maximized, |this| this.rounded_bl(RADIUS))
         .flex()
         .flex_col()
         .flex_none()
-        .w(px(170.0))
+        .w(px(frame.nav()))
         .h_full()
-        .py(px(8.0))
+        .pb(px(10.0))
         .overflow_y_scroll()
         .bg(theme.surface)
         .border_r_1()
-        .border_color(theme.border)
-        .children(shown.iter().map(|(id, glyph, label, _)| {
-            let id = *id;
-            let active = id == section;
-            div()
-                .id(SharedString::from(format!("settings-{label}")))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(3.0))
-                .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                .when(!active, |this| {
-                    this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
-                })
-                .child(div().flex_none().w(px(16.0)).child(*glyph))
-                .child(*label)
-                .on_click(move |_, _, cx| set_section(id, cx))
-        }));
-    let switcher = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.0))
-        .px(px(8.0))
-        .py(px(4.0))
-        .bg(theme.surface)
-        .border_b_1()
-        .border_color(theme.border)
-        .children(
-            std::iter::once((None, "All Workspaces".to_string()))
-                .chain(names.iter().map(|(id, name)| (Some(id.clone()), name.clone())))
-                .map(|(id, name)| {
-                    let active = id == workspace;
-                    let glyph = if id.is_some() { icons::WINDOW } else { icons::SETTINGS };
-                    div()
-                        .id(SharedString::from(format!("settings-scope-{}", id.as_deref().unwrap_or("all"))))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(8.0))
-                        .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                        .when(!active, |this| {
-                            this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+        .border_color(theme.border);
+    for (index, (group, pages)) in PAGES.into_iter().enumerate() {
+        list = if frame.wide_nav {
+            list.child(div().pt(px(12.0)).pb(px(2.0)).px(px(14.0)).text_color(theme.faint).child(group))
+        } else {
+            list.child(
+                div().my(px(5.0)).when(index > 0, |this| this.border_t_1().border_color(theme.border).pt(px(5.0))),
+            )
+        };
+        for page in Page::all().filter(|page| pages.contains(page)) {
+            let active = Some(page) == current;
+            let quiet = !found(page, query) || scope.is_some() && !page.differs();
+            let changes = match page {
+                Page::Keybindings if scope.is_none() => keys::changes(cx),
+                _ => page.changes(scope, cx),
+            };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("page-{}", page.title())))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(9.0))
+                    .px(px(if frame.wide_nav { 16.0 } else { frame.size }))
+                    .py(px(2.0))
+                    .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!active, |this| {
+                        this.text_color(if quiet { theme.faint } else { theme.muted })
+                            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                    })
+                    .child(div().flex_none().w(px(frame.size * 1.3)).child(page.glyph()))
+                    .when(frame.wide_nav, |this| {
+                        this.child(div().flex_1().min_w_0().truncate().child(page.title())).when(changes > 0, |this| {
+                            this.child(
+                                div()
+                                    .text_color(if active { theme.on_accent } else { theme.accent })
+                                    .child(changes.to_string()),
+                            )
                         })
-                        .child(glyph)
-                        .child(name)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(page) = &mut view.settings {
-                                page.scope = id.clone();
-                                remember(page, cx);
-                            }
-                            cx.notify();
-                        }))
-                }),
-        );
-    let scope_line = workspace.as_ref().and_then(|id| scope.name(id)).map(|name| {
-        format!(
-            "Only what a workspace can set for itself. {name} follows All Workspaces until you change a setting here."
-        )
-    });
-    let body = match (section, &view.settings) {
-        _ if shown.is_empty() => Vec::new(),
-        (SettingsSection::General, _) if workspace.is_some() => workspace_general(&scope, &theme, cx),
-        (SettingsSection::General, _) => general(&current, &scope, &theme),
-        (SettingsSection::Appearance, _) => appearance(&current, &custom, system_dark, &theme),
-        (SettingsSection::Terminal, Some(page)) => {
-            terminal(&current, page.font_picker.clone().into_any_element(), &theme)
+                    })
+                    .when(!frame.wide_nav, |this| this.tooltip(ui::tooltip(page.title())))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(settings) = &view.settings
+                            && !found(page, &self::query(settings, cx))
+                        {
+                            settings.filter.clone().update(cx, |filter, cx| filter.clear(cx));
+                        }
+                        open_page(view, page, cx);
+                        view.focus_current(window, cx);
+                    })),
+            );
         }
-        (SettingsSection::FileView, _) => file_view(&current, &theme),
-        (SettingsSection::Nucleus, _) => crate::settings_nucleus::render(view, &scope, &theme),
-        (SettingsSection::Agents, Some(page)) => agents_page(page, &current, &theme),
-        (SettingsSection::Shells, Some(page)) => shells_page(page, &current, &theme),
-        (SettingsSection::StatusChips, _) => chips_page(&current, &theme, cx),
-        (SettingsSection::Uplink, _) => crate::uplink::page::render(view, cx),
-        (SettingsSection::Keybindings, _) => keybindings(view, &theme, cx),
-        _ => Vec::new(),
-    };
-    let Some(page) = &view.settings else { return div().into_any_element() };
-    let control = |id: &'static str, glyph: &'static str, tip: &'static str| {
+    }
+    list.into_any_element()
+}
+
+fn scopes(
+    frame: &Frame,
+    search: f32,
+    names: &[(String, String)],
+    scope: Option<&str>,
+    theme: &Theme,
+    cx: &Context<WorkspaceView>,
+) -> Div {
+    let char = frame.size * 0.6;
+    let all = std::iter::once((None, "All workspaces".to_string()))
+        .chain(names.iter().map(|(id, name)| (Some(id.clone()), name.clone())));
+    let needed: f32 = all.clone().map(|(_, name)| name.chars().count() as f32 * char + 20.0).sum();
+    let row = div().flex().flex_1().min_w_0().overflow_hidden();
+    if needed + search + char * 14.0 + 40.0 > frame.width {
+        let name = all.clone().find(|(id, _)| id.as_deref() == scope).map(|(_, name)| name).unwrap_or_default();
+        let choices: Vec<(Option<String>, String)> = all.collect();
+        let current = scope.map(String::from);
+        return row.child(
+            div()
+                .id("scope")
+                .flex()
+                .min_w_0()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .bg(theme.accent)
+                .text_color(theme.on_accent)
+                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_none().child(icons::CHEVRON_DOWN))
+                .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
+                    let items = choices
+                        .iter()
+                        .cloned()
+                        .map(|(id, name)| {
+                            let mark = if id == current { icons::CHECK } else { " " };
+                            menu::action(format!("{mark} {name}"), move |view, _, cx| open_scope(view, id.clone(), cx))
+                        })
+                        .collect();
+                    view.open_menu(event.position(), items, cx);
+                })),
+        );
+    }
+    row.children(all.map(|(id, name)| {
+        let active = id.as_deref() == scope;
+        div()
+            .id(SharedString::from(format!("scope-{}", id.as_deref().unwrap_or("all"))))
+            .flex_none()
+            .px(px(10.0))
+            .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
+            .when(!active, |this| {
+                this.text_color(theme.muted).hover(|style| style.bg(theme.hover).text_color(theme.text))
+            })
+            .child(name)
+            .on_click(cx.listener(move |view, _, _, cx| open_scope(view, id.clone(), cx)))
+    }))
+}
+
+fn header(
+    page: &SettingsPage,
+    frame: &Frame,
+    names: &[(String, String)],
+    scope: Option<&str>,
+    theme: &Theme,
+    cx: &Context<WorkspaceView>,
+) -> Div {
+    let search = (frame.width * 0.3).clamp(frame.size * 12.0, frame.size * 24.0);
+    let filled = !page.filter.read(cx).text.is_empty();
+    let button = |id: &'static str, glyph: &'static str, tip: &'static str| {
         div()
             .id(id)
-            .flex_none()
-            .px(px(6.0))
+            .px(px(8.0))
             .text_color(theme.muted)
             .hover(|style| style.bg(theme.hover).text_color(theme.text))
             .child(glyph)
             .tooltip(ui::tooltip(tip))
     };
-    let header = div()
+    div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.0))
-        .pl(px(12.0))
+        .gap(px(12.0))
+        .pl(px(10.0))
         .pr(px(6.0))
-        .py(px(4.0))
+        .py(px(5.0))
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
-        .when(!maximized, |this| this.rounded_t(RADIUS))
-        .child(icons::SETTINGS)
-        .child(div().flex_1().child("Settings"))
         .child(
-            button("settings-open-file", "settings.json", &theme)
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenSettingsFile), cx)),
+            row::frame(search, theme)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .bg(theme.background)
+                .child(div().flex_none().text_color(theme.faint).child(icons::SEARCH))
+                .child(div().flex_1().min_w_0().child(page.filter.clone()))
+                .when(filled, |this| {
+                    this.child(icon("clear-search", icons::CLOSE, "Clear", theme).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            if let Some(page) = &view.settings {
+                                page.filter.clone().update(cx, |filter, cx| filter.clear(cx));
+                            }
+                        },
+                    )))
+                }),
         )
+        .child(scopes(frame, search, names, scope, theme, cx))
         .child(
-            control(
-                "settings-maximize",
-                if maximized { icons::CAPTION_RESTORE } else { icons::CAPTION_MAXIMIZE },
-                if maximized { "Restore" } else { "Fill the window" },
-            )
-            .on_click(cx.listener(|view, _, _, cx| {
-                if let Some(page) = &mut view.settings {
-                    page.maximized = !page.maximized;
-                    remember(page, cx);
-                }
-                cx.notify();
-            })),
+            div()
+                .flex()
+                .flex_none()
+                .child(
+                    button("settings-file", icons::CODE, "Open settings.json")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenSettingsFile), cx)),
+                )
+                .when(!frame.full || page.maximized, |this| {
+                    let (glyph, tip) = if page.maximized {
+                        (icons::CAPTION_RESTORE, "Restore")
+                    } else {
+                        (icons::CAPTION_MAXIMIZE, "Fill the window")
+                    };
+                    this.child(button("settings-maximize", glyph, tip).on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(page) = &mut view.settings {
+                            page.maximized = !page.maximized;
+                            remember(page, cx);
+                        }
+                        cx.notify();
+                    })))
+                })
+                .child(
+                    button("settings-close", icons::CLOSE, "Close")
+                        .on_click(cx.listener(|view, _, window, cx| close(view, window, cx))),
+                ),
         )
-        .child(
-            control("settings-close", icons::CLOSE, "Close")
-                .on_click(cx.listener(|view, _, window, cx| close(view, window, cx))),
-        );
-    let search = div()
+}
+
+fn strip(color: gpui::Hsla, theme: &Theme) -> Div {
+    div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.0))
-        .px(px(12.0))
+        .justify_between()
+        .gap(px(16.0))
+        .px(px(16.0))
         .py(px(4.0))
-        .border_b_1()
+        .bg(theme.elevated)
         .border_color(theme.border)
-        .child(div().text_color(theme.faint).child(icons::SEARCH))
-        .child(div().flex_1().min_w_0().child(page.filter.clone()));
-    let panel = div()
+        .text_color(color)
+}
+
+pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let Some(page) = &view.settings else { return div().into_any_element() };
+    let theme = ui::theme(cx);
+    let names: Vec<(String, String)> =
+        view.store(cx).workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone())).collect();
+    let workspace = page.scope.clone().filter(|scope| names.iter().any(|(id, _)| id == scope));
+    let query = query(page, cx);
+    let current = shown_page(view, &query, cx);
+    let frame = Frame::new(view, window, cx);
+    let unreadable = cx.try_global::<SettingsError>().and_then(|error| error.unreadable.clone());
+    let margin = if frame.wide_nav { 22.0 } else { 14.0 };
+    let content = (frame.width - frame.nav() - margin * 2.0).min(frame.size * 0.6 * 130.0);
+    let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
+    let mut sheet = Sheet {
+        theme: theme.clone(),
+        grid: Grid::new(frame.size, content),
+        workspace: workspace.clone(),
+        names: names.clone(),
+        query: if current.is_some_and(|page| titled(page, &query)) { String::new() } else { query.clone() },
+        locked: unreadable.is_some() && current != Some(Page::Keybindings),
+        selected: page.selected.clone().filter(|_| shown),
+        reveal: page.reveal.clone(),
+        scroll: page.scroll.clone(),
+        lines: Vec::new(),
+        fields: Vec::new(),
+        body: Vec::new(),
+    };
+    page.font_picker.clone().update(cx, |fonts, _| fonts.workspace.clone_from(&workspace));
+    match current {
+        Some(current) => fill(view, &mut sheet, current, window, cx),
+        None => sheet.text("No setting matches the search", theme.muted),
+    }
+    let Sheet { lines, fields, body, locked, .. } = sheet;
+    let Some(page) = &mut view.settings else { return div().into_any_element() };
+    (page.lines, page.order) = (lines, fields);
+    let Some(page) = &view.settings else { return div().into_any_element() };
+    let content = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w(px(content))
+        .mx(px(margin))
+        .pt(px(8.0))
+        .pb(px(28.0))
+        .when(locked, |this| this.opacity(0.5))
+        .children(body)
+        .when(locked, |this| this.child(div().absolute().top_0().left_0().size_full().block_mouse_except_scroll()));
+    let panel: Stateful<Div> = div()
         .id("settings-page")
         .key_context("Settings")
         .track_focus(&page.focus)
         .flex()
         .flex_col()
-        .when(maximized, |this| this.size_full())
-        .when(!maximized, |this| this.w(gpui::relative(0.8)).h(gpui::relative(0.8)).rounded(RADIUS).shadow_lg())
+        .w(px(frame.width))
+        .map(|this| {
+            if frame.full { this.h_full() } else { this.h(gpui::relative(0.88)).border_1().border_color(theme.border) }
+        })
         .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
         .occlude()
-        .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                close(view, window, cx);
-                cx.stop_propagation();
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_action(cx.listener(|view, _: &Find, window, cx| {
+            if let Some(page) = &mut view.settings {
+                page.selected = None;
+                let text = page.filter.read(cx).text.clone();
+                page.filter.update(cx, |filter, cx| filter.set_text(&text, cx));
+                focus(page, window, cx);
             }
         }))
-        .child(header)
-        .child(search)
-        .child(switcher)
+        .on_key_down(cx.listener(key_down))
+        .child(header(page, &frame, &names, workspace.as_deref(), &theme, cx))
+        .when_some(unreadable, |this, error| {
+            this.child(
+                strip(theme.red, &theme)
+                    .border_b_1()
+                    .child(div().min_w_0().child(format!("{error}. Fix the file to change settings here")))
+                    .child(link("fix-file", "Open settings.json", &theme).on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(commands::OpenSettingsFile), cx);
+                    })),
+            )
+        })
         .child(
-            div().flex().flex_1().min_h_0().child(nav).child(
-                div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(nav(&frame, current, &query, workspace.as_deref(), &theme, cx))
+                .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .w(px(820.0))
-                        .max_w_full()
-                        .p(px(20.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_size(px(20.0)).line_height(px(28.0)).child(title))
-                                .child(div().text_color(theme.faint).child(description))
-                                .children(scope_line.map(|line| div().text_color(theme.accent).child(line))),
-                        )
-                        .children(body),
+                        .id("settings-content")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&page.scroll)
+                        .child(content),
                 ),
-            ),
-        );
+        )
+        .when_some(page.removed.as_ref(), |this, removed| {
+            let undo = removed.undo.clone();
+            this.child(
+                strip(theme.text, &theme)
+                    .border_t_1()
+                    .child(div().min_w_0().truncate().child(removed.text.clone()))
+                    .child(
+                        div()
+                            .id("undo")
+                            .flex_none()
+                            .px(px(8.0))
+                            .text_color(theme.accent)
+                            .hover(|style| style.bg(theme.hover))
+                            .child(format!("{} Undo", icons::DISCARD))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                undo(cx);
+                                if let Some(page) = &mut view.settings {
+                                    page.removed = None;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+        });
     div()
         .id("settings-backdrop")
         .absolute()
@@ -1301,8 +1205,38 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .items_center()
         .justify_center()
         .occlude()
-        .bg(gpui::black().opacity(0.2))
+        .bg(gpui::black().opacity(0.3))
         .on_click(cx.listener(|view, _, window, cx| close(view, window, cx)))
         .child(panel)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_line_of_a_key() {
+        let text = "{\n  \"agents\": [\n    {\"name\": \"a \\\"theme\\\"\", \"theme\": \"x\"}\n  ],\n  \"theme\": \"nucli\",\n  \"workspaces\": {\n    \"w\": {\n      \"theme\": \"x\"\n    }\n  }\n}";
+        assert_eq!(line_of(text, &["theme"]), Some(5));
+        assert_eq!(line_of(text, &["workspaces", "w", "theme"]), Some(8));
+        assert_eq!(line_of(text, &["workspaces", "v", "theme"]), None);
+        assert_eq!(line_of(text, &["font"]), None);
+    }
+
+    #[test]
+    fn choices_stop_at_the_ends_and_wrap_on_enter() {
+        let choices = [("A", "a"), ("B", "b")];
+        assert_eq!(next_choice(&choices, &"a".into(), Press::Less), None);
+        assert_eq!(next_choice(&choices, &"a".into(), Press::More), Some("b".into()));
+        assert_eq!(next_choice(&choices, &"b".into(), Press::More), None);
+        assert_eq!(next_choice(&choices, &"b".into(), Press::Open), Some("a".into()));
+    }
+
+    #[test]
+    fn searches_pages_by_their_settings() {
+        assert!(found(Page::Terminal, "font") && found(Page::Appearance, "interface"));
+        assert!(!found(Page::Uplink, "ligatures"));
+        assert!(found(Page::Keybindings, "split right"));
+    }
 }

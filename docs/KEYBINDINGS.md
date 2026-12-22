@@ -104,6 +104,8 @@ Text inputs (the chat input, the find and search fields, the palette) edit like 
 
 Command palette: `up` and `down` move, `pageup` and `pagedown` move by 10 rows, `enter` runs or opens, `cmd-enter` (`ctrl-enter`) opens a file in the default app, `esc` closes. A query that starts with `>` searches commands only.
 
+Settings: typing searches, and `cmd-f` (`ctrl-f`) goes back to the search field. `down` goes from the search to the rows, `up` and `down` move between them, and `up` on the first row returns to the search. `left` and `right` change a value, `space` flips a switch, `enter` opens a list or edits a field, `backspace` resets the row, `tab` and `shift-tab` go to the next and previous page (inside a field, to the next and previous field), `esc` closes.
+
 New tab picker: arrows, `enter`, `1`–`9` launch the numbered agent or shell, `esc` closes. Rows under CONVERSATIONS resume that conversation.
 
 Projects view: double-click a project or tab to rename it inline (`enter` saves, `esc` cancels, empty restores the default name).

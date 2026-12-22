@@ -1,0 +1,467 @@
+use gpui::App;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::icons;
+use crate::settings::{self, Feature};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    #[default]
+    General,
+    Appearance,
+    Window,
+    Notifications,
+    Keybindings,
+    Uplink,
+    Agents,
+    Chat,
+    Nucleus,
+    Limits,
+    Terminal,
+    FileView,
+    Files,
+    Git,
+    Chips,
+}
+
+pub const PAGES: [(&str, &[Page]); 3] = [
+    ("App", &[Page::General, Page::Appearance, Page::Window, Page::Notifications, Page::Keybindings, Page::Uplink]),
+    ("Agents", &[Page::Agents, Page::Chat, Page::Nucleus, Page::Limits]),
+    ("Tools", &[Page::Terminal, Page::FileView, Page::Files, Page::Git, Page::Chips]),
+];
+
+impl Page {
+    pub fn all() -> impl Iterator<Item = Page> {
+        PAGES.iter().flat_map(|(_, pages)| pages.iter().copied()).filter(|page| page.exists())
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::General => "General",
+            Page::Appearance => "Appearance",
+            Page::Window => "Window and tabs",
+            Page::Notifications => "Notifications",
+            Page::Keybindings => "Keybindings",
+            Page::Uplink => "Uplink",
+            Page::Agents => "Agents",
+            Page::Chat => "Chat",
+            Page::Nucleus => "Nucleus",
+            Page::Limits => "Usage limits",
+            Page::Terminal => "Terminal",
+            Page::FileView => "File view",
+            Page::Files => "Files and search",
+            Page::Git => "Git and worktrees",
+            Page::Chips => "Status chips",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Page::General => icons::SETTINGS,
+            Page::Appearance => icons::THEME,
+            Page::Window => icons::WINDOW,
+            Page::Notifications => icons::BELL,
+            Page::Keybindings => icons::KEYBOARD,
+            Page::Uplink => icons::UPLINK,
+            Page::Agents => icons::AGENT,
+            Page::Chat => icons::CHAT,
+            Page::Nucleus => icons::NUCLEUS,
+            Page::Limits => icons::LIMITS,
+            Page::Terminal => icons::TERMINAL,
+            Page::FileView => icons::FILE,
+            Page::Files => icons::FOLDER,
+            Page::Git => icons::BRANCH,
+            Page::Chips => icons::GAUGE,
+        }
+    }
+
+    pub fn settings(self) -> impl Iterator<Item = &'static Setting> {
+        SETTINGS.iter().filter(move |setting| setting.page == self)
+    }
+
+    fn exists(self) -> bool {
+        self == Page::Keybindings || self.settings().next().is_some()
+    }
+
+    pub fn differs(self) -> bool {
+        self.settings().any(Setting::per_workspace)
+    }
+
+    pub fn changes(self, workspace: Option<&str>, cx: &App) -> usize {
+        self.settings().filter(|setting| setting.changed(workspace, cx)).count()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Control {
+    Switch,
+    Choice(&'static [(&'static str, &'static str)]),
+    Number { min: f64, max: f64, step: f64 },
+    Text(&'static str),
+    Select(fn(&App) -> Vec<(String, Value)>),
+    Font,
+    Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    General,
+    Workspace,
+    Beside,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reach {
+    Whole,
+    Part,
+    None,
+}
+
+pub struct Setting {
+    pub key: &'static str,
+    pub page: Page,
+    pub group: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+    pub help: &'static str,
+    pub words: &'static str,
+    pub control: Control,
+    pub scope: Scope,
+}
+
+impl Setting {
+    const fn new(page: Page, group: &'static str, key: &'static str, name: &'static str, control: Control) -> Setting {
+        Setting { key, page, group, name, note: "", help: "", words: "", control, scope: Scope::General }
+    }
+
+    const fn note(self, note: &'static str) -> Setting {
+        Setting { note, ..self }
+    }
+
+    const fn help(self, help: &'static str) -> Setting {
+        Setting { help, ..self }
+    }
+
+    const fn words(self, words: &'static str) -> Setting {
+        Setting { words, ..self }
+    }
+
+    const fn scope(self, scope: Scope) -> Setting {
+        Setting { scope, ..self }
+    }
+
+    pub fn path(&self) -> Vec<&'static str> {
+        self.key.split('.').collect()
+    }
+
+    pub fn per_workspace(&self) -> bool {
+        self.scope != Scope::General
+    }
+
+    pub fn value(&self, workspace: Option<&str>, cx: &App) -> Value {
+        settings::value(workspace, &self.path(), cx)
+    }
+
+    pub fn changed(&self, workspace: Option<&str>, cx: &App) -> bool {
+        !matches!(self.key, "agents" | "shells")
+            && (workspace.is_none() || self.per_workspace())
+            && settings::is_set(workspace, &self.path(), cx)
+    }
+
+    pub fn show(&self, value: &Value, cx: &App) -> String {
+        match (self.control, value) {
+            (_, Value::Bool(on)) => if *on { "On" } else { "Off" }.into(),
+            (Control::Choice(choices), Value::String(value)) => {
+                choices.iter().find(|(_, known)| known == value).map_or(value.as_str(), |(label, _)| label).into()
+            }
+            (Control::Select(options), value) => options(cx)
+                .into_iter()
+                .find(|(_, known)| known == value)
+                .map(|(label, _)| label)
+                .unwrap_or_else(|| value.as_str().unwrap_or_default().into()),
+            (Control::Text(placeholder), Value::Null) => placeholder.into(),
+            (Control::Text(placeholder), Value::String(value)) if value.trim().is_empty() => placeholder.into(),
+            (_, Value::String(value)) => value.clone(),
+            (_, Value::Number(number)) => number_text(number.as_f64().unwrap_or_default()),
+            _ => String::new(),
+        }
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let choices = match self.control {
+            Control::Choice(choices) => choices.iter().map(|(label, _)| *label).collect::<Vec<_>>().join(" "),
+            _ => String::new(),
+        };
+        let text =
+            [self.name, self.group, self.note, self.help, self.words, self.key, &choices].join(" ").to_lowercase();
+        query.split_whitespace().all(|word| text.contains(word))
+    }
+}
+
+pub fn number_text(number: f64) -> String {
+    format!("{}", (number * 1000.0).round() / 1000.0)
+}
+
+pub fn find(key: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|setting| setting.key == key)
+}
+
+pub fn reach(path: &str) -> Reach {
+    let mut keys = SETTINGS.iter().filter(|setting| setting.scope == Scope::Workspace).map(|setting| setting.key);
+    if keys.clone().any(|key| key == path) {
+        Reach::Whole
+    } else if keys.any(|key| key.strip_prefix(path).is_some_and(|rest| rest.starts_with('.'))) {
+        Reach::Part
+    } else {
+        Reach::None
+    }
+}
+
+fn agents(first: &str, cx: &App) -> Vec<(String, Value)> {
+    let profiles = settings::get(cx).agents.iter().filter(|profile| profile.is_launchable());
+    std::iter::once((first.to_string(), Value::Null))
+        .chain(profiles.map(|profile| (profile.name.clone(), Value::String(profile.name.clone()))))
+        .collect()
+}
+
+const fn feature(group: &'static str, feature: Feature, name: &'static str) -> Setting {
+    Setting::new(Page::Nucleus, group, feature.path(), name, Control::Switch).scope(Scope::Workspace)
+}
+
+pub static SETTINGS: &[Setting] = &[
+    Setting::new(Page::General, "Start", "restore_tabs", "Reopen tabs", Control::Switch)
+        .note("With their agent conversations")
+        .words("restore session startup launch")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::General,
+        "Updates",
+        "auto_update",
+        "New versions",
+        Control::Choice(&[("Ignore", "off"), ("Tell me", "notify"), ("Install", "install")]),
+    )
+    .note("Install waits for the next start")
+    .help("Nucli asks GitHub for a new release at launch and every 4 hours. Tell me shows a button in the title bar. Install downloads the release and puts it in place at the next start.")
+    .words("auto update upgrade release"),
+    Setting::new(
+        Page::Appearance,
+        "Theme",
+        "appearance",
+        "Mode",
+        Control::Choice(&[("System", "system"), ("Light", "light"), ("Dark", "dark")]),
+    )
+    .note("Which side of a light and dark theme")
+    .words("appearance night"),
+    Setting::new(Page::Appearance, "Theme", "theme", "Theme", Control::Custom)
+        .words("colors palette custom import folder vitesse amber phosphor"),
+    Setting::new(
+        Page::Appearance,
+        "Text",
+        "ui_font_size",
+        "Interface size",
+        Control::Number { min: 8.0, max: 24.0, step: 1.0 },
+    )
+    .note("Lists, menus and settings")
+    .words("font zoom scale"),
+    Setting::new(Page::Notifications, "Banners", "notifications", "Notifications", Control::Switch)
+        .note("When an agent finishes or waits")
+        .help("Nucli notifies you while the agent's tab is hidden. A project's or tab's own menu can mute it.")
+        .words("notify alert banner mute")
+        .scope(Scope::Beside),
+    Setting::new(Page::Uplink, "Uplink", "uplink.enabled", "Uplink", Control::Switch)
+        .words("remote phone pair devices network"),
+    Setting::new(Page::Uplink, "This computer", "uplink.name", "Name", Control::Text("This computer's name"))
+        .note("How your other devices list it")
+        .words("device host"),
+    Setting::new(Page::Uplink, "This computer", "uplink.share", "Share tabs", Control::Switch)
+        .words("default remote")
+        .scope(Scope::Beside),
+    Setting::new(
+        Page::Uplink,
+        "This computer",
+        "uplink.port",
+        "Port",
+        Control::Number { min: 1024.0, max: 65535.0, step: 1.0 },
+    )
+    .words("tcp listen"),
+    Setting::new(Page::Uplink, "Networks", "uplink.excluded_networks", "Networks", Control::Custom)
+        .words("address interface wifi vpn"),
+    Setting::new(Page::Agents, "Agents", "agents", "Agents", Control::Custom)
+        .words("profiles name executable program arguments config folder account detect claude codex"),
+    Setting::new(Page::Chat, "Agent tabs", "agent_chat", "Show agents as chat", Control::Switch)
+        .note("For new tabs")
+        .help("Agent tabs open as a chat with Nucli's own input. The agent's terminal runs under it and is one key away.")
+        .words("terminal view"),
+    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.model", "Model", Control::Text("The CLI's choice"))
+        .note("From its next start")
+        .words("opus sonnet")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Nucleus,
+        "The Nucleus",
+        "nucleus.fork_profile",
+        "Idea chats run on",
+        Control::Select(|cx| agents("Same as the Nucleus", cx)),
+    )
+    .note("The chat you open on an idea")
+    .words("fork agent profile")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::Nucleus,
+        "The Nucleus",
+        "nucleus.fork_model",
+        "Idea chats model",
+        Control::Text("Same as the Nucleus"),
+    )
+    .words("fork")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.prompt", "Your instructions", Control::Custom)
+        .words("prompt rules")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "Agents it may start", "nucleus.agents", "Agents it may start", Control::Custom)
+        .words("allowed profiles")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "Agents it may start", "nucleus.default_agent", "Default agent", Control::Select(|cx| agents("The Nucleus chooses", cx)))
+        .note("For work nobody named an agent for")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "Agents it may start", "nucleus.models", "Models it may use", Control::Custom)
+        .words("opus sonnet")
+        .scope(Scope::Workspace),
+    feature("Decides alone", Feature::AnswerQuestions, "Routine questions")
+        .note("Approach, commits, one-time permissions")
+        .help("Answers an agent's routine questions itself instead of asking you."),
+    feature("Decides alone", Feature::DecideUnanswered, "Unanswered questions")
+        .note("Picks the safest option after 2 minutes")
+        .help("When an agent's question waits on you for 2 minutes, the Nucleus picks the safest option."),
+    feature("Decides alone", Feature::OpenProjects, "Add projects").note("When a task needs a folder"),
+    feature("Decides alone", Feature::Worktrees, "Use worktrees")
+        .note("For agents in the same repository")
+        .words("git"),
+    feature("Decides alone", Feature::Land, "Land branches")
+        .note("Rebase and fast-forward, never push")
+        .words("git merge"),
+    feature("Decides alone", Feature::CloseFinished, "Close finished agents")
+        .note("Once their work is reported"),
+    feature("Decides alone", Feature::VerifyChecks, "Verify your checks")
+        .note("Before an item you tick counts as done"),
+    feature("Shows you", Feature::Plan, "Plan").note("The work as ideas beside the chat"),
+    feature("Shows you", Feature::TaskNotes, "Task ideas").note("One per agent, with its live status"),
+    feature("Shows you", Feature::Reviews, "Reviews").note("A card with the changes when work is ready"),
+    Setting::new(Page::Limits, "Usage limits", "usage_limits", "Show usage limits", Control::Switch)
+        .note("Asks each account for its numbers")
+        .words("quota 5 hour week chip"),
+    Setting::new(Page::Limits, "After a limit", "auto_ping", "Continue after the reset", Control::Switch)
+        .note("Tells a limited agent to go on")
+        .help("A minute after the limit resets, Nucli types a message that tells the agent to continue.")
+        .words("auto-ping autoping resume")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font).words("family typeface"),
+    Setting::new(
+        Page::Terminal,
+        "Text",
+        "font_size",
+        "Font size",
+        Control::Number { min: 6.0, max: 48.0, step: 1.0 },
+    )
+    .words("zoom"),
+    Setting::new(
+        Page::Terminal,
+        "Text",
+        "line_height",
+        "Line height",
+        Control::Number { min: 1.0, max: 2.0, step: 0.05 },
+    )
+    .words("spacing"),
+    Setting::new(Page::Terminal, "Text", "ligatures", "Ligatures", Control::Switch).note("Joins -> and != into one sign"),
+    Setting::new(
+        Page::Terminal,
+        "Cursor",
+        "cursor",
+        "Cursor shape",
+        Control::Choice(&[("Block", "block"), ("Bar", "bar"), ("Underline", "underline")]),
+    )
+    .words("cursor caret"),
+    Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret"),
+    Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom).words("zsh bash fish path detect"),
+    Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
+        .note("For folders, files and symbols")
+        .words("breadcrumbs glyphs"),
+    Setting::new(Page::FileView, "Path above a file", "breadcrumb_symbols", "Symbol at the cursor", Control::Switch)
+        .note("The function or class you are in")
+        .words("breadcrumbs"),
+    Setting::new(
+        Page::Chips,
+        "Placement",
+        "status_chips",
+        "Show under",
+        Control::Choice(&[("Focused pane", "focused"), ("Every pane", "every_pane")]),
+    )
+    .words("split"),
+    Setting::new(Page::Chips, "Chips", "hidden_chips", "Hidden chips", Control::Custom)
+        .words("folder branch changes program skills model context session mcp"),
+    Setting::new(Page::Chips, "Chips", "chip_order", "Order of the chips", Control::Custom),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn leaves(value: &Value, path: String, found: &mut Vec<String>) {
+        match value {
+            Value::Object(inner) if !inner.is_empty() => {
+                for (key, value) in inner {
+                    leaves(value, if path.is_empty() { key.clone() } else { format!("{path}.{key}") }, found);
+                }
+            }
+            _ => found.push(path),
+        }
+    }
+
+    #[test]
+    fn lists_every_setting_once() {
+        let mut keys = Vec::new();
+        leaves(&serde_json::to_value(settings::Settings::default()).unwrap(), String::new(), &mut keys);
+        let mut listed: Vec<&str> = SETTINGS.iter().map(|setting| setting.key).collect();
+        listed.sort();
+        keys.sort();
+        assert_eq!(listed, keys);
+        assert!(SETTINGS.iter().all(|setting| setting.note.chars().count() <= 45));
+        assert!(SETTINGS.iter().all(|setting| Page::all().any(|page| page == setting.page)));
+    }
+
+    #[test]
+    fn controls_write_values_the_settings_accept() {
+        for setting in SETTINGS {
+            let values = match setting.control {
+                Control::Switch => vec![json!(true), json!(false)],
+                Control::Choice(choices) => choices.iter().map(|(_, value)| json!(value)).collect(),
+                Control::Number { min, max, .. } => vec![json!(min as u64), json!(max as u64)],
+                Control::Text(_) | Control::Select(_) | Control::Font => vec![json!("text")],
+                Control::Custom => Vec::new(),
+            };
+            for value in values {
+                let document = setting.path().iter().rev().fold(value.clone(), |inner, key| json!({ *key: inner }));
+                let (settings, faults) = settings::parse(document.as_object().unwrap());
+                assert!(faults.is_empty(), "{}: {faults:?}", setting.key);
+                let stored = serde_json::to_value(settings).unwrap();
+                let stored = stored.pointer(&format!("/{}", setting.key.replace('.', "/"))).unwrap();
+                assert!(*stored == value || stored.as_f64() == value.as_f64() && stored.is_number(), "{}", setting.key);
+            }
+        }
+    }
+
+    #[test]
+    fn knows_what_a_workspace_may_set() {
+        assert_eq!(reach("restore_tabs"), Reach::Whole);
+        assert_eq!(reach("nucleus"), Reach::Part);
+        assert_eq!(reach("nucleus.features"), Reach::Part);
+        assert_eq!(reach("nucleus.models"), Reach::Whole);
+        assert_eq!(reach("auto"), Reach::None);
+        assert_eq!(reach("uplink.share"), Reach::None);
+        assert!(find("font_size").unwrap().matches("font"));
+        assert!(!find("auto_ping").unwrap().matches("font"));
+    }
+}

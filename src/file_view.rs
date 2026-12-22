@@ -611,7 +611,7 @@ fn open_as(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    view.settings = None;
+    crate::settings_view::leave(view, cx);
     if crate::nucleus::shown(view, cx) {
         let plain = open.plain();
         let editor = editor_in(view, project, relative, plain, cx);
@@ -686,13 +686,19 @@ pub fn open_path(
     }
 }
 
-pub fn open_config(view: &mut WorkspaceView, path: PathBuf, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+pub fn open_config(
+    view: &mut WorkspaceView,
+    path: PathBuf,
+    line: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     if !path.exists() {
         let _ = crate::paths::write_atomic(&path, b"{\n}\n");
     }
     let project = view.current_project_path(cx).unwrap_or_default();
     let absolute = path.to_string_lossy().into_owned();
-    open_file(view, &project, &absolute, None, window, cx);
+    open_file(view, &project, &absolute, line, window, cx);
 }
 
 fn remove_tab(

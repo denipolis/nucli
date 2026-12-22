@@ -5,23 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 use crate::session::Kind;
+use crate::settings_list::Page;
 use crate::theme::ItemColor;
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SettingsSection {
-    #[default]
-    General,
-    Appearance,
-    Terminal,
-    FileView,
-    Agents,
-    Nucleus,
-    Shells,
-    StatusChips,
-    Uplink,
-    Keybindings,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -78,7 +63,7 @@ fn one() -> f32 {
 #[serde(default)]
 pub struct Ui {
     pub docks: Docks,
-    pub settings_section: SettingsSection,
+    pub settings_page: Page,
     pub find: crate::find::Options,
     pub search: crate::search::Options,
 }
@@ -87,7 +72,7 @@ impl Default for Ui {
     fn default() -> Self {
         Ui {
             docks: Docks::default(),
-            settings_section: SettingsSection::General,
+            settings_page: Page::General,
             find: crate::find::Options::default(),
             search: crate::search::Options::default(),
         }

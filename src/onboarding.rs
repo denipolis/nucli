@@ -46,6 +46,7 @@ const ACTIONS_MS: u128 = 1100;
 
 struct Import {
     source: String,
+    document: serde_json::Map<String, serde_json::Value>,
     keybindings: Option<String>,
     state: Option<StateFile>,
 }
@@ -99,12 +100,13 @@ fn legacy_import() -> Option<(Settings, StateFile)> {
 fn read_backup(folder: &Path) -> Result<(Settings, Import), String> {
     let text = std::fs::read_to_string(folder.join("settings.json"))
         .map_err(|_| format!("no settings.json in {}", paths::display(folder)))?;
-    let settings = serde_json::from_str(&text).map_err(|error| format!("settings.json: {error}"))?;
+    let document = serde_json::from_str(&text).map_err(|error| format!("settings.json: {error}"))?;
+    let settings = settings::parse(&document).0;
     let keybindings = std::fs::read_to_string(folder.join("keybindings.json")).ok();
     let state = std::fs::read_to_string(folder.join("state.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<StateFile>(&text).ok());
-    Ok((settings, Import { source: paths::display(folder), keybindings, state }))
+    Ok((settings, Import { source: paths::display(folder), document, keybindings, state }))
 }
 
 fn merge<T: Clone>(list: &mut Vec<(T, bool)>, found: Vec<T>, key: fn(&T) -> &str) {
@@ -242,7 +244,12 @@ impl Onboarding {
     fn import_legacy(&mut self, cx: &mut Context<Self>) {
         match legacy_import() {
             Some((settings, state)) => {
-                let import = Import { source: "Nucli 1".into(), keybindings: None, state: Some(state) };
+                let import = Import {
+                    source: "Nucli 1".into(),
+                    document: Default::default(),
+                    keybindings: None,
+                    state: Some(state),
+                };
                 self.apply_import(settings, import, cx);
             }
             None => {
@@ -257,8 +264,8 @@ impl Onboarding {
         settings.agents = self.agents.iter().filter(|(_, on)| *on).map(|(profile, _)| profile.clone()).collect();
         settings.shells = self.shells.iter().filter(|(_, on)| *on).map(|(shell, _)| shell.clone()).collect();
         cx.remove_global::<Active>();
-        settings.write();
-        settings::install(settings, cx);
+        let document = self.import.as_mut().map(|import| std::mem::take(&mut import.document));
+        settings::create(document.unwrap_or_default(), settings, cx);
         if let Some(import) = self.import.take() {
             if let Some(keys) = import.keybindings {
                 let _ = paths::write_atomic(&paths::keybindings_file(), keys.as_bytes());
@@ -319,7 +326,7 @@ fn spinner(time: u128) -> &'static str {
     icons::SPINNER[(time / 110) as usize % icons::SPINNER.len()]
 }
 
-fn terminal_preview(current: &Settings, time: u128, theme: &Theme) -> Div {
+pub fn terminal_preview(current: &Settings, time: u128, theme: &Theme) -> Div {
     let size = current.font_size();
     let line = px((size * current.line_height()).round());
     let text = |color, content: &'static str| div().text_color(color).child(content);
@@ -671,14 +678,14 @@ impl Onboarding {
         let body = match step {
             Step::Appearance => vec![
                 section("Theme", "colors", &theme).into_any_element(),
-                settings_view::theme_cards(&current, &custom, ui::system_dark(cx), &theme).into_any_element(),
+                settings_view::look::theme_cards(None, &theme, cx).into_any_element(),
                 section("Mode", "light or dark", &theme).mt(px(12.0)).into_any_element(),
                 mode_tiles(&current, &custom, &theme).into_any_element(),
             ],
             Step::Terminal => {
                 let time = self.shown.elapsed().as_millis();
                 let mut body = vec![terminal_preview(&current, time, &theme).into_any_element()];
-                body.extend(settings_view::terminal(&current, self.font_picker.clone().into_any_element(), &theme));
+                body.push(settings_view::look::terminal_rows(&self.font_picker, &theme, cx));
                 body
             }
             Step::Agents => self.agents_list(cx),

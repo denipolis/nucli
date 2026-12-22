@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::agents::{AgentProfile, ShellProfile};
 use crate::paths;
+use crate::settings_list::{self, Reach};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -66,7 +68,7 @@ impl Default for UplinkSettings {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct NucleusSettings {
     pub prompt: String,
@@ -77,6 +79,21 @@ pub struct NucleusSettings {
     pub model: String,
     pub fork_profile: Option<String>,
     pub fork_model: Option<String>,
+}
+
+impl Default for NucleusSettings {
+    fn default() -> Self {
+        NucleusSettings {
+            prompt: String::new(),
+            features: Feature::ALL.into_iter().map(|feature| (feature, true)).collect(),
+            agents: None,
+            default_agent: None,
+            models: BTreeMap::new(),
+            model: String::new(),
+            fork_profile: None,
+            fork_model: None,
+        }
+    }
 }
 
 impl NucleusSettings {
@@ -114,19 +131,23 @@ impl Feature {
         Feature::VerifyChecks,
     ];
 
-    pub fn key(self) -> &'static str {
+    pub const fn path(self) -> &'static str {
         match self {
-            Feature::OpenProjects => "open_projects",
-            Feature::Worktrees => "worktrees",
-            Feature::Land => "land",
-            Feature::AnswerQuestions => "answer_questions",
-            Feature::DecideUnanswered => "decide_unanswered",
-            Feature::Reviews => "reviews",
-            Feature::CloseFinished => "close_finished",
-            Feature::Plan => "plan",
-            Feature::TaskNotes => "task_notes",
-            Feature::VerifyChecks => "verify_checks",
+            Feature::OpenProjects => "nucleus.features.open_projects",
+            Feature::Worktrees => "nucleus.features.worktrees",
+            Feature::Land => "nucleus.features.land",
+            Feature::AnswerQuestions => "nucleus.features.answer_questions",
+            Feature::DecideUnanswered => "nucleus.features.decide_unanswered",
+            Feature::Reviews => "nucleus.features.reviews",
+            Feature::CloseFinished => "nucleus.features.close_finished",
+            Feature::Plan => "nucleus.features.plan",
+            Feature::TaskNotes => "nucleus.features.task_notes",
+            Feature::VerifyChecks => "nucleus.features.verify_checks",
         }
+    }
+
+    pub fn key(self) -> &'static str {
+        self.path().trim_start_matches("nucleus.features.")
     }
 }
 
@@ -175,8 +196,6 @@ pub struct Settings {
     pub workspaces: BTreeMap<String, Map<String, Value>>,
 }
 
-pub const OVERRIDABLE: [&str; 3] = ["restore_tabs", "auto_ping", "nucleus"];
-
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -211,27 +230,95 @@ impl Default for Settings {
 
 impl Global for Settings {}
 
-#[derive(Default)]
-pub struct SettingsError(pub Option<String>);
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fault {
+    pub path: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct SettingsError {
+    pub unreadable: Option<String>,
+    pub faults: Vec<Fault>,
+}
 
 impl Global for SettingsError {}
+
+impl SettingsError {
+    pub fn text(&self) -> Option<String> {
+        self.unreadable.clone().or_else(|| {
+            let fault = self.faults.first()?;
+            Some(format!("settings.json: {}: {}", fault.path.join("."), fault.message))
+        })
+    }
+}
 
 pub const FONT: &str = nucli_core::fonts::FAMILY;
 pub const NATURAL_LINE_HEIGHT: f32 = 1.3;
 
-impl Settings {
-    pub fn read() -> Result<Option<Settings>, String> {
-        match std::fs::read_to_string(paths::settings_file()) {
-            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| format!("settings.json: {error}")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("settings.json: {error}")),
+type Document = Map<String, Value>;
+
+static DEFAULTS: LazyLock<Value> = LazyLock::new(|| plain(&Settings::default()));
+
+fn plain(settings: &Settings) -> Value {
+    serde_json::to_string(settings).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn read_document() -> Result<Option<Document>, String> {
+    match std::fs::read_to_string(paths::settings_file()) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| format!("settings.json: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("settings.json: {error}")),
+    }
+}
+
+fn write_document(document: &Document) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
+    paths::write_atomic(&paths::settings_file(), format!("{text}\n").as_bytes())
+        .map_err(|error| format!("settings.json was not saved: {error}"))
+}
+
+pub fn parse(document: &Document) -> (Settings, Vec<Fault>) {
+    lenient(DEFAULTS.clone(), document)
+}
+
+fn lenient(base: Value, over: &Document) -> (Settings, Vec<Fault>) {
+    let mut whole = base.clone();
+    if let Value::Object(whole) = &mut whole {
+        for (key, value) in over {
+            merge(whole, key, value);
         }
     }
+    if let Ok(settings) = serde_json::from_value(whole) {
+        return (settings, Vec::new());
+    }
+    let (mut good, mut faults) = (base, Vec::new());
+    for (key, value) in over {
+        accept(&mut good, vec![key.clone()], value, &mut faults);
+    }
+    (serde_json::from_value(good).unwrap_or_default(), faults)
+}
 
-    pub fn write(&self) {
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = paths::write_atomic(&paths::settings_file(), format!("{json}\n").as_bytes());
+fn accept(good: &mut Value, path: Vec<String>, value: &Value, faults: &mut Vec<Fault>) {
+    let mut tried = good.clone();
+    let (parents, key) = path.split_at(path.len() - 1);
+    if let Some(map) = tried.as_object_mut().and_then(|map| descend(map, parents)) {
+        merge(map, &key[0], value);
+    }
+    match (Settings::deserialize(&tried), value) {
+        (Ok(_), _) => *good = tried,
+        (Err(_), Value::Object(inner)) if !inner.is_empty() => {
+            for (key, value) in inner {
+                accept(good, path.iter().chain([key]).cloned().collect(), value, faults);
+            }
         }
+        (Err(error), _) => faults.push(Fault { path, message: error.to_string() }),
+    }
+}
+
+impl Settings {
+    pub fn read() -> Result<Option<Settings>, String> {
+        Ok(read_document()?.map(|document| parse(&document).0))
     }
 
     pub fn font_size(&self) -> f32 {
@@ -246,80 +333,105 @@ impl Settings {
         self.line_height.clamp(1.0, 2.0)
     }
 
-    pub fn resolve(&self, workspace: &str) -> Result<Settings, String> {
-        let mut value = serde_json::to_value(self).map_err(|error| error.to_string())?;
-        if let Some(base) = value.as_object_mut() {
-            base.remove("workspaces");
-            for (key, over) in self.workspaces.get(workspace).into_iter().flatten() {
-                if OVERRIDABLE.contains(&key.as_str()) {
-                    merge(base, key, over);
-                }
-            }
+    fn resolve(&self, workspace: &str) -> (Settings, Vec<Fault>) {
+        let mut base = plain(self);
+        if let Some(base) = base.as_object_mut() {
+            base.shift_remove("workspaces");
         }
-        serde_json::from_value(value).map_err(|error| format!("settings.json: workspaces.{workspace}: {error}"))
+        let own = self.workspaces.get(workspace).map(|layer| allowed(layer, "")).unwrap_or_default();
+        let (settings, mut faults) = lenient(base, &own);
+        for fault in &mut faults {
+            fault.path.splice(0..0, ["workspaces".to_string(), workspace.to_string()]);
+        }
+        (settings, faults)
     }
 
-    pub fn overrides(&self, workspace: &str, path: &[&str]) -> bool {
-        let mut map = self.workspaces.get(workspace);
-        for (index, key) in path.iter().enumerate() {
-            match map.and_then(|map| map.get(*key)) {
-                Some(_) if index + 1 == path.len() => return true,
-                Some(Value::Object(inner)) => map = Some(inner),
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    pub fn overridden_in(&self, path: &[&str]) -> Vec<String> {
-        self.workspaces.keys().filter(|id| self.overrides(id, path)).cloned().collect()
+    fn overrides(&self, workspace: &str, path: &[&str]) -> bool {
+        self.workspaces.get(workspace).is_some_and(|layer| find_in(layer, path).is_some())
     }
 }
 
-fn merge(base: &mut Map<String, Value>, key: &str, over: &Value) {
-    match (base.get_mut(key), over) {
-        (_, Value::Null) => {
-            base.remove(key);
+fn allowed(layer: &Document, parent: &str) -> Document {
+    let mut kept = Document::new();
+    for (key, value) in layer {
+        let path = if parent.is_empty() { key.clone() } else { format!("{parent}.{key}") };
+        match (settings_list::reach(&path), value) {
+            (Reach::Whole, _) => _ = kept.insert(key.clone(), value.clone()),
+            (Reach::Part, Value::Object(inner)) => {
+                let inner = allowed(inner, &path);
+                if !inner.is_empty() {
+                    kept.insert(key.clone(), Value::Object(inner));
+                }
+            }
+            _ => {}
         }
+    }
+    kept
+}
+
+fn find_in<'a>(map: &'a Document, path: &[&str]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(map.get(*first)?, |value, key| value.get(key))
+}
+
+fn find<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    find_in(value.as_object()?, path)
+}
+
+fn descend<'a, Key: AsRef<str>>(map: &'a mut Document, path: &[Key]) -> Option<&'a mut Document> {
+    path.iter().try_fold(map, |map, key| {
+        let inner = map.entry(key.as_ref()).or_insert_with(|| Value::Object(Document::new()));
+        if !inner.is_object() {
+            *inner = Value::Object(Document::new());
+        }
+        inner.as_object_mut()
+    })
+}
+
+fn put(map: &mut Document, path: &[&str], value: Value) {
+    let Some((key, parents)) = path.split_last() else { return };
+    if let Some(map) = descend(map, parents) {
+        map.insert(key.to_string(), value);
+    }
+}
+
+fn merge(base: &mut Document, key: &str, over: &Value) {
+    match (base.get_mut(key), over) {
+        (_, Value::Null) => _ = base.shift_remove(key),
         (Some(Value::Object(inner)), Value::Object(over)) => {
             for (key, value) in over {
                 merge(inner, key, value);
             }
         }
-        _ => {
-            base.insert(key.into(), over.clone());
-        }
+        _ => _ = base.insert(key.into(), over.clone()),
     }
 }
 
-fn record(layer: &mut Map<String, Value>, key: &str, before: &Value, after: &Value) {
+fn record(document: &mut Document, path: &mut Vec<String>, before: &Value, after: &Value) {
     if before == after {
         return;
     }
-    let (Value::Object(old), Value::Object(new)) = (before, after) else {
-        layer.insert(key.into(), after.clone());
+    if let (Value::Object(old), Value::Object(new)) = (before, after) {
+        for key in old.keys().chain(new.keys().filter(|key| !old.contains_key(*key))) {
+            path.push(key.clone());
+            let (old, new) = (old.get(key), new.get(key));
+            record(document, path, old.unwrap_or(&Value::Null), new.unwrap_or(&Value::Null));
+            path.pop();
+        }
         return;
-    };
-    let inner = layer.entry(key).or_insert_with(|| Value::Object(Map::new()));
-    if !inner.is_object() {
-        *inner = Value::Object(Map::new());
     }
-    let Value::Object(inner) = inner else { return };
-    for key in old.keys().chain(new.keys()) {
-        record(inner, key, old.get(key).unwrap_or(&Value::Null), new.get(key).unwrap_or(&Value::Null));
-    }
+    let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+    if after.is_null() { remove_path(document, &keys) } else { put(document, &keys, after.clone()) }
 }
 
-fn remove_path(map: &mut Map<String, Value>, path: &[&str]) {
+fn remove_path(map: &mut Document, path: &[&str]) {
     match path {
-        [key] => {
-            map.remove(*key);
-        }
+        [key] => _ = map.shift_remove(*key),
         [key, rest @ ..] => {
             if let Some(Value::Object(inner)) = map.get_mut(*key) {
                 remove_path(inner, rest);
                 if inner.is_empty() {
-                    map.remove(*key);
+                    map.shift_remove(*key);
                 }
             }
         }
@@ -327,14 +439,32 @@ fn remove_path(map: &mut Map<String, Value>, path: &[&str]) {
     }
 }
 
-fn prune(settings: &mut Settings, workspace: &str) {
-    if settings.workspaces.get(workspace).is_some_and(|layer| layer.keys().all(|key| key == "name")) {
-        settings.workspaces.remove(workspace);
+fn change_workspace(
+    document: &mut Document,
+    workspace: &str,
+    name: Option<String>,
+    change: impl FnOnce(&mut Document),
+) {
+    let Some(layer) = descend(document, &["workspaces", workspace]) else { return };
+    change(layer);
+    if layer.keys().all(|key| key == "name") {
+        remove_path(document, &["workspaces", workspace]);
+    } else if let Some(name) = name {
+        layer.insert("name".into(), Value::String(name));
     }
 }
 
+fn overwrites(fault: &Fault, before: &Document, after: &Document) -> bool {
+    let path: Vec<&str> = fault.path.iter().map(String::as_str).collect();
+    let broken = find_in(before, &path);
+    broken.is_some_and(Value::is_array) && find_in(after, &path).is_some_and(|value| Some(value) != broken)
+}
+
 #[derive(Default)]
-struct Resolved(HashMap<String, Settings>);
+struct Resolved {
+    general: Value,
+    workspaces: HashMap<String, (Settings, Value)>,
+}
 
 impl Global for Resolved {}
 
@@ -343,122 +473,243 @@ pub fn get(cx: &App) -> &Settings {
 }
 
 pub fn of<'a>(cx: &'a App, workspace: &str) -> &'a Settings {
-    cx.try_global::<Resolved>().and_then(|resolved| resolved.0.get(workspace)).unwrap_or_else(|| get(cx))
+    cx.try_global::<Resolved>()
+        .and_then(|resolved| resolved.workspaces.get(workspace))
+        .map_or_else(|| get(cx), |(settings, _)| settings)
 }
 
 pub fn install(settings: Settings, cx: &mut App) {
-    let resolved = settings
-        .workspaces
-        .keys()
-        .filter_map(|workspace| Some((workspace.clone(), settings.resolve(workspace).ok()?)))
-        .collect();
-    cx.set_global(Resolved(resolved));
-    cx.set_global(settings);
+    adopt(settings, SettingsError::default(), cx);
 }
 
-pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
-    let mut settings = cx.global::<Settings>().clone();
-    change(&mut settings);
-    if !cx.has_global::<crate::onboarding::Active>() {
-        settings.write();
+fn adopt(settings: Settings, mut error: SettingsError, cx: &mut App) {
+    let mut resolved = Resolved { general: plain(&settings), workspaces: HashMap::new() };
+    for workspace in settings.workspaces.keys() {
+        let (own, faults) = settings.resolve(workspace);
+        error.faults.extend(faults);
+        let values = plain(&own);
+        resolved.workspaces.insert(workspace.clone(), (own, values));
+    }
+    if cx.try_global::<SettingsError>() != Some(&error) {
+        cx.set_global(error);
+    }
+    if cx.try_global::<Settings>() != Some(&settings) {
+        cx.set_global(resolved);
+        cx.set_global(settings);
+    }
+}
+
+pub fn load(cx: &mut App) -> bool {
+    let document = read_document();
+    let first = matches!(document, Ok(None));
+    match document {
+        Ok(document) => {
+            let (settings, faults) = parse(&document.unwrap_or_default());
+            adopt(settings, SettingsError { unreadable: None, faults }, cx);
+        }
+        Err(error) => adopt(Settings::default(), SettingsError { unreadable: Some(error), faults: Vec::new() }, cx),
+    }
+    first
+}
+
+pub fn reload(cx: &mut App) {
+    match read_document() {
+        Ok(Some(document)) => {
+            let (settings, faults) = parse(&document);
+            adopt(settings, SettingsError { unreadable: None, faults }, cx);
+        }
+        Ok(None) => cx.set_global(SettingsError::default()),
+        Err(error) => cx.set_global(SettingsError { unreadable: Some(error), faults: Vec::new() }),
+    }
+}
+
+fn difference(document: &mut Document, before: &Settings, after: &Settings) {
+    record(document, &mut Vec::new(), &plain(before), &plain(after));
+}
+
+pub fn create(mut document: Document, settings: Settings, cx: &mut App) {
+    let before = parse(&document).0;
+    difference(&mut document, &before, &settings);
+    if let Err(error) = write_document(&document) {
+        eprintln!("{error}");
     }
     install(settings, cx);
 }
 
-pub fn update_in(workspace: Option<&str>, cx: &mut App, change: impl FnOnce(&mut Settings)) {
-    let Some(workspace) = workspace else { return update(cx, change) };
-    let mut changed = of(cx, workspace).clone();
-    let before = serde_json::to_value(&changed).unwrap_or_default();
-    change(&mut changed);
-    let after = serde_json::to_value(&changed).unwrap_or_default();
-    let name = crate::store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone());
-    update(cx, |settings| {
-        let layer = settings.workspaces.entry(workspace.to_string()).or_default();
-        for key in OVERRIDABLE {
-            record(layer, key, &before[key], &after[key]);
+fn edit(cx: &mut App, change: impl FnOnce(&mut Document)) -> bool {
+    if cx.has_global::<crate::onboarding::Active>() {
+        let mut document = plain(get(cx)).as_object().cloned().unwrap_or_default();
+        change(&mut document);
+        install(parse(&document).0, cx);
+        return true;
+    }
+    let before = match read_document() {
+        Ok(Some(document)) => document,
+        Ok(None) => {
+            let mut document = Document::new();
+            difference(&mut document, &Settings::default(), get(cx));
+            document
         }
-        if let Some(name) = name {
-            layer.insert("name".into(), Value::String(name));
+        Err(error) => {
+            cx.set_global(SettingsError { unreadable: Some(error), faults: Vec::new() });
+            return false;
         }
-        prune(settings, workspace);
+    };
+    let mut document = before.clone();
+    change(&mut document);
+    let (_, mut faults) = parse(&before);
+    faults.extend(cx.try_global::<SettingsError>().map(|error| error.faults.clone()).unwrap_or_default());
+    if faults.iter().any(|fault| overwrites(fault, &before, &document)) {
+        return false;
+    }
+    let mut unreadable = None;
+    if document != before {
+        unreadable = write_document(&document).err();
+    }
+    let (settings, faults) = parse(&document);
+    adopt(settings, SettingsError { unreadable, faults }, cx);
+    true
+}
+
+pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    edit(cx, |document| {
+        let before = parse(document).0;
+        let mut after = before.clone();
+        change(&mut after);
+        difference(document, &before, &after);
     });
 }
 
-pub fn inherit(workspace: &str, path: &[&str], cx: &mut App) {
-    update(cx, |settings| {
-        if let Some(layer) = settings.workspaces.get_mut(workspace) {
-            remove_path(layer, path);
+fn beside<'a>(workspace: &str, path: &[&str], cx: &'a App) -> Option<(&'a crate::store::Workspace, Option<bool>)> {
+    let state = crate::store::store(cx).read(cx).workspace(workspace)?;
+    match path {
+        ["notifications"] => Some((state, state.notifications)),
+        ["uplink", "share"] => Some((state, state.uplink)),
+        _ => None,
+    }
+}
+
+fn set_beside(workspace: &str, path: &[&str], on: Option<bool>, cx: &mut App) -> bool {
+    if beside(workspace, path, cx).is_none() {
+        return false;
+    }
+    crate::store::store(cx).update(cx, |store, cx| {
+        if let Some(state) = store.workspace_mut(workspace) {
+            if path == ["notifications"] { state.notifications = on } else { state.uplink = on }
         }
-        prune(settings, workspace);
+        store.changed(cx);
     });
+    true
+}
+
+pub fn default_value(path: &[&str]) -> Value {
+    find(&DEFAULTS, path).cloned().unwrap_or_default()
+}
+
+pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
+    let Some(resolved) = cx.try_global::<Resolved>() else { return Value::Null };
+    let general = || find(&resolved.general, path).cloned().unwrap_or_else(|| default_value(path));
+    let Some(workspace) = workspace else { return general() };
+    if let Some((_, own)) = beside(workspace, path, cx) {
+        return own.map_or_else(general, Value::Bool);
+    }
+    match resolved.workspaces.get(workspace) {
+        Some((_, values)) => find(values, path).cloned().unwrap_or_else(|| default_value(path)),
+        None => general(),
+    }
+}
+
+pub fn is_set(workspace: Option<&str>, path: &[&str], cx: &App) -> bool {
+    match workspace {
+        None => value(None, path, cx) != default_value(path),
+        Some(id) => beside(id, path, cx).map_or_else(|| get(cx).overrides(id, path), |(_, own)| own.is_some()),
+    }
+}
+
+pub fn fault(workspace: Option<&str>, path: &[&str], cx: &App) -> Option<String> {
+    let prefix: Vec<&str> = workspace.map(|id| vec!["workspaces", id]).unwrap_or_default();
+    let faults = &cx.try_global::<SettingsError>()?.faults;
+    let found = faults.iter().find(|fault| fault.path.iter().eq(prefix.iter().chain(path)))?;
+    Some(found.message.clone())
+}
+
+fn name_of(workspace: &str, cx: &App) -> Option<String> {
+    crate::store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone())
+}
+
+pub fn set(workspace: Option<&str>, path: &[&str], value: Value, cx: &mut App) -> bool {
+    let Some(workspace) = workspace else {
+        return edit(
+            cx,
+            |document| {
+                if value.is_null() { remove_path(document, path) } else { put(document, path, value) }
+            },
+        );
+    };
+    if set_beside(workspace, path, value.as_bool(), cx) {
+        return true;
+    }
+    let name = name_of(workspace, cx);
+    edit(cx, |document| change_workspace(document, workspace, name, |layer| put(layer, path, value)))
+}
+
+pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
+    let Some(workspace) = workspace else { return edit(cx, |document| remove_path(document, path)) };
+    if set_beside(workspace, path, None, cx) {
+        return true;
+    }
+    edit(cx, |document| change_workspace(document, workspace, None, |layer| remove_path(layer, path)))
 }
 
 pub fn rename(workspace: &str, name: &str, cx: &mut App) {
     if get(cx).workspaces.contains_key(workspace) {
-        update(cx, |settings| {
-            if let Some(layer) = settings.workspaces.get_mut(workspace) {
-                layer.insert("name".into(), Value::String(name.into()));
-            }
-        });
+        edit(cx, |document| put(document, &["workspaces", workspace, "name"], Value::String(name.into())));
     }
 }
 
 pub fn forget(workspace: &str, cx: &mut App) {
     if get(cx).workspaces.contains_key(workspace) {
-        update(cx, |settings| {
-            settings.workspaces.remove(workspace);
-        });
-    }
-}
-
-pub fn reload(cx: &mut App) {
-    match Settings::read() {
-        Ok(Some(settings)) => {
-            let error = settings.workspaces.keys().find_map(|workspace| settings.resolve(workspace).err());
-            if &settings != cx.global::<Settings>() {
-                install(settings, cx);
-            }
-            cx.set_global(SettingsError(error));
-        }
-        Ok(None) => cx.set_global(SettingsError(None)),
-        Err(error) => cx.set_global(SettingsError(Some(error))),
+        edit(cx, |document| remove_path(document, &["workspaces", workspace]));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn layer(json: Value) -> Map<String, Value> {
+    fn document(json: Value) -> Document {
         json.as_object().cloned().unwrap_or_default()
+    }
+
+    fn read(json: Value) -> Settings {
+        parse(&document(json)).0
     }
 
     #[test]
     fn workspaces_override_only_what_they_may() {
-        let old: Settings = serde_json::from_str(r#"{"theme":"x","auto_ping":false}"#).unwrap();
-        assert!(old.workspaces.is_empty());
-        assert!(!serde_json::to_string(&old).unwrap().contains("workspaces"));
-        let mut settings = Settings { auto_ping: true, ..Settings::default() };
-        settings.workspaces.insert(
-            "w".into(),
-            layer(serde_json::json!({"name": "Work", "auto_ping": false, "theme": "other", "restore_tabs": null})),
-        );
-        settings.restore_tabs = false;
-        let work = settings.resolve("w").unwrap();
-        assert!(!work.auto_ping && work.restore_tabs);
-        assert_eq!(work.theme, settings.theme);
-        assert!(work.workspaces.is_empty());
-        assert!(settings.resolve("other").unwrap().auto_ping);
+        let settings = read(json!({
+            "restore_tabs": false,
+            "nucleus": {"prompt": "global", "agents": ["claude"]},
+            "workspaces": {
+                "w": {"name": "Work", "auto_ping": false, "shells": [], "restore_tabs": null},
+                "bad": {"auto_ping": "yes", "restore_tabs": true},
+                "n": {"nucleus": {"prompt": "Work only", "agents": null}},
+                "f": {"nucleus": {"features": {"land": false}}},
+            },
+        }));
+        let (work, faults) = settings.resolve("w");
+        assert!(faults.is_empty() && !work.auto_ping && work.restore_tabs && work.workspaces.is_empty());
+        assert!(settings.resolve("other").0.auto_ping);
         assert!(settings.overrides("w", &["auto_ping"]) && !settings.overrides("w", &["notifications"]));
-        assert_eq!(settings.overridden_in(&["auto_ping"]), ["w"]);
-        settings.workspaces.insert("bad".into(), layer(serde_json::json!({"auto_ping": "yes"})));
-        assert!(settings.resolve("bad").unwrap_err().contains("workspaces.bad"));
-        settings.nucleus.prompt = "global".into();
-        settings.workspaces.insert("n".into(), layer(serde_json::json!({"nucleus": {"prompt": "Work only"}})));
-        assert_eq!(settings.resolve("n").unwrap().nucleus.prompt, "Work only");
-        assert_eq!(settings.resolve("w").unwrap().nucleus.prompt, "global");
-        settings.workspaces.insert("f".into(), layer(serde_json::json!({"nucleus": {"features": {"land": false}}})));
-        let features = settings.resolve("f").unwrap().nucleus;
+        let (bad, faults) = settings.resolve("bad");
+        assert!(bad.auto_ping && bad.restore_tabs);
+        assert_eq!(faults[0].path, ["workspaces", "bad", "auto_ping"]);
+        let nucleus = settings.resolve("n").0.nucleus;
+        assert_eq!((nucleus.prompt.as_str(), nucleus.agents), ("Work only", None));
+        assert_eq!(settings.resolve("w").0.nucleus.agents, Some(vec!["claude".into()]));
+        let features = settings.resolve("f").0.nucleus;
         assert!(!features.on(Feature::Land) && features.on(Feature::Worktrees));
         for feature in Feature::ALL {
             assert_eq!(serde_json::to_value(feature).unwrap(), feature.key());
@@ -466,21 +717,65 @@ mod tests {
     }
 
     #[test]
-    fn records_a_change_as_an_override_and_inherits_again() {
-        let before = serde_json::json!({"auto_ping": true, "nested": {"a": 1, "b": 2}});
-        let after = serde_json::json!({"auto_ping": false, "nested": {"a": 1, "b": 3}});
-        let mut own = Map::new();
-        for key in ["auto_ping", "nested"] {
-            record(&mut own, key, &before[key], &after[key]);
-        }
-        assert_eq!(Value::Object(own.clone()), serde_json::json!({"auto_ping": false, "nested": {"b": 3}}));
-        remove_path(&mut own, &["nested", "b"]);
-        assert_eq!(Value::Object(own.clone()), serde_json::json!({"auto_ping": false}));
-        let mut settings = Settings::default();
-        own.insert("name".into(), "Work".into());
-        remove_path(&mut own, &["auto_ping"]);
-        settings.workspaces.insert("w".into(), own);
-        prune(&mut settings, "w");
-        assert!(settings.workspaces.is_empty());
+    fn a_change_keeps_the_rest_of_the_file() {
+        let mut file = document(json!({
+            "future": {"on": true},
+            "line_height": 1.3,
+            "font_size": 14,
+            "uplink": {"port": 47100, "later": 1},
+            "agents": [{"name": "a", "executable": "claude", "later": [1]}],
+        }));
+        let before = parse(&file).0;
+        let mut after = before.clone();
+        after.font_size = 15.0;
+        after.uplink.share = false;
+        after.agents[0].name = "b".into();
+        difference(&mut file, &before, &after);
+        let expected = json!({
+            "future": {"on": true},
+            "line_height": 1.3,
+            "font_size": 15.0,
+            "uplink": {"port": 47100, "later": 1, "share": false},
+            "agents": [{"name": "b", "executable": "claude", "later": [1]}],
+        });
+        assert_eq!(serde_json::to_string(&file).unwrap(), serde_json::to_string(&expected).unwrap());
+    }
+
+    #[test]
+    fn a_wrong_value_falls_back_alone() {
+        let (settings, faults) = parse(&document(json!({
+            "font_size": "big",
+            "ligatures": false,
+            "agents": [{"name": "a"}],
+            "uplink": {"port": -1, "name": "studio"},
+        })));
+        assert!(settings.font_size == 13.0 && !settings.ligatures && settings.agents.is_empty());
+        assert_eq!((settings.uplink.port, settings.uplink.name.as_str()), (UPLINK_PORT, "studio"));
+        let paths: Vec<String> = faults.iter().map(|fault| fault.path.join(".")).collect();
+        assert_eq!(paths, ["font_size", "agents", "uplink.port"]);
+        let before = document(json!({"agents": [{"name": "a"}]}));
+        let overwritten = document(json!({"agents": [{"name": "b", "executable": "b"}]}));
+        assert!(overwrites(&faults[1], &before, &overwritten));
+        assert!(!overwrites(&faults[1], &before, &Document::new()));
+        assert!(!overwrites(&faults[1], &before, &before));
+    }
+
+    #[test]
+    fn sets_and_inherits_by_path() {
+        let mut file = Document::new();
+        change_workspace(&mut file, "w", Some("Work".into()), |layer| {
+            put(layer, &["nucleus", "features", "land"], json!(false));
+            put(layer, &["auto_ping"], json!(false));
+        });
+        assert_eq!(
+            Value::Object(file.clone()),
+            json!({"workspaces": {"w": {
+                "nucleus": {"features": {"land": false}}, "auto_ping": false, "name": "Work"
+            }}})
+        );
+        change_workspace(&mut file, "w", None, |layer| remove_path(layer, &["nucleus", "features", "land"]));
+        assert_eq!(Value::Object(file.clone()), json!({"workspaces": {"w": {"auto_ping": false, "name": "Work"}}}));
+        change_workspace(&mut file, "w", None, |layer| remove_path(layer, &["auto_ping"]));
+        assert!(file.is_empty());
     }
 }

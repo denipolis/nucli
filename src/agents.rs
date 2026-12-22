@@ -33,6 +33,8 @@ pub struct AgentProfile {
     pub env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl AgentProfile {
@@ -106,6 +108,8 @@ pub fn quote(text: &str) -> String {
 pub struct ShellProfile {
     pub name: String,
     pub path: String,
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ShellProfile {
@@ -129,7 +133,7 @@ pub fn detect_shells() -> Vec<ShellProfile> {
             return;
         }
         let name = if shells.iter().any(|shell| shell.name == name) { path.clone() } else { name };
-        shells.push(ShellProfile { name, path });
+        shells.push(ShellProfile { name, path, ..Default::default() });
     };
     if cfg!(windows) {
         let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());

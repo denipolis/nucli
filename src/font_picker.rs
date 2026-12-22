@@ -13,6 +13,7 @@ use crate::ui;
 const VISIBLE_ROWS: usize = 10;
 
 pub struct FontPicker {
+    pub workspace: Option<String>,
     input: Entity<TextInput>,
     fonts: Vec<String>,
     matches: Vec<usize>,
@@ -44,6 +45,7 @@ impl FontPicker {
         names.dedup();
         let fonts: Vec<String> = std::iter::once(FONT.to_string()).chain(names).collect();
         FontPicker {
+            workspace: None,
             input,
             matches: (0..fonts.len()).collect(),
             fonts,
@@ -73,12 +75,16 @@ impl FontPicker {
         cx.notify();
     }
 
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn current(&self, cx: &gpui::App) -> String {
+        settings::value(self.workspace.as_deref(), &["font"], cx).as_str().unwrap_or(FONT).into()
+    }
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.previous = window.focused(cx);
         self.input.update(cx, |input, cx| input.clear(cx));
         self.filter(cx);
-        let current = settings::get(cx).font.clone();
+        let current = self.current(cx);
         self.highlighted = self.matches.iter().position(|&index| self.fonts[index] == current).unwrap_or(0);
         self.scroll.scroll_to_item(self.highlighted, ScrollStrategy::Center);
         window.focus(&self.input.focus_handle(cx), cx);
@@ -96,7 +102,7 @@ impl FontPicker {
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let family = self.fonts[index].clone();
-        settings::update(cx, |settings| settings.font = family);
+        settings::set(self.workspace.as_deref(), &["font"], family.into(), cx);
         self.close(window, cx);
     }
 }
@@ -104,7 +110,7 @@ impl FontPicker {
 impl Render for FontPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let current = settings::get(cx).font.clone();
+        let current = self.current(cx);
         let line = px((settings::get(cx).ui_font_size() * 1.5).round() + 4.0);
         let field = div()
             .id("font-field")
@@ -136,7 +142,7 @@ impl Render for FontPicker {
             count,
             cx.processor(move |picker: &mut FontPicker, range: std::ops::Range<usize>, _, cx| {
                 let theme = ui::theme(cx);
-                let current = settings::get(cx).font.clone();
+                let current = picker.current(cx);
                 range
                     .map(|row| {
                         let index = picker.matches[row];

@@ -1560,13 +1560,13 @@ fn workspace_tools(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -
         .on_action(cx.listener(|view, _: &NextSearchResult, _, cx| crate::search_view::step(view, 1, cx)))
         .on_action(cx.listener(|view, _: &PreviousSearchResult, _, cx| crate::search_view::step(view, -1, cx)))
         .on_action(cx.listener(|view, _: &OpenSettingsFile, window, cx| {
-            crate::file_view::open_config(view, crate::paths::settings_file(), window, cx)
+            crate::file_view::open_config(view, crate::paths::settings_file(), None, window, cx)
         }))
         .on_action(cx.listener(|view, _: &OpenKeybindings, window, cx| {
-            crate::settings_view::show(view, Some(crate::persist::SettingsSection::Keybindings), window, cx)
+            crate::settings_view::show(view, Some(crate::settings_list::Page::Keybindings), window, cx)
         }))
         .on_action(cx.listener(|view, _: &OpenKeybindingsFile, window, cx| {
-            crate::file_view::open_config(view, crate::paths::keybindings_file(), window, cx)
+            crate::file_view::open_config(view, crate::paths::keybindings_file(), None, window, cx)
         }))
         .on_action(cx.listener(|view, _: &NewTerminal, window, cx| {
             let target = crate::panel::panel_target(view, cx);

@@ -643,7 +643,7 @@ fn set_shown(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut C
     if view.state(cx).is_none_or(|state| on && !available(state) || state.nucleus.shown == on) {
         return;
     }
-    view.settings = None;
+    crate::settings_view::leave(view, cx);
     update(view, cx, |nucleus| nucleus.shown = on);
     view.focus_current(window, cx);
     if on {
@@ -944,7 +944,7 @@ pub fn watch(view: &mut WorkspaceView, tab: Option<String>, window: &mut Window,
 }
 
 pub fn select_tab(view: &mut WorkspaceView, tab: Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    view.settings = None;
+    crate::settings_view::leave(view, cx);
     if let Tab::Session(id) = &tab
         && let Some(path) = view
             .state(cx)

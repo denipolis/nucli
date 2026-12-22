@@ -192,7 +192,7 @@ impl Chip {
     }
 }
 
-fn ask_usage(window: &mut Window, cx: &mut App) {
+pub fn ask_usage(window: &mut Window, cx: &mut App) {
     let actions = ["Turn On", "Details", "Cancel"];
     let answer = window.prompt(PromptLevel::Info, "Show usage limits?", Some(USAGE_NOTICE), &actions, cx);
     let handle = window.window_handle();
@@ -479,7 +479,7 @@ fn mirror_chips(
                     }
                     items.push(menu::Item::Separator);
                     items.push(menu::action("Uplink Settings…", |view, window, cx| {
-                        crate::settings_view::show(view, Some(crate::persist::SettingsSection::Uplink), window, cx)
+                        crate::settings_view::show(view, Some(crate::settings_list::Page::Uplink), window, cx)
                     }));
                     view.open_menu(event.position(), items, cx);
                 }))
@@ -824,7 +824,7 @@ pub fn file_row(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Opt
 pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let error = cx
         .try_global::<SettingsError>()
-        .and_then(|error| error.0.clone())
+        .and_then(SettingsError::text)
         .or_else(|| cx.try_global::<crate::commands::Keys>().and_then(|keys| keys.error.clone()))
         .or_else(|| cx.try_global::<crate::theme::Themes>().and_then(|themes| themes.error.clone()));
     let focused = !every_pane(cx) && view.settings.is_none();

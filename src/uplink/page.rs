@@ -1,127 +1,30 @@
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, PromptLevel,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, fill, point, px, size,
+    AnyElement, App, Bounds, Context, IntoElement, ParentElement, PromptLevel, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
+use serde_json::Value;
 
 use super::devices::{Access, Device};
 use super::wire::{self, Key};
 use super::{Uplink, invite};
 use crate::icons;
-use crate::settings::{self, UPLINK_PORT};
-use crate::settings_view::{button, checkbox, group, row};
-use crate::text_input::{InputEvent, TextInput};
+use crate::menu;
+use crate::settings;
+use crate::settings_list::Setting;
+use crate::settings_view::row::{self, Press, Row, Sheet, act, icon, segments, switch};
+use crate::settings_view::{Blank, field};
 use crate::theme::Theme;
-use crate::ui;
 use crate::window::WorkspaceView;
 
-pub struct Inputs {
-    name: Entity<TextInput>,
-    port: Entity<TextInput>,
-    manual: Vec<(String, Entity<TextInput>)>,
-    open: Option<String>,
-    subscriptions: Vec<Subscription>,
-}
-
-fn input(placeholder: &str, text: &str, cx: &mut Context<WorkspaceView>) -> Entity<TextInput> {
-    cx.new(|cx| {
-        let mut input = TextInput::new(placeholder, cx);
-        input.set_text(text, cx);
-        input
-    })
-}
+type Toggle = Rc<dyn Fn(bool, &mut App)>;
 
 fn with_uplink(cx: &mut App, change: impl FnOnce(&mut Uplink, &mut Context<Uplink>)) {
     if let Some(uplink) = super::uplink(cx) {
         uplink.update(cx, change);
     }
-}
-
-fn page_inputs(view: &WorkspaceView) -> Option<&Inputs> {
-    view.settings.as_ref().and_then(|page| page.uplink.as_ref())
-}
-
-pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(page) = view.settings.as_mut() else { return };
-    if page.uplink.is_none() {
-        let config = settings::get(cx).uplink.clone();
-        let name = input(&config.device_name(), &config.name, cx);
-        let port = input(&UPLINK_PORT.to_string(), &config.port.to_string(), cx);
-        let subscriptions = vec![
-            cx.subscribe_in(&name, window, |view, input, event, window, cx| match event {
-                InputEvent::Changed => {
-                    let text = input.read(cx).text.clone();
-                    settings::update(cx, |settings| settings.uplink.name = text);
-                }
-                InputEvent::Submit | InputEvent::Cancel => view.focus_current(window, cx),
-                _ => {}
-            }),
-            cx.subscribe_in(&port, window, |view, input, event, window, cx| match event {
-                InputEvent::Submit => {
-                    let text = input.read(cx).text.trim().to_string();
-                    match text.parse::<u16>() {
-                        Ok(port) if port >= 1024 => settings::update(cx, |settings| settings.uplink.port = port),
-                        _ => {
-                            let port = settings::get(cx).uplink.port.to_string();
-                            input.update(cx, |input, cx| input.set_text(&port, cx));
-                        }
-                    }
-                    view.focus_current(window, cx);
-                }
-                InputEvent::Cancel => view.focus_current(window, cx),
-                _ => {}
-            }),
-        ];
-        let Some(page) = view.settings.as_mut() else { return };
-        page.uplink = Some(Inputs { name, port, manual: Vec::new(), open: None, subscriptions });
-    }
-    let devices: Vec<Device> = super::uplink(cx).map(|uplink| uplink.read(cx).devices.clone()).unwrap_or_default();
-    let known: Vec<String> =
-        page_inputs(view).map(|inputs| inputs.manual.iter().map(|(key, _)| key.clone()).collect()).unwrap_or_default();
-    for device in devices.iter().filter(|device| !known.contains(&device.key)) {
-        let field = input("names or addresses, comma separated", &device.manual.join(", "), cx);
-        let Some(key) = device.public() else { continue };
-        let subscription = cx.subscribe_in(&field, window, move |view, input, event, window, cx| match event {
-            InputEvent::Submit | InputEvent::Cancel => {
-                let text = input.read(cx).text.clone();
-                let addresses: Vec<String> =
-                    text.split([',', ' ']).map(str::trim).filter(|item| !item.is_empty()).map(String::from).collect();
-                with_uplink(cx, |uplink, cx| uplink.set_manual(&key, addresses, cx));
-                view.focus_current(window, cx);
-            }
-            _ => {}
-        });
-        if let Some(inputs) = view.settings.as_mut().and_then(|page| page.uplink.as_mut()) {
-            inputs.manual.push((device.key.clone(), field));
-            inputs.subscriptions.push(subscription);
-        }
-    }
-}
-
-fn field(input: &Entity<TextInput>, width: f32, theme: &Theme) -> gpui::Div {
-    div().w(px(width)).px(px(4.0)).bg(theme.background).border_1().border_color(theme.border).child(input.clone())
-}
-
-fn segment(id: String, label: &'static str, active: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(id))
-        .px(px(8.0))
-        .when(active, |this| this.bg(theme.accent).text_color(theme.on_accent))
-        .when(!active, |this| this.text_color(theme.muted).hover(|style| style.text_color(theme.text)))
-        .child(label)
-}
-
-fn header(title: &'static str, theme: &Theme) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().text_color(theme.faint).child(title))
 }
 
 pub(super) fn qr(text: &str, module: f32, theme: &Theme) -> Option<AnyElement> {
@@ -150,155 +53,6 @@ pub(super) fn qr(text: &str, module: f32, theme: &Theme) -> Option<AnyElement> {
     Some(element.into_any_element())
 }
 
-fn device_row(
-    device: &Device,
-    inputs: &Inputs,
-    uplink: &Uplink,
-    cx: &Context<WorkspaceView>,
-    theme: &Theme,
-) -> Option<AnyElement> {
-    let key = device.public()?;
-    let link = uplink.links.get(&key);
-    let watching = uplink.watched_count(&key);
-    let state = match (device.blocked, link) {
-        (true, _) => ("blocked".to_string(), theme.red),
-        (false, Some(link)) => {
-            let mut text = format!("online · {}", link.address);
-            if watching > 0 {
-                text.push_str(&format!(" · watching {watching} of your tabs"));
-            }
-            match link.hello.mismatch() {
-                Some(mismatch) => (format!("{text} · {mismatch}"), theme.orange),
-                None => (text, theme.green),
-            }
-        }
-        (false, None) => {
-            let mut text = format!("offline · {}", super::sidebar::seen(device));
-            if let Some(error) = uplink.dial_error(&key) {
-                text.push_str(&format!(" · {error}"));
-            }
-            (text, theme.faint)
-        }
-    };
-    let open = inputs.open.as_deref() == Some(device.key.as_str());
-    let manual = inputs.manual.iter().find(|(id, _)| *id == device.key).map(|(_, input)| input.clone());
-    let access = device.access;
-    let name = device.name.clone();
-    let id = device.key.clone();
-    let toggle = id.clone();
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pr(px(12.0))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("uplink-device-{id}")))
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(8.0))
-                            .pl(px(12.0))
-                            .py(px(6.0))
-                            .hover(|style| style.bg(theme.hover))
-                            .child(div().text_color(theme.faint).child(if open {
-                                icons::CHEVRON_DOWN
-                            } else {
-                                icons::CHEVRON_RIGHT
-                            }))
-                            .child(
-                                div()
-                                    .text_color(if link.is_some() { theme.accent } else { theme.faint })
-                                    .child(icons::os(&device.os)),
-                            )
-                            .child(div().flex_none().child(device.name.clone()))
-                            .child(div().flex_1().min_w_0().truncate().text_color(state.1).child(state.0))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(inputs) = view.settings.as_mut().and_then(|page| page.uplink.as_mut()) {
-                                    let open = inputs.open.as_deref() == Some(toggle.as_str());
-                                    inputs.open = (!open).then(|| toggle.clone());
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().text_color(theme.faint).child("can"))
-                    .child(
-                        segment(format!("uplink-control-{id}"), "control", access == Access::Control, theme).on_click(
-                            move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.set_access(&key, Access::Control, cx)),
-                        ),
-                    )
-                    .child(segment(format!("uplink-view-{id}"), "view", access == Access::View, theme).on_click(
-                        move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.set_access(&key, Access::View, cx)),
-                    )),
-            )
-            .when(open, |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .pl(px(34.0))
-                        .pr(px(12.0))
-                        .pb(px(8.0))
-                        .child(div().text_color(theme.faint).child(format!("fingerprint {}", wire::fingerprint(&key))))
-                        .children(manual.map(|manual| {
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_x(px(8.0))
-                                .gap_y(px(4.0))
-                                .child(div().text_color(theme.faint).child("also reach it at"))
-                                .child(field(&manual, 300.0, theme).min_w_0())
-                                .child(
-                                    button(format!("uplink-manual-{id}"), format!("{} save", icons::CHECK), theme)
-                                        .on_click(move |_, _, cx| {
-                                            manual.update(cx, |_, cx| cx.emit(InputEvent::Submit))
-                                        }),
-                                )
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .when(link.is_some(), |this| {
-                                    this.child(button(format!("uplink-disconnect-{id}"), "disconnect", theme).on_click(
-                                        move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.disconnect(&key, cx)),
-                                    ))
-                                })
-                                .child(
-                                    button(
-                                        format!("uplink-block-{id}"),
-                                        if device.blocked { "unblock" } else { "block" },
-                                        theme,
-                                    )
-                                    .on_click({
-                                        let blocked = device.blocked;
-                                        move |_, _, cx| {
-                                            with_uplink(cx, |uplink, cx| uplink.set_blocked(&key, !blocked, cx))
-                                        }
-                                    }),
-                                )
-                                .child(
-                                    button(format!("uplink-forget-{id}"), "forget", theme)
-                                        .on_click(cx.listener(move |_, _, window, cx| forget(key, &name, window, cx))),
-                                ),
-                        ),
-                )
-            })
-            .into_any_element(),
-    )
-}
-
 fn forget(key: Key, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let answer = window.prompt(
         PromptLevel::Warning,
@@ -315,35 +69,147 @@ fn forget(key: Key, name: &str, window: &mut Window, cx: &mut Context<WorkspaceV
     .detach();
 }
 
-fn devices(inputs: &Inputs, uplink: &Uplink, cx: &Context<WorkspaceView>, theme: &Theme) -> AnyElement {
-    let mut list = group(theme).child(
-        header("Devices", theme).child(
-            button("uplink-add", "connect device", theme)
-                .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx))),
-        ),
-    );
-    if uplink.devices.is_empty() {
-        list = list.child(
-            div()
-                .px(px(12.0))
-                .py(px(8.0))
-                .text_color(theme.faint)
-                .child("None yet. Choose connect device to pair a phone or another computer."),
-        );
+fn state(device: &Device, key: &Key, uplink: &Uplink, theme: &Theme) -> (String, gpui::Hsla) {
+    let link = uplink.links.get(key);
+    match (device.blocked, link) {
+        (true, _) => ("Blocked".into(), theme.red),
+        (false, Some(link)) => {
+            let mut text = format!("Online, {}", link.address);
+            let watching = uplink.watched_count(key);
+            if watching > 0 {
+                text.push_str(&format!(", watches {watching} of your tabs"));
+            }
+            match link.hello.mismatch() {
+                Some(mismatch) => (format!("{text}. {mismatch}"), theme.orange),
+                None => (text, theme.green),
+            }
+        }
+        (false, None) => {
+            let mut text = format!("Offline, {}", super::sidebar::seen(device));
+            if let Some(error) = uplink.dial_error(key) {
+                text.push_str(&format!(". {error}"));
+            }
+            (text, theme.faint)
+        }
     }
-    for device in &uplink.devices {
-        list = list.children(device_row(device, inputs, uplink, cx, theme));
-    }
-    list.into_any_element()
 }
 
-fn this_computer(
-    inputs: &Inputs,
-    uplink: &Uplink,
-    current: &settings::Settings,
-    cx: &App,
-    theme: &Theme,
+fn unfold(view: &mut WorkspaceView, id: &str, cx: &mut Context<WorkspaceView>) {
+    if let Some(page) = &mut view.settings {
+        page.device = page.device.take().is_none_or(|open| open != id).then(|| id.to_string());
+    }
+    cx.notify();
+}
+
+fn device_menu(device: &Device, key: Key, linked: bool) -> impl Fn(&App) -> Vec<menu::Item> + 'static {
+    let (name, blocked) = (device.name.clone(), device.blocked);
+    move |_| {
+        let mut items = Vec::new();
+        if linked {
+            items.push(menu::action(format!("{} Disconnect", icons::CLOSE), move |_, _, cx| {
+                with_uplink(cx, |uplink, cx| uplink.disconnect(&key, cx))
+            }));
+        }
+        let block = if blocked { "Unblock" } else { "Block" };
+        items.push(menu::action(format!("{} {block}", icons::LOCK), move |_, _, cx| {
+            with_uplink(cx, |uplink, cx| uplink.set_blocked(&key, !blocked, cx))
+        }));
+        items.push(menu::copy(format!("{} Copy fingerprint", icons::COPY), wire::fingerprint(&key)));
+        items.push(menu::Item::Separator);
+        let name = name.clone();
+        items.push(menu::action(format!("{} Forget…", icons::TRASH), move |_, window, cx| {
+            forget(key, &name, window, cx)
+        }));
+        items
+    }
+}
+
+fn details(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    row_id: &SharedString,
+    device: &Device,
+    key: Key,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
+    let theme = sheet.theme.clone();
+    let blank = Blank {
+        row: row_id,
+        id: format!("{row_id}.addresses").into(),
+        text: device.manual.join(", "),
+        placeholder: "Names or addresses with commas between",
+        multiline: false,
+    };
+    let save = move |text: String, cx: &mut App| {
+        let addresses: Vec<String> =
+            text.split([',', ' ']).map(str::trim).filter(|item| !item.is_empty()).map(String::from).collect();
+        with_uplink(cx, |uplink, cx| uplink.set_manual(&key, addresses, cx));
+    };
+    let input = field(view, sheet, blank, save, window, cx);
+    let line = |label: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .child(div().flex_none().w(px(sheet.grid.name - 12.0)).text_color(theme.faint).child(label))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            line("Also reach it at").children(input.map(|input| row::field(&input, sheet.grid.field, false, &theme))),
+        )
+        .child(line("Fingerprint").child(div().text_color(theme.muted).child(wire::fingerprint(&key))))
+        .into_any_element()
+}
+
+fn device_row(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    device: &Device,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let (Some(key), Some(entity)) = (device.public(), super::uplink(cx)) else { return };
+    let theme = sheet.theme.clone();
+    let uplink = entity.read(cx);
+    let (note, color) = state(device, &key, uplink, &theme);
+    let linked = uplink.links.contains_key(&key);
+    let open = view.settings.as_ref().is_some_and(|page| page.device.as_deref() == Some(device.key.as_str()));
+    let id = SharedString::from(format!("device-{}", device.key));
+    let set = move |access: Access, cx: &mut App| with_uplink(cx, |uplink, cx| uplink.set_access(&key, access, cx));
+    let control = segments(
+        &id,
+        [("Control", Access::Control), ("Watch", Access::View)]
+            .map(|(label, access)| (SharedString::from(label), device.access == access)),
+        false,
+        move |index, _, cx| set(if index == 0 { Access::Control } else { Access::View }, cx),
+        &theme,
+    );
+    let (glyph, tip) = if open { (icons::CHEVRON_DOWN, "Less") } else { (icons::CHEVRON_RIGHT, "Details") };
+    let toggle = device.key.clone();
+    let chevron = icon("details", glyph, tip, &theme).on_click(cx.listener({
+        let toggle = toggle.clone();
+        move |view, _, _, cx| unfold(view, &toggle, cx)
+    }));
+    let mut row = Row::new(id.clone(), device.name.clone(), control)
+        .glyph(icons::os(&device.os), if linked { theme.accent } else { theme.faint })
+        .warn(note, color)
+        .icon(chevron)
+        .menu(device_menu(device, key, linked))
+        .act(act(move |press, view, _, cx| match press {
+            Press::Less => set(Access::Control, cx),
+            Press::More => set(Access::View, cx),
+            _ => unfold(view, &toggle, cx),
+        }));
+    if open {
+        row = row.block(details(view, sheet, &id, device, key, window, cx));
+    }
+    sheet.push(row, cx);
+}
+
+fn shared_tabs(cx: &App) -> (usize, usize) {
     let store = crate::store::store(cx).read(cx);
     let (mut total, mut shared) = (0, 0);
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
@@ -356,7 +222,50 @@ fn this_computer(
             }
         }
     }
-    let excluded = &current.uplink.excluded_networks;
+    (shared, total)
+}
+
+pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let theme = sheet.theme.clone();
+    let Some(entity) = super::uplink(cx) else { return };
+    let uplink = entity.read(cx);
+    let config = settings::get(cx).uplink.clone();
+    if !config.enabled {
+        sheet.text(
+            "Work on this computer from your phone or another computer. Pair two devices once, then they connect directly to each other over your local or private network. Nothing goes through a server, every connection is encrypted, and you choose which tabs are shared and whether a device may type into them.",
+            theme.muted,
+        );
+        return;
+    }
+    match (&uplink.error, uplink.port()) {
+        (Some(error), _) => sheet.text(error.clone(), theme.red),
+        (None, Some(_)) => {
+            let (shared, total) = shared_tabs(cx);
+            let online = format!("{} of {} devices online", uplink.links.len(), uplink.devices.len());
+            sheet.text(format!("{online}, {shared} of {total} open tabs shared"), theme.muted);
+        }
+        (None, None) => sheet.text("Starting…", theme.muted),
+    }
+    if let Some(note) = &uplink.note {
+        sheet.text(note.clone(), theme.orange);
+    }
+    let devices = uplink.devices.clone();
+    let connect = icon("uplink-add", icons::ADD, "Connect a device", &theme)
+        .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx)));
+    sheet.heading("Devices", vec![connect.into_any_element()]);
+    if devices.is_empty() {
+        sheet.text("None yet. Add a phone or another computer with the plus.", theme.muted);
+    }
+    for device in &devices {
+        device_row(view, sheet, device, window, cx);
+    }
+}
+
+pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<WorkspaceView>) {
+    let theme = sheet.theme.clone();
+    let Some(entity) = super::uplink(cx) else { return };
+    let uplink = entity.read(cx);
+    let excluded = settings::get(cx).uplink.excluded_networks.clone();
     let mut networks: Vec<(String, Option<String>)> = uplink
         .port()
         .map(invite::networks)
@@ -367,130 +276,49 @@ fn this_computer(
     let missing: Vec<String> =
         excluded.iter().filter(|name| !networks.iter().any(|(known, _)| known == *name)).cloned().collect();
     networks.extend(missing.into_iter().map(|name| (name, None)));
-    let mut list = div()
+    let fingerprint = wire::fingerprint(uplink.identity());
+    let control = div()
         .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .child("Addresses")
-        .child(
-            div()
-                .text_color(theme.faint)
-                .child("Unchecked: connections arriving there are refused and this computer is not announced there"),
-        );
+        .gap(px(8.0))
+        .child(div().text_color(theme.green).child(icons::LOCK))
+        .child(div().text_color(theme.muted).child(fingerprint));
+    sheet
+        .push(Row::new("fingerprint", "Fingerprint", control).help("Your other devices show it for this computer"), cx);
+    sheet.heading("Networks it can be reached on", Vec::new());
     if networks.is_empty() {
-        list = list.child(div().text_color(theme.faint).child("no network address found"));
+        sheet.text("No network address found", theme.muted);
     }
     for (index, (name, address)) in networks.into_iter().enumerate() {
         let on = !excluded.contains(&name);
-        list = list.child(
-            div()
-                .id(("uplink-network", index))
-                .flex()
-                .gap(px(8.0))
-                .hover(|style| style.bg(theme.hover))
-                .child(div().text_color(if on { theme.accent } else { theme.muted }).child(icons::checkbox(on)))
-                .child(
-                    div()
-                        .text_color(if on { theme.text } else { theme.faint })
-                        .child(address.unwrap_or_else(|| "not connected".into())),
+        let toggle: Toggle = Rc::new({
+            let name = name.clone();
+            move |on, cx| {
+                let mut excluded = settings::get(cx).uplink.excluded_networks.clone();
+                excluded.retain(|item| *item != name);
+                if !on {
+                    excluded.push(name.clone());
+                }
+                settings::set(None, &setting.path(), Value::from(excluded), cx);
+            }
+        });
+        let (click, keys, back) = (toggle.clone(), toggle.clone(), toggle);
+        let id = format!("network-{index}");
+        let control =
+            switch(format!("{id}-switch"), on, !on, sheet.grid, &theme).on_click(move |_, _, cx| click(!on, cx));
+        let row = Row::new(id, address.unwrap_or_else(|| "Not connected".into()), control)
+            .note(name)
+            .help("Off: connections from this network are refused and this computer is not announced there")
+            .act(act(move |press, _, _, cx| {
+                keys(
+                    match press {
+                        Press::Less => false,
+                        Press::More => true,
+                        _ => !on,
+                    },
+                    cx,
                 )
-                .child(div().text_color(theme.faint).child(name.clone()))
-                .on_click(move |_, _, cx| {
-                    settings::update(cx, |settings| {
-                        let excluded = &mut settings.uplink.excluded_networks;
-                        if on {
-                            excluded.push(name.clone());
-                        } else {
-                            excluded.retain(|item| *item != name);
-                        }
-                    })
-                }),
-        );
+            }))
+            .when(!on, |row| row.changed("Default: On", move |_, _, cx| back(true, cx)));
+        sheet.push(row, cx);
     }
-    group(theme)
-        .child(header("This computer", theme))
-        .child(row("Name", "How your other devices list this one", field(&inputs.name, 220.0, theme), theme))
-        .child(row(
-            "Share tabs by default",
-            format!("{shared} of {total} open tabs shared. Right-click a tab or project to change it."),
-            checkbox("uplink-share", current.uplink.share, |settings, on| settings.uplink.share = on, theme),
-            theme,
-        ))
-        .child(row("Port", "Press enter to apply", field(&inputs.port, 90.0, theme), theme))
-        .child(list)
-        .child(row(
-            "Fingerprint",
-            "Other devices show it for this computer",
-            div()
-                .flex()
-                .gap(px(6.0))
-                .child(div().text_color(theme.green).child(icons::LOCK))
-                .child(div().text_color(theme.accent).child(wire::fingerprint(uplink.identity()))),
-            theme,
-        ))
-        .into_any_element()
-}
-
-pub fn render(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
-    let theme = ui::theme(cx);
-    let current = settings::get(cx).clone();
-    let Some(entity) = super::uplink(cx) else { return Vec::new() };
-    let uplink = entity.read(cx);
-    let status = match (current.uplink.enabled, &uplink.error, uplink.port()) {
-        (false, _, _) => "Off: no port is open and nothing is announced.".to_string(),
-        (true, Some(_), _) => "On, but not listening.".to_string(),
-        (true, None, Some(port)) => format!(
-            "On as {} · port {port} · {} of {} devices online",
-            current.uplink.device_name(),
-            uplink.links.len(),
-            uplink.devices.len()
-        ),
-        (true, None, None) => "Starting…".to_string(),
-    };
-    let mut toggle = group(&theme).child(row(
-        "Uplink",
-        status,
-        checkbox("uplink-enabled", current.uplink.enabled, |settings, on| settings.uplink.enabled = on, &theme),
-        &theme,
-    ));
-    if current.uplink.enabled {
-        toggle = toggle
-            .children(
-                uplink.error.clone().map(|error| div().px(px(12.0)).py(px(6.0)).text_color(theme.red).child(error)),
-            )
-            .children(
-                uplink.note.clone().map(|note| div().px(px(12.0)).py(px(6.0)).text_color(theme.orange).child(note)),
-            );
-    }
-    let mut pages = vec![toggle.into_any_element()];
-    if !current.uplink.enabled {
-        pages.push(
-            group(&theme)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .child("How it works")
-                        .child(div().text_color(theme.faint).child(
-                            "Pair two devices once: pick the other one, allow it there, and check that both show the same number. They then connect directly to each other over your local network, or any private network you set up between them. Nothing goes through a server.",
-                        ))
-                        .child(div().text_color(theme.faint).child(
-                            "Every connection is end-to-end encrypted and both sides prove who they are. You choose which tabs are shared and whether a device may type into them or only watch.",
-                        )),
-                )
-                .into_any_element(),
-        );
-        return pages;
-    }
-    let Some(inputs) = page_inputs(view) else { return pages };
-    pages.push(devices(inputs, uplink, cx, &theme));
-    pages.push(this_computer(inputs, uplink, &current, cx, &theme));
-    pages
 }

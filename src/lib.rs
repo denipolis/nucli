@@ -73,7 +73,7 @@ mod search;
 mod search_view;
 mod session;
 mod settings;
-mod settings_nucleus;
+mod settings_list;
 mod settings_view;
 mod sidebar;
 mod splits;
@@ -104,7 +104,6 @@ use nucli_core::icons;
 use gpui::{App, Application};
 
 use crate::commands::Quit;
-use crate::settings::Settings;
 
 fn start_application() -> Application {
     let hook = std::panic::take_hook();
@@ -128,17 +127,6 @@ fn start_application() -> Application {
 fn load_fonts(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(nucli_core::fonts::bundled()) {
         eprintln!("fonts: {error}");
-    }
-}
-
-fn first_launch(cx: &mut App) -> (Settings, bool) {
-    match Settings::read() {
-        Ok(Some(settings)) => (settings, false),
-        Ok(None) => (Settings::default(), true),
-        Err(error) => {
-            cx.set_global(settings::SettingsError(Some(error)));
-            (Settings::default(), false)
-        }
     }
 }
 
@@ -346,8 +334,7 @@ pub fn run() {
     });
     application.run(|cx: &mut App| {
         load_fonts(cx);
-        let (settings, onboarding) = first_launch(cx);
-        settings::install(settings, cx);
+        let onboarding = settings::load(cx);
         update::init(cx);
         theme::reload(cx);
         ui::init(cx);

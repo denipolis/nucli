@@ -2,7 +2,7 @@ use crate::theme::ItemColor;
 
 pub const PLAY: &str = "\u{f04b}";
 pub const SETTINGS: &str = "\u{eb51}";
-pub const KEYBOARD: &str = "\u{eae4}";
+pub const KEYBOARD: &str = "\u{f11c}";
 pub const KEY_ENTER: &str = "\u{f0311}";
 pub const KEY_ESC: &str = "\u{f12b7}";
 pub const KEY_TAB: &str = "\u{f0312}";
@@ -84,6 +84,8 @@ pub const MCP: &str = "\u{f06a5}";
 pub const CLOCK: &str = "\u{f0954}";
 pub const LIMITS: &str = "\u{f051f}";
 pub const UPLINK: &str = "\u{f0909}";
+pub const BELL: &str = "\u{eaa2}";
+pub const CODE: &str = "\u{eb0f}";
 pub const EYE: &str = "\u{ea70}";
 pub const LOCK: &str = "\u{ea75}";
 pub const DEVICE: &str = "\u{f0379}";
