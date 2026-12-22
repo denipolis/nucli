@@ -63,7 +63,15 @@ pub fn frame(lines: &[String]) -> Option<(usize, usize)> {
     }
     let mut rules = (0..lines.len()).rev().filter(|&row| border(&lines[row]));
     let bottom = rules.next()?;
-    Some((rules.next()?, bottom))
+    let top = rules.next()?;
+    if lines[top..bottom].iter().any(|line| pi_editor_hint(line)) {
+        return Some((rules.nth(1)?, bottom));
+    }
+    Some((top, bottom))
+}
+
+fn pi_editor_hint(line: &str) -> bool {
+    line.trim_start().starts_with("enter submit") && line.contains("ctrl+j newline")
 }
 
 fn blank(line: &str) -> bool {
@@ -124,7 +132,7 @@ fn navigated(lines: &[String]) -> Option<(usize, usize)> {
 }
 
 pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
-    (top..last).any(|row| pi_picker(lines, row))
+    (top..last).any(|row| pi_picker(lines, row) || pi_editor_hint(&lines[row]))
         || navigates(&lines[last])
         || asks(lines, top, last)
         || options(lines, top, last).is_some()
@@ -862,6 +870,15 @@ mod tests {
         let (top, bottom) = frame(&lines).unwrap();
         assert_eq!((top, bottom), (2, 11));
         assert!(dialog(&lines, top, bottom));
+        let editor = screen(
+            &format!(
+                "answer\n{RULE_LINE}\n Edit the message\n{RULE_LINE}\nfirst\n{RULE_LINE}\n enter submit  shift+enter/ctrl+j newline\n{RULE_LINE}\n/work"
+            ),
+            20,
+        );
+        let (top, bottom) = frame(&editor).unwrap();
+        assert_eq!((top, bottom), (1, 7));
+        assert!(dialog(&editor, top, bottom));
     }
 
     #[test]
