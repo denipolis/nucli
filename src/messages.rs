@@ -456,6 +456,7 @@ fn wanted(format: Format, line: &str) -> bool {
         }
         Format::Codex => {
             line.contains("\"response_item\"")
+                || line.contains("\"type\":\"compacted\"")
                 || (line.contains("\"event_msg\"")
                     && [
                         "\"item_completed\"",
@@ -1365,7 +1366,8 @@ fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
     match json["type"].as_str() {
         Some("event_msg") => return codex_event(payload, log),
-        Some("response_item") => {}
+        Some("compacted") => return log.say(Role::User, "[context compacted]"),
+        Some("response_item") if json["metadata"]["compaction_output"] != true => {}
         _ => return,
     }
     let id = payload["id"].as_str();
@@ -1765,6 +1767,16 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn marks_a_codex_compaction_and_hides_its_summary() {
+        let lines = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]},"metadata":{"compaction_output":true}}"#,
+            r#"{"type":"compacted","payload":{"message":"summary"}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.into_iter());
+        assert_eq!(roles(&messages), vec![(Role::User, "[context compacted]")]);
     }
 
     #[test]
