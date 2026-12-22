@@ -240,6 +240,24 @@ fn run(line: &str, cx: &mut App) {
                 eprintln!("TEXT {}", session.read(cx).terminal.text(40));
             }
         }
+        "chat" => {
+            let store = crate::store::store(cx);
+            let found = store.read(cx).sessions.iter().find(|(id, _)| id.starts_with(rest.trim())).map(|(_, s)| s);
+            if let Some(session) = found.map(|session| session.read(cx)) {
+                for message in session.chat.messages.iter() {
+                    let result =
+                        message.call.as_ref().map(|call| (&call.result, call.failed, call.added, call.removed));
+                    eprintln!("MESSAGE {:?} {:?} {result:?} {:?}", message.role, message.text, message.task);
+                }
+                let sent: Vec<_> =
+                    session.chat.outgoing.iter().map(|sent| (&sent.text, sent.pending_label())).collect();
+                let lines = session.terminal.screen_lines();
+                let asked = session.asked(&lines).map(|(top, last)| &lines[top..=last]);
+                eprintln!("CHAT mode={:?} background={} sent={sent:?}", session.chat.mode, session.background);
+                eprintln!("TASKS {:?} {:?}", session.chat.tasks.footer, session.chat.background());
+                eprintln!("ASKED {asked:?}");
+            }
+        }
         "send" => {
             let (prefix, text) = rest.split_once(' ').unwrap_or((rest, ""));
             let store = crate::store::store(cx);

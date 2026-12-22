@@ -115,7 +115,7 @@ impl Sent {
         !self.now && self.codex.as_ref().is_none_or(|codex| codex.queued)
     }
 
-    fn pending_label(&self) -> Option<&'static str> {
+    pub fn pending_label(&self) -> Option<&'static str> {
         let codex = self.codex.as_ref()?;
         Some(match (codex.queued, codex.dispatch.get()) {
             (true, _) => "queued",
@@ -257,7 +257,7 @@ pub struct Chat {
     pub draft: String,
     pub code: std::rc::Rc<crate::chat_text::Code>,
     pub agent: Option<crate::chat_agent::AgentView>,
-    mode: Option<String>,
+    pub mode: Option<String>,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
