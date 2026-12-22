@@ -3569,6 +3569,7 @@ fn question(
     let tabs = (top..=last.min(first))
         .find_map(|row| marked(row).and_then(|marked| crate::strip::tabs(&lines[row], marked)).map(|tabs| (row, tabs)));
     let tabbed = tabs.is_some();
+    let picker = (top..last).any(|row| crate::strip::pi_picker(lines, row));
     let mut paragraph: Option<(usize, String)> = None;
     let mut gap = true;
     for (row, line) in lines.iter().enumerate().take(last + 1).skip(top) {
@@ -3612,8 +3613,11 @@ fn question(
             );
             continue;
         }
-        let text: String = line.trim_end().chars().skip(indent).collect();
-        let joins = paragraph.is_some() && diff_sign(&text).is_none() && wrapped(row);
+        let mut text: String = line.trim_end().chars().skip(indent).collect();
+        if picker {
+            text = squeeze(&text);
+        }
+        let joins = !picker && paragraph.is_some() && diff_sign(&text).is_none() && wrapped(row);
         match paragraph.as_mut().filter(|(start, open)| joins && *start < row && diff_sign(open).is_none()) {
             Some((_, open)) => {
                 open.push(' ');
@@ -3637,6 +3641,15 @@ fn question(
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+}
+
+fn squeeze(line: &str) -> String {
+    let (indent, rest) = line.split_at(line.len() - line.trim_start().len());
+    let mut rest = rest.to_owned();
+    while rest.contains("   ") {
+        rest = rest.replace("   ", "  ");
+    }
+    format!("{indent}{rest}")
 }
 
 fn question_tabs(tabs: &crate::strip::Tabs, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> AnyElement {

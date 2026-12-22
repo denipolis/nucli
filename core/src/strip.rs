@@ -49,7 +49,7 @@ fn border(line: &str) -> bool {
 const PI_PICKERS: [(&str, &str); 3] =
     [("Session Tree", "↑/↓ move"), ("Fork from Message", "Select a user message"), ("Resume Session (", "")];
 
-fn pi_picker(lines: &[String], row: usize) -> bool {
+pub fn pi_picker(lines: &[String], row: usize) -> bool {
     PI_PICKERS.iter().any(|(title, next)| {
         lines[row].trim_start().starts_with(title)
             && lines.get(row + 1).is_some_and(|line| line.trim_start().starts_with(next))
