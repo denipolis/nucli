@@ -61,6 +61,7 @@ pub struct Agent {
     pub compact: Option<&'static str>,
     pub effort: Option<Effort>,
     pub model_flag: Option<&'static str>,
+    pub prompt_flag: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +151,7 @@ const CLAUDE: Agent = Agent {
     compact: Some("/compact"),
     effort: Some(Effort { command: "/effort {level}", levels: &["low", "medium", "high", "xhigh", "max"] }),
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const CODEX: Agent = Agent {
@@ -196,6 +198,7 @@ const CODEX: Agent = Agent {
     compact: Some("/compact"),
     effort: Some(Effort { command: "/model {model} --reasoning={level}", levels: &["low", "medium", "high", "xhigh"] }),
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const GEMINI: Agent = Agent {
@@ -238,6 +241,7 @@ const GEMINI: Agent = Agent {
     compact: Some("/compress"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const AGY: Agent = Agent {
@@ -292,6 +296,7 @@ const AGY: Agent = Agent {
     compact: Some("/compact"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: Some("--prompt-interactive"),
 };
 
 const OPENCODE: Agent = Agent {
@@ -324,6 +329,7 @@ const OPENCODE: Agent = Agent {
     compact: Some("/compact"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const PI: Agent = Agent {
@@ -379,6 +385,7 @@ const PI: Agent = Agent {
     compact: Some("/compact"),
     effort: Some(Effort { command: "/thinking {level}", levels: &["off", "minimal", "low", "medium", "high"] }),
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const AMP: Agent = Agent {
@@ -411,6 +418,7 @@ const AMP: Agent = Agent {
     compact: None,
     effort: None,
     model_flag: None,
+    prompt_flag: None,
 };
 
 const AIDER: Agent = Agent {
@@ -443,6 +451,7 @@ const AIDER: Agent = Agent {
     compact: None,
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const CURSOR_AGENT: Agent = Agent {
@@ -475,6 +484,7 @@ const CURSOR_AGENT: Agent = Agent {
     compact: Some("/compress"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const GOOSE: Agent = Agent {
@@ -507,6 +517,7 @@ const GOOSE: Agent = Agent {
     compact: Some("/summarize"),
     effort: None,
     model_flag: None,
+    prompt_flag: None,
 };
 
 const CRUSH: Agent = Agent {
@@ -539,6 +550,7 @@ const CRUSH: Agent = Agent {
     compact: None,
     effort: None,
     model_flag: None,
+    prompt_flag: None,
 };
 
 const QWEN: Agent = Agent {
@@ -571,6 +583,7 @@ const QWEN: Agent = Agent {
     compact: Some("/compress"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const COPILOT: Agent = Agent {
@@ -603,6 +616,7 @@ const COPILOT: Agent = Agent {
     compact: Some("/compact"),
     effort: None,
     model_flag: Some("--model"),
+    prompt_flag: None,
 };
 
 const DROID: Agent = Agent {
@@ -635,6 +649,7 @@ const DROID: Agent = Agent {
     compact: Some("/compress"),
     effort: None,
     model_flag: None,
+    prompt_flag: None,
 };
 
 impl AgentKind {

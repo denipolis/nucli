@@ -622,6 +622,11 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .zip(spec.model.clone())
         .map(|(flag, model)| vec![flag.to_string(), model])
         .unwrap_or_default();
+    let prompt = spec
+        .prompt
+        .clone()
+        .filter(|_| prompt_argument(spec))
+        .map(|prompt| kind.and_then(|kind| kind.agent().prompt_flag).map(String::from).into_iter().chain([prompt]));
     let mut visualization = Vec::new();
     if chat
         && !spec.nucleus
@@ -648,7 +653,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .chain(log)
         .chain(model)
         .chain(extra)
-        .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))
+        .chain(prompt.into_iter().flatten())
         .collect();
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
@@ -808,6 +813,7 @@ mod tests {
                 }
                 if !cfg!(windows) {
                     assert!(line.ends_with("'caller prompt'"), "{agent}: {line}");
+                    assert_eq!(line.contains("'--prompt-interactive' 'caller prompt'"), agent == "agy", "{line}");
                 }
                 let (_, args, _) = command(&spec, false);
                 assert!(!args.join(" ").contains(flag));

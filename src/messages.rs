@@ -723,6 +723,7 @@ pub(crate) fn detail(input: &Value) -> String {
         "url",
         "Role",
         "Message",
+        "Prompt",
     ];
     let detail = keys
         .iter()
