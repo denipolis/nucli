@@ -1368,7 +1368,15 @@ fn codex(json: &Value, log: &mut Log) {
                 }
                 return;
             }
-            let call = log.call(payload["call_id"].as_str(), name, input);
+            let mut call = log.call(payload["call_id"].as_str(), name, input);
+            let task = (name == "spawn_agent")
+                .then(|| input.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()))
+                .flatten();
+            if let (Some(call), Some(task)) =
+                (call.as_deref_mut(), task.as_ref().and_then(|input| input["task_name"].as_str()))
+            {
+                call.detail = task.to_string();
+            }
             if let (Some(call), Some(patch)) = (call, input.as_str().filter(|_| name == "apply_patch")) {
                 let file = patch.lines().find_map(|line| {
                     ["*** Update File: ", "*** Add File: ", "*** Delete File: "]

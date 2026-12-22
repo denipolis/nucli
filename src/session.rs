@@ -467,6 +467,7 @@ impl Session {
     pub fn is_starting(&self) -> bool {
         let age = self.started.elapsed().unwrap_or_default();
         self.is_running()
+            && self.subagent.is_none()
             && age >= crate::store::PROGRESS_DELAY
             && age < std::time::Duration::from_secs(15)
             && self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire) == 0

@@ -35,7 +35,7 @@ pub fn codex_children(dir: &Path, ids: &[String]) -> Vec<Subagent> {
             }
             Some(Subagent {
                 id: id.clone(),
-                description: codex_title(path).unwrap_or_else(|| "agent".into()),
+                description: codex_task(path).or_else(|| codex_title(path)).unwrap_or_else(|| "agent".into()),
                 kind: "codex".into(),
                 latest: None,
                 path: path.clone(),
@@ -90,6 +90,15 @@ fn codex_finished(path: &Path) -> bool {
         }
     };
     text.lines().rev().find_map(kind).unwrap_or(false)
+}
+
+fn codex_task(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(std::fs::File::open(path).ok()?).read_line(&mut line).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&line).ok()?;
+    let task = json["payload"]["agent_path"].as_str()?.rsplit('/').next()?;
+    first_line(task)
 }
 
 fn codex_title(path: &Path) -> Option<String> {
@@ -587,6 +596,15 @@ mod tests {
     #[test]
     fn a_message_to_a_subagent_names_it() {
         assert_eq!(mention("Check module", "a1", "use sqlite"), "To your subagent \"Check module\" (a1): use sqlite");
+    }
+
+    #[test]
+    fn a_codex_child_is_named_by_its_task() {
+        let path = std::env::temp_dir().join(format!("nucli-codex-task-{}.jsonl", std::process::id()));
+        std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{\"agent_path\":\"/root/list_files\"}}\n")
+            .unwrap();
+        assert_eq!(codex_task(&path).as_deref(), Some("list_files"));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
