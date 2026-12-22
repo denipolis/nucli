@@ -1342,6 +1342,26 @@ fn codex_item(item: &Value, log: &mut Log) {
     log.settle_yielded(id);
 }
 
+fn codex_prompt(content: &Value) -> String {
+    let mut content = content.clone();
+    if let Some(blocks) = content.as_array_mut() {
+        blocks.retain(|block| {
+            !block["text"].as_str().is_some_and(|text| text.starts_with("<image ") || text == "</image>")
+        });
+    }
+    text_of(&content)
+}
+
+fn codex_images(content: &Value) -> Vec<Picture> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["image_url"].as_str()?.strip_prefix("data:")?.split_once(";base64,"))
+        .filter_map(|(media_type, data)| image(&serde_json::json!({ "media_type": media_type, "data": data })))
+        .collect()
+}
+
 fn codex(json: &Value, log: &mut Log) {
     let payload = &json["payload"];
     match json["type"].as_str() {
@@ -1352,13 +1372,20 @@ fn codex(json: &Value, log: &mut Log) {
     let id = payload["id"].as_str();
     match (payload["type"].as_str(), payload["role"].as_str()) {
         (Some("message"), Some("user")) => {
-            let text = text_of(&payload["content"]);
+            let text = codex_prompt(&payload["content"]);
             match codex_shell_command(&text) {
                 Some((command, output)) => {
                     log.say(Role::User, &format!("!{command}"));
                     log.attach(Command::Shell, output);
                 }
-                None => codex_message(log, Role::User, &text, id, CodexSource::Response),
+                None => {
+                    codex_message(log, Role::User, &text, id, CodexSource::Response);
+                    let pictures = codex_images(&payload["content"]);
+                    let message = log.messages.last_mut().filter(|message| message.role == Role::User);
+                    if let Some(message) = message.filter(|_| !pictures.is_empty()) {
+                        message.images = pictures;
+                    }
+                }
             }
         }
         (Some("message"), Some("assistant")) => {
@@ -1739,6 +1766,16 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn keeps_the_picture_of_a_codex_prompt() {
+        let lines = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<image name=[Image #1] path=\"/tmp/a.png\">"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"},{"type":"input_text","text":"</image>"},{"type":"input_text","text":"[Image #1] look"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"[Image #1] look"}]}}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.into_iter());
+        assert_eq!((messages.len(), messages[0].images.len()), (1, 1));
     }
 
     #[test]
