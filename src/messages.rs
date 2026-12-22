@@ -584,7 +584,7 @@ impl Log {
         };
         let Some(text) = text else { return };
         match self.messages.last_mut() {
-            Some(last) if last.role == role && role == Role::Assistant => {
+            Some(last) if last.role == role && role == Role::Assistant && !last.error && !marker(&last.text) => {
                 last.text.push('\n');
                 last.text.push_str(&text);
             }
@@ -1379,12 +1379,15 @@ fn codex(json: &Value, log: &mut Log) {
 
 fn pi(json: &Value, log: &mut Log) {
     let message = &json["message"];
-    if json["type"] != "message" {
-        return;
+    match json["type"].as_str() {
+        Some("message") => {}
+        Some("compaction") => return log.say(Role::User, "[context compacted]"),
+        Some("custom_message") if json["display"] == true => return log.paragraph(&text_of(&json["content"])),
+        _ => return,
     }
     let content = &message["content"];
     match message["role"].as_str() {
-        Some("user") => log.say(Role::User, &text_of(content)),
+        Some("user") => pi_user(&text_of(content), pi_images(content), log),
         Some("bashExecution") => {
             let bang = if message["excludeFromContext"] == true { "!!" } else { "!" };
             log.say(Role::User, &format!("{bang}{}", message["command"].as_str().unwrap_or_default().trim()));
@@ -1415,14 +1418,62 @@ fn pi(json: &Value, log: &mut Log) {
                     _ => {}
                 }
             }
+            match message["stopReason"].as_str() {
+                Some("aborted") => {
+                    let text = "[Request interrupted by user]";
+                    log.messages.push(Message { at: log.time, ..Message::new(Role::Assistant, text) });
+                }
+                Some("error") => pi_error(message["errorMessage"].as_str().unwrap_or("Error"), log),
+                _ => {}
+            }
         }
         Some("toolResult") => {
             let id = message["toolCallId"].as_str().unwrap_or_default();
             let output = text_of(content);
             log.result(id, summary(&output), &output, message["isError"] == true);
+            let pictures = pi_images(content);
+            if let Some(&index) = log.calls.get(id).filter(|_| !pictures.is_empty()) {
+                log.picture(index, pictures);
+            }
         }
         _ => {}
     }
+}
+
+fn pi_user(text: &str, images: Vec<Picture>, log: &mut Log) {
+    let skill = text.strip_prefix("<skill name=\"").and_then(|rest| {
+        let (name, rest) = rest.split_once('"')?;
+        let (_, arguments) = rest.split_once("\n</skill>")?;
+        Some(format!("/skill:{name} {}", arguments.trim()))
+    });
+    let text = unpasted(skill.as_deref().unwrap_or(text).trim()).trim().to_string();
+    if !text.is_empty() || !images.is_empty() {
+        log.messages.push(Message { at: log.time, images, ..Message::new(Role::User, text) });
+    }
+}
+
+fn pi_images(content: &Value) -> Vec<Picture> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .filter_map(|block| image(&serde_json::json!({ "media_type": block["mimeType"], "data": block["data"] })))
+        .collect()
+}
+
+fn marker(text: &str) -> bool {
+    text.starts_with("[Request interrupted")
+}
+
+fn pi_error(text: &str, log: &mut Log) {
+    let text = text.trim();
+    log.messages.push(Message {
+        at: log.time,
+        error: true,
+        resets: crate::limit::parse(text, log.time.unwrap_or_else(std::time::SystemTime::now)),
+        ..Message::new(Role::Assistant, text)
+    });
 }
 
 fn gemini(json: &Value, log: &mut Log) {
@@ -1633,6 +1684,28 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn shows_what_pi_says_outside_its_replies() {
+        let lines = [
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"tidy\" location=\"/s/SKILL.md\">\nBody.\n</skill>\n\nthe docs"}]}}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"<div> what is this"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"400: bad"}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[],"stopReason":"aborted"}}"#,
+            r#"{"type":"compaction","summary":"long"}"#,
+        ];
+        let messages = parse(Format::Pi, lines.into_iter());
+        assert_eq!(
+            messages.iter().map(|message| (message.text.as_str(), message.error)).collect::<Vec<_>>(),
+            [
+                ("/skill:tidy the docs", false),
+                ("<div> what is this", false),
+                ("400: bad", true),
+                ("[Request interrupted by user]", false),
+                ("[context compacted]", false),
+            ]
+        );
     }
 
     #[test]
