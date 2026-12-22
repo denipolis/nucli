@@ -253,7 +253,11 @@ fn run(line: &str, cx: &mut App) {
                     session.chat.outgoing.iter().map(|sent| (&sent.text, sent.pending_label())).collect();
                 let lines = session.terminal.screen_lines();
                 let asked = session.asked(&lines).map(|(top, last)| &lines[top..=last]);
-                eprintln!("CHAT mode={:?} background={} sent={sent:?}", session.chat.mode, session.background);
+                eprintln!(
+                    "CHAT mode={:?} background={} shown={} sent={sent:?}",
+                    session.chat.mode, session.background, session.chat.shown
+                );
+                eprintln!("DRAFT {:?}", session.chat.draft);
                 eprintln!("TASKS {:?} {:?}", session.chat.tasks.footer, session.chat.background());
                 eprintln!("ASKED {asked:?}");
             }
