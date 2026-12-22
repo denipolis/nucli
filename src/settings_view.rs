@@ -20,7 +20,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::commands::{self, Find};
+use crate::commands::{self, Find, OpenKeybindingsFile, OpenSettingsFile};
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu;
@@ -69,7 +69,7 @@ pub struct SettingsPage {
     fresh: Option<SharedString>,
     opened: HashSet<SharedString>,
     spots: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-    recording: Option<(&'static str, Subscription)>,
+    keys: keys::State,
     font_picker: Entity<FontPicker>,
     removed: Option<Removed>,
     pub device: Option<String>,
@@ -124,7 +124,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             fresh: None,
             opened: HashSet::new(),
             spots: Default::default(),
-            recording: None,
+            keys: Default::default(),
             font_picker: cx.new(|cx| FontPicker::new(window, cx)),
             removed: None,
             device: None,
@@ -181,7 +181,7 @@ pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
 fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceView>) {
     if let Some(settings) = &mut view.settings {
         settings.selected = None;
-        settings.recording = None;
+        settings.keys = Default::default();
         settings.scroll.set_offset(point(px(0.0), px(0.0)));
     }
     store::store(cx).update(cx, |store, cx| {
@@ -1131,7 +1131,12 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let current = (!searching).then(|| Page::all().find(|known| *known == stored).unwrap_or_default());
     let hits = searching.then(|| search::pages(&query, changed_only, workspace.as_deref(), cx));
     let frame = Frame::new(view, window, cx);
-    let unreadable = cx.try_global::<SettingsError>().and_then(|error| error.unreadable.clone());
+    let bindings = current == Some(Page::Keybindings);
+    let unreadable = if bindings {
+        cx.try_global::<commands::Keys>().and_then(|keys| keys.error.clone())
+    } else {
+        cx.try_global::<SettingsError>().and_then(|error| error.unreadable.clone())
+    };
     let margin = if frame.wide_nav { 22.0 } else { 14.0 };
     let content = (frame.width - frame.nav() - margin * 2.0).min(frame.size * 0.6 * 130.0);
     let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
@@ -1144,7 +1149,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         searching,
         changed_only,
         heads: Vec::new(),
-        locked: unreadable.is_some() && current != Some(Page::Keybindings),
+        locked: unreadable.is_some(),
         selected: page.selected.clone().filter(|id| shown || page.pointed.as_ref() == Some(id)),
         reveal: page.reveal.clone(),
         scroll: page.scroll.clone(),
@@ -1190,6 +1195,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .bg(theme.background)
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
+        .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+            if view.settings.as_mut().is_some_and(|page| page.keys.stop()) {
+                cx.notify();
+            }
+        }))
         .on_action(cx.listener(|view, _: &Find, window, cx| {
             if let Some(page) = &mut view.settings {
                 page.selected = None;
@@ -1204,10 +1214,15 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             this.child(
                 strip(theme.red, &theme)
                     .border_b_1()
-                    .child(div().min_w_0().child(format!("{error}. Fix the file to change settings here")))
-                    .child(link("fix-file", "Open settings.json", &theme).on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(commands::OpenSettingsFile), cx);
-                    })),
+                    .child(div().min_w_0().child(format!("{error}. Fix the file to change anything here")))
+                    .child(
+                        link("fix-file", if bindings { "Open keybindings.json" } else { "Open settings.json" }, &theme)
+                            .on_click(move |_, window, cx| {
+                                let open: Box<dyn gpui::Action> =
+                                    if bindings { Box::new(OpenKeybindingsFile) } else { Box::new(OpenSettingsFile) };
+                                window.dispatch_action(open, cx);
+                            }),
+                    ),
             )
         })
         .child(

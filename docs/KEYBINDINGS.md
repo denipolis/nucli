@@ -1,6 +1,6 @@
 # Keybindings
 
-Defaults below. Every command can be rebound under Settings, Keybindings, or in `keybindings.json` (palette: "Open Keybindings File"): `{"cmd-t": "new_shell", "cmd-shift-d": null}`. Keys use `cmd`, `ctrl`, `alt`, `shift` and names like `enter`, `escape`, `tab`, `space`, `left`, `pageup`, `f7`; `null` removes a default. The command palette shows each command's name and current key.
+Defaults below. Every command can be rebound under Settings, Keybindings, or in `keybindings.json` (palette: "Open Keybindings File"): `{"cmd-t": "new_shell", "cmd-shift-d": null}`. Keys use `cmd`, `ctrl`, `alt`, `shift` and names like `enter`, `escape`, `tab`, `space`, `left`, `pageup`, `f7`; `null` removes a default, and `{"-cmd-d": "split_right"}` removes it from that command only. A command can have several keys. The command palette shows each command's name and current key.
 
 On Linux and Windows every default is the macOS key with `cmd` replaced by `ctrl`: `cmd-t` is `ctrl-t`, `cmd-shift-p` is `ctrl-shift-p`, `cmd-alt-w` is `ctrl-alt-w`, and keys that already use `ctrl` on macOS stay as they are. Exceptions, where the translated key would clash or the platform has its own convention:
 
@@ -104,7 +104,7 @@ Text inputs (the chat input, the find and search fields, the palette) edit like 
 
 Command palette: `up` and `down` move, `pageup` and `pagedown` move by 10 rows, `enter` runs or opens, `cmd-enter` (`ctrl-enter`) opens a file in the default app, `esc` closes. A query that starts with `>` searches commands only.
 
-Settings: typing searches, and `cmd-f` (`ctrl-f`) goes back to the search field. `down` goes from the search to the rows, `up` and `down` move between them, and `up` on the first row returns to the search. `left` and `right` change a value, `space` flips a switch, `enter` opens a list or edits a field, `backspace` resets the row, `tab` and `shift-tab` go to the next and previous page, in search results to the next and previous group (inside a field, to the next and previous field), `cmd-enter` (`ctrl-enter`) opens the page of the selected result, `esc` clears the search and then closes. On the Agents page `enter` or `right` goes from the list into the agent, `up` from its first row goes back, `space` turns it off or on, and `alt-up` and `alt-down` move it.
+Settings: typing searches, and `cmd-f` (`ctrl-f`) goes back to the search field. `down` goes from the search to the rows, `up` and `down` move between them, and `up` on the first row returns to the search. `left` and `right` change a value, `space` flips a switch, `enter` opens a list or edits a field, `backspace` resets the row, `tab` and `shift-tab` go to the next and previous page, in search results to the next and previous group (inside a field, to the next and previous field), `cmd-enter` (`ctrl-enter`) opens the page of the selected result, `esc` clears the search and then closes. On the Agents page `enter` or `right` goes from the list into the agent, `up` from its first row goes back, `space` turns it off or on, and `alt-up` and `alt-down` move it. On the Keybindings page `enter` records a new key: press it, `backspace` clears the key, `esc` cancels.
 
 New tab picker: arrows, `enter`, `1`–`9` launch the numbered agent or shell, `esc` closes. Rows under CONVERSATIONS resume that conversation.
 

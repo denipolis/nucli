@@ -272,6 +272,143 @@ pub const COMMANDS: &[Command] = &[
     command!("quit", "Quit", Quit, "cmd-q"),
 ];
 
+pub const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Tabs",
+        &[
+            "new_shell",
+            "new_agent",
+            "new_shell_picker",
+            "new_agent_picker",
+            "new_tab_picker",
+            "new_tab_in_folder",
+            "new_tab_without_project",
+            "close",
+            "rename_tab",
+            "next_tab",
+            "previous_tab",
+            "tab_switcher",
+            "tab_switcher_back",
+            "move_out_of_project",
+        ],
+    ),
+    ("Splits", &["split_right", "split_down", "close_split", "focus_left", "focus_right", "focus_up", "focus_down"]),
+    (
+        "Projects and workspaces",
+        &["open_project", "close_project", "new_workspace", "rename_workspace", "delete_workspace"],
+    ),
+    (
+        "Panels",
+        &[
+            "toggle_terminal",
+            "new_terminal",
+            "show_projects",
+            "show_agents",
+            "show_history",
+            "show_files",
+            "show_changes",
+            "show_commits",
+            "filter_list",
+            "toggle_left_dock",
+            "toggle_right_dock",
+            "toggle_top_dock",
+            "toggle_bottom_dock",
+            "reset_layout",
+        ],
+    ),
+    (
+        "Chat and Nucleus",
+        &[
+            "toggle_chat",
+            "add_to_chat",
+            "copy_chat",
+            "toggle_nucleus",
+            "ask_nucleus",
+            "answer_idea_question",
+            "show_idea",
+            "new_nucleus_note",
+            "attach_note",
+            "nucleus_item_actions",
+            "nucleus_agent_actions",
+            "new_nucleus_conversation",
+            "restart_nucleus",
+            "choose_nucleus_agent",
+        ],
+    ),
+    (
+        "Search",
+        &[
+            "command_palette",
+            "show_commands",
+            "find",
+            "find_next",
+            "find_previous",
+            "find_in_files",
+            "replace_in_files",
+            "next_search_result",
+            "previous_search_result",
+        ],
+    ),
+    (
+        "File view",
+        &[
+            "save",
+            "undo",
+            "redo",
+            "cut",
+            "replace",
+            "go_to_line",
+            "go_to_symbol",
+            "go_to_definition",
+            "find_references",
+            "go_back",
+            "go_forward",
+            "next_change",
+            "previous_change",
+            "browse_folder",
+            "select_language",
+            "hide_file_view",
+        ],
+    ),
+    ("Terminal", &["copy", "paste", "select_all", "clear"]),
+    (
+        "Window and look",
+        &[
+            "font_bigger",
+            "font_smaller",
+            "font_reset",
+            "select_theme",
+            "import_theme",
+            "open_themes_folder",
+            "configure_status_chips",
+            "toggle_full_screen",
+            "minimize",
+            "zoom",
+            "hide",
+            "hide_others",
+            "show_all",
+        ],
+    ),
+    (
+        "Nucli",
+        &[
+            "open_settings",
+            "open_settings_file",
+            "open_keybindings",
+            "open_keybindings_file",
+            "detect_agents",
+            "detect_shells",
+            "toggle_notifications",
+            "toggle_keep_awake",
+            "toggle_uplink",
+            "pair_device",
+            "check_for_updates",
+            "about",
+            "quit",
+        ],
+    ),
+];
+
 const ALIASES: &[(&str, &str)] = &[("quick_open", "command_palette")];
 
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -414,19 +551,94 @@ pub fn default_key(command: &Command) -> String {
     platform_key(command, cfg!(target_os = "macos"))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clash {
+    pub key: String,
+    pub names: [&'static str; 2],
+    pub winner: Option<&'static str>,
+}
+
+impl Clash {
+    pub fn other(&self, name: &str) -> Option<&'static Command> {
+        let [first, second] = self.names;
+        match name {
+            _ if name == first => find(second),
+            _ if name == second => find(first),
+            _ => None,
+        }
+    }
+}
+
+type Bindings = HashMap<&'static str, Vec<String>>;
+
 #[derive(Default)]
 pub struct Keys {
-    pub by_name: HashMap<&'static str, String>,
+    pub by_name: Bindings,
+    pub clashes: Vec<Clash>,
+    pub unknown: Vec<String>,
     pub error: Option<String>,
 }
 
 impl Global for Keys {}
 
+impl Keys {
+    pub fn of(&self, name: &str) -> &[String] {
+        self.by_name.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
 pub fn key_for(name: &str, cx: &App) -> String {
-    cx.try_global::<Keys>().and_then(|keys| keys.by_name.get(name)).map(|key| display(key)).unwrap_or_default()
+    cx.try_global::<Keys>().and_then(|keys| keys.of(name).last()).map(|key| display(key)).unwrap_or_default()
+}
+
+fn split_key(key: &str) -> (&str, &str) {
+    match key.strip_suffix('-') {
+        Some(head) => (head.strip_suffix('-').unwrap_or(head), "-"),
+        None => key.rsplit_once('-').unwrap_or(("", key)),
+    }
+}
+
+pub fn canonical(key: &str) -> String {
+    key.split_whitespace().map(canonical_stroke).collect::<Vec<_>>().join(" ")
+}
+
+fn canonical_stroke(key: &str) -> String {
+    let (head, last) = split_key(key);
+    let command = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let mut held: Vec<String> = head
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.to_lowercase().as_str() {
+            "super" | "win" => "cmd".into(),
+            "secondary" => command.into(),
+            other => other.to_string(),
+        })
+        .collect();
+    let plain = SHIFTED.iter().find(|(_, shifted)| *shifted == last && !held.is_empty()).map(|(plain, _)| *plain);
+    if plain.is_some() || last.len() == 1 && last.as_bytes()[0].is_ascii_uppercase() {
+        held.push("shift".into());
+    }
+    let last = plain.map_or_else(|| last.to_lowercase(), String::from);
+    ["fn", "ctrl", "cmd", "alt", "shift"]
+        .into_iter()
+        .filter(|known| held.iter().any(|part| part == known))
+        .chain([last.as_str()])
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+pub fn can_bind(key: &str) -> bool {
+    let key = canonical(key);
+    let (held, last) = split_key(&key);
+    let function = last.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
+    function || held.split('-').any(|part| matches!(part, "ctrl" | "cmd" | "alt"))
 }
 
 pub fn display(key: &str) -> String {
+    key.split_whitespace().map(display_stroke).collect::<Vec<_>>().join(" ")
+}
+
+fn display_stroke(key: &str) -> String {
     let mac = cfg!(target_os = "macos");
     let parts: Vec<&str> = if key.ends_with("--") {
         let mut parts: Vec<&str> = key.trim_end_matches("--").split('-').filter(|part| !part.is_empty()).collect();
@@ -498,63 +710,144 @@ pub fn read_overrides() -> Result<Vec<(String, Option<String>)>, String> {
     Ok(map.into_iter().map(|(key, value)| (key, value.as_str().map(String::from))).collect())
 }
 
-fn rebound(map: &mut serde_json::Map<String, serde_json::Value>, name: &str, default: &str, key: Option<&str>) {
-    map.retain(|bound, value| {
-        value.as_str().map(|value| find(value).map_or(value, |command| command.name)) != Some(name)
-            && !(bound == default && value.is_null())
-    });
-    if let Some(key) = key.filter(|key| *key != default) {
-        map.insert(key.to_string(), serde_json::Value::String(name.to_string()));
-        if !default.is_empty() {
-            map.entry(default.to_string()).or_insert(serde_json::Value::Null);
+type Map = serde_json::Map<String, serde_json::Value>;
+
+fn owner(value: &serde_json::Value) -> Option<&str> {
+    value.as_str().map(|name| find(name).map_or(name, |command| command.name))
+}
+
+fn freed(bound: &str) -> Option<&str> {
+    bound.strip_prefix('-').filter(|key| !key.is_empty())
+}
+
+fn drop_key(map: &mut Map, command: &Command, default: &str, key: &str) {
+    let key = canonical(key);
+    map.retain(|bound, value| canonical(bound) != key || owner(value) != Some(command.name));
+    if key == canonical(default) {
+        let taken = map.iter().find(|(bound, _)| canonical(bound) == key).map(|(_, value)| value.is_null());
+        match taken {
+            None => _ = map.insert(default.into(), serde_json::Value::Null),
+            Some(true) => {}
+            Some(false) => _ = map.insert(format!("-{default}"), command.name.into()),
         }
     }
 }
 
-pub fn rebind(name: &str, key: Option<&str>) {
-    let Some(command) = find(name) else { return };
-    let mut map = match std::fs::read_to_string(paths::keybindings_file()) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(map) => map,
-            Err(_) => return,
-        },
-        Err(_) => serde_json::Map::new(),
-    };
-    rebound(&mut map, name, &default_key(command), key);
-    if let Ok(json) = serde_json::to_string_pretty(&map) {
-        let _ = paths::write_atomic(&paths::keybindings_file(), format!("{json}\n").as_bytes());
+fn give_key(map: &mut Map, command: &Command, default: fn(&Command) -> String, key: &str) -> Option<&'static Command> {
+    let key = canonical(key);
+    let held = map.iter().find(|(bound, _)| canonical(bound) == key).map(|(_, value)| value.clone());
+    map.retain(|bound, value| {
+        let marker = freed(bound).is_some_and(|bound| canonical(bound) == key) && owner(value) == Some(command.name);
+        canonical(bound) != key && !marker
+    });
+    if held.as_ref().is_some_and(serde_json::Value::is_null) {
+        for other in COMMANDS.iter().filter(|other| other.name != command.name && canonical(&default(other)) == key) {
+            map.insert(format!("-{key}"), other.name.into());
+        }
+    }
+    if key != canonical(&default(command)) {
+        map.insert(key, command.name.into());
+    }
+    held.as_ref().and_then(owner).and_then(find).filter(|other| other.name != command.name)
+}
+
+fn reset_keys(map: &mut Map, command: &Command, default: &str) {
+    let default = canonical(default);
+    map.retain(|bound, value| {
+        owner(value) != Some(command.name) && !(value.is_null() && !default.is_empty() && canonical(bound) == default)
+    });
+}
+
+pub enum Change<'a> {
+    Give(&'a str),
+    Replace(&'a str, &'a str),
+    Drop(&'a str),
+    Only(&'a str),
+    Reset,
+}
+
+fn change(map: &mut Map, command: &'static Command, change: Change, held: &Bindings) -> Option<&'static Command> {
+    let default = default_key(command);
+    match change {
+        Change::Give(key) => return give_key(map, command, default_key, key),
+        Change::Replace(old, new) if canonical(old) != canonical(new) => {
+            drop_key(map, command, &default, old);
+            return give_key(map, command, default_key, new);
+        }
+        Change::Replace(..) => {}
+        Change::Drop(key) => drop_key(map, command, &default, key),
+        Change::Only(key) => {
+            for other in COMMANDS.iter().filter(|other| other.name != command.name) {
+                let same = |own: &String| canonical(own) == canonical(key);
+                if overlap(command.context, other.context)
+                    && held.get(other.name).is_some_and(|keys| keys.iter().any(same))
+                {
+                    drop_key(map, other, &default_key(other), key);
+                }
+            }
+        }
+        Change::Reset => reset_keys(map, command, &default),
+    }
+    None
+}
+
+pub struct Rebound {
+    before: String,
+    after: String,
+    pub displaced: Option<&'static Command>,
+}
+
+pub fn rebind(name: &str, wanted: Change, cx: &App) -> Option<Rebound> {
+    let command = find(name)?;
+    let before = std::fs::read_to_string(paths::keybindings_file()).unwrap_or_else(|_| "{}\n".into());
+    let mut map: Map = serde_json::from_str(&before).ok()?;
+    let displaced = change(&mut map, command, wanted, &cx.try_global::<Keys>()?.by_name);
+    let after = format!("{}\n", serde_json::to_string_pretty(&map).ok()?);
+    write_keys(&after).then_some(Rebound { before, after, displaced })
+}
+
+impl Rebound {
+    pub fn undo(&self) {
+        if std::fs::read_to_string(paths::keybindings_file()).is_ok_and(|text| text == self.after) {
+            write_keys(&self.before);
+        }
     }
 }
+
+fn write_keys(text: &str) -> bool {
+    paths::write_atomic(&paths::keybindings_file(), text.as_bytes()).is_ok()
+}
+
+const SHIFTED: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("`", "~"),
+    ("-", "_"),
+    ("[", "{"),
+    ("]", "}"),
+    ("=", "+"),
+    (";", ":"),
+    ("'", "\""),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+    ("\\", "|"),
+];
 
 pub fn shifted_alias(key: &str) -> Option<String> {
     let (head, last) = match key.strip_suffix("--") {
         Some(head) => (head, "-"),
         None => key.rsplit_once('-')?,
     };
-    let symbol = match last {
-        "1" => "!",
-        "2" => "@",
-        "3" => "#",
-        "4" => "$",
-        "5" => "%",
-        "6" => "^",
-        "7" => "&",
-        "8" => "*",
-        "9" => "(",
-        "0" => ")",
-        "`" => "~",
-        "-" => "_",
-        "[" => "{",
-        "]" => "}",
-        "=" => "+",
-        ";" => ":",
-        "'" => "\"",
-        "," => "<",
-        "." => ">",
-        "/" => "?",
-        "\\" => "|",
-        _ => return None,
-    };
+    let (_, symbol) = SHIFTED.iter().find(|(plain, _)| *plain == last)?;
     let mut modifiers: Vec<&str> = head.split('-').collect();
     let before = modifiers.len();
     modifiers.retain(|modifier| *modifier != "shift");
@@ -584,12 +877,32 @@ struct Bound {
     context: Option<&'static str>,
 }
 
-fn layout(mac: bool, overrides: &[(String, Option<String>)], keys: &mut HashMap<&'static str, String>) -> Vec<Bound> {
+fn overlap(first: Option<&str>, second: Option<&str>) -> bool {
+    match (first, second) {
+        (Some(first), Some(second)) => first.split(" || ").any(|one| second.split(" || ").any(|other| one == other)),
+        _ => true,
+    }
+}
+
+fn layout(mac: bool, overrides: &[(String, Option<String>)], keys: &mut Bindings) -> Vec<Bound> {
     let mut bound = Vec::new();
+    let named = |name: &Option<String>| name.as_deref().and_then(find);
+    let given: Vec<(String, &Command)> = overrides
+        .iter()
+        .filter(|(key, _)| freed(key).is_none())
+        .filter_map(|(key, name)| Some((canonical(key), named(name)?)))
+        .collect();
+    let dropped: Vec<(String, &str)> =
+        overrides.iter().filter_map(|(key, name)| Some((canonical(freed(key)?), named(name)?.name))).collect();
     for command in COMMANDS {
         let key = platform_key(command, mac);
-        if !key.is_empty() {
-            keys.insert(command.name, key.clone());
+        let plain = canonical(&key);
+        let moved = given.iter().any(|(_, other)| other.name == command.name)
+            && given
+                .iter()
+                .any(|(own, other)| *own == plain && other.name != command.name && other.context == command.context);
+        if !key.is_empty() && !moved && !dropped.contains(&(plain, command.name)) {
+            keys.insert(command.name, vec![key.clone()]);
             bound.push(Bound { key, command: Some(command), context: command.context });
         }
     }
@@ -601,14 +914,16 @@ fn layout(mac: bool, overrides: &[(String, Option<String>)], keys: &mut HashMap<
             bound.push(Bound { key: key.to_string(), command: find(name), context: Some(SHOWN_TERMINAL) });
         }
     }
-    for (key, name) in overrides {
+    for (key, name) in overrides.iter().filter(|(key, _)| freed(key).is_none()) {
         match name.as_deref().and_then(find) {
             Some(command) => {
-                keys.insert(command.name, key.clone());
+                let own = keys.entry(command.name).or_default();
+                own.retain(|known| canonical(known) != canonical(key));
+                own.push(key.clone());
                 bound.push(Bound { key: key.clone(), command: Some(command), context: command.context });
             }
             None => {
-                keys.retain(|_, bound| bound != key);
+                keys.values_mut().for_each(|own| own.retain(|bound| canonical(bound) != canonical(key)));
                 for context in [None, Some("Terminal"), Some("FileView")] {
                     bound.push(Bound { key: key.clone(), command: None, context });
                 }
@@ -616,6 +931,44 @@ fn layout(mac: bool, overrides: &[(String, Option<String>)], keys: &mut HashMap<
         }
     }
     bound
+}
+
+fn clashes(bound: &[Bound], keys: &Bindings) -> Vec<Clash> {
+    let live: Vec<(String, &'static Command)> = bound
+        .iter()
+        .filter_map(|bound| Some((canonical(&bound.key), bound.command?, bound.context)))
+        .filter(|(key, command, context)| {
+            *context == command.context
+                && keys.get(command.name).is_some_and(|own| own.iter().any(|own| canonical(own) == *key))
+        })
+        .map(|(key, command, _)| (key, command))
+        .collect();
+    let mut found = Vec::new();
+    for (index, (key, first)) in live.iter().enumerate() {
+        for (_, second) in live[index + 1..].iter().filter(|(other, _)| other == key) {
+            if first.name != second.name && overlap(first.context, second.context) {
+                let winner = (first.context == second.context).then_some(second.name);
+                found.push(Clash { key: key.clone(), names: [first.name, second.name], winner });
+            }
+        }
+    }
+    found
+}
+
+fn unknown(overrides: &[(String, Option<String>)], os: gpui::OperatingSystem) -> Vec<String> {
+    overrides
+        .iter()
+        .filter_map(|(bound, name)| {
+            let key = freed(bound).unwrap_or(bound);
+            let named = name.as_deref().is_none_or(|name| find(name).is_some());
+            let wrong = key.split_whitespace().any(|key| gpui::Keystroke::parse_with_os(key, os).is_err());
+            match (named, wrong) {
+                (_, true) => Some(format!("\"{key}\" is not a key")),
+                (false, _) => Some(format!("{}: no command is called \"{}\"", display(key), name.as_deref()?)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 pub fn apply(cx: &mut App, extra: Vec<KeyBinding>) {
@@ -627,7 +980,10 @@ pub fn apply(cx: &mut App, extra: Vec<KeyBinding>) {
         Vec::new()
     });
     let mut bindings = Vec::new();
-    for bound in layout(cfg!(target_os = "macos"), &overrides, &mut keys.by_name) {
+    let bound = layout(cfg!(target_os = "macos"), &overrides, &mut keys.by_name);
+    keys.clashes = clashes(&bound, &keys.by_name);
+    keys.unknown = unknown(&overrides, cx.platform_info().os);
+    for bound in bound {
         let action: fn() -> Box<dyn Action> = match bound.command {
             Some(command) => command.action,
             None => || Box::new(NoAction),
@@ -811,20 +1167,131 @@ mod tests {
         }
     }
 
+    fn overrides(map: &Map) -> Vec<(String, Option<String>)> {
+        map.iter().map(|(key, value)| (key.clone(), value.as_str().map(String::from))).collect()
+    }
+
+    fn state(map: &Map) -> (Bindings, Vec<Clash>) {
+        let mut keys = Bindings::new();
+        let bound = layout(cfg!(target_os = "macos"), &overrides(map), &mut keys);
+        let clashes = clashes(&bound, &keys);
+        (keys, clashes)
+    }
+
+    fn edit(map: &mut Map, name: &str, wanted: Change) -> Option<&'static str> {
+        let held = state(map).0;
+        change(map, find(name).unwrap(), wanted, &held).map(|command| command.name)
+    }
+
+    fn default(name: &str) -> String {
+        default_key(find(name).unwrap())
+    }
+
     #[test]
-    fn rebinds_keys() {
-        let mut map = serde_json::Map::new();
-        rebound(&mut map, "new_shell", "cmd-t", Some("cmd-j"));
-        assert_eq!(map.get("cmd-j").and_then(|value| value.as_str()), Some("new_shell"));
-        assert!(map.get("cmd-t").is_some_and(|value| value.is_null()));
-        rebound(&mut map, "new_shell", "cmd-t", Some("cmd-y"));
-        assert!(!map.contains_key("cmd-j"));
-        map.insert("cmd-t".into(), serde_json::Value::String("other".into()));
-        rebound(&mut map, "new_shell", "cmd-t", None);
-        assert!(!map.contains_key("cmd-y"));
-        assert_eq!(map.get("cmd-t").and_then(|value| value.as_str()), Some("other"));
-        rebound(&mut map, "other", "", None);
+    fn a_command_can_change_add_and_drop_keys() {
+        let mut map = Map::new();
+        let first = default("new_shell");
+        let keys = |map: &Map, name: &str| state(map).0.remove(name).unwrap_or_default();
+        edit(&mut map, "new_shell", Change::Replace(&first, "ctrl-alt-y"));
+        assert_eq!(keys(&map, "new_shell"), ["ctrl-alt-y"]);
+        assert!(map.get(&first).is_some_and(|value| value.is_null()));
+        edit(&mut map, "new_shell", Change::Give("alt-ctrl-u"));
+        assert_eq!(keys(&map, "new_shell"), ["ctrl-alt-y", "ctrl-alt-u"]);
+        edit(&mut map, "new_shell", Change::Drop("ctrl-alt-y"));
+        edit(&mut map, "new_shell", Change::Drop("ctrl-alt-u"));
+        assert!(keys(&map, "new_shell").is_empty());
+        edit(&mut map, "new_shell", Change::Give(&first));
         assert!(map.is_empty());
+        assert_eq!(keys(&map, "new_shell"), [first]);
+        edit(&mut map, "zoom", Change::Give("f9"));
+        edit(&mut map, "zoom", Change::Reset);
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn a_key_moves_between_commands() {
+        let mut map = Map::new();
+        let (shell, palette) = (default("new_shell"), default("command_palette"));
+        edit(&mut map, "new_shell", Change::Replace(&shell, "ctrl-alt-y"));
+        assert_eq!(edit(&mut map, "zoom", Change::Give("ctrl-alt-y")), Some("new_shell"));
+        let (keys, clashes) = state(&map);
+        assert!(keys["new_shell"].is_empty() || !keys.contains_key("new_shell"));
+        assert!(clashes.is_empty());
+        edit(&mut map, "command_palette", Change::Give(&shell));
+        let (keys, clashes) = state(&map);
+        assert!(!keys.contains_key("new_shell") && clashes.is_empty());
+        assert_eq!(keys["command_palette"], [palette, shell]);
+        edit(&mut map, "command_palette", Change::Reset);
+        assert!(!state(&map).0.contains_key("new_shell"));
+        edit(&mut map, "new_shell", Change::Reset);
+        assert_eq!(state(&map).0["new_shell"], [default("new_shell")]);
+    }
+
+    #[test]
+    fn a_key_used_twice_is_a_clash_until_one_lets_go() {
+        let mut map = Map::new();
+        let key = default("toggle_nucleus");
+        edit(&mut map, "zoom", Change::Give(&key));
+        let clash = state(&map).1.remove(0);
+        assert_eq!((clash.names, clash.winner), (["toggle_nucleus", "zoom"], Some("zoom")));
+        assert_eq!(clash.other("zoom").unwrap().name, "toggle_nucleus");
+        let mut kept = map.clone();
+        edit(&mut kept, "zoom", Change::Only(&key));
+        assert_eq!(kept.get(&format!("-{key}")).and_then(|value| value.as_str()), Some("toggle_nucleus"));
+        assert!(state(&kept).1.is_empty() && !state(&kept).0.contains_key("toggle_nucleus"));
+        edit(&mut map, "toggle_nucleus", Change::Only(&key));
+        assert!(map.is_empty());
+        let shared = default("save");
+        edit(&mut map, "zoom", Change::Give(&shared));
+        assert_eq!(state(&map).1[0].winner, None);
+        edit(&mut map, "zoom", Change::Drop(&shared));
+        edit(&mut map, "clear", Change::Give(&shared));
+        assert!(state(&map).1.is_empty());
+    }
+
+    #[test]
+    fn older_files_keep_their_keys() {
+        let (shell, palette) = (default("new_shell"), default("command_palette"));
+        let file = format!(
+            r#"{{"ctrl-alt-y": "new_shell", "{shell}": "command_palette", "{palette}": null, "ctrl-alt-u": "later"}}"#
+        );
+        let map: Map = serde_json::from_str(&file).unwrap();
+        let (keys, clashes) = state(&map);
+        assert_eq!(keys["new_shell"], ["ctrl-alt-y"]);
+        assert_eq!(keys["command_palette"], [shell]);
+        assert!(clashes.is_empty());
+        assert_eq!(unknown(&overrides(&map), gpui::OperatingSystem::Mac).len(), 1);
+        assert_eq!(unknown(&[("ctrl-a-b".into(), None)], gpui::OperatingSystem::Mac).len(), 1);
+    }
+
+    #[test]
+    fn reads_the_same_key_however_it_is_written() {
+        for (written, plain) in [
+            ("shift-CMD-t", "cmd-shift-t"),
+            ("alt-cmd-ctrl-left", "ctrl-cmd-alt-left"),
+            ("super-A", "cmd-shift-a"),
+            ("cmd-}", "cmd-shift-]"),
+            ("cmd--", "cmd--"),
+            ("shift-ctrl--", "ctrl-shift--"),
+            ("ctrl-_", "ctrl-shift--"),
+            ("cmd-k  shift-cmd-s", "cmd-k cmd-shift-s"),
+            ("f7", "f7"),
+            ("-", "-"),
+        ] {
+            assert_eq!(canonical(written), plain);
+        }
+        assert!(COMMANDS.iter().all(|command| canonical(command.mac) == command.mac));
+        assert!(can_bind("cmd-j") && can_bind("shift-f5") && can_bind("ctrl--") && can_bind("alt-space"));
+        assert!(!can_bind("j") && !can_bind("shift-j") && !can_bind("f") && !can_bind("enter"));
+    }
+
+    #[test]
+    fn groups_hold_every_command_once() {
+        let mut grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        let mut names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
+        grouped.sort();
+        names.sort();
+        assert_eq!(grouped, names);
     }
 
     #[test]
@@ -936,11 +1403,11 @@ mod tests {
         assert_eq!(find("quick_open").map(|command| command.name), Some("command_palette"));
         let old = [("ctrl-o".to_string(), Some("quick_open".to_string()))];
         assert_eq!(resolve(&old, &["Workspace"], "ctrl-o"), Some("command_palette"));
-        let mut map = serde_json::Map::new();
-        map.insert("cmd-o".into(), serde_json::Value::String("quick_open".into()));
-        rebound(&mut map, "command_palette", "cmd-p", Some("cmd-k"));
-        assert!(!map.contains_key("cmd-o"));
-        assert_eq!(map.get("cmd-k").and_then(|value| value.as_str()), Some("command_palette"));
+        let mut map = Map::new();
+        map.insert("ctrl-alt-o".into(), "quick_open".into());
+        edit(&mut map, "command_palette", Change::Replace("ctrl-alt-o", "ctrl-alt-k"));
+        assert!(!map.contains_key("ctrl-alt-o"));
+        assert_eq!(map.get("ctrl-alt-k").and_then(|value| value.as_str()), Some("command_palette"));
     }
 
     #[test]

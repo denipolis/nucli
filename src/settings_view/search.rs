@@ -56,7 +56,7 @@ fn hits(page: Page, query: &str, changed_only: bool, workspace: Option<&str>, cx
 
 fn has_keys(query: &str, changed_only: bool, cx: &gpui::App) -> bool {
     COMMANDS.iter().any(|command| !changed_only || keys::differs(command, cx))
-        && (query.is_empty() || keys::found(query))
+        && (query.is_empty() || keys::found(query, cx))
 }
 
 pub fn pages(query: &str, changed_only: bool, workspace: Option<&str>, cx: &gpui::App) -> Vec<Page> {
