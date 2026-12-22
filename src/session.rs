@@ -622,11 +622,10 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .zip(spec.model.clone())
         .map(|(flag, model)| vec![flag.to_string(), model])
         .unwrap_or_default();
-    let prompt = spec
-        .prompt
-        .clone()
-        .filter(|_| prompt_argument(spec))
-        .map(|prompt| kind.and_then(|kind| kind.agent().prompt_flag).map(String::from).into_iter().chain([prompt]));
+    let prompt = spec.prompt.clone().filter(|_| prompt_argument(spec)).map(|prompt| {
+        let flag = kind.and_then(|kind| kind.agent().prompt_flag);
+        flag.or_else(|| prompt.starts_with('-').then_some("--")).map(String::from).into_iter().chain([prompt])
+    });
     let mut visualization = Vec::new();
     if chat
         && !spec.nucleus
