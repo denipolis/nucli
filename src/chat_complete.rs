@@ -113,6 +113,12 @@ fn parse(lines: &[String]) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for line in lines {
         let text = line.trim_start().trim_start_matches(['>', '❯', '›']).trim();
+        if text.starts_with("↑/↓ ") {
+            break;
+        }
+        if text.starts_with(['↑', '↓']) {
+            continue;
+        }
         let command = text.strip_prefix('/').map(|rest| rest.split_once(char::is_whitespace).unwrap_or((rest, "")));
         if let Some((name, detail)) = command.filter(|(name, _)| !name.is_empty() && !name.contains('/')) {
             items.push(Item { text: name.to_string(), detail: detail.trim().to_string() });
@@ -171,6 +177,21 @@ mod tests {
         let items = menu(&below, (0, 2), claude, "mo");
         assert_eq!(items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["model", "mobile"]);
         assert_eq!(commands("mob", Some(claude), &[], Vec::new())[0].text, "mobile");
+    }
+
+    #[test]
+    fn reads_the_antigravity_menu_without_its_hints() {
+        let rule = "─".repeat(90);
+        let lines: Vec<String> = format!(
+            "{rule}\n> /re\n{rule}\n> /resume  Browse conversations\n  /rewind  Rewind to a message\n  ↓ 3 more\n  ↑/↓ Navigate · enter Select · tab Complete\n                                            auto · Gemini Helium · high"
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let input = crate::strip::input_rows(&lines).unwrap();
+        let items = menu(&lines, input, AgentKind::Agy.agent(), "re");
+        let read: Vec<_> = items.iter().map(|item| (item.text.as_str(), item.detail.as_str())).collect();
+        assert_eq!(read, [("resume", "Browse conversations"), ("rewind", "Rewind to a message")]);
     }
 
     #[test]

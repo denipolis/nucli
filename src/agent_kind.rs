@@ -112,7 +112,7 @@ fn pi_nucleus(_: Option<&str>, skills: Option<&Path>) -> Vec<String> {
     }
 }
 
-fn claude_queue(application: bool) -> &'static [u8] {
+fn up_queue(application: bool) -> &'static [u8] {
     if application { b"\x1bOA" } else { b"\x1b[A" }
 }
 
@@ -145,7 +145,7 @@ const CLAUDE: Agent = Agent {
     screen_menu: true,
     input_frame: false,
     skill_command: "",
-    queue_key: Some(claude_queue),
+    queue_key: Some(up_queue),
     send_now: Some(SendNow::Key(b"\x18\x13")),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/effort {level}", levels: &["low", "medium", "high", "xhigh", "max"] }),
@@ -284,11 +284,11 @@ const AGY: Agent = Agent {
         ("mcp", "manage the MCP servers"),
         ("help", "list the commands"),
     ],
-    screen_menu: false,
+    screen_menu: true,
     input_frame: false,
     skill_command: "",
-    queue_key: None,
-    send_now: None,
+    queue_key: Some(up_queue),
+    send_now: Some(SendNow::Key(b"\x1bm")),
     compact: Some("/compact"),
     effort: None,
     model_flag: Some("--model"),

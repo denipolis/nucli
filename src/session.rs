@@ -550,7 +550,13 @@ impl Session {
         if self.chat.mirror.take().is_some() {
             self.terminal.write(&[5, 21]);
         }
-        let bytes = crate::terminal::keys::paste(text, self.terminal.mode());
+        let antigravity = self.agent().is_some_and(|agent| agent.kind == AgentKind::Agy);
+        let bytes = match text.strip_prefix('!').filter(|_| antigravity) {
+            Some(command) => {
+                [b"!".to_vec(), crate::terminal::keys::paste(command.trim_start(), self.terminal.mode())].concat()
+            }
+            None => crate::terminal::keys::paste(text, self.terminal.mode()),
+        };
         let pasted = self.terminal.dispatch(&bytes);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;

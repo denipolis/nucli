@@ -1513,6 +1513,7 @@ fn antigravity_result(log: &mut Log, id: &str, content: &str, status: Option<&st
                 key.strip_prefix('A').is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_numeric()))
             });
             match (answer, answers.last_mut()) {
+                (Some((_, "User Skipped")), _) => answers.push("skipped".into()),
                 (Some((_, answer)), _) => answers.push(answer.to_string()),
                 (None, Some(last)) => *last = format!("{last}\n{line}"),
                 _ => {}

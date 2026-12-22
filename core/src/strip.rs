@@ -30,6 +30,9 @@ pub fn is_rule(line: &str) -> bool {
 }
 
 pub fn input_rows(lines: &[String]) -> Option<(usize, usize)> {
+    if antigravity_panel(lines) {
+        return None;
+    }
     let rules: Vec<usize> = (0..lines.len()).filter(|&row| is_rule(&lines[row])).collect();
     rules
         .windows(2)
@@ -306,14 +309,32 @@ pub fn retrying(line: &str) -> bool {
 
 fn antigravity_footer(line: &str) -> Option<&str> {
     let (left, right) = line.trim_end().rsplit_once("  ")?;
-    let known = left.len() > 8 && ["", "? for shortcuts", "esc to cancel"].contains(&left.trim());
+    let known = left.len() > 8
+        && ["", "? for shortcuts", "esc to cancel", "Press up to edit queued messages"].contains(&left.trim());
     (known && right.contains(" · ")).then_some(right)
 }
 
-pub fn antigravity_working(lines: &[String]) -> Option<bool> {
+fn antigravity_panel(lines: &[String]) -> bool {
     let mut rows = lines.iter().rev().filter(|line| !blank(line));
-    let working = rows.next().is_some_and(|line| line.starts_with("esc to cancel  "));
-    (!rows.next().is_some_and(|line| line.contains("↑/↓ Navigate"))).then_some(working)
+    rows.next().is_some_and(|line| antigravity_footer(line).is_some())
+        && rows
+            .take(2)
+            .map(|line| line.trim())
+            .any(|line| navigates(line) || line.starts_with("Keyboard: ") || line.starts_with("↑/↓ Scroll · "))
+}
+
+pub fn antigravity_working(lines: &[String]) -> Option<bool> {
+    let spins = |line: &String| {
+        let mut chars = line.chars();
+        chars.next().is_some_and(|glyph| !glyph.is_alphanumeric() && !glyph.is_whitespace())
+            && chars.as_str().starts_with("  ")
+            && ["...", "…"].iter().any(|dots| line.trim_end().ends_with(dots) || line.contains(&format!("{dots} ")))
+    };
+    let top = input_rows(lines).map_or(lines.len(), |(top, _)| top);
+    if lines[top.saturating_sub(8)..top].iter().any(spins) {
+        return Some(true);
+    }
+    (!antigravity_panel(lines)).then_some(false)
 }
 
 pub fn mode(lines: &[String]) -> Option<String> {
@@ -518,8 +539,28 @@ mod tests {
             ),
             30,
         );
+        assert_eq!(input_rows(&menu), Some((0, 2)));
+        let panel = screen(
+            &format!(
+                "{RULE_LINE}\n> hi\n{RULE_LINE}\n> \n{RULE_LINE}\nMCP Servers\n\nKeyboard: ↑/↓ Navigate  esc Exit\n{footer}"
+            ),
+            30,
+        );
+        assert_eq!((input_rows(&panel), antigravity_working(&panel)), (None, None));
+        let wrapped = screen(
+            &format!(
+                "{RULE_LINE}\nKeyboard: ↑/↓ Navigate  enter Select  f4 Delete\n  tab Switch Tab  esc Go back\n{footer}"
+            ),
+            30,
+        );
+        assert_eq!((input_rows(&wrapped), antigravity_working(&wrapped)), (None, None));
+        let compacting = screen(
+            &format!("⣯  Compacting conversation… (3s · esc to cancel)\n{RULE_LINE}\n> \n{RULE_LINE}\n{footer}"),
+            30,
+        );
+        assert_eq!(antigravity_working(&compacting), Some(true));
         assert!(!strip(&menu, None).is_some_and(|(top, last)| dialog(&menu, top, last)));
-        assert_eq!((antigravity_working(&menu), antigravity_working(&one)), (None, None));
+        assert_eq!((antigravity_working(&menu), antigravity_working(&one)), (Some(false), None));
     }
 
     #[test]
@@ -527,13 +568,24 @@ mod tests {
         let footer = |left: &str, right: &str| {
             let list =
                 "  ● [01:05:15] sleep 45 running\n  ● [01:05:16] sleep 46 running\n  ● Agent(research: Counter)\n";
-            screen(&format!("  answer\n{RULE_LINE}\n> \n{RULE_LINE}\n{list}{RULE_LINE}\n{left:<40}{right}"), 30)
+            let spinner = if left.starts_with("esc") { "⣾  Generating...\n└ Tip: Use /diff.\n" } else { "" };
+            screen(
+                &format!("  answer\n{spinner}{RULE_LINE}\n> \n{RULE_LINE}\n{list}{RULE_LINE}\n{left:<40}{right}"),
+                30,
+            )
         };
         let busy = footer("esc to cancel", "auto · Gemini Helium · high · 2 task(s) · 1 subagent(s) · /tasks");
         assert_eq!(antigravity_working(&busy), Some(true));
         assert_eq!(mode(&busy).as_deref(), Some("auto mode"));
         assert_eq!(tasks(&busy), Some(vec![('↓', "2 shells".to_string()), ('↓', "1 agent".to_string())]));
         assert_eq!(background(&busy, false), Some(true));
+        let queued = screen(
+            &format!(
+                "⣷  Running command... 1s\n\n▸ next (alt+m to send immediately)\n{RULE_LINE}\n> \n{RULE_LINE}\n  Press up to edit queued messages      auto · Gemini Helium · high"
+            ),
+            30,
+        );
+        assert_eq!((antigravity_working(&queued), mode(&queued).as_deref()), (Some(true), Some("auto mode")));
         let idle = footer("? for shortcuts", "Gemini Helium · high");
         assert_eq!(antigravity_working(&idle), Some(false));
         assert_eq!((mode(&idle).as_deref(), tasks(&idle)), (Some("default mode"), Some(Vec::new())));

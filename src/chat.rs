@@ -111,6 +111,14 @@ impl Sent {
         }
     }
 
+    fn joined(all: &[Sent]) -> Sent {
+        Sent {
+            text: all.iter().map(|sent| sent.text.as_str()).collect::<Vec<_>>().join("\n"),
+            images: all.iter().flat_map(|sent| sent.images.clone()).collect(),
+            ..all[0].clone()
+        }
+    }
+
     fn queued(&self) -> bool {
         !self.now && self.codex.as_ref().is_none_or(|codex| codex.queued)
     }
@@ -478,14 +486,20 @@ impl Chat {
         let users: Vec<(usize, &Message)> =
             messages.iter().enumerate().filter(|(_, message)| message.role == Role::User).collect();
         let mut used = HashSet::new();
+        let sent = std::mem::take(&mut self.outgoing);
+        let count = sent.iter().take_while(|sent| sent.codex.is_none()).count();
+        let batches = |from: usize| (from + 2..=count).map(|to| Sent::joined(&sent[from..to])).collect::<Vec<_>>();
+        let mut batches: std::collections::VecDeque<Vec<Sent>> = (0..sent.len()).map(batches).collect();
+        self.outgoing = sent;
         self.outgoing.retain_mut(|sent| {
+            let batches = batches.pop_front().unwrap_or_default();
             if sent.codex.is_some() && messages.len() < self.messages.len() {
                 sent.after = sent.after.map(|after| after.min(messages.len()));
             }
             !users.iter().any(|(at, user)| {
                 (sent.codex.is_none() || *at >= first)
                     && sent.after.is_none_or(|after| *at >= after)
-                    && sent.taken_by(user)
+                    && (sent.taken_by(user) || batches.iter().any(|batch| batch.taken_by(user)))
                     && (sent.codex.is_none() || used.insert(*at))
             })
         });
@@ -1434,7 +1448,32 @@ impl Session {
         })
     }
 
+    fn settle_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.peek != Peek::Off
+            || !self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy)
+            || self.remote.is_some()
+        {
+            return;
+        }
+        let now = crate::terminal::now_ms();
+        let idle = self.activity == Activity::Idle;
+        let done = |sent: &Sent, mark: char, wait: u64| sent.text.starts_with(mark) && now >= sent.at + wait;
+        let shell = self.chat.outgoing.iter().any(|sent| done(sent, '!', 1200));
+        let before = self.chat.outgoing.len();
+        self.chat.outgoing.retain(|sent| !done(sent, '!', 1200) && !(idle && done(sent, '/', 3000)));
+        if self.chat.outgoing.len() == before {
+            return;
+        }
+        self.chat.relist(self.chat.rows.len());
+        if shell && self.chat.shown {
+            self.chat.shown = false;
+            cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_commands(window, cx);
         let now = crate::terminal::now_ms();
         let slash =
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
@@ -4558,6 +4597,16 @@ mod tests {
     use crate::chat_text::Inline;
 
     mod visual_replay;
+
+    #[test]
+    fn queued_messages_sent_as_one_are_taken_together() {
+        let sent = |text: &str| Sent::new(text);
+        let mut chat = Chat { outgoing: vec![sent("two"), sent("three"), sent("four")], ..Chat::default() };
+        chat.update(1, vec![Message::new(Role::User, "one")]);
+        assert_eq!(chat.outgoing.len(), 3);
+        chat.update(2, vec![Message::new(Role::User, "one"), Message::new(Role::User, "two\nthree")]);
+        assert_eq!(chat.outgoing.iter().map(|sent| sent.text.as_str()).collect::<Vec<_>>(), ["four"]);
+    }
 
     #[test]
     fn recalling_sent_messages_keeps_the_draft() {
