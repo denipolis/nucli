@@ -13,7 +13,7 @@ use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu::{self, Run};
 use crate::settings;
-use crate::settings_list::{Control, Setting, found, number_text, spot, terms};
+use crate::settings_list::{Control, Page, Setting, found, number_text, spot, terms};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui;
@@ -75,7 +75,7 @@ pub struct Sheet {
     pub query: String,
     pub searching: bool,
     pub changed_only: bool,
-    pub heads: Vec<usize>,
+    pub heads: Vec<(usize, Page)>,
     pub locked: bool,
     pub selected: Option<SharedString>,
     pub reveal: Rc<Cell<bool>>,

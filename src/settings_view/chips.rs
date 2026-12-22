@@ -15,7 +15,7 @@ pub fn chips(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
             .filter(|chip| sheet.wants(&format!("{} {} hidden chips", chip.title(), chip.hint())))
             .filter(|chip| !sheet.changed_only || chip.shown(cx) != (*chip != Chip::Usage))
             .collect();
-        if !chips.is_empty() {
+        if !chips.is_empty() && !sheet.searching {
             sheet.heading(format!("{group} chips"), Vec::new());
         }
         for chip in chips {

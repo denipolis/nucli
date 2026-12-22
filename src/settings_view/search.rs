@@ -73,7 +73,7 @@ pub fn pages(query: &str, changed_only: bool, workspace: Option<&str>, cx: &gpui
 fn head(sheet: &mut Sheet, page: Page, cx: &Context<WorkspaceView>) {
     let theme = sheet.theme.clone();
     let first = sheet.body.is_empty();
-    sheet.heads.push(sheet.lines.len());
+    sheet.heads.push((sheet.lines.len(), page));
     sheet.body.push(
         div()
             .id(SharedString::from(format!("group-{}", page.title())))
@@ -176,6 +176,7 @@ pub fn go(
     open_page(view, page, cx);
     if let Some(settings) = &mut view.settings {
         settings.reveal.set(row.is_some());
+        settings.pointed.clone_from(&row);
         settings.selected = row;
     }
     view.focus_current(window, cx);
@@ -189,17 +190,11 @@ pub fn go_item(page: Page, key: &'static str) -> menu::Item {
 }
 
 pub fn go_to_selected(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(page) = &view.settings else { return };
+    let Some(page) = view.settings.as_ref().filter(|page| searching(page, cx)) else { return };
     let Some(row) = page.selected.clone() else { return };
-    let target = match crate::settings_list::find(&row) {
-        Some(setting) => setting.page,
-        None if COMMANDS.iter().any(|command| command.name == row.as_ref()) => Page::Keybindings,
-        None if row.starts_with("nucleus.") => Page::Nucleus,
-        None if row.starts_with("agents-") => Page::Agents,
-        None if row.starts_with("shells-") => Page::Terminal,
-        None => Page::Chips,
-    };
-    go(view, target, Some(row), window, cx);
+    let Some(at) = page.lines.iter().position(|line| line.id == row) else { return };
+    let Some((_, target)) = page.heads.iter().rev().find(|(head, _)| *head <= at) else { return };
+    go(view, *target, Some(row), window, cx);
 }
 
 pub fn jump(view: &mut WorkspaceView, forward: bool, cx: &mut Context<WorkspaceView>) {
@@ -208,10 +203,10 @@ pub fn jump(view: &mut WorkspaceView, forward: bool, cx: &mut Context<WorkspaceV
     let next = match (current, forward) {
         (None, true) => page.heads.first(),
         (None, false) => page.heads.last(),
-        (Some(at), true) => page.heads.iter().find(|head| **head > at).or(page.heads.first()),
-        (Some(at), false) => page.heads.iter().rev().find(|head| **head < at).or(page.heads.last()),
+        (Some(at), true) => page.heads.iter().find(|(head, _)| *head > at).or(page.heads.first()),
+        (Some(at), false) => page.heads.iter().rev().find(|(head, _)| *head < at).or(page.heads.last()),
     };
-    if let Some(line) = next.and_then(|index| page.lines.get(*index)) {
+    if let Some(line) = next.and_then(|(index, _)| page.lines.get(*index)) {
         page.selected = Some(line.id.clone());
         page.reveal.set(true);
         cx.notify();

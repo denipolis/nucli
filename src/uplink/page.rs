@@ -282,8 +282,10 @@ pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<W
         .gap(px(8.0))
         .child(div().text_color(theme.green).child(icons::LOCK))
         .child(div().text_color(theme.muted).child(fingerprint));
-    sheet
-        .push(Row::new("fingerprint", "Fingerprint", control).help("Your other devices show it for this computer"), cx);
+    if !sheet.searching {
+        let row = Row::new("fingerprint", "Fingerprint", control).help("Your other devices show it for this computer");
+        sheet.push(row, cx);
+    }
     sheet.heading("Networks it can be reached on", Vec::new());
     if networks.is_empty() {
         sheet.text("No network address found", theme.muted);
