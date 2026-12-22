@@ -6,6 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use nucli_core::notice::Event;
+
 use crate::git::Change;
 use crate::menu::{self, Item};
 use crate::nucleus_menu::NucleusMenu;
@@ -77,7 +79,7 @@ impl Store {
         replace(&mut self.reviews, review);
         self.refresh_reviews(&[project], cx);
         if let Some(requester) = requester {
-            self.mark_attention(&requester, Some(format!("Review: {note}")), cx);
+            self.mark_attention(&requester, Some(Event::Review), format!("Review: {note}"), cx);
         }
         cx.notify();
         id

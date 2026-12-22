@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::chips::{AgentInfo, DiffStat, LIMIT_GRACE};
+use crate::notice::Event;
 use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
@@ -49,6 +50,8 @@ pub struct RemoteTab {
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "Event::known")]
+    pub event: Option<Event>,
     pub muted: bool,
     pub changes: Option<DiffStat>,
     pub info: Option<AgentInfo>,
@@ -67,6 +70,14 @@ impl RemoteTab {
         let now = SystemTime::now();
         let year = std::time::Duration::from_secs(366 * 86400);
         self.limited.filter(|reset| *reset < now + year && now < *reset + LIMIT_GRACE)
+    }
+
+    fn cause(&self, before: &RemoteTab) -> Event {
+        if self.activity == Activity::Waiting && before.activity != Activity::Waiting {
+            Event::Waiting
+        } else {
+            self.event.unwrap_or(Event::Finished)
+        }
     }
 
     pub fn alert(&self, before: &RemoteTab) -> Option<String> {
@@ -115,6 +126,7 @@ impl Default for RemoteTab {
             cwd: None,
             branch: None,
             notice: None,
+            event: None,
             muted: false,
             changes: None,
             info: None,
@@ -363,6 +375,8 @@ pub struct RemoteNotice {
     pub body: String,
     pub tab: String,
     pub idea: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "Event::known")]
+    pub event: Option<Event>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,6 +386,7 @@ pub struct Alert {
     pub title: String,
     pub text: String,
     pub notice: bool,
+    pub event: Event,
 }
 
 pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
@@ -383,7 +398,14 @@ pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
         }
         let Some(text) = tab.alert(before) else { continue };
         let title = if tab.nucleus { "Nucleus".to_string() } else { tab.title.clone() };
-        found.push(Alert { id: tab.id.clone(), tab: tab.id.clone(), title, text, notice: false });
+        found.push(Alert {
+            id: tab.id.clone(),
+            tab: tab.id.clone(),
+            title,
+            text,
+            notice: false,
+            event: tab.cause(before),
+        });
     }
     let known: Vec<&str> = previous.notices.iter().flatten().map(|notice| notice.id.as_str()).collect();
     for notice in catalog.notices.iter().flatten().filter(|notice| !known.contains(&notice.id.as_str())) {
@@ -393,6 +415,7 @@ pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
             title: notice.title.clone(),
             text: notice.body.clone(),
             notice: true,
+            event: notice.event.unwrap_or(Event::Waiting),
         });
     }
     found
@@ -1185,6 +1208,7 @@ mod tests {
             body: "Question".into(),
             tab: "sup".into(),
             idea: None,
+            event: Some(Event::Waiting),
         };
         let after = Catalog {
             tabs: vec![tab("own", false, Activity::Waiting), tab("sup", true, Activity::Waiting)],
@@ -1208,6 +1232,11 @@ mod tests {
         assert_eq!(waiting.alert(&waiting), None);
         assert_eq!(done.alert(&idle).as_deref(), Some("Claude finished"));
         assert_eq!(done.alert(&done), None);
+        assert_eq!((waiting.cause(&idle), done.cause(&idle)), (Event::Waiting, Event::Finished));
+        let bell = RemoteTab { event: Some(Event::Bell), ..done.clone() };
+        assert_eq!(bell.cause(&idle), Event::Bell);
+        let newer: RemoteTab = serde_json::from_str(r#"{"id":"a","event":"danced"}"#).unwrap();
+        assert_eq!((newer.id.as_str(), newer.event), ("a", None));
         assert_eq!(RemoteTab { muted: true, ..waiting.clone() }.alert(&idle), None);
         let message =
             Message::Request { id: 1, request: Request::MuteWorkspace { workspace: "w".into(), muted: true } };

@@ -2,6 +2,7 @@ mod agents;
 mod chips;
 mod keys;
 pub mod look;
+mod notifications;
 mod nucleus;
 pub mod row;
 mod search;
@@ -823,18 +824,26 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
             continue;
         }
         let own = matches!(setting.control, Control::Custom);
-        if setting.group != group && (!own || setting.key == "env") {
+        let event = setting.key.starts_with("notify.events.");
+        if setting.group != group && event {
+            notifications::events_heading(sheet);
+        } else if setting.group != group && (!own || setting.key == "env") {
             sheet.heading(setting.group, Vec::new());
         }
         group = setting.group;
         if own {
             custom(view, sheet, setting, window, cx)
+        } else if event {
+            notifications::event(sheet, setting, cx)
         } else {
             setting_row(view, sheet, setting, window, cx)
         }
         if setting.key == "uplink.enabled" {
             crate::uplink::page::render(view, sheet, window, cx);
         }
+    }
+    if page == Page::Notifications {
+        notifications::quiet(sheet, cx);
     }
     if page == Page::Appearance && sheet.workspace.is_none() {
         look::font_link(sheet, cx);

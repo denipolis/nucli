@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use gpui::{App, Global};
+use nucli_core::notice::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -34,6 +35,51 @@ pub enum StatusChips {
     Focused,
     EveryPane,
     Off,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyWhen {
+    #[default]
+    TabHidden,
+    AppHidden,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Alert {
+    Off,
+    Silent,
+    #[default]
+    Sound,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct NotifySettings {
+    pub when: NotifyWhen,
+    pub text: bool,
+    pub badge: bool,
+    pub min_work_seconds: u32,
+    pub events: BTreeMap<Event, Alert>,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        NotifySettings {
+            when: NotifyWhen::TabHidden,
+            text: true,
+            badge: true,
+            min_work_seconds: 0,
+            events: Event::ALL.into_iter().map(|event| (event, Alert::Sound)).collect(),
+        }
+    }
+}
+
+impl NotifySettings {
+    pub fn alert(&self, event: Event) -> Alert {
+        self.events.get(&event).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
@@ -282,6 +328,7 @@ pub struct Settings {
     pub breadcrumb_symbols: bool,
     pub restore_tabs: bool,
     pub notifications: bool,
+    pub notify: NotifySettings,
     pub agent_chat: bool,
     pub status_chips: StatusChips,
     pub hidden_chips: Vec<String>,
@@ -317,6 +364,7 @@ impl Default for Settings {
             breadcrumb_symbols: true,
             restore_tabs: true,
             notifications: true,
+            notify: NotifySettings::default(),
             agent_chat: true,
             status_chips: StatusChips::Focused,
             hidden_chips: Vec::new(),
@@ -850,6 +898,14 @@ mod tests {
 
     fn read(json: Value) -> Settings {
         parse(&document(json)).0
+    }
+
+    #[test]
+    fn an_event_that_is_not_in_the_file_has_banner_and_sound() {
+        let notify: NotifySettings = serde_json::from_str(r#"{"events": {"bell": "off", "reply": "silent"}}"#).unwrap();
+        let heard = [Event::Bell, Event::Reply, Event::Review].map(|event| notify.alert(event));
+        assert_eq!(heard, [Alert::Off, Alert::Silent, Alert::Sound]);
+        assert_eq!((notify.when, notify.text, notify.badge), (NotifyWhen::TabHidden, true, true));
     }
 
     #[test]

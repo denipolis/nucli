@@ -2,6 +2,8 @@ use std::sync::{Mutex, OnceLock};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
+use crate::notices::Banner;
+
 static CLICKS: OnceLock<Mutex<UnboundedSender<String>>> = OnceLock::new();
 
 pub fn clicks() -> UnboundedReceiver<String> {
@@ -27,6 +29,8 @@ mod center {
     use objc::declare::ClassDecl;
     use objc::runtime::{BOOL, NO, Object, Sel};
     use objc::{class, msg_send, sel, sel_impl};
+
+    use crate::notices::Banner;
 
     #[link(name = "UserNotifications", kind = "framework")]
     unsafe extern "C" {}
@@ -82,9 +86,10 @@ mod center {
         }
     }
 
-    pub fn post(title: &str, project: &str, text: &str, id: &str) {
+    pub fn post(banner: &Banner, sound: bool) {
         let Some(center) = center() else { return };
-        let (title, project, text, id) = (title.to_string(), project.to_string(), text.to_string(), id.to_string());
+        let [title, project, text, id] =
+            [banner.title, banner.place, banner.text, banner.id].map(|part| part.to_string());
         let address = center as usize;
         let granted = ConcreteBlock::new(move |granted: BOOL, _: *mut Object| {
             if granted == NO {
@@ -96,8 +101,10 @@ mod center {
                 let _: () = msg_send![content, setSubtitle: string(&project)];
                 let _: () = msg_send![content, setThreadIdentifier: string(&project)];
                 let _: () = msg_send![content, setBody: string(&text)];
-                let sound: *mut Object = msg_send![class!(UNNotificationSound), defaultSound];
-                let _: () = msg_send![content, setSound: sound];
+                if sound {
+                    let sound: *mut Object = msg_send![class!(UNNotificationSound), defaultSound];
+                    let _: () = msg_send![content, setSound: sound];
+                }
                 let none = std::ptr::null_mut::<Object>();
                 let request: *mut Object = msg_send![
                     class!(UNNotificationRequest),
@@ -121,19 +128,21 @@ mod center {
 #[cfg(target_os = "macos")]
 use center::post as deliver;
 
-pub fn post(title: &str, project: &str, text: &str, id: &str) {
-    if !record(title, project, text, id) {
-        deliver(title, project, text, id);
+pub fn post(banner: &Banner, sound: bool) {
+    if !record(banner, sound) {
+        deliver(banner, sound);
     }
 }
 
-fn record(title: &str, project: &str, text: &str, id: &str) -> bool {
+fn record(banner: &Banner, sound: bool) -> bool {
     use std::io::Write;
     if !cfg!(debug_assertions) {
         return false;
     }
     let Some(path) = std::env::var_os("NUCLI_NOTIFY_LOG") else { return false };
-    let line = format!("{title}\t{project}\t{text}\t{id}\n");
+    let Banner { title, place, text, id } = banner;
+    let sound = if sound { "sound" } else { "silent" };
+    let line = format!("{title}\t{place}\t{text}\t{id}\t{sound}\n");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
     }
@@ -141,12 +150,23 @@ fn record(title: &str, project: &str, text: &str, id: &str) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn deliver(title: &str, project: &str, text: &str, id: &str) {
+fn deliver(banner: &Banner, sound: bool) {
     use notify_rust::{Notification, NotificationResponse};
-    let text = if project.is_empty() { text.to_string() } else { format!("{project} · {text}") };
+    let Banner { title, place, text, id } = banner;
+    let text = if place.is_empty() { text.to_string() } else { format!("{place} · {text}") };
     let (title, id) = (title.to_string(), id.to_string());
     std::thread::spawn(move || {
-        let shown = Notification::new().summary(&title).body(&text).action("default", "Show").show();
+        let mut notification = Notification::new();
+        notification.summary(&title).body(&text).action("default", "Show");
+        #[cfg(windows)]
+        if sound {
+            notification.sound_name("Default");
+        }
+        #[cfg(not(windows))]
+        if !sound {
+            notification.hint(notify_rust::Hint::SuppressSound(true));
+        }
+        let shown = notification.show();
         if let Ok(handle) = shown {
             let _ = handle.wait_for_response(|response: &NotificationResponse| {
                 if matches!(response, NotificationResponse::Default | NotificationResponse::Action(_)) {

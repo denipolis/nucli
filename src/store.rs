@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Entity, Global, Task, WindowHandle};
+use nucli_core::notice::Event;
 
 use crate::agents::{AgentProfile, ShellProfile};
 use crate::history::Conversation;
@@ -867,11 +868,14 @@ impl Store {
             SessionEvent::Exited(_) if entity.read(cx).idea_fork => self.refresh_forks(cx),
             SessionEvent::Exited(Some(0)) if entity.read(cx).nucleus => cx.notify(),
             SessionEvent::Exited(Some(0)) => self.remove_tab(&id, cx),
-            SessionEvent::Exited(_) => {
-                self.mark_attention(&id, None, cx);
+            SessionEvent::Exited(code) => {
+                let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
+                let session = entity.read(cx);
+                let failed = session.kind == Kind::Agent && session.remote.is_none();
+                self.mark_attention(&id, failed.then_some(Event::Failed), text, cx);
                 cx.notify();
             }
-            SessionEvent::Attention(text) => self.mark_attention(&id, Some(text.clone()), cx),
+            SessionEvent::Attention(event, text) => self.mark_attention(&id, Some(*event), text.clone(), cx),
             SessionEvent::OpenPath(path, line) => {
                 if let Some(window) = self.window_of(&id) {
                     let (path, line) = (path.clone(), *line);

@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveTime, Offset, TimeDelta, Utc};
 use gpui::Context;
+use nucli_core::notice::Event;
 
 use crate::messages::{Message, Role};
 use crate::session::{Activity, Session};
@@ -225,7 +226,8 @@ impl Store {
                         "its usage limit reset, but it shows a question: once it is answered, Nucli tells it to continue",
                         cx,
                     );
-                    self.mark_attention(&id, Some("Usage limit reset, answer its question to continue".into()), cx);
+                    let text = "Usage limit reset, answer its question to continue".into();
+                    self.mark_attention(&id, Some(Event::Waiting), text, cx);
                 }
                 _ => {}
             }

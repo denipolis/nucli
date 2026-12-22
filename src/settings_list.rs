@@ -261,6 +261,20 @@ const fn feature(group: &'static str, feature: Feature, name: &'static str) -> S
     Setting::new(Page::Nucleus, group, feature.path(), name, Control::Switch).scope(Scope::Workspace)
 }
 
+const BADGE: &str = if cfg!(target_os = "macos") { "Count on the Dock icon" } else { "Count in the window title" };
+
+const fn alert(key: &'static str, name: &'static str) -> Setting {
+    Setting::new(
+        Page::Notifications,
+        "Tell me when",
+        key,
+        name,
+        Control::Choice(&[("Off", "off"), ("Banner", "silent"), ("Banner and sound", "sound")]),
+    )
+    .words("banner sound notify silent")
+    .scope(Scope::Workspace)
+}
+
 pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::General, "Start", "restore_tabs", "Reopen tabs", Control::Switch)
         .note("With their agent conversations")
@@ -296,11 +310,47 @@ pub static SETTINGS: &[Setting] = &[
     )
     .note("Lists, menus and settings")
     .words("font zoom scale text bigger smaller larger size"),
-    Setting::new(Page::Notifications, "Banners", "notifications", "Notifications", Control::Switch)
+    Setting::new(Page::Notifications, "Notifications", "notifications", "Notifications", Control::Switch)
         .note("When an agent finishes or waits")
         .help("Nucli notifies you while the agent's tab is hidden. A project's or tab's own menu can mute it.")
-        .words("notify alert banner mute sound popup done ping")
+        .words("notify alert banner mute sound popup done ping disturb quiet")
         .scope(Scope::Beside),
+    Setting::new(
+        Page::Notifications,
+        "Notifications",
+        "notify.when",
+        "Show when",
+        Control::Choice(&[("The tab is hidden", "tab_hidden"), ("You use another app", "app_hidden")]),
+    )
+    .help("A tab you look at never notifies. You use another app: nothing shows while a Nucli window is in front.")
+    .words("background focus hidden visible foreground")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Notifications, "Notifications", "notify.text", "Show the text", Control::Switch)
+        .note("Off: only what happened and where")
+        .help("Off hides questions, names of ideas and messages of programs, for example while you share your screen.")
+        .words("privacy preview message content hide screen sharing")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Notifications,
+        "Notifications",
+        "notify.min_work_seconds",
+        "Shortest work, seconds",
+        Control::Number { min: 0.0, max: 3600.0, step: 5.0 },
+    )
+    .note("Quicker turns finish silently")
+    .help("Counts from the last time the agent started to work. The tab is still marked.")
+    .words("minimum long duration time short finish"),
+    Setting::new(Page::Notifications, "Notifications", "notify.badge", BADGE, Control::Switch)
+        .note("Tabs that need you")
+        .words("dock badge icon count number title unread"),
+    alert("notify.events.waiting", "Agent waits for you").note("Question, permission or blocker").words("input answer ask banner sound silent"),
+    alert("notify.events.finished", "Agent finishes").words("done complete turn idea banner sound silent"),
+    alert("notify.events.failed", "Agent fails").note("Its program ends with an error").words("crash exit error stop banner sound silent"),
+    alert("notify.events.limited", "Usage limit is hit").words("quota rate banner sound silent"),
+    alert("notify.events.review", "Work is ready for review").note("From the Nucleus or nucli review"),
+    alert("notify.events.reply", "Nucleus replies").note("To a message you typed").words("answer chat banner sound silent"),
+    alert("notify.events.bell", "Program rings the bell").words("beep terminal banner sound silent"),
+    alert("notify.events.program", "Program sends its own").note("With the escape codes OSC 9 and 777").words("terminal osc script banner sound silent"),
     Setting::new(Page::Uplink, "Uplink", "uplink.enabled", "Uplink", Control::Switch)
         .words("remote phone pair devices network mobile iphone share computer connect"),
     Setting::new(Page::Uplink, "This computer", "uplink.name", "Name", Control::Text("This computer's name"))

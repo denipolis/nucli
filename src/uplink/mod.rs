@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures::StreamExt;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 
+use crate::notices::Banner;
 use crate::session::{Remote, Session};
 use crate::settings;
 use crate::store::{self, Launcher};
@@ -1067,7 +1068,8 @@ impl Uplink {
                 .and_then(|tab| catalog.projects.iter().find(|project| project.path == tab.project))
                 .map(|project| format!("{device} · {}", project.name))
                 .unwrap_or(device.clone());
-            crate::notify::post(&alert.title, &project, &alert.text, &id);
+            let banner = Banner { title: &alert.title, place: &project, text: &alert.text, id: &id };
+            store::store(cx).update(cx, |store, cx| store.announce(None, alert.event, banner, cx));
         }
     }
 
@@ -1329,6 +1331,7 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         cwd: session.cwd.as_deref().map(crate::paths::display),
         branch: session.branch.clone(),
         notice: session.notice.as_ref().map(|(text, _)| text.clone()),
+        event: session.event,
         muted: !store.notifies(&session.id, cx),
         info: session.agent_info.clone(),
         limited: session.limited_until(),

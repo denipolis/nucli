@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
-use nucli_core::notice::{self, Agent, Entry, Live, Looking, Notice, Role, Sent, Standing, Task};
+use nucli_core::notice::{self, Agent, Entry, Event, Live, Looking, Notice, Role, Sent, Standing, Task};
 use nucli_core::uplink::protocol::RemoteNotice;
 
-use crate::ideas::{Event, Idea, PLAN, Status};
+use crate::ideas::{self, Idea, PLAN, Status};
 use crate::messages::Role as Speaker;
 use crate::session::Session;
-use crate::settings;
+use crate::settings::{self, Alert, NotifyWhen};
 use crate::store::{Store, Workspace};
 
 const KEEP: Duration = Duration::from_secs(90);
@@ -19,6 +19,13 @@ pub struct Notices {
     sent: HashMap<String, Sent>,
     queue: Vec<(Instant, String, Notice)>,
     pub recent: Vec<(Instant, String, RemoteNotice)>,
+}
+
+pub struct Banner<'a> {
+    pub title: &'a str,
+    pub place: &'a str,
+    pub text: &'a str,
+    pub id: &'a str,
 }
 
 fn seconds(time: SystemTime) -> u64 {
@@ -36,7 +43,7 @@ fn task_of(idea: &Idea) -> Option<Task> {
         .pending()
         .into_iter()
         .filter_map(|entry| match &entry.event {
-            Event::Question { id, .. } => Some(Entry { id: id.clone(), text: entry.event.summary() }),
+            ideas::Event::Question { id, .. } => Some(Entry { id: id.clone(), text: entry.event.summary() }),
             _ => None,
         })
         .collect();
@@ -169,8 +176,13 @@ impl Store {
             else {
                 continue;
             };
+            let own = settings::of(cx, &id).notify.clone();
+            let heard: Vec<Notice> =
+                notices.iter().filter(|notice| own.alert(notice.event()) != Alert::Off).cloned().collect();
+            let loudest = heard.iter().map(Notice::event).max_by_key(|event| own.alert(*event));
+            let shown = notice::post(&workspace, heard);
             let Some(posted) = notice::post(&workspace, notices) else { continue };
-            let target = match (&posted.idea, &posted.tab) {
+            let target = |posted: &notice::Posted| match (&posted.idea, &posted.tab) {
                 (Some(idea), _) => format!("idea:{id}:{idea}"),
                 (None, Some(tab)) => tab.clone(),
                 (None, None) => String::new(),
@@ -181,16 +193,38 @@ impl Store {
                 now,
                 workspace,
                 RemoteNotice {
-                    id: format!("{target} {}", posted.body),
+                    id: format!("{} {}", target(&posted), posted.body),
                     title: posted.title.clone(),
                     body: posted.body.clone(),
                     tab: tab.unwrap_or_default(),
                     idea: posted.idea.clone(),
+                    event: Some(posted.event),
                 },
             ));
-            crate::notify::post(&posted.title, "", &posted.body, &target);
+            if let (Some(shown), Some(loudest)) = (shown, loudest) {
+                let body = if own.text { shown.body.as_str() } else { shown.event.text() };
+                let banner = Banner { title: &shown.title, place: "", text: body, id: &target(&shown) };
+                self.show_banner(own.when, own.alert(loudest), banner, cx);
+            }
         }
         cx.notify();
+    }
+
+    fn in_front(&self, cx: &mut Context<Self>) -> bool {
+        let windows: Vec<_> = self.windows.values().copied().collect();
+        windows.into_iter().any(|window| window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+    }
+
+    fn show_banner(&mut self, when: NotifyWhen, alert: Alert, banner: Banner, cx: &mut Context<Self>) {
+        if alert != Alert::Off && (when == NotifyWhen::TabHidden || !self.in_front(cx)) {
+            crate::notify::post(&banner, alert == Alert::Sound);
+        }
+    }
+
+    pub fn announce(&mut self, workspace: Option<&str>, event: Event, banner: Banner, cx: &mut Context<Self>) {
+        let own = workspace.map_or_else(|| settings::get(cx), |id| settings::of(cx, id)).notify.clone();
+        let text = if own.text { banner.text } else { event.text() };
+        self.show_banner(own.when, own.alert(event), Banner { text, ..banner }, cx);
     }
 
     pub fn show_task(&mut self, workspace: &str, idea: &str, cx: &mut Context<Self>) {

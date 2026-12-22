@@ -1,9 +1,55 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 use crate::session::Activity;
 
 pub const COMBINE_SECONDS: u64 = 2;
 pub const DECIDE_SECONDS: u64 = 120;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    Waiting,
+    Finished,
+    Failed,
+    Limited,
+    Review,
+    Reply,
+    Bell,
+    Program,
+}
+
+impl Event {
+    pub const ALL: [Event; 8] = [
+        Event::Waiting,
+        Event::Finished,
+        Event::Failed,
+        Event::Limited,
+        Event::Review,
+        Event::Reply,
+        Event::Bell,
+        Event::Program,
+    ];
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Event::Waiting => "Waits for you",
+            Event::Finished => "Finished",
+            Event::Failed => "Stopped with an error",
+            Event::Limited => "Hit its usage limit",
+            Event::Review => "Ready for review",
+            Event::Reply => "Replied",
+            Event::Bell => "Rang the bell",
+            Event::Program => "Sent a notification",
+        }
+    }
+
+    pub fn known<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Event>, D::Error> {
+        let name = Option::<String>::deserialize(source)?;
+        Ok(name.and_then(|name| serde_json::from_value(name.into()).ok()))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
@@ -110,6 +156,7 @@ pub struct Posted {
     pub body: String,
     pub idea: Option<String>,
     pub tab: Option<String>,
+    pub event: Event,
 }
 
 impl Kind {
@@ -124,6 +171,17 @@ impl Kind {
 }
 
 impl Notice {
+    pub fn event(&self) -> Event {
+        match (self.kind, &self.item) {
+            (Kind::Failure, Item::Failure { cause: Cause::Limited(_), .. }) => Event::Limited,
+            (Kind::Failure, _) => Event::Failed,
+            (Kind::Question | Kind::Blocker | Kind::Dialog | Kind::Permission, _) => Event::Waiting,
+            (Kind::Reply, _) => Event::Reply,
+            (Kind::Review, _) => Event::Review,
+            (Kind::Done, _) => Event::Finished,
+        }
+    }
+
     pub fn body(&self) -> String {
         let subject = &self.subject;
         let detail = &self.detail;
@@ -246,7 +304,13 @@ pub fn post(workspace: &str, mut notices: Vec<Notice>) -> Option<Posted> {
     let first = notices.first()?;
     let more = notices.len() - 1;
     let body = if more == 0 { first.body() } else { format!("{} (+{more} more)", first.body()) };
-    Some(Posted { title: title(workspace), body, idea: first.idea.clone(), tab: first.tab.clone() })
+    Some(Posted {
+        title: title(workspace),
+        body,
+        idea: first.idea.clone(),
+        tab: first.tab.clone(),
+        event: first.event(),
+    })
 }
 
 #[cfg(test)]
@@ -407,6 +471,18 @@ mod tests {
         state.tasks.get_mut("login").unwrap().standing = Standing::Done;
         assert_eq!(run(&state, &away(), &mut sent), ["Login is done"]);
         assert!(run(&state, &away(), &mut sent).is_empty());
+    }
+
+    #[test]
+    fn a_stop_and_a_limit_are_different_events() {
+        let mut state = live();
+        let mut worker = agent("t1", Role::Supervised);
+        worker.failed = true;
+        state.agents.push(worker);
+        assert_eq!(items(&state)[0].event(), Event::Failed);
+        state.agents[0].failed = false;
+        state.agents[0].limited = Some(900);
+        assert_eq!(items(&state)[0].event(), Event::Limited);
     }
 
     #[test]

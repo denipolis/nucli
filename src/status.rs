@@ -4,10 +4,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use gpui::{App, Context};
+use nucli_core::notice::Event;
 
 use crate::agent_info::{self, AgentInfo};
 use crate::agents::{self, AgentKind, AgentProfile};
 use crate::claude::{self, ClaudeProcess, Subagent};
+use crate::notices::Banner;
 use crate::process::{self, ProcessInfo};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
@@ -427,13 +429,13 @@ impl Store {
                         session.return_unsent(cx);
                         event
                     });
-                    if let Some(text) = event {
-                        events.push((id, text));
+                    if let Some(event) = event {
+                        events.push((id, event));
                     }
                 }
-                for (id, text) in events {
+                for (id, (event, text)) in events {
                     store.report(&id, &text, cx);
-                    store.mark_attention(&id, Some(text), cx);
+                    store.mark_attention(&id, Some(event), text, cx);
                 }
                 store.refresh_forks(cx);
                 store.autoping(cx);
@@ -487,18 +489,15 @@ impl Store {
             .unwrap_or(true)
     }
 
-    pub fn mark_attention(&mut self, id: &str, text: Option<String>, cx: &mut Context<Self>) {
+    pub fn mark_attention(&mut self, id: &str, event: Option<Event>, text: String, cx: &mut Context<Self>) {
         if self.watched(id, cx) {
             return;
         }
         let Some(entity) = self.sessions.get(id).cloned() else { return };
         entity.update(cx, |session, cx| {
             session.attention = true;
-            let notice = text.clone().unwrap_or_else(|| match session.exit {
-                Some(Some(code)) => format!("exited with code {code}"),
-                _ => "exited".into(),
-            });
-            session.notice = Some((notice, std::time::SystemTime::now()));
+            session.notice = Some((text.clone(), std::time::SystemTime::now()));
+            session.event = event;
             cx.notify();
         });
         let own = {
@@ -506,18 +505,22 @@ impl Store {
             !session.nucleus && !session.supervised
         };
         let title = entity.read(cx).display_title();
-        if let Some(text) = text
+        let worked = entity.read(cx).worked.as_secs();
+        if let Some(event) = event
             && own
             && settings::get(cx).notifications
             && self.notifies(id, cx)
+            && (event != Event::Finished || worked >= settings::get(cx).notify.min_work_seconds.into())
         {
+            let workspace = self.workspace_of(id).map(|workspace| workspace.id.clone());
             let project = self
                 .workspace_of(id)
                 .and_then(|workspace| workspace.project_of(id))
                 .filter(|project| !project.is_scratch())
                 .map(|project| project.display_name())
                 .unwrap_or_default();
-            crate::notify::post(&title, &project, &text, id);
+            let banner = Banner { title: &title, place: &project, text: &text, id };
+            self.announce(workspace.as_deref(), event, banner, cx);
         }
         self.update_badge(cx);
         cx.notify();
@@ -525,6 +528,8 @@ impl Store {
 
     pub fn update_badge(&mut self, cx: &mut Context<Self>) {
         let count = self.sessions.values().filter(|session| session.read(cx).attention).count();
+        let badge = settings::get(cx).notify.badge;
+        let count = if badge { count } else { 0 };
         crate::notify::badge(count);
         if !cfg!(target_os = "macos") {
             for workspace in self.workspaces.iter().filter(|workspace| !workspace.closed) {
@@ -547,7 +552,7 @@ impl Session {
         self.terminal.screen_lines().iter().any(|line| asks_trust(line))
     }
 
-    pub fn apply(&mut self, probe: Probe, agents: &HashSet<String>, cx: &mut Context<Self>) -> Option<String> {
+    pub fn apply(&mut self, probe: Probe, agents: &HashSet<String>, cx: &mut Context<Self>) -> Option<(Event, String)> {
         let name = probe.process.as_ref().map(|info| info.name.clone());
         let agent_running = name.as_ref().is_some_and(|name| agents.contains(name));
         if !crate::terminal::LIFTS_PROMPT {
@@ -689,7 +694,11 @@ impl Session {
             self.activity = Activity::Idle;
         }
         if previous != self.activity {
+            let spent = self.since.elapsed().unwrap_or_default();
+            self.worked = if previous == Activity::Working { spent } else { Duration::ZERO };
             self.since = std::time::SystemTime::now();
+        } else if unseen_turn {
+            self.worked = Duration::ZERO;
         }
         if changed || previous != self.activity {
             cx.emit(crate::session::SessionEvent::Changed);
@@ -698,9 +707,11 @@ impl Session {
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
         let previous = if unseen_turn && self.activity == Activity::Idle { Activity::Working } else { previous };
         match (change(previous, self.activity)?, self.limited_until()) {
-            (Activity::Waiting, _) => Some(format!("{agent} is waiting for input")),
-            (_, Some(at)) => Some(format!("{agent} hit its usage limit, {}", crate::limit::status(at))),
-            _ => Some(format!("{agent} finished")),
+            (Activity::Waiting, _) => Some((Event::Waiting, format!("{agent} is waiting for input"))),
+            (_, Some(at)) => {
+                Some((Event::Limited, format!("{agent} hit its usage limit, {}", crate::limit::status(at))))
+            }
+            _ => Some((Event::Finished, format!("{agent} finished"))),
         }
     }
 }

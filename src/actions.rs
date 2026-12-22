@@ -833,28 +833,31 @@ pub fn notifications_label(on: bool) -> String {
     format!("{} Notifications", icons::checkbox(on))
 }
 
-pub fn set_workspace_notifications(id: &str, on: bool, cx: &mut App) {
+pub fn set_workspace_notifications(id: &str, on: impl Into<Option<bool>>, cx: &mut App) {
+    let on = on.into();
     store::store(cx).update(cx, |store, cx| {
         if let Some(workspace) = store.workspace_mut(id) {
-            workspace.notifications = Some(on);
+            workspace.notifications = on;
         }
         store.changed(cx);
     });
 }
 
-pub fn set_project_notifications(workspace: &str, path: &Path, on: bool, cx: &mut App) {
+pub fn set_project_notifications(workspace: &str, path: &Path, on: impl Into<Option<bool>>, cx: &mut App) {
+    let on = on.into();
     store::store(cx).update(cx, |store, cx| {
         if let Some(project) = store.workspace_mut(workspace).and_then(|state| state.project_mut(path)) {
-            project.notifications = Some(on);
+            project.notifications = on;
         }
         store.changed(cx);
     });
 }
 
-pub fn set_tab_notifications(id: &str, on: bool, cx: &mut App) {
+pub fn set_tab_notifications(id: &str, on: impl Into<Option<bool>>, cx: &mut App) {
+    let on = on.into();
     if let Some(session) = store::store(cx).read(cx).session(id).cloned() {
         session.update(cx, |session, cx| {
-            session.notifications = Some(on);
+            session.notifications = on;
             cx.notify();
         });
     }

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Size, Task};
+use nucli_core::notice;
 
 use crate::agents::{self, AgentKind, AgentProfile, ShellProfile};
 use crate::settings;
@@ -15,7 +16,7 @@ pub use nucli_core::session::{Activity, Kind};
 pub enum SessionEvent {
     Changed,
     Exited(Option<u32>),
-    Attention(String),
+    Attention(notice::Event, String),
     OpenPath(PathBuf, Option<usize>),
     Run(String),
     Watch(String),
@@ -70,6 +71,8 @@ pub struct Session {
     pub activity: Activity,
     pub attention: bool,
     pub notice: Option<(String, SystemTime)>,
+    pub event: Option<notice::Event>,
+    pub worked: Duration,
     pub cwd: Option<PathBuf>,
     pub foreground: Option<String>,
     pub running_agent: Option<String>,
@@ -284,6 +287,8 @@ impl Session {
                 activity: Activity::Idle,
                 attention: false,
                 notice: None,
+                event: None,
+                worked: Duration::ZERO,
                 cwd: None,
                 foreground: None,
                 running_agent: None,
@@ -422,8 +427,8 @@ impl Session {
                 cx.emit(SessionEvent::Changed);
                 cx.notify();
             }
-            Event::Bell => cx.emit(SessionEvent::Attention("Needs attention".into())),
-            Event::Notify(text) => cx.emit(SessionEvent::Attention(text)),
+            Event::Bell => cx.emit(SessionEvent::Attention(notice::Event::Bell, "Needs attention".into())),
+            Event::Notify(text) => cx.emit(SessionEvent::Attention(notice::Event::Program, text)),
             Event::Clipboard(text) => {
                 if self.options(cx).clipboard_write {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
