@@ -826,7 +826,11 @@ pub(crate) fn codex_screen_prompt(screen: &str) -> Option<String> {
         return Some(prompt.split_whitespace().collect::<Vec<_>>().join(" "));
     }
     let welcome = history.iter().filter(|line| !line.is_empty()).count() <= 1
-        || history.iter().any(|line| line.starts_with("Tip:") || line.starts_with("To get started,"));
+        || history.iter().any(|line| {
+            line.starts_with("Tip:")
+                || line.starts_with("To get started,")
+                || line.split_whitespace().next() == Some("Local") && line.ends_with(" b cycle")
+        });
     (welcome
         && lines[composer] == "› Ask Codex to do anything"
         && !history.iter().any(|line| line.starts_with(['•', '■', '◦'])))
@@ -1078,6 +1082,10 @@ mod tests {
         assert_eq!(info.conversation.as_deref(), Some(id_a));
         request.conversation = Some(id_a.into());
         request.screen = Some(screen(""));
+        let info = probe(&request);
+        assert!(info.transcript.is_none() && info.conversation.is_none());
+        request.conversation = Some(id_a.into());
+        request.screen = Some("  >_ OpenAI Codex (v0.179.0)\n     /work\n\n  ⢀⣀⣤⣶⣶⣶⣤⣤⣀\n\n  Local  ⌃x b cycle\n  ⚠ weekly limit: 9% left · /status\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work\n  ← for agents · ? for shortcuts".into());
         let info = probe(&request);
         assert!(info.transcript.is_none() && info.conversation.is_none());
         request.conversation = None;
