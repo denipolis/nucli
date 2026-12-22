@@ -780,6 +780,7 @@ pub(crate) fn detail(input: &Value) -> String {
         "Role",
         "Message",
         "Prompt",
+        "Action",
     ];
     let detail = keys
         .iter()
