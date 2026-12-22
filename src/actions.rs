@@ -32,7 +32,7 @@ pub fn reveal_label() -> &'static str {
     }
 }
 
-fn current_target(view: &WorkspaceView, cx: &App) -> PathBuf {
+pub fn current_target(view: &WorkspaceView, cx: &App) -> PathBuf {
     view.current_project_path(cx).unwrap_or_default()
 }
 
@@ -73,35 +73,31 @@ pub fn launch(
 }
 
 pub fn last_launcher(view: &WorkspaceView, project: &Path, cx: &App) -> Option<Launcher> {
-    let settings = settings::get(cx);
+    let settings = settings::of(cx, &view.workspace);
     let store = view.store(cx);
     let names = [
         view.state(cx).and_then(|state| state.project(project)).and_then(|project| project.last_launcher.clone()),
         store.last_launcher.clone(),
     ];
     for name in names.into_iter().flatten() {
-        if let Some(profile) = settings.agents.iter().find(|profile| profile.name == name && profile.is_launchable()) {
+        if let Some(profile) = settings.offered().find(|profile| profile.name == name) {
             return Some(Launcher::Agent(profile.clone()));
         }
         if let Some(shell) = settings.shells.iter().find(|shell| shell.name == name && shell.is_launchable()) {
             return Some(Launcher::Shell(shell.clone()));
         }
     }
-    settings
-        .agents
-        .iter()
-        .find(|profile| profile.is_launchable())
-        .map(|profile| Launcher::Agent(profile.clone()))
-        .or_else(|| {
-            settings.shells.iter().find(|shell| shell.is_launchable()).map(|shell| Launcher::Shell(shell.clone()))
-        })
+    settings.offered().next().map(|profile| Launcher::Agent(profile.clone())).or_else(|| {
+        settings.shells.iter().find(|shell| shell.is_launchable()).map(|shell| Launcher::Shell(shell.clone()))
+    })
 }
 
 fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::AgentProfile> {
-    let settings = settings::get(cx);
+    let settings = settings::of(cx, &view.workspace);
     let store = view.store(cx);
     let own = view.state(cx).and_then(|state| state.project(project));
     [
+        settings.tabs.default_agent.clone(),
         own.and_then(|project| project.last_agent.clone()),
         own.and_then(|project| project.last_launcher.clone()),
         store.last_agent.clone(),
@@ -109,8 +105,8 @@ fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::
     ]
     .into_iter()
     .flatten()
-    .find_map(|name| settings.agents.iter().find(|profile| profile.name == name && profile.is_launchable()))
-    .or_else(|| settings.agents.iter().find(|profile| profile.is_launchable()))
+    .find_map(|name| settings.offered().find(|profile| profile.name == name))
+    .or_else(|| settings.offered().next())
     .cloned()
 }
 
@@ -172,7 +168,7 @@ fn pick(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let settings = settings::get(cx).clone();
+    let settings = settings::of(cx, &view.workspace).clone();
     let theme = crate::ui::theme(cx);
     let last = match only {
         Some(Launch::Agent) => last_agent(view, project, cx).map(|profile| profile.name),
@@ -187,14 +183,14 @@ fn pick(
     let mut items = Vec::new();
     let mut digit = 0;
     let mut initial = 0;
-    for profile in settings.agents.iter().filter(|profile| with_agents && profile.is_launchable()) {
+    for profile in settings.offered().filter(|_| with_agents) {
         digit += 1;
         if Some(&profile.name) == last.as_ref() {
             initial = items.len();
         }
         let target = project.to_path_buf();
         let launcher = Launcher::Agent(profile.clone());
-        let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
+        let (glyph, color) = profile.icon();
         let mut item = palette::Item::new(profile.name.clone(), move |view, window, cx| {
             launch(view, &target, launcher.clone(), window, cx)
         })
@@ -207,8 +203,7 @@ fn pick(
     }
     for shell in settings.shells.iter().filter(|shell| with_shells && shell.is_launchable()) {
         digit += 1;
-        if Some(&shell.name) == last.as_ref()
-            && !settings.agents.iter().any(|profile| Some(&profile.name) == last.as_ref())
+        if Some(&shell.name) == last.as_ref() && !settings.offered().any(|profile| Some(&profile.name) == last.as_ref())
         {
             initial = items.len();
         }
@@ -1405,12 +1400,11 @@ pub fn detect(cx: &mut App, agents_only: bool) {
                 .await;
         cx.update(|cx| {
             crate::store::finish_progress(progress, cx);
+            let known = settings::get(cx).agents.clone();
+            for profile in crate::agent_list::unknown(&agents, &known) {
+                crate::agent_list::append(profile, cx);
+            }
             settings::update(cx, |settings| {
-                for profile in agents {
-                    if !settings.agents.iter().any(|existing| existing.name == profile.name) {
-                        settings.agents.push(profile);
-                    }
-                }
                 for shell in shells {
                     if !settings.shells.iter().any(|existing| existing.path == shell.path) {
                         settings.shells.push(shell);

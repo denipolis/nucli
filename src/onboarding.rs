@@ -522,7 +522,7 @@ impl Onboarding {
         let theme = ui::theme(cx);
         let time = self.shown.elapsed().as_millis();
         let rows = self.agents.iter().enumerate().map(|(index, (profile, on))| {
-            let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
+            let (glyph, color) = profile.icon();
             let detail = if profile.config_dir.is_empty() { String::new() } else { profile.config_dir.clone() };
             choice(("agent", index), *on, &theme)
                 .child(div().flex_none().w(px(16.0)).text_color(color.color(theme.dark)).child(glyph))
@@ -613,7 +613,7 @@ impl Onboarding {
         let agent_tile = tile("agents", &theme)
             .child(big(plural(agents.len(), "agent")))
             .children(agents.iter().take(4).map(|profile| {
-                let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
+                let (glyph, color) = profile.icon();
                 div()
                     .flex()
                     .gap(px(8.0))

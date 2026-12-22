@@ -66,7 +66,31 @@ pub struct Project {
     pub notifications: Option<bool>,
 }
 
+impl Workspace {
+    fn rename_agent(&mut self, from: &str, to: &str) {
+        let projects = self.projects.iter_mut().chain([&mut self.scratch]);
+        projects.for_each(|project| project.rename_agent(from, to));
+        let nucleus = &mut self.nucleus;
+        let saved = nucleus.saved.as_mut().map(|tab| &mut tab.profile);
+        rename_agent_in(saved.into_iter().chain([&mut nucleus.profile]), from, to);
+        for fork in nucleus.ideas.iter_mut().filter_map(|idea| idea.fork.as_mut()) {
+            if fork.profile == from {
+                fork.profile = to.into();
+            }
+        }
+    }
+}
+
+fn rename_agent_in<'a>(names: impl IntoIterator<Item = &'a mut Option<String>>, from: &str, to: &str) {
+    names.into_iter().filter(|name| name.as_deref() == Some(from)).for_each(|name| *name = Some(to.into()));
+}
+
 impl Project {
+    fn rename_agent(&mut self, from: &str, to: &str) {
+        let saved = self.saved.iter_mut().chain(&mut self.saved_terminals).map(|tab| &mut tab.profile);
+        rename_agent_in(saved.chain([&mut self.last_launcher, &mut self.last_agent]), from, to);
+    }
+
     pub fn new(path: PathBuf) -> Project {
         Project { path, ..Default::default() }
     }
@@ -650,6 +674,23 @@ impl Store {
         self.schedule_save(cx);
     }
 
+    pub fn rename_agent(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        rename_agent_in([&mut self.last_launcher, &mut self.last_agent], from, to);
+        self.workspaces.iter_mut().for_each(|workspace| workspace.rename_agent(from, to));
+        self.picks.rename(&format!("agent:{from}"), &format!("agent:{to}"));
+        let listed = self.conversations.values_mut().chain(&mut self.history).flatten();
+        listed.filter(|conversation| conversation.profile == from).for_each(|known| known.profile = to.into());
+        for session in self.sessions.values() {
+            session.update(cx, |session, _| {
+                if session.remote.is_none() {
+                    rename_agent_in([&mut session.profile], from, to);
+                }
+            });
+        }
+        self.changed(cx);
+        self.snapshot(false, cx).write();
+    }
+
     pub fn schedule_save(&mut self, cx: &mut Context<Self>) {
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(600)).await;
@@ -1015,6 +1056,7 @@ impl Store {
             if !restore {
                 return Vec::new();
             }
+            let waiting = fallback.iter().filter(|tab| !ids.contains(&tab.id)).cloned();
             ids.iter()
                 .filter_map(|id| self.sessions.get(id))
                 .filter(|entity| entity.read(cx).subagent.is_none())
@@ -1038,6 +1080,7 @@ impl Store {
                     }
                     tab
                 })
+                .chain(waiting)
                 .collect()
         };
         let project_file = |project: &Project, restore: bool| ProjectFile {
@@ -1178,6 +1221,7 @@ impl Store {
             }
         }
         let profiles = settings::get(cx).agents.clone();
+        let mut waiting = std::collections::HashSet::new();
         for (path, tab, panel) in jobs {
             let cwd = match self.workspace(workspace).and_then(|workspace| workspace.project(&path)) {
                 Some(project) => project.cwd(),
@@ -1190,6 +1234,7 @@ impl Store {
                 Kind::Agent => {
                     let Some(profile) = tab.profile.as_ref().and_then(|name| profiles.iter().find(|p| &p.name == name))
                     else {
+                        waiting.insert(tab.id.clone());
                         continue;
                     };
                     let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
@@ -1230,8 +1275,8 @@ impl Store {
         }
         if let Some(target) = self.workspace_mut(workspace) {
             for project in target.projects.iter_mut().chain(std::iter::once(&mut target.scratch)) {
-                project.saved.clear();
-                project.saved_terminals.clear();
+                project.saved.retain(|tab| waiting.contains(&tab.id));
+                project.saved_terminals.retain(|tab| waiting.contains(&tab.id));
                 if project.active_terminal.is_none() {
                     project.active_terminal = project.terminals.first().cloned();
                 }
@@ -1444,6 +1489,33 @@ mod tests {
         tab.draft = Some("Follow up".into());
         assert_eq!(restored_input(&tab, Some(AgentKind::Codex), false), (None, tab.draft.clone()));
         assert_eq!(restored_input(&tab, Some(AgentKind::Claude), false), (tab.task.clone(), tab.draft.clone()));
+    }
+
+    #[test]
+    fn a_rename_reaches_every_saved_name() {
+        let tab =
+            |id: &str, profile: &str| SavedTab { id: id.into(), profile: Some(profile.into()), ..Default::default() };
+        let mut workspace = Workspace::new("Work");
+        let mut project = Project::new(PathBuf::from("garden"));
+        project.last_launcher = Some("old".into());
+        project.last_agent = Some("old".into());
+        project.saved = vec![tab("1", "old"), tab("2", "other")];
+        workspace.projects.push(project);
+        workspace.scratch.saved = vec![tab("3", "old")];
+        workspace.nucleus.profile = Some("old".into());
+        workspace.nucleus.saved = Some(tab("4", "old"));
+        workspace.nucleus.ideas = serde_json::from_str(r#"[{"id":"i","fork":{"profile":"old"}}]"#).unwrap();
+
+        workspace.rename_agent("old", "new");
+
+        let project = &workspace.projects[0];
+        let names: Vec<_> = project.saved.iter().map(|tab| tab.profile.as_deref()).collect();
+        assert_eq!(names, [Some("new"), Some("other")]);
+        assert_eq!((project.last_launcher.as_deref(), project.last_agent.as_deref()), (Some("new"), Some("new")));
+        assert_eq!(workspace.scratch.saved[0].profile.as_deref(), Some("new"));
+        assert_eq!(workspace.nucleus.profile.as_deref(), Some("new"));
+        assert_eq!(workspace.nucleus.saved.unwrap().profile.as_deref(), Some("new"));
+        assert_eq!(workspace.nucleus.ideas[0].fork.as_ref().unwrap().profile, "new");
     }
 
     #[test]

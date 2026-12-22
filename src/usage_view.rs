@@ -22,7 +22,7 @@ const RESET_WIDTH: f32 = 164.0;
 const PERCENT_WIDTH: f32 = 40.0;
 
 fn collect(cx: &Context<WorkspaceView>) -> Vec<Row> {
-    let profiles = settings::get(cx).agents.clone();
+    let profiles: Vec<_> = settings::get(cx).offered().filter(|profile| profile.reports_usage()).cloned().collect();
     let now = SystemTime::now();
     usage_board::board(cx).map(|board| board.rows(&profiles, now)).unwrap_or_default()
 }

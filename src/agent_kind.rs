@@ -60,6 +60,8 @@ pub struct Agent {
     pub send_now: Option<SendNow>,
     pub compact: Option<&'static str>,
     pub effort: Option<Effort>,
+    pub start_effort: Option<Start>,
+    pub start_permissions: Option<Start>,
     pub model_flag: Option<&'static str>,
     pub prompt_flag: Option<&'static str>,
 }
@@ -73,6 +75,59 @@ pub enum SendNow {
 pub struct Effort {
     pub command: &'static str,
     pub levels: &'static [&'static str],
+}
+
+pub struct Start {
+    pub flags: &'static [&'static str],
+    pub arguments: fn(&str) -> Vec<String>,
+    pub choices: &'static [(&'static str, &'static str)],
+}
+
+const LOW: (&str, &str) = ("low", "Low");
+const MEDIUM: (&str, &str) = ("medium", "Medium");
+const HIGH: (&str, &str) = ("high", "High");
+const XHIGH: (&str, &str) = ("xhigh", "Extra high");
+const MAX: (&str, &str) = ("max", "Maximum");
+
+fn flags(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+fn effort_flag(level: &str) -> Vec<String> {
+    flags(&["--effort", level])
+}
+
+fn codex_effort(level: &str) -> Vec<String> {
+    vec!["-c".into(), format!("model_reasoning_effort={level}")]
+}
+
+fn codex_permissions(mode: &str) -> Vec<String> {
+    match mode {
+        "read-only" => flags(&["--sandbox", "read-only", "--ask-for-approval", "on-request"]),
+        "workspace" => flags(&["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]),
+        "auto" => flags(&["--approve-for-me"]),
+        "never-ask" => flags(&["--sandbox", "workspace-write", "--ask-for-approval", "never"]),
+        "skip" => flags(&["--dangerously-bypass-approvals-and-sandbox"]),
+        _ => Vec::new(),
+    }
+}
+
+fn approval_mode(mode: &str) -> Vec<String> {
+    flags(&["--approval-mode", mode])
+}
+
+fn agy_permissions(mode: &str) -> Vec<String> {
+    match mode {
+        "skip" => flags(&["--dangerously-skip-permissions"]),
+        mode => flags(&["--mode", mode]),
+    }
+}
+
+fn copilot_permissions(mode: &str) -> Vec<String> {
+    match mode {
+        "skip" => flags(&["--allow-all"]),
+        mode => flags(&["--mode", mode]),
+    }
 }
 
 pub const AGENTS: [&Agent; 14] = [
@@ -150,6 +205,23 @@ const CLAUDE: Agent = Agent {
     send_now: Some(SendNow::Key(b"\x18\x13")),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/effort {level}", levels: &["low", "medium", "high", "xhigh", "max"] }),
+    start_effort: Some(Start {
+        flags: &["--effort"],
+        arguments: effort_flag,
+        choices: &[LOW, MEDIUM, HIGH, XHIGH, MAX],
+    }),
+    start_permissions: Some(Start {
+        flags: &["--permission-mode", "--dangerously-skip-permissions"],
+        arguments: |mode| flags(&["--permission-mode", mode]),
+        choices: &[
+            ("manual", "Ask first"),
+            ("acceptEdits", "Accept edits"),
+            ("plan", "Plan first"),
+            ("auto", "Auto"),
+            ("dontAsk", "Deny instead of asking"),
+            ("bypassPermissions", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -197,6 +269,32 @@ const CODEX: Agent = Agent {
     send_now: Some(SendNow::Interrupt),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/model {model} --reasoning={level}", levels: &["low", "medium", "high", "xhigh"] }),
+    start_effort: Some(Start {
+        flags: &["model_reasoning_effort"],
+        arguments: codex_effort,
+        choices: &[LOW, MEDIUM, HIGH, XHIGH],
+    }),
+    start_permissions: Some(Start {
+        flags: &[
+            "--sandbox",
+            "-s",
+            "--ask-for-approval",
+            "-a",
+            "--approve-for-me",
+            "--full-auto",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "sandbox_mode",
+            "approval_policy",
+        ],
+        arguments: codex_permissions,
+        choices: &[
+            ("read-only", "Read only"),
+            ("workspace", "Write in the project"),
+            ("auto", "Automatic review"),
+            ("never-ask", "Write in the project, never ask"),
+            ("skip", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -240,6 +338,17 @@ const GEMINI: Agent = Agent {
     send_now: None,
     compact: Some("/compress"),
     effort: None,
+    start_effort: None,
+    start_permissions: Some(Start {
+        flags: &["--approval-mode", "--yolo", "-y"],
+        arguments: approval_mode,
+        choices: &[
+            ("default", "Ask first"),
+            ("auto_edit", "Accept edits"),
+            ("plan", "Plan first"),
+            ("yolo", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -295,6 +404,21 @@ const AGY: Agent = Agent {
     send_now: Some(SendNow::Key(b"\x1bm")),
     compact: Some("/compact"),
     effort: None,
+    start_effort: Some(Start {
+        flags: &["--effort"],
+        arguments: effort_flag,
+        choices: &[("none", "None"), LOW, MEDIUM, HIGH, XHIGH, MAX],
+    }),
+    start_permissions: Some(Start {
+        flags: &["--mode", "--dangerously-skip-permissions"],
+        arguments: agy_permissions,
+        choices: &[
+            ("accept-edits", "Accept edits"),
+            ("plan", "Plan first"),
+            ("auto", "Auto"),
+            ("skip", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: Some("--prompt-interactive"),
 };
@@ -328,6 +452,8 @@ const OPENCODE: Agent = Agent {
     send_now: None,
     compact: Some("/compact"),
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -384,6 +510,12 @@ const PI: Agent = Agent {
     send_now: Some(SendNow::Interrupt),
     compact: Some("/compact"),
     effort: Some(Effort { command: "/thinking {level}", levels: &["off", "minimal", "low", "medium", "high"] }),
+    start_effort: Some(Start {
+        flags: &["--thinking"],
+        arguments: |level| flags(&["--thinking", level]),
+        choices: &[("off", "Off"), ("minimal", "Minimal"), LOW, MEDIUM, HIGH, XHIGH, MAX],
+    }),
+    start_permissions: None,
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -417,6 +549,8 @@ const AMP: Agent = Agent {
     send_now: None,
     compact: None,
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: None,
     prompt_flag: None,
 };
@@ -450,6 +584,16 @@ const AIDER: Agent = Agent {
     send_now: None,
     compact: None,
     effort: None,
+    start_effort: Some(Start {
+        flags: &["--reasoning-effort"],
+        arguments: |level| flags(&["--reasoning-effort", level]),
+        choices: &[LOW, MEDIUM, HIGH],
+    }),
+    start_permissions: Some(Start {
+        flags: &["--yes-always"],
+        arguments: |_| flags(&["--yes-always"]),
+        choices: &[("skip", "Skip all checks")],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -483,6 +627,8 @@ const CURSOR_AGENT: Agent = Agent {
     send_now: None,
     compact: Some("/compress"),
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -516,6 +662,8 @@ const GOOSE: Agent = Agent {
     send_now: None,
     compact: Some("/summarize"),
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: None,
     prompt_flag: None,
 };
@@ -549,6 +697,8 @@ const CRUSH: Agent = Agent {
     send_now: None,
     compact: None,
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: None,
     prompt_flag: None,
 };
@@ -582,6 +732,18 @@ const QWEN: Agent = Agent {
     send_now: None,
     compact: Some("/compress"),
     effort: None,
+    start_effort: None,
+    start_permissions: Some(Start {
+        flags: &["--approval-mode", "--yolo", "-y"],
+        arguments: approval_mode,
+        choices: &[
+            ("default", "Ask first"),
+            ("auto-edit", "Accept edits"),
+            ("plan", "Plan first"),
+            ("auto", "Auto"),
+            ("yolo", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -615,6 +777,21 @@ const COPILOT: Agent = Agent {
     send_now: None,
     compact: Some("/compact"),
     effort: None,
+    start_effort: Some(Start {
+        flags: &["--effort", "--reasoning-effort"],
+        arguments: effort_flag,
+        choices: &[LOW, MEDIUM, HIGH, XHIGH, MAX],
+    }),
+    start_permissions: Some(Start {
+        flags: &["--mode", "--plan", "--autopilot", "--allow-all", "--allow-all-tools", "--yolo"],
+        arguments: copilot_permissions,
+        choices: &[
+            ("interactive", "Ask first"),
+            ("plan", "Plan first"),
+            ("autopilot", "Autopilot"),
+            ("skip", "Skip all checks"),
+        ],
+    }),
     model_flag: Some("--model"),
     prompt_flag: None,
 };
@@ -648,6 +825,8 @@ const DROID: Agent = Agent {
     send_now: None,
     compact: Some("/compress"),
     effort: None,
+    start_effort: None,
+    start_permissions: None,
     model_flag: None,
     prompt_flag: None,
 };

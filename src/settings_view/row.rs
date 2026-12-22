@@ -227,6 +227,15 @@ impl Row {
         self
     }
 
+    pub fn clear(
+        mut self,
+        tip: impl Into<SharedString>,
+        reset: impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
+    ) -> Row {
+        self.reset = Some((tip.into(), Rc::new(reset)));
+        self
+    }
+
     pub fn menu(mut self, items: impl Fn(&App) -> Vec<menu::Item> + 'static) -> Row {
         self.menu = Some(Rc::new(items));
         self
@@ -289,7 +298,7 @@ impl Row {
             )
             .children(self.icons)
             .when_some(self.reset.clone().filter(|_| !locked), |this, (tip, reset)| {
-                this.child(icon("reset", icons::DISCARD, tip, &theme).on_click(cx.listener(
+                this.child(hidden(icon("reset", icons::DISCARD, tip, &theme), shows).on_click(cx.listener(
                     move |view, _, window, cx| {
                         cx.stop_propagation();
                         reset(view, window, cx);
@@ -332,7 +341,7 @@ impl Row {
     }
 }
 
-fn revealer(sheet: &Sheet) -> impl IntoElement {
+pub fn revealer(sheet: &Sheet) -> impl IntoElement {
     let (reveal, scroll, margin) = (sheet.reveal.clone(), sheet.scroll.clone(), px(sheet.grid.row() * 1.5));
     canvas(
         move |bounds, window, _| {

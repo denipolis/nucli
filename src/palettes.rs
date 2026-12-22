@@ -216,10 +216,10 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
         items.extend(reopen_items(view.store(cx)));
         return items;
     }
-    for profile in settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()) {
+    for profile in settings::of(cx, &view.workspace).offered() {
         let (target, launcher) = (target.clone(), Launcher::Agent(profile.clone()));
         let command = crate::agents::command_name(&profile.executable);
-        let (glyph, color) = icons::agent(&command);
+        let (glyph, color) = profile.icon();
         items.push(
             Item::new(format!("New Tab: {}", profile.name), move |view, window, cx| {
                 crate::actions::launch(view, &target, launcher.clone(), window, cx)

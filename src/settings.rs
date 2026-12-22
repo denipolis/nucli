@@ -44,6 +44,12 @@ pub enum AutoUpdate {
     Install,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct TabSettings {
+    pub default_agent: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct UplinkSettings {
@@ -189,6 +195,8 @@ pub struct Settings {
     pub auto_ping: bool,
     pub auto_update: AutoUpdate,
     pub agents: Vec<AgentProfile>,
+    pub hidden_agents: Vec<String>,
+    pub tabs: TabSettings,
     pub shells: Vec<ShellProfile>,
     pub uplink: UplinkSettings,
     pub nucleus: NucleusSettings,
@@ -220,6 +228,8 @@ impl Default for Settings {
             auto_ping: true,
             auto_update: AutoUpdate::Notify,
             agents: Vec::new(),
+            hidden_agents: Vec::new(),
+            tabs: TabSettings::default(),
             shells: Vec::new(),
             uplink: UplinkSettings::default(),
             nucleus: NucleusSettings::default(),
@@ -333,6 +343,14 @@ impl Settings {
         self.line_height.clamp(1.0, 2.0)
     }
 
+    pub fn hides(&self, agent: &str) -> bool {
+        self.hidden_agents.iter().any(|name| name == agent)
+    }
+
+    pub fn offered(&self) -> impl Iterator<Item = &AgentProfile> + Clone {
+        self.agents.iter().filter(|profile| profile.is_launchable() && !self.hides(&profile.name))
+    }
+
     fn resolve(&self, workspace: &str) -> (Settings, Vec<Fault>) {
         let mut base = plain(self);
         if let Some(base) = base.as_object_mut() {
@@ -376,6 +394,11 @@ fn find_in<'a>(map: &'a Document, path: &[&str]) -> Option<&'a Value> {
 
 fn find<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     find_in(value.as_object()?, path)
+}
+
+fn find_mut<'a>(map: &'a mut Document, path: &[&str]) -> Option<&'a mut Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(map.get_mut(*first)?, |value, key| value.get_mut(key))
 }
 
 fn descend<'a, Key: AsRef<str>>(map: &'a mut Document, path: &[Key]) -> Option<&'a mut Document> {
@@ -661,6 +684,49 @@ pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
     edit(cx, |document| change_workspace(document, workspace, None, |layer| remove_path(layer, path)))
 }
 
+fn rename_in(list: &mut Value, from: &str, to: &str) {
+    let Some(names) = list.as_array_mut() else { return };
+    names.retain(|name| name != to);
+    names.iter_mut().filter(|name| **name == from).for_each(|name| *name = to.into());
+}
+
+fn rename_references(layer: &mut Document, from: &str, to: &str) {
+    for path in [&["hidden_agents"][..], &["nucleus", "agents"]] {
+        if let Some(list) = find_mut(layer, path) {
+            rename_in(list, from, to);
+        }
+    }
+    for path in [["tabs", "default_agent"], ["nucleus", "default_agent"], ["nucleus", "fork_profile"]] {
+        if let Some(name) = find_mut(layer, &path).filter(|name| **name == from) {
+            *name = to.into();
+        }
+    }
+    if let Some(models) = find_mut(layer, &["nucleus", "models"]).and_then(Value::as_object_mut) {
+        models.shift_remove(to);
+        if let Some(own) = models.shift_remove(from) {
+            models.insert(to.into(), own);
+        }
+    }
+}
+
+fn rename_everywhere(document: &mut Document, from: &str, to: &str) {
+    for agent in document.get_mut("agents").and_then(Value::as_array_mut).into_iter().flatten() {
+        if agent["name"] == from {
+            agent["name"] = to.into();
+        }
+    }
+    rename_references(document, from, to);
+    for layer in document.get_mut("workspaces").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
+        if let Some(layer) = layer.as_object_mut() {
+            rename_references(layer, from, to);
+        }
+    }
+}
+
+pub fn rename_agent(from: &str, to: &str, cx: &mut App) -> bool {
+    edit(cx, |document| rename_everywhere(document, from, to))
+}
+
 pub fn rename(workspace: &str, name: &str, cx: &mut App) {
     if get(cx).workspaces.contains_key(workspace) {
         edit(cx, |document| put(document, &["workspaces", workspace, "name"], Value::String(name.into())));
@@ -758,6 +824,64 @@ mod tests {
         assert!(overwrites(&faults[1], &before, &overwritten));
         assert!(!overwrites(&faults[1], &before, &Document::new()));
         assert!(!overwrites(&faults[1], &before, &before));
+    }
+
+    #[test]
+    fn a_rename_reaches_every_reference() {
+        let mut file = document(json!({
+            "agents": [
+                {"name": "work", "executable": "claude", "later": 1},
+                {"name": "spare", "executable": "codex"},
+            ],
+            "hidden_agents": ["gone", "spare"],
+            "tabs": {"default_agent": "work"},
+            "nucleus": {
+                "agents": ["work", "spare", "gone"],
+                "default_agent": "work",
+                "fork_profile": "spare",
+                "models": {"gone": ["old"], "work": ["opus"]},
+            },
+            "workspaces": {"w": {
+                "hidden_agents": ["work"],
+                "tabs": {"default_agent": "spare"},
+                "nucleus": {"agents": ["work"], "models": {"work": ["sonnet"]}, "fork_profile": "work"},
+            }},
+        }));
+        rename_everywhere(&mut file, "work", "gone");
+        assert_eq!(
+            Value::Object(file),
+            json!({
+                "agents": [
+                    {"name": "gone", "executable": "claude", "later": 1},
+                    {"name": "spare", "executable": "codex"},
+                ],
+                "hidden_agents": ["spare"],
+                "tabs": {"default_agent": "gone"},
+                "nucleus": {
+                    "agents": ["gone", "spare"],
+                    "default_agent": "gone",
+                    "fork_profile": "spare",
+                    "models": {"gone": ["opus"]},
+                },
+                "workspaces": {"w": {
+                    "hidden_agents": ["gone"],
+                    "tabs": {"default_agent": "spare"},
+                    "nucleus": {"agents": ["gone"], "models": {"gone": ["sonnet"]}, "fork_profile": "gone"},
+                }},
+            })
+        );
+    }
+
+    #[test]
+    fn a_workspace_hides_its_own_agents() {
+        let settings = read(json!({
+            "agents": [{"name": "a", "executable": "claude"}, {"name": "b", "executable": "codex"}],
+            "hidden_agents": ["a"],
+            "workspaces": {"w": {"hidden_agents": ["b"]}},
+        }));
+        let names = |settings: &Settings| settings.offered().map(|agent| agent.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&settings), ["b"]);
+        assert_eq!(names(&settings.resolve("w").0), ["a"]);
     }
 
     #[test]

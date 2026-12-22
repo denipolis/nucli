@@ -478,7 +478,7 @@ fn finish(view: &mut WorkspaceView, card: &Card, actions: Actions, action: Actio
 fn start(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
     let default = nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
-    let mut profiles = nucleus::profiles(cx);
+    let mut profiles = nucleus::offered(&view.workspace, cx);
     profiles.sort_by_key(|profile| Some(&profile.name) != default.as_ref());
     let mut items = Vec::new();
     for project in state.all_projects().filter(|project| !project.is_scratch()) {

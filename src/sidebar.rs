@@ -149,7 +149,8 @@ pub fn tab_glyph(session: &Session) -> (&'static str, Option<crate::theme::ItemC
     match (agent, session.kind) {
         (Some(name), _) => {
             let (glyph, color) = icons::agent(name);
-            (glyph, Some(color))
+            let own = session.agent.is_some_and(|kind| kind.command() == name);
+            (glyph, Some(session.tint.filter(|_| own).unwrap_or(color)))
         }
         (None, Kind::Agent) => (icons::AGENT, None),
         _ => (icons::TERMINAL, None),

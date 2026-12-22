@@ -353,7 +353,7 @@ fn pick_profile(
     cx: &mut Context<WorkspaceView>,
 ) {
     let default = crate::nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
-    let mut profiles = crate::nucleus::profiles(cx);
+    let mut profiles = crate::nucleus::offered(&view.workspace, cx);
     profiles.sort_by_key(|profile| Some(&profile.name) != default.as_ref());
     let items: Vec<palette::Item> = profiles
         .into_iter()

@@ -184,6 +184,7 @@ pub struct TextInput {
     marked: Option<Range<usize>>,
     pub multiline: bool,
     pub menu: bool,
+    pub masked: bool,
     layout: Option<Layout>,
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
@@ -196,6 +197,7 @@ pub struct TextInput {
 }
 
 const MAX_LINES: f32 = 10.0;
+const BULLET: &str = "•";
 
 fn scrolled(scroll: Pixels, height: Pixels, content: Pixels, caret: Option<Range<Pixels>>) -> Pixels {
     let scroll = caret.map_or(scroll, |caret| scroll.min(caret.start).max(caret.end - height));
@@ -293,6 +295,7 @@ impl TextInput {
             marked: None,
             multiline: false,
             menu: false,
+            masked: false,
             layout: None,
             bounds: None,
             scroll: px(0.0),
@@ -618,7 +621,7 @@ impl TextInput {
         self.select_to(self.next(self.cursor()), cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selected = 0..self.text.len();
         self.reversed = false;
         self.reveal = true;
@@ -643,13 +646,13 @@ impl TextInput {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_empty() {
             cx.propagate();
-        } else {
+        } else if !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
             self.replace(self.selected.clone(), "", cx);
         }
@@ -857,7 +860,14 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
         swaps.push((atom.range.clone(), start..shown.len()));
         at = atom.range.end;
     }
-    shown.push_str(&input.text[at..]);
+    if input.masked {
+        for (start, character) in input.text.char_indices() {
+            swaps.push((start..start + character.len_utf8(), shown.len()..shown.len() + BULLET.len()));
+            shown.push_str(BULLET);
+        }
+    } else {
+        shown.push_str(&input.text[at..]);
+    }
     let marked = input.marked.as_ref().map(|marked| to_shown(marked.start, &swaps)..to_shown(marked.end, &swaps));
     let mut points = vec![0, shown.len()];
     points.extend(chips.iter().flat_map(|chip| [chip.start, chip.end]));

@@ -246,7 +246,7 @@ pub fn reach(path: &str) -> Reach {
 }
 
 fn agents(first: &str, cx: &App) -> Vec<(String, Value)> {
-    let profiles = settings::get(cx).agents.iter().filter(|profile| profile.is_launchable());
+    let profiles = settings::get(cx).offered();
     std::iter::once((first.to_string(), Value::Null))
         .chain(profiles.map(|profile| (profile.name.clone(), Value::String(profile.name.clone()))))
         .collect()
@@ -314,8 +314,21 @@ pub static SETTINGS: &[Setting] = &[
     .words("tcp listen"),
     Setting::new(Page::Uplink, "Networks", "uplink.excluded_networks", "Networks", Control::Custom)
         .words("address interface wifi vpn"),
+    Setting::new(
+        Page::Agents,
+        "New agent",
+        "tabs.default_agent",
+        "Default agent",
+        Control::Select(|cx| agents("Last used", cx)),
+    )
+    .note("What New agent starts")
+    .words("tab favorite star")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Agents, "Agents", "hidden_agents", "Offered agents", Control::Custom)
+        .words("off hide pickers")
+        .scope(Scope::Workspace),
     Setting::new(Page::Agents, "Agents", "agents", "Agents", Control::Custom)
-        .words("profiles name executable program arguments config folder account detect claude codex"),
+        .words("profiles name executable program arguments model effort permissions environment variables config folder account detect rename color claude codex"),
     Setting::new(Page::Chat, "Agent tabs", "agent_chat", "Show agents as chat", Control::Switch)
         .note("For new tabs")
         .help("Agent tabs open as a chat with Nucli's own input. The agent's terminal runs under it and is one key away.")

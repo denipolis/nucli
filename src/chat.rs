@@ -3494,11 +3494,12 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: 
 }
 
 fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
-    let executable = session.profile.as_ref().and_then(|name| {
-        crate::settings::get(cx).agents.iter().find(|agent| &agent.name == name).map(|agent| agent.executable.clone())
-    });
-    let executable = executable.filter(|_| session.remote.is_none()).or_else(|| session.running_agent.clone());
-    icons::agent(&crate::agents::command_name(&executable.unwrap_or_default()))
+    let agents = &crate::settings::get(cx).agents;
+    let own = session.profile.as_ref().filter(|_| session.remote.is_none());
+    match own.and_then(|name| agents.iter().find(|agent| &agent.name == name)) {
+        Some(profile) => profile.icon(),
+        None => icons::agent(&crate::agents::command_name(session.running_agent.as_deref().unwrap_or_default())),
+    }
 }
 
 fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement {

@@ -1,6 +1,7 @@
 mod actions;
 mod agent_info;
 mod agent_kind;
+mod agent_list;
 mod agents;
 mod answer;
 mod antigravity;
@@ -65,6 +66,7 @@ mod persist;
 mod pi;
 mod picks;
 mod process;
+mod programs;
 mod prompt;
 mod resize;
 mod review;

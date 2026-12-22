@@ -576,14 +576,24 @@ fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<Str
     if models.is_empty() { String::new() } else { format!(" · reported models {}", models.join(", ")) }
 }
 
+fn settings_for<'a>(caller: Option<&str>, cx: &'a App) -> &'a settings::Settings {
+    let store = store::store(cx).read(cx);
+    match caller.and_then(|caller| store.workspace_of(caller)) {
+        Some(workspace) => settings::of(cx, &workspace.id),
+        None => settings::get(cx),
+    }
+}
+
+fn turned_off(name: &str) -> String {
+    format!("{name} is off (Settings › Agents): pick another agent from `nucli agents`, or ask the user to turn it on.")
+}
+
 fn profiles(caller: Option<&str>, cx: &App) -> String {
     let nucleus = nucleus_agents(caller, cx);
     let store = store::store(cx).read(cx);
     let nucleus_caller = nucleus.is_some();
-    let mut lines: Vec<String> = settings::get(cx)
-        .agents
-        .iter()
-        .filter(|profile| profile.is_launchable())
+    let mut lines: Vec<String> = settings_for(caller, cx)
+        .offered()
         .map(|profile| {
             let mut tabs = store.sessions.values().map(|session| session.read(cx)).filter(|session| {
                 session.profile.as_deref() == Some(profile.name.as_str())
@@ -959,6 +969,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .ok_or("There is no agent profile to start: the user adds one in Settings › Agents or allows one in Settings › Nucleus.")?,
         (None, None) => return Err("Name an agent profile: run `nucli agents`.".into()),
     };
+    if settings_for(caller, cx).hides(&profile.name) {
+        return Err(turned_off(&profile.name));
+    }
     if let Some(agents) = nucleus.as_ref().filter(|agents| !agents.allows(&profile.name)) {
         return Err(format!(
             "{} is not an agent the Nucleus may start (Settings › Nucleus). Allowed: {}; the default is {}.",
@@ -975,6 +988,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         .map(|default| format!(", not the default {default}"))
         .unwrap_or_default();
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
+    if settings::of(cx, &workspace).hides(&profile.name) {
+        return Err(turned_off(&profile.name));
+    }
     let launched_by = caller.map(String::from);
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());

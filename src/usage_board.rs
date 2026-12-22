@@ -276,7 +276,8 @@ pub fn refresh(tabs: Vec<Tab>, cx: &mut App) -> bool {
     if !cx.has_global::<Board>() {
         cx.set_global(Board::default());
     }
-    let profiles = settings::get(cx).agents.clone();
+    let profiles: Vec<AgentProfile> =
+        settings::get(cx).offered().filter(|profile| profile.reports_usage()).cloned().collect();
     let (changed, save) = cx.update_global::<Board, _>(|board, _| {
         if !board.loaded {
             board.snapshots = load_from(&path());
@@ -295,6 +296,23 @@ pub fn refresh(tabs: Vec<Tab>, cx: &mut App) -> bool {
         cx.background_executor().spawn(async move { save_to(&path(), &snapshots) }).detach();
     }
     changed
+}
+
+pub fn rename(from: &str, to: &str, cx: &mut App) {
+    if !cx.has_global::<Board>() {
+        return;
+    }
+    cx.update_global::<Board, _>(|board, _| {
+        board.snapshots.remove(to);
+        if let Some(snapshot) = board.snapshots.remove(from) {
+            board.snapshots.insert(to.into(), snapshot);
+        }
+        if board.failing.remove(from) {
+            board.failing.insert(to.into());
+        }
+        board.dirty = true;
+        board.saved = None;
+    });
 }
 
 pub fn board(cx: &App) -> Option<&Board> {

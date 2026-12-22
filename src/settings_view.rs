@@ -5,6 +5,7 @@ pub mod look;
 mod nucleus;
 pub mod row;
 mod search;
+mod shells;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ use crate::palette::{Item, Palette};
 use crate::settings::{self, SettingsError};
 use crate::settings_list::{Control, PAGES, Page, Setting};
 use crate::store;
-use crate::text_input::{InputEvent, TextInput};
+use crate::text_input::{InputEvent, SelectAll, TextInput};
 use crate::theme::Theme;
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -71,6 +72,7 @@ pub struct SettingsPage {
     font_picker: Entity<FontPicker>,
     removed: Option<Removed>,
     pub device: Option<String>,
+    agents: agents::State,
     _filter_subscription: Subscription,
 }
 
@@ -124,6 +126,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             font_picker: cx.new(|cx| FontPicker::new(window, cx)),
             removed: None,
             device: None,
+            agents: Default::default(),
             _filter_subscription: subscription,
         });
     }
@@ -254,6 +257,14 @@ fn key_down(view: &mut WorkspaceView, event: &KeyDownEvent, window: &mut Window,
         cx.stop_propagation();
         return;
     }
+    if page.focus.is_focused(window)
+        && stroke.modifiers.alt
+        && matches!(stroke.key.as_str(), "up" | "down")
+        && agents::shift_selected(view, stroke.key == "up", cx)
+    {
+        cx.stop_propagation();
+        return;
+    }
     let plain = !stroke.modifiers.control && !stroke.modifiers.alt && !stroke.modifiers.platform;
     if !page.focus.is_focused(window) || !plain {
         return;
@@ -338,8 +349,13 @@ pub fn field(
     let id = SharedString::from(format!("{}/{}", sheet.scope().unwrap_or_default(), blank.id));
     let page = view.settings.as_mut()?;
     sheet.fields.push(id.clone());
+    let fresh = page.fresh.take_if(|fresh| *fresh == blank.id).is_some();
     if let Some(field) = page.fields.get_mut(&id) {
         let input = field.input.clone();
+        if fresh {
+            input.update(cx, |input, cx| input.select_all(&SelectAll, window, cx));
+            window.focus(&input.focus_handle(cx), cx);
+        }
         let idle = !input.focus_handle(cx).is_focused(window) && input.read(cx).text == field.saved;
         if idle && field.saved != blank.text {
             input.update(cx, |input, cx| input.set_text(&blank.text, cx));
@@ -381,7 +397,8 @@ pub fn field(
         let id = id.clone();
         move |view, _, cx| commit(view, &id, cx)
     });
-    if page.fresh.take_if(|fresh| *fresh == blank.id).is_some() {
+    if fresh {
+        input.update(cx, |input, cx| input.select_all(&SelectAll, window, cx));
         window.focus(&input.focus_handle(cx), cx);
     }
     page.fields.insert(
@@ -770,8 +787,8 @@ fn custom(
     match setting.key {
         "agents" | "shells" if sheet.searching => search::named(sheet, setting, cx),
         "theme" => look::theme_row(sheet, setting, cx),
-        "agents" => agents::agents(view, sheet, window, cx),
-        "shells" => agents::shells(view, sheet, window, cx),
+        "hidden_agents" => agents::offered(sheet, cx),
+        "shells" => shells::shells(view, sheet, window, cx),
         "hidden_chips" => chips::chips(sheet, cx),
         "chip_order" => chips::order(sheet, setting, cx),
         "nucleus.prompt" => nucleus::prompt(view, sheet, setting, window, cx),
@@ -1133,7 +1150,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         body: Vec::new(),
     };
     page.font_picker.clone().update(cx, |fonts, _| fonts.workspace.clone_from(&workspace));
+    let mut panes = None;
     match current {
+        Some(Page::Agents) if workspace.is_none() => {
+            panes = Some(agents::page(view, &mut sheet, frame.width - frame.nav(), window, cx))
+        }
         Some(current) => fill(view, &mut sheet, current, window, cx),
         None => search::results(view, &mut sheet, window, cx),
     }
@@ -1191,16 +1212,25 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 .flex_1()
                 .min_h_0()
                 .child(nav(&frame, current, hits.as_deref(), workspace.as_deref(), &theme, cx))
-                .child(
-                    div()
+                .child(match panes {
+                    Some(panes) => div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(div().size_full().when(locked, |this| this.opacity(0.5)).child(panes))
+                        .when(locked, |this| this.child(div().absolute().size_full().block_mouse_except_scroll()))
+                        .into_any_element(),
+                    None => div()
                         .id("settings-content")
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .overflow_y_scroll()
                         .track_scroll(&page.scroll)
-                        .child(content),
-                ),
+                        .child(content)
+                        .into_any_element(),
+                }),
         )
         .when_some(page.removed.as_ref(), |this, removed| {
             let undo = removed.undo.clone();

@@ -91,14 +91,14 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .filter_map(|id| store.session(id))
         .filter_map(|session| session.read(cx).conversation.clone())
         .collect();
-    let settings = settings::get(cx).clone();
+    let settings = settings::of(cx, &view.workspace).clone();
     let tint = project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.accent);
     let branch = (!remote)
         .then(|| crate::git::current_branch(&project.path))
         .flatten()
         .map(|branch| format!("  {} {branch}", icons::BRANCH))
         .unwrap_or_default();
-    let last = project.last_launcher.clone().or(last_launcher);
+    let last = settings.tabs.default_agent.clone().or(project.last_launcher.clone()).or(last_launcher);
     let menu_path = path.to_path_buf();
     let mut content =
         div().w(px(720.0)).max_w_full().flex().flex_col().pt(px(40.0)).pb(px(40.0)).child(
@@ -143,7 +143,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
             ));
         }
     }
-    let mut agents: Vec<_> = settings.agents.iter().filter(|profile| profile.is_launchable()).cloned().collect();
+    let mut agents: Vec<_> = settings.offered().cloned().collect();
     if remote {
         agents.clear();
     }
@@ -154,7 +154,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         let target = project.path.clone();
         let summary = profile.summary();
         let title = format!("new {} session", profile.name);
-        let (glyph, color) = icons::agent(&crate::agents::command_name(&profile.executable));
+        let (glyph, color) = profile.icon();
         let run: Run = std::rc::Rc::new(move |view, window, cx| {
             crate::actions::launch(view, &target, Launcher::Agent(profile.clone()), window, cx);
         });

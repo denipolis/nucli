@@ -1,193 +1,660 @@
+mod details;
+mod environment;
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
-use super::row::{Line, Sheet, act, icon};
-use super::{Blank, edit_field, field, offer_undo};
-use crate::agents::command_name;
-use crate::commands;
-use crate::icons;
-use crate::settings;
+use super::row::{Line, Press, Row, Sheet, act, icon, revealer, switch};
+use super::{commit, focus, offer_undo};
+use crate::agent_kind::AGENTS;
+use crate::agents::{AgentKind, AgentProfile};
+use crate::menu;
+use crate::palette::{Item, Palette};
+use crate::sidebar::DragPreview;
+use crate::store::{self, Launcher};
 use crate::window::WorkspaceView;
+use crate::{agent_list, icons, paths, programs, settings, ui};
 
-struct Table {
-    key: &'static str,
-    columns: &'static [(&'static str, &'static str, &'static str)],
-    empty: &'static str,
+const LIST: f32 = 36.0;
+const DETAILS: f32 = 62.0;
+const FIRST: &str = "agents.name";
+const DEFAULT: [&str; 2] = ["tabs", "default_agent"];
+
+#[derive(Clone)]
+struct Slot {
+    id: usize,
+    name: Rc<RefCell<String>>,
 }
 
-const AGENTS: Table = Table {
-    key: "agents",
-    columns: &[
-        ("Name", "name", "name"),
-        ("Program", "executable", "program"),
-        ("Arguments", "arguments", "none"),
-        ("Account folder", "config_dir", "default"),
-    ],
-    empty: "No agents yet. Add one, or look for the ones on this computer.",
-};
-
-const SHELLS: Table = Table {
-    key: "shells",
-    columns: &[("Name", "name", "name"), ("Program", "path", "/bin/sh")],
-    empty: "No shells yet. Add one, or look for the ones on this computer.",
-};
-
-fn list(key: &str, cx: &gpui::App) -> Vec<Value> {
-    settings::value(None, &[key], cx).as_array().cloned().unwrap_or_default()
-}
-
-fn text(item: &Value, key: &str) -> String {
-    item[key].as_str().unwrap_or_default().into()
-}
-
-fn store(key: &str, items: Vec<Value>, cx: &mut gpui::App) -> bool {
-    settings::set(None, &[key], Value::Array(items), cx)
-}
-
-fn write(key: &str, index: usize, field: &str, value: &str, cx: &mut gpui::App) {
-    let mut items = list(key, cx);
-    let value = value.trim();
-    let taken = items.iter().enumerate().any(|(other, item)| other != index && item["name"] == value);
-    if field == "name" && (value.is_empty() || taken) {
-        return;
+impl Slot {
+    fn name(&self) -> String {
+        self.name.borrow().clone()
     }
-    let Some(item) = items.get_mut(index).and_then(Value::as_object_mut) else { return };
-    item.insert(field.into(), value.into());
-    store(key, items, cx);
-}
 
-fn remove(view: &mut WorkspaceView, key: &'static str, index: usize, cx: &mut Context<WorkspaceView>) {
-    let mut items = list(key, cx);
-    if index >= items.len() {
-        return;
-    }
-    let item = items.remove(index);
-    let name = text(&item, "name");
-    if store(key, items, cx) {
-        let undo = move |cx: &mut gpui::App| {
-            let mut items = list(key, cx);
-            items.insert(index.min(items.len()), item.clone());
-            store(key, items, cx);
-        };
-        offer_undo(view, format!("Removed {name}"), undo, cx);
+    fn field(&self, key: &str) -> SharedString {
+        format!("agents.{}.{key}", self.id).into()
     }
 }
 
-fn add(view: &mut WorkspaceView, key: &'static str, cx: &mut Context<WorkspaceView>) {
-    let mut items = list(key, cx);
-    let (base, program, path) =
-        if key == "agents" { ("agent", "executable", "claude") } else { ("shell", "path", "/bin/sh") };
-    let taken = |name: &str| items.iter().any(|item| item["name"] == name);
-    let name = std::iter::once(base.to_string())
-        .chain((2..).map(|number| format!("{base}-{number}")))
-        .find(|name| !taken(name))
-        .unwrap_or_default();
-    items.push(json!({"name": name, program: path}));
-    if let Some(page) = &mut view.settings {
-        page.fresh = Some(format!("{key}.{}.name", items.len() - 1).into());
+#[derive(Default)]
+pub struct State {
+    chosen: Option<Slot>,
+    removed: Option<Slot>,
+    open: bool,
+    slots: Vec<(usize, Slot)>,
+    adding: Option<Slot>,
+    draft: Rc<RefCell<String>>,
+    revealed: HashSet<usize>,
+    list: ScrollHandle,
+    details: ScrollHandle,
+}
+
+impl State {
+    fn new_slot(&mut self, owner: usize, name: &str) -> Slot {
+        let slot = Slot { id: self.slots.len() + 1, name: Rc::new(RefCell::new(name.into())) };
+        self.slots.push((owner, slot.clone()));
+        slot
     }
-    store(key, items, cx);
+
+    fn slot(&mut self, owner: usize, name: &str) -> Slot {
+        let known = self.slots.iter().find(|(known, slot)| *known == owner && *slot.name.borrow() == name);
+        match known.map(|(_, slot)| slot.clone()) {
+            Some(slot) => slot,
+            None => self.new_slot(owner, name),
+        }
+    }
+
+    fn choose(&mut self, name: &str) -> Slot {
+        let slot = self.slot(0, name);
+        if self.chosen.as_ref().is_none_or(|chosen| chosen.id != slot.id) {
+            self.details.set_offset(Default::default());
+            self.revealed.clear();
+            self.adding = None;
+        }
+        self.chosen = Some(slot.clone());
+        slot
+    }
 }
 
-pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let dark = sheet.theme.dark;
-    let glyph = move |item: &Value| {
-        let (glyph, color) = icons::agent(&command_name(&text(item, "executable")));
-        (glyph, color.color(dark))
-    };
-    table(view, sheet, &AGENTS, glyph, window, cx);
+#[derive(Clone)]
+struct DraggedAgent {
+    name: String,
+    index: usize,
 }
 
-pub fn shells(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let muted = sheet.theme.muted;
-    table(view, sheet, &SHELLS, move |_| (icons::TERMINAL, muted), window, cx);
+pub fn row(name: &str) -> SharedString {
+    format!("agent:{name}").into()
 }
 
-fn table(
+fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    let fields: Vec<SharedString> = view.settings.iter().flat_map(|page| page.fields.keys().cloned()).collect();
+    fields.iter().for_each(|id| commit(view, id, cx));
+}
+
+pub fn open(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    commit_all(view, cx);
+    let Some(page) = &mut view.settings else { return };
+    page.agents.choose(name);
+    page.agents.open = true;
+    page.selected = None;
+    focus(page, window, cx);
+    cx.notify();
+}
+
+fn open_new(
     view: &mut WorkspaceView,
-    sheet: &mut Sheet,
-    table: &Table,
-    glyph: impl Fn(&Value) -> (&'static str, Hsla),
+    name: Option<String>,
+    field: &str,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let theme = sheet.theme.clone();
-    let key = table.key;
-    let detect = icon(format!("{key}-detect"), icons::SEARCH, "Look for the ones on this computer", &theme).on_click(
-        move |_, window, cx| {
-            if key == "agents" {
-                window.dispatch_action(Box::new(commands::DetectAgents), cx);
-            } else {
-                window.dispatch_action(Box::new(commands::DetectShells), cx);
-            }
-        },
-    );
-    let plus = icon(format!("{key}-add"), icons::ADD, "Add", &theme)
-        .on_click(cx.listener(move |view, _, _, cx| add(view, key, cx)));
-    let title = if key == "agents" { "Agents" } else { "Shells" };
-    sheet.heading(title, vec![detect.into_any_element(), plus.into_any_element()]);
-    let items = list(key, cx);
-    if items.is_empty() {
-        sheet.text(table.empty, theme.muted);
-        return;
-    }
-    let side = px(sheet.grid.char * 2.0 + 8.0);
-    let line = || div().flex().items_center().gap(px(6.0)).pl(px(12.0)).pr(px(4.0));
-    sheet.body.push(
-        line()
-            .text_color(theme.faint)
-            .child(div().flex_none().w(side))
-            .children(table.columns.iter().map(|(label, ..)| div().flex_1().min_w_0().px(px(9.0)).child(*label)))
-            .child(div().flex_none().w(side))
-            .into_any_element(),
-    );
-    for (index, item) in items.iter().enumerate() {
-        let row = SharedString::from(format!("{key}.{index}"));
-        let selected = sheet.selected.as_ref() == Some(&row);
-        let (glyph, color) = glyph(item);
-        let mut cells = Vec::new();
-        for (_, name, placeholder) in table.columns {
-            let blank = Blank {
-                row: &row,
-                id: format!("{row}.{name}").into(),
-                text: text(item, name),
-                placeholder,
-                multiline: false,
-            };
-            let save = move |text: String, cx: &mut gpui::App| write(key, index, name, &text, cx);
-            cells.extend(field(view, sheet, blank, save, window, cx));
-        }
-        sheet.body.push(
-            line()
-                .id(row.clone())
-                .h(px(sheet.grid.row() + 2.0))
-                .when(selected, |this| this.bg(theme.selection))
-                .child(div().flex_none().w(side).text_color(color).child(glyph))
-                .children(cells.into_iter().map(|input| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(8.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(input)
-                }))
-                .child(
-                    icon("remove", icons::TRASH, "Remove", &theme)
-                        .on_click(cx.listener(move |view, _, _, cx| remove(view, key, index, cx))),
-                )
-                .into_any_element(),
-        );
-        let first = format!("{row}.{}", table.columns[0].1);
-        sheet.lines.push(Line {
-            id: row,
-            act: act(move |_, view, window, cx| edit_field(view, None, &first, window, cx)),
-            reset: None,
-        });
+    let Some(name) = name else { return };
+    open(view, &name, window, cx);
+    if let Some(page) = &mut view.settings {
+        page.fresh = page.agents.chosen.as_ref().map(|slot| slot.field(field));
     }
 }
+
+fn account(profile: &AgentProfile) -> String {
+    match profile.data_dir() {
+        Some(dir) => paths::display(&dir),
+        None => profile.executable.clone(),
+    }
+}
+
+fn has_own_folder(profile: &AgentProfile) -> bool {
+    profile.kind().is_some_and(|kind| kind.agent().config_variable.is_some())
+}
+
+fn add_known(view: &mut WorkspaceView, kind: AgentKind, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let command = kind.command();
+    let found = programs::get(cx).and_then(|programs| programs.found.iter().find(|found| found.kind() == Some(kind)));
+    let executable = found.map_or_else(|| command.to_string(), |found| found.executable.clone());
+    let agents = settings::get(cx).agents.clone();
+    let name = agent_list::free_name(command, |name| agents.iter().any(|agent| agent.name == name));
+    let mut profile = AgentProfile { name: name.clone(), executable, ..Default::default() };
+    let taken = agents.iter().any(|agent| agent.same_account(&profile));
+    if taken
+        && has_own_folder(&profile)
+        && let Some(folder) = kind.agent().config
+    {
+        profile.config_dir = format!("{folder}{}", name.strip_prefix(command).unwrap_or("-2"));
+    }
+    let field = if taken && has_own_folder(&profile) { "config_dir" } else { "name" };
+    let name = agent_list::append(&profile, cx);
+    open_new(view, name, field, window, cx);
+}
+
+fn add_found(view: &mut WorkspaceView, profile: &AgentProfile, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if let Some(name) = agent_list::append(profile, cx) {
+        open(view, &name, window, cx);
+    }
+}
+
+fn add_menu(view: &mut WorkspaceView, at: Point<Pixels>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let dark = ui::theme(cx).dark;
+    let installed = programs::get(cx).map(|programs| programs.installed.clone()).unwrap_or_default();
+    let item = |kind: AgentKind, subtitle: String, section: &'static str| {
+        let (glyph, color) = icons::agent(kind.command());
+        Item::new(kind.display_name(), move |view, window, cx| add_known(view, kind, window, cx))
+            .subtitle(subtitle)
+            .glyph(glyph, Some(color.color(dark)))
+            .section(section)
+    };
+    let here = AGENTS.iter().filter_map(|agent| Some((agent.kind, installed.get(&agent.kind)?)));
+    let mut items: Vec<Item> = here.map(|(kind, file)| item(kind, paths::display(file), "On this computer")).collect();
+    let elsewhere = AGENTS.iter().filter(|agent| !installed.contains_key(&agent.kind));
+    items.extend(elsewhere.map(|agent| item(agent.kind, agent.command.into(), "Not found")));
+    items.push(
+        Item::new("Another program", |view, window, cx| {
+            let name = agent_list::append(&AgentProfile { name: "agent".into(), ..Default::default() }, cx);
+            open_new(view, name, "executable", window, cx);
+        })
+        .glyph(icons::TERMINAL, None)
+        .section("Anything else"),
+    );
+    let width = settings::get(cx).ui_font_size() * 34.0;
+    let palette = cx.new(|cx| Palette::new("add an agent", "Agent or program", items, 0, cx).dropdown(at, width));
+    view.show_palette(palette, window, cx);
+}
+
+fn start(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    commit_all(view, cx);
+    let Some(profile) = settings::get(cx).agents.iter().find(|agent| agent.name == name).cloned() else { return };
+    super::close(view, window, cx);
+    let target = crate::actions::current_target(view, cx);
+    crate::actions::launch(view, &target, Launcher::Agent(profile), window, cx);
+}
+
+fn is_default(name: &str, cx: &App) -> bool {
+    settings::get(cx).tabs.default_agent.as_deref() == Some(name)
+}
+
+fn toggle_default(name: &str, cx: &mut App) {
+    if is_default(name, cx) {
+        settings::reset(None, &DEFAULT, cx);
+    } else {
+        settings::set(None, &DEFAULT, name.into(), cx);
+    }
+}
+
+fn toggle_offered(name: &str, cx: &mut App) {
+    let hidden = settings::get(cx).hides(name);
+    agent_list::set_hidden(None, name, !hidden, cx);
+}
+
+fn duplicate(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let own_folder = settings::get(cx).agents.iter().any(|agent| agent.name == name && has_own_folder(agent));
+    let copy = agent_list::duplicate(name, cx);
+    open_new(view, copy, if own_folder { "config_dir" } else { "name" }, window, cx);
+}
+
+fn remove(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let hidden = settings::get(cx).hides(name);
+    let sessions = store::store(cx).read(cx).sessions.values();
+    let own = |session: &crate::session::Session| {
+        session.is_running() && session.remote.is_none() && session.profile.as_deref() == Some(name)
+    };
+    let running = sessions.filter(|session| own(session.read(cx))).count();
+    let Some((index, entry)) = agent_list::remove(name, cx) else { return };
+    let agents = &settings::get(cx).agents;
+    let next = agents.get(index).or(agents.last()).map(|agent| agent.name.clone());
+    if let Some(page) = &mut view.settings {
+        page.selected = None;
+        page.agents.removed = page.agents.chosen.take();
+        page.agents.open = false;
+        if let Some(next) = next {
+            page.agents.choose(&next);
+        }
+        focus(page, window, cx);
+    }
+    let tabs = match running {
+        0 => String::new(),
+        1 => ". Its open tab runs until Nucli restarts".into(),
+        count => format!(". Its {count} open tabs run until Nucli restarts"),
+    };
+    let undo = move |cx: &mut App| {
+        if let Some(name) = agent_list::add(entry.clone(), index, cx).filter(|_| hidden) {
+            agent_list::set_hidden(None, &name, true, cx);
+        }
+    };
+    offer_undo(view, format!("Removed {name}{tabs}"), undo, cx);
+}
+
+fn shift(name: &str, up: bool, cx: &mut App) {
+    let settings = settings::get(cx);
+    let hidden = settings.hides(name);
+    let group: Vec<&AgentProfile> =
+        settings.agents.iter().filter(|agent| settings.hides(&agent.name) == hidden).collect();
+    let Some(index) = group.iter().position(|agent| agent.name == name) else { return };
+    let target = if up { index.checked_sub(1) } else { Some(index + 1) };
+    if let Some(target) = target.and_then(|target| group.get(target)).map(|agent| agent.name.clone()) {
+        agent_list::shift(name, &target, !up, cx);
+    }
+}
+
+pub fn shift_selected(view: &WorkspaceView, up: bool, cx: &mut Context<WorkspaceView>) -> bool {
+    let selected = view.settings.as_ref().and_then(|page| page.selected.as_ref());
+    let Some(name) = selected.and_then(|row| row.strip_prefix("agent:")) else { return false };
+    shift(name, up, cx);
+    cx.notify();
+    true
+}
+
+fn items(name: &str, cx: &App) -> Vec<menu::Item> {
+    let settings = settings::get(cx);
+    let item =
+        |glyph: &str, label: &str, run: fn(&mut WorkspaceView, &str, &mut Window, &mut Context<WorkspaceView>)| {
+            let name = name.to_string();
+            menu::action(format!("{glyph} {label}"), move |view, window, cx| {
+                run(view, &name, window, cx);
+                cx.notify();
+            })
+        };
+    let hidden = settings.hides(name);
+    let mut items = Vec::new();
+    if !hidden {
+        items.push(item(icons::PLAY, "Start a tab", start));
+        let label = if is_default(name, cx) { "Use the last used agent" } else { "Make default" };
+        items.push(item(icons::STAR, label, |_, name, _, cx| toggle_default(name, cx)));
+    }
+    let (glyph, label) = if hidden { (icons::CHECK, "Turn on") } else { (icons::OFF, "Turn off") };
+    items.extend([
+        item(glyph, label, |_, name, _, cx| toggle_offered(name, cx)),
+        item(icons::COPY, "Duplicate", duplicate),
+        menu::Item::Separator,
+        item(icons::ARROW_UP, "Move up", |_, name, _, cx| shift(name, true, cx)),
+        item(icons::ARROW_DOWN, "Move down", |_, name, _, cx| shift(name, false, cx)),
+        menu::Item::Separator,
+        item(icons::TRASH, "Remove", remove),
+    ]);
+    items
+}
+
+pub fn page(
+    view: &mut WorkspaceView,
+    sheet: &mut Sheet,
+    width: f32,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    programs::ensure(cx);
+    let agents = settings::get(cx).agents.clone();
+    let theme = sheet.theme.clone();
+    let char = sheet.grid.char;
+    let narrow = width < char * (LIST + DETAILS);
+    let Some(page) = &mut view.settings else { return div().into_any_element() };
+    let selected = page.selected.clone().unwrap_or_default();
+    let state = &mut page.agents;
+    if let Some(name) = selected.strip_prefix("agent:").filter(|name| agents.iter().any(|agent| agent.name == *name)) {
+        state.choose(name);
+        state.open = false;
+    }
+    if let Some(back) = state.removed.take_if(|slot| agents.iter().any(|agent| agent.name == slot.name())) {
+        state.choose(&back.name());
+    }
+    let chosen = state.chosen.as_ref().map(Slot::name);
+    let chosen = agents.iter().find(|agent| Some(&agent.name) == chosen.as_ref()).or(agents.first()).cloned();
+    let slot = chosen.as_ref().map(|agent| state.choose(&agent.name));
+    let in_details = selected.starts_with("agents.");
+    state.open |= in_details;
+    let details_open = state.open && chosen.is_some();
+    let (list_scroll, details_scroll) = (state.list.clone(), state.details.clone());
+    let mut panes = div().flex().size_full();
+    if !narrow || !details_open {
+        sheet.scroll = list_scroll;
+        let shown = chosen.as_ref().map(|agent| agent.name.as_str());
+        let list = list(sheet, &agents, shown.filter(|_| !narrow), cx);
+        panes = panes.child(
+            list.map(|this| if narrow { this.flex_1() } else { this.flex_none().w(px(char * LIST)).border_r_1() }),
+        );
+    }
+    if in_details {
+        sheet.lines.retain(|line| Some(line.id.clone()) == chosen.as_ref().map(|agent| row(&agent.name)));
+        if let Some(agent) = chosen.as_ref().filter(|_| sheet.lines.is_empty()) {
+            sheet.lines.push(Line { id: row(&agent.name), act: None, reset: None });
+        }
+    }
+    let list_lines = std::mem::take(&mut sheet.lines);
+    if !narrow || details_open {
+        let width = if narrow { width } else { width - char * LIST };
+        sheet.scroll = details_scroll;
+        panes = panes.child(match chosen.zip(slot) {
+            Some((agent, slot)) => details::details(view, sheet, (&agent, &slot), width, narrow, window, cx),
+            None => div()
+                .flex_1()
+                .p(px(22.0))
+                .text_color(theme.muted)
+                .child("An agent is a command line tool that Nucli starts in a tab. Add one from the list")
+                .into_any_element(),
+        });
+    }
+    let details_lines = std::mem::take(&mut sheet.lines);
+    sheet.lines = if in_details { list_lines.into_iter().chain(details_lines).collect() } else { list_lines };
+    panes.into_any_element()
+}
+
+fn list(
+    sheet: &mut Sheet,
+    agents: &[AgentProfile],
+    chosen: Option<&str>,
+    cx: &mut Context<WorkspaceView>,
+) -> gpui::Div {
+    let theme = sheet.theme.clone();
+    let grid = sheet.grid;
+    let state = programs::get(cx);
+    let loading = state.is_none_or(|programs| programs.loading);
+    let found: Vec<AgentProfile> =
+        state.map(|programs| agent_list::unknown(&programs.found, agents).cloned().collect()).unwrap_or_default();
+    let spinner = icons::SPINNER[store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
+    let count = match agents.len() {
+        0 => "No agents yet".to_string(),
+        1 => "1 agent".to_string(),
+        count => format!("{count} agents"),
+    };
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(grid.row() + 10.0))
+        .pl(px(14.0))
+        .pr(px(8.0))
+        .text_color(theme.faint)
+        .child(div().flex_1().child(count))
+        .child(
+            icon(
+                "agents-refresh",
+                if loading { spinner } else { icons::REFRESH },
+                "Look at this computer again",
+                &theme,
+            )
+            .on_click(|_, _, cx| programs::refresh(cx)),
+        )
+        .child(icon("agents-add", icons::ADD, "Add an agent", &theme).on_click(
+            cx.listener(|view, event: &gpui::ClickEvent, window, cx| add_menu(view, event.position(), window, cx)),
+        ));
+    let mut body =
+        div().id("agents-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&sheet.scroll).pb(px(14.0));
+    if let Some(fault) = settings::fault(None, &["agents"], cx) {
+        body = body.child(
+            div()
+                .px(px(14.0))
+                .py(px(4.0))
+                .text_color(theme.red)
+                .child(
+                    "The agents in settings.json have a wrong value and are not used. Fix the file to change them here",
+                )
+                .child(div().text_color(theme.muted).child(fault)),
+        );
+    }
+    let settings = settings::get(cx).clone();
+    let (off, on): (Vec<_>, Vec<_>) = agents.iter().enumerate().partition(|(_, agent)| settings.hides(&agent.name));
+    let title = |title: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(grid.row()))
+            .mt(px(grid.line * 0.6))
+            .px(px(14.0))
+            .child(div().flex_none().text_color(theme.faint).child(title))
+            .child(div().flex_1().h(px(1.0)).bg(theme.border))
+    };
+    for (index, agent) in on {
+        body = body.child(entry(sheet, agent, index, chosen == Some(&agent.name), false, cx));
+    }
+    if !off.is_empty() {
+        body = body.child(title("Off"));
+        for (index, agent) in off {
+            body = body.child(entry(sheet, agent, index, chosen == Some(&agent.name), true, cx));
+        }
+    }
+    if !found.is_empty() {
+        body = body.child(title("Found on this computer"));
+        for (index, profile) in found.into_iter().enumerate() {
+            let id = SharedString::from(format!("found:{index}"));
+            let selected = sheet.selected.as_ref() == Some(&id);
+            let (glyph, color) = profile.icon();
+            let line = cells(sheet, glyph, color.color(theme.dark), &profile.name, account(&profile))
+                .id(id.clone())
+                .text_color(theme.muted)
+                .when(selected, |this| this.bg(theme.selection).child(revealer(sheet)))
+                .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                .child(div().flex_none().text_color(theme.accent).child(icons::ADD))
+                .tooltip(ui::tooltip("Add this agent"));
+            let add = Rc::new(move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+                add_found(view, &profile, window, cx)
+            });
+            sheet.lines.push(Line {
+                id,
+                act: act({
+                    let add = add.clone();
+                    move |press, view, window, cx| {
+                        if press == Press::Open {
+                            add(view, window, cx);
+                        }
+                    }
+                }),
+                reset: None,
+            });
+            body = body.child(line.on_click(cx.listener(move |view, _, window, cx| add(view, window, cx))));
+        }
+    }
+    div().flex().flex_col().h_full().min_w_0().border_color(theme.border).child(head).child(body)
+}
+
+fn cells(sheet: &Sheet, glyph: &'static str, color: gpui::Hsla, name: &str, detail: String) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(sheet.grid.row()))
+        .pl(px(14.0))
+        .pr(px(12.0))
+        .child(div().flex_none().w(px(sheet.grid.char * 2.0)).text_color(color).child(glyph))
+        .child(div().flex_shrink_0().max_w(px(sheet.grid.char * 18.0)).truncate().child(name.to_string()))
+        .child(div().flex_1().min_w_0().truncate().opacity(0.6).child(detail))
+}
+
+fn entry(
+    sheet: &mut Sheet,
+    agent: &AgentProfile,
+    index: usize,
+    active: bool,
+    off: bool,
+    cx: &Context<WorkspaceView>,
+) -> AnyElement {
+    let theme = sheet.theme.clone();
+    let id = row(&agent.name);
+    let selected = sheet.selected.as_ref() == Some(&id);
+    let (glyph, color) = agent.icon();
+    let color = match (active, off) {
+        (true, _) => theme.on_accent,
+        (false, true) => theme.faint,
+        _ => color.color(theme.dark),
+    };
+    let missing = programs::missing(&agent.executable, cx);
+    let star = is_default(&agent.name, cx) && !off;
+    let dragged = DraggedAgent { name: agent.name.clone(), index };
+    let name = agent.name.clone();
+    let accent = theme.accent;
+    let line = cells(sheet, glyph, color, &agent.name, account(agent))
+        .id(id.clone())
+        .map(|this| match (active, selected) {
+            (true, _) => this.bg(theme.accent).text_color(theme.on_accent),
+            (false, true) => this.bg(theme.selection),
+            _ => this.hover(|style| style.bg(theme.hover)).when(off, |this| this.text_color(theme.faint)),
+        })
+        .when(selected, |this| this.child(revealer(sheet)))
+        .when(missing, |this| {
+            let tip = if agent.is_launchable() {
+                format!("{} was not found on this computer", agent.executable)
+            } else {
+                "No program yet".into()
+            };
+            this.child(
+                div()
+                    .id("missing")
+                    .flex_none()
+                    .when(!active, |this| this.text_color(theme.orange))
+                    .child(icons::WARNING)
+                    .tooltip(ui::tooltip(tip)),
+            )
+        })
+        .when(star, |this| {
+            this.child(
+                div()
+                    .id("star")
+                    .flex_none()
+                    .when(!active, |this| this.text_color(theme.accent))
+                    .child(icons::STAR)
+                    .tooltip(ui::tooltip("New agent starts this one")),
+            )
+        })
+        .on_drag(dragged, |drag: &DraggedAgent, _, _, cx| cx.new(|_| DragPreview(drag.name.clone())))
+        .drag_over::<DraggedAgent>(move |style, drag, _, _| {
+            let style = style.border_color(accent);
+            if drag.index < index { style.border_b_1() } else { style.border_t_1() }
+        })
+        .on_drop(cx.listener({
+            let name = name.clone();
+            move |_, drag: &DraggedAgent, _, cx| {
+                agent_list::shift(&drag.name, &name, drag.index < index, cx);
+                agent_list::set_hidden(None, &drag.name, off, cx);
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener({
+                let name = name.clone();
+                move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let items = items(&name, cx);
+                    view.open_menu(event.position, items, cx);
+                }
+            }),
+        )
+        .on_click(cx.listener({
+            let name = name.clone();
+            move |view, _, window, cx| open(view, &name, window, cx)
+        }));
+    sheet.lines.push(Line {
+        id,
+        act: act(move |press, view, window, cx| match press {
+            Press::Open | Press::More => {
+                if let Some(page) = &mut view.settings {
+                    page.agents.open = true;
+                    page.selected = Some(FIRST.into());
+                    page.reveal.set(true);
+                }
+            }
+            Press::Toggle => toggle_offered(&name, cx),
+            Press::Less => _ = window,
+        }),
+        reset: None,
+    });
+    line.into_any_element()
+}
+
+pub fn offered(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
+    programs::ensure(cx);
+    sheet.heading("Agents it offers", Vec::new());
+    let theme = sheet.theme.clone();
+    let agents = settings::get(cx).agents.clone();
+    if agents.is_empty() {
+        sheet.text("Add an agent for all workspaces first", theme.muted);
+    }
+    for agent in agents {
+        let workspace = sheet.workspace.clone();
+        let own = workspace.as_deref().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
+        let on = !own.hides(&agent.name);
+        let differs = workspace.is_some() && on == settings::get(cx).hides(&agent.name);
+        let id = SharedString::from(format!("hidden_agents.{}", agent.name));
+        let set = {
+            let (workspace, name) = (workspace.clone(), agent.name.clone());
+            Rc::new(move |on: bool, cx: &mut App| agent_list::set_hidden(workspace.as_deref(), &name, !on, cx))
+        };
+        let toggle = switch(format!("{id}-switch"), on, differs, sheet.grid, &theme).on_click({
+            let set = set.clone();
+            move |_, _, cx| set(!on, cx)
+        });
+        let (glyph, color) = agent.icon();
+        let row = Row::new(id, agent.name.clone(), toggle)
+            .glyph(glyph, color.color(theme.dark))
+            .dim(workspace.is_some() && !differs)
+            .act(act({
+                let set = set.clone();
+                move |press, _, _, cx| match press {
+                    Press::Less => set(false, cx),
+                    Press::More => set(true, cx),
+                    Press::Open | Press::Toggle => set(!on, cx),
+                }
+            }));
+        let row = if programs::missing(&agent.executable, cx) {
+            row.warn("Not found on this computer", theme.orange)
+        } else {
+            row.note(account(&agent))
+        };
+        let row = if differs { row.changed("Same as all workspaces", move |_, _, cx| set(!on, cx)) } else { row };
+        sheet.push(row, cx);
+    }
+}
+
+fn pick_path(
+    files: bool,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    done: impl FnOnce(&Path, &mut App) + 'static,
+) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files,
+        directories: !files,
+        multiple: false,
+        prompt: Some("Choose".into()),
+    });
+    cx.spawn_in(window, async move |view, cx| {
+        if let Ok(Ok(Some(chosen))) = receiver.await
+            && let Some(path) = chosen.into_iter().next()
+        {
+            let _ = view.update(cx, |_, cx| {
+                done(&path, cx);
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
+type Variables = Map<String, Value>;

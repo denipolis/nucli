@@ -58,6 +58,7 @@ pub struct Session {
     pub name: Option<String>,
     pub title: Option<String>,
     pub color: Option<ItemColor>,
+    pub tint: Option<ItemColor>,
     pub conversation: Option<String>,
     pub project: PathBuf,
     pub terminal: Terminal,
@@ -158,7 +159,11 @@ pub fn is_working(running: bool, activity: Activity, output_age: Option<std::tim
 impl Session {
     pub fn spawn(spec: Spec, size: GridSize, cx: &mut App) -> anyhow::Result<Entity<Session>> {
         let id = spec.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let chat = settings::get(cx).agent_chat;
+        let chat = match spec.profile.as_ref().map(|profile| profile.view.as_str()) {
+            Some("chat") => true,
+            Some("terminal") => false,
+            _ => settings::get(cx).agent_chat,
+        };
         let executor = cx.background_executor();
         let (spec, (program, args, mut profile_env)) = futures::executor::block_on(executor.spawn(async move {
             let command = command(&spec, chat);
@@ -251,6 +256,7 @@ impl Session {
                 name: None,
                 title: None,
                 color: None,
+                tint: None,
                 conversation: None,
                 project: PathBuf::new(),
                 terminal,
@@ -481,17 +487,18 @@ impl Session {
         self.terminal.set_colors(terminal::view::color_table(&theme));
         self.view.theme = own;
         let settings = settings::get(cx);
+        self.tint = self.own_profile(settings).and_then(|profile| profile.color);
         self.terminal.set_cursor(terminal::cursor_style(settings.cursor, settings.cursor_blink));
     }
 
     pub fn profile_theme(&self, cx: &App) -> Option<String> {
-        let name = self.profile.as_ref()?;
-        settings::get(cx)
-            .agents
-            .iter()
-            .find(|profile| &profile.name == name)
-            .map(|profile| profile.theme.clone())
-            .filter(|theme| !theme.is_empty())
+        let profile = self.own_profile(settings::get(cx))?;
+        Some(profile.theme.clone()).filter(|theme| !theme.is_empty())
+    }
+
+    fn own_profile<'a>(&self, settings: &'a settings::Settings) -> Option<&'a AgentProfile> {
+        let name = self.profile.as_ref().filter(|_| self.remote.is_none())?;
+        settings.agents.iter().find(|profile| &profile.name == name)
     }
 
     pub fn saved_tab(&self) -> crate::persist::SavedTab {
@@ -688,6 +695,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .chain(extra)
         .chain(prompt.into_iter().flatten())
         .collect();
+    let own_model = spec.model.is_none();
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {
@@ -696,14 +704,16 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
                     .into_iter()
                     .map(|(key, value)| (key, crate::paths::expand(&value).to_string_lossy().into_owned()))
                     .collect();
-                let args = std::iter::once("/C".to_string()).chain(profile.windows_command(&extra)).collect();
+                let args =
+                    std::iter::once("/C".to_string()).chain(profile.windows_command(own_model, &extra)).collect();
                 ("cmd.exe".into(), args, env)
             } else {
                 let path = nucli_dir()
                     .map(|dir| format!("PATH={}:\"$PATH\" ", agents::quote(&dir.to_string_lossy())))
                     .unwrap_or_default();
-                let command = format!("{path}{}", profile.shell_command(&extra));
-                (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command], Vec::new())
+                let (command, env) = profile.shell_command(own_model, &extra);
+                let command = format!("{path}{command}");
+                (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command], env)
             }
         }
         _ => {

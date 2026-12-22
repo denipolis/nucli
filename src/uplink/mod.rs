@@ -1407,12 +1407,10 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
     }
     if catalog.control {
         let settings = settings::get(cx);
-        catalog.launchers.extend(settings.agents.iter().filter(|profile| profile.is_launchable()).map(|profile| {
-            RemoteLauncher {
-                name: profile.name.clone(),
-                agent: true,
-                command: crate::agents::command_name(&profile.executable),
-            }
+        catalog.launchers.extend(settings.offered().map(|profile| RemoteLauncher {
+            name: profile.name.clone(),
+            agent: true,
+            command: crate::agents::command_name(&profile.executable),
         }));
         catalog.launchers.extend(settings.shells.iter().filter(|shell| shell.is_launchable()).map(|shell| {
             RemoteLauncher { name: shell.name.clone(), agent: false, command: crate::agents::command_name(&shell.path) }

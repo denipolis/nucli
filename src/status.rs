@@ -104,6 +104,7 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
             screen: job.screen.clone(),
             dirs: dirs.clone(),
             usage: usage
+                && job.own.as_ref().is_none_or(AgentProfile::reports_usage)
                 && !(kind == Some(AgentKind::Claude)
                     && job.own.as_ref().is_some_and(|profile| crate::usage::other_api(&profile.env))),
         })

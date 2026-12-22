@@ -80,9 +80,7 @@ impl Agents {
     pub fn of(workspace: &Workspace, settings: &settings::Settings) -> Agents {
         let nucleus = &settings.nucleus;
         let allowed: Vec<AgentProfile> = settings
-            .agents
-            .iter()
-            .filter(|profile| profile.is_launchable())
+            .offered()
             .filter(|profile| nucleus.agents.as_ref().is_none_or(|names| names.contains(&profile.name)))
             .cloned()
             .collect();
@@ -206,6 +204,10 @@ pub(crate) fn prepare(
 
 pub fn profiles(cx: &App) -> Vec<AgentProfile> {
     settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()).cloned().collect()
+}
+
+pub fn offered(workspace: &str, cx: &App) -> Vec<AgentProfile> {
+    settings::of(cx, workspace).offered().cloned().collect()
 }
 
 impl Store {
@@ -736,7 +738,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         return;
     }
     let theme = crate::ui::theme(cx);
-    let profiles = profiles(cx);
+    let profiles = offered(&view.workspace, cx);
     let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
     let last = remembered.or(view.store(cx).last_agent.clone());
     let initial = profiles.iter().position(|profile| Some(&profile.name) == last.as_ref()).unwrap_or(0);
@@ -744,7 +746,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .into_iter()
         .enumerate()
         .map(|(index, profile)| {
-            let (glyph, color) = icons::agent(&agents::command_name(&profile.executable));
+            let (glyph, color) = profile.icon();
             let mut item = palette::Item::new(profile.name.clone(), {
                 let profile = profile.clone();
                 move |view, window, cx| {

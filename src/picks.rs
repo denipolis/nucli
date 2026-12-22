@@ -64,6 +64,12 @@ impl Picks {
         }
     }
 
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(pick) = self.0.remove(from) {
+            self.0.insert(to.into(), pick);
+        }
+    }
+
     pub fn boost(&self, key: &str, now: u64) -> i32 {
         self.0.get(key).map_or(0, |pick| frecency(pick, now))
     }

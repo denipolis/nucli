@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::row::{Press, Row, Sheet, act, link};
-use super::{SettingsPage, keys, open_page, query, shared_line};
+use super::{SettingsPage, agents, keys, open_page, query, shared_line};
 use crate::commands::COMMANDS;
 use crate::icons;
 use crate::menu;
@@ -152,15 +152,32 @@ pub fn named(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<Workspac
     let names = entries(cx, setting.key);
     let matching: Vec<String> = names.iter().filter(|name| sheet.wants(name)).cloned().collect();
     let rows = if matching.is_empty() { vec![setting.name.to_string()] } else { matching };
+    let agents = settings::get(cx).agents.clone();
     for (index, name) in rows.into_iter().enumerate() {
-        let id = SharedString::from(format!("{}-found-{index}", setting.key));
-        let control = link(id.clone(), "Open", &sheet.theme)
-            .on_click(cx.listener(move |view, _, window, cx| go(view, setting.page, None, window, cx)));
+        let agent = agents.iter().find(|agent| setting.key == "agents" && agent.name == name);
+        let id =
+            agent.map_or_else(|| format!("{}-found-{index}", setting.key).into(), |agent| agents::row(&agent.name));
+        let icon = agent.map(|agent| agent.icon());
+        let agent = agent.map(|agent| agent.name.clone());
+        let open = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+            go(view, setting.page, None, window, cx);
+            if let Some(agent) = &agent {
+                agents::open(view, agent, window, cx);
+            }
+        };
+        let control = link(SharedString::from(format!("{id}-open")), "Open", &sheet.theme).on_click(cx.listener({
+            let open = open.clone();
+            move |view, _, window, cx| open(view, window, cx)
+        }));
         let row = Row::new(id, name, control).act(act(move |press, view, window, cx| {
             if press == Press::Open {
-                go(view, setting.page, None, window, cx);
+                open(view, window, cx);
             }
         }));
+        let row = match icon {
+            Some((glyph, color)) => row.glyph(glyph, color.color(sheet.theme.dark)),
+            None => row,
+        };
         sheet.push(row, cx);
     }
 }

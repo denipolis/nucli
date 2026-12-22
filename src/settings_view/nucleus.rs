@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use super::row::{self, Press, Row, Sheet, act, switch};
 use super::{Blank, edit_field, field, frame_row};
-use crate::icons;
 use crate::settings;
 use crate::settings_list::Setting;
 use crate::window::WorkspaceView;
@@ -48,7 +47,7 @@ pub fn prompt(
     sheet.push(row, cx);
 }
 
-fn names(value: &Value, all: &[String]) -> Vec<String> {
+pub fn names(value: &Value, all: &[String]) -> Vec<String> {
     match value.as_array() {
         Some(names) => names.iter().filter_map(Value::as_str).map(String::from).collect(),
         None => all.to_vec(),
@@ -59,12 +58,12 @@ fn inherited(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
     if workspace.is_some() { settings::value(None, path, cx) } else { settings::default_value(path) }
 }
 
-fn all_names(cx: &App) -> Vec<String> {
+pub fn all_names(cx: &App) -> Vec<String> {
     let agents = &settings::get(cx).agents;
     agents.iter().filter(|profile| profile.is_launchable()).map(|profile| profile.name.clone()).collect()
 }
 
-fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
+pub fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
     let all = all_names(cx);
     let allowed = names(&settings::value(workspace, &AGENTS, cx), &all);
     let next: Vec<String> =
@@ -78,7 +77,7 @@ fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
     }
 }
 
-fn parse(text: &str) -> Vec<String> {
+pub fn parse(text: &str) -> Vec<String> {
     text.split(',').map(str::trim).filter(|model| !model.is_empty()).map(String::from).collect()
 }
 
@@ -138,7 +137,7 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             .gap(px(10.0))
             .child(toggle)
             .when_some(input, |this, input| this.child(row::field(&input, sheet.grid.field, limited, &theme)));
-        let (glyph, color) = icons::agent(&crate::agents::command_name(&profile.executable));
+        let (glyph, color) = profile.icon();
         let mut line = Row::new(row.clone(), name.clone(), control)
             .glyph(glyph, color.color(theme.dark))
             .help(if takes_model {
