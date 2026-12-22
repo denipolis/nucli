@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use nucli_core::chips::Branch;
+
 use crate::agents::{AgentKind, AgentProfile};
 
 fn reports() -> PathBuf {
@@ -9,13 +11,18 @@ fn reports() -> PathBuf {
 
 fn extension(reports: &str) -> String {
     format!(
-        r#"import {{ mkdirSync, writeFileSync }} from "node:fs";
+        r#"import {{ existsSync, mkdirSync, statSync, writeFileSync }} from "node:fs";
 
 export default function (pi) {{
-  pi.on("session_start", (_event, context) => {{
+  const report = (context, branch) => {{
     const manager = context.sessionManager;
     mkdirSync({reports}, {{ recursive: true }});
-    writeFileSync(`${{{reports}}}/${{process.pid}}.json`, JSON.stringify({{ id: manager.getSessionId(), file: manager.getSessionFile() }}));
+    writeFileSync(`${{{reports}}}/${{process.pid}}.json`, JSON.stringify({{ id: manager.getSessionId(), file: manager.getSessionFile(), ...branch }}));
+  }};
+  pi.on("session_start", (_event, context) => report(context));
+  pi.on("session_tree", (event, context) => {{
+    const file = context.sessionManager.getSessionFile();
+    report(context, {{ leaf: event.newLeafId, size: existsSync(file) ? statSync(file).size : 0 }});
   }});
 }}
 "#
@@ -39,6 +46,7 @@ pub fn arguments(profile: &AgentProfile) -> Vec<String> {
 pub struct Reported {
     pub id: String,
     pub file: Option<PathBuf>,
+    pub branch: Option<Branch>,
 }
 
 pub fn reported(pid: u32, since: SystemTime) -> Option<Reported> {
@@ -47,5 +55,6 @@ pub fn reported(pid: u32, since: SystemTime) -> Option<Reported> {
         return None;
     }
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    Some(Reported { id: json["id"].as_str()?.to_string(), file: json["file"].as_str().map(PathBuf::from) })
+    let branch = json["size"].as_u64().map(|size| Branch { leaf: json["leaf"].as_str().map(String::from), size });
+    Some(Reported { id: json["id"].as_str()?.to_string(), file: json["file"].as_str().map(PathBuf::from), branch })
 }

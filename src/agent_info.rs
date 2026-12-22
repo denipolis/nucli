@@ -45,7 +45,7 @@ type Located = HashMap<(u32, Option<String>), PathBuf>;
 
 static LOCATED: Mutex<Option<Located>> = Mutex::new(None);
 
-type Listed = Vec<(Entry, Option<u64>)>;
+type Listed = Vec<(Entry, Option<u64>, bool)>;
 
 static PI_MODELS: Mutex<Option<crate::usage::Cache<Listed>>> = Mutex::new(None);
 
@@ -68,6 +68,7 @@ pub fn probe(request: &Request) -> AgentInfo {
     } else if let Some(reported) =
         (agent.kind == AgentKind::Pi).then(|| crate::pi::reported(request.pid, since(request))).flatten()
     {
+        info.branch = reported.branch;
         (reported.file.filter(|file| file.is_file()), Some(reported.id))
     } else {
         (
@@ -601,7 +602,10 @@ fn pi_models(config: &Path, found: &mut Found) {
         let listed = pi_listed(&String::from_utf8_lossy(&output.stdout));
         (!listed.is_empty()).then_some(listed)
     });
-    for (entry, window) in listed {
+    for (entry, window, thinks) in listed {
+        if !thinks {
+            found.efforts.entry(entry.name.clone()).or_insert_with(|| vec!["off".into()]);
+        }
         if let Some(window) = window {
             found.windows.entry(entry.name.clone()).or_insert(window);
         }
@@ -614,14 +618,15 @@ fn pi_listed(text: &str) -> Listed {
     let mut listed: Listed = Vec::new();
     for row in rows {
         let columns: Vec<&str> = row.split_whitespace().collect();
-        let [_, id, context, ..] = columns[..] else { continue };
+        let [_, id, context, _, thinking, ..] = columns[..] else { continue };
         let (number, scale) = match context.strip_suffix(['K', 'k']) {
             Some(number) => (number, 1000.0),
             None => context.strip_suffix('M').map_or((context, 1.0), |number| (number, 1000000.0)),
         };
         let window = number.parse::<f64>().ok().map(|value| (value * scale) as u64);
-        if !listed.iter().any(|(known, _)| known.name == id) {
-            listed.push((Entry { name: id.to_string(), detail: id.to_string(), ..Default::default() }, window));
+        if !listed.iter().any(|(known, ..)| known.name == id) {
+            let entry = Entry { name: id.to_string(), detail: id.to_string(), ..Default::default() };
+            listed.push((entry, window, thinking != "no"));
         }
     }
     listed

@@ -132,7 +132,8 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
         };
         let format = agent_info::format(&info.agent)?;
         let length = std::fs::metadata(path).ok()?.len();
-        (previous.as_ref() != Some(path) || Some(length) != *known)
+        let branched = info.branch.as_ref().is_some_and(|branch| crate::messages::branch(path, branch));
+        (branched || previous.as_ref() != Some(path) || Some(length) != *known)
             .then(|| (length, crate::messages::read(path, format)))
     });
     let outputs = job.outputs.iter().map(|path| (path.clone(), claude::output(path))).collect();

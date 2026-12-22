@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::theme::Theme;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub leaf: Option<String>,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentInfo {
@@ -21,6 +27,8 @@ pub struct AgentInfo {
     pub started: Option<SystemTime>,
     #[serde(skip)]
     pub transcript: Option<PathBuf>,
+    #[serde(skip)]
+    pub branch: Option<Branch>,
     pub conversation: Option<String>,
     pub compactions: usize,
     pub compacting: bool,

@@ -394,6 +394,19 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
     tail.log.messages.clone()
 }
 
+pub fn branch(path: &Path, branch: &nucli_core::chips::Branch) -> bool {
+    read(path, Format::Pi);
+    let mut guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(tail) = guard.as_mut().and_then(|tails| tails.get_mut(path)) else { return false };
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    if tail.tree.tip == branch.leaf || file.metadata().map(|meta| meta.len()).ok() != Some(branch.size) {
+        return false;
+    }
+    tail.tree.tip = branch.leaf.clone();
+    tail.log = tail.tree.replay(&file, Format::Pi, tail.log.sidechain);
+    true
+}
+
 fn note_notices(line: &str, notices: &mut HashMap<String, Option<std::time::SystemTime>>) {
     let at = serde_json::from_str::<Value>(line)
         .ok()
@@ -1688,6 +1701,27 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn follows_the_branch_pi_navigated_to() {
+        let path = std::env::temp_dir().join("nucli-pi-branch.jsonl");
+        let line = |id: &str, parent: &str, text: &str| {
+            format!(
+                "{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":{parent},\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+            )
+        };
+        let text = line("a", "null", "one") + &line("b", "\"a\"", "two");
+        std::fs::write(&path, &text).unwrap();
+        let to =
+            |leaf: Option<&str>| nucli_core::chips::Branch { leaf: leaf.map(String::from), size: text.len() as u64 };
+        let shown = || read(&path, Format::Pi).into_iter().map(|message| message.text).collect::<Vec<_>>();
+        assert!(branch(&path, &to(Some("a"))));
+        assert_eq!(shown(), ["one"]);
+        assert!(!branch(&path, &to(Some("a"))));
+        assert!(branch(&path, &to(None)));
+        assert!(shown().is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

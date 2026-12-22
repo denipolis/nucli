@@ -246,6 +246,7 @@ pub struct Chat {
     cache_gate: CacheGate,
     cache_focus: Option<gpui::FocusHandle>,
     dialog: bool,
+    printed: bool,
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
@@ -400,6 +401,11 @@ fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
 fn clear_input(sent: &[Sent]) -> Vec<u8> {
     let lines: usize = sent.iter().map(|sent| sent.typed().lines().count() + 1).sum();
     std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
+}
+
+fn pi_prints(command: &str) -> bool {
+    matches!(command.trim(), "/session" | "/hotkeys" | "/name" | "/changelog" | "/export" | "/share")
+        || command.starts_with("/export ")
 }
 
 fn to_latest(list: &ListState) {
@@ -1495,6 +1501,11 @@ impl Session {
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_commands(window, cx);
         self.settle_pi_dialog(cx);
+        if std::mem::take(&mut self.chat.printed) && self.chat.shown {
+            self.chat.shown = false;
+            cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
+            cx.notify();
+        }
         let now = crate::terminal::now_ms();
         let slash =
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
@@ -1873,11 +1884,13 @@ impl Session {
         }
         self.chat.stepped = None;
         cx.notify();
+        let printed = pi && pi_prints(&self.chat.outgoing.last().map(Sent::typed).unwrap_or_default());
         if slash && pi {
             cx.spawn(async move |session, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
                 let _ = session.update(cx, |session, cx| {
                     let before = session.chat.outgoing.len();
+                    session.chat.printed |= printed;
                     session
                         .chat
                         .outgoing
