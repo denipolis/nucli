@@ -851,7 +851,8 @@ pub(crate) fn codex_screen_prompt(screen: &str) -> Option<String> {
             .join(" ");
         return Some(format!("!{}", command.split_whitespace().collect::<Vec<_>>().join(" ")));
     }
-    let welcome = history.iter().filter(|line| !line.is_empty()).count() <= 1
+    let art = |line: &&str| line.chars().all(|c| c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c));
+    let welcome = history.iter().filter(|line| !art(line)).count() <= 1
         || history.iter().any(|line| {
             line.starts_with("Tip:")
                 || line.starts_with("To get started,")
@@ -952,6 +953,12 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_codex_welcome_with_its_logo_is_fresh() {
+        let screen = ">_ OpenAI Codex (v0.179.0)\n   /tmp/project\n\n   ⢀⣀⣤⣶\n   ⠈⠻⣿⣿\n\n› Ask Codex to do anything";
+        assert_eq!(codex_screen_prompt(screen), Some(String::new()));
     }
 
     #[test]
