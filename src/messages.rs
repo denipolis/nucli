@@ -1317,7 +1317,8 @@ fn codex_item(item: &Value, log: &mut Log) {
         }
     }
     let output = item["aggregated_output"].as_str().or(item["stdout"].as_str()).unwrap_or_default().to_string();
-    let failed = item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0);
+    let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
+        || item["exit_code"].as_i64().is_some_and(|code| code != 0);
     let text = if output.trim().is_empty() && !failed { "Done".to_string() } else { summary(&output) };
     log.result(id, text, &output, failed);
 }
@@ -1388,8 +1389,12 @@ fn codex(json: &Value, log: &mut Log) {
             let raw = text_of(&payload["output"]);
             let parsed = serde_json::from_str::<Value>(&raw).ok();
             let output = parsed.as_ref().and_then(|value| value["output"].as_str()).unwrap_or(&raw);
-            let failed =
-                parsed.as_ref().and_then(|value| value["metadata"]["exit_code"].as_i64()).is_some_and(|code| code != 0);
+            let failed = output.starts_with("Script failed")
+                || output.starts_with("aborted by user")
+                || parsed
+                    .as_ref()
+                    .and_then(|value| value["metadata"]["exit_code"].as_i64())
+                    .is_some_and(|code| code != 0);
             log.result(payload["call_id"].as_str().unwrap_or_default(), summary(output), output, failed);
         }
         _ => {}
@@ -2547,6 +2552,21 @@ mod tests {
         ];
         let messages = parse(Format::Codex, lines.into_iter());
         assert_eq!(roles(&messages), vec![(Role::Tool, "exec_command sleep 60")]);
+    }
+
+    #[test]
+    fn marks_a_failed_codex_script() {
+        let lines = [
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"e1","input":"nope("}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"e1","output":[{"type":"input_text","text":"Script failed\n"},{"type":"input_text","text":"SyntaxError"}]}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.into_iter());
+        assert!(messages[0].call.as_ref().unwrap().failed);
+        let declined = [
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"e1","input":"nope("}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"e1","output":"aborted by user after 13.2s"}}"#,
+        ];
+        assert!(parse(Format::Codex, declined.into_iter())[0].call.as_ref().unwrap().failed);
     }
 
     #[test]
