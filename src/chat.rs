@@ -1415,7 +1415,7 @@ impl Session {
         }
         if self.is_running()
             && self.is_codex()
-            && let Some(top) = lines.iter().rposition(|line| codex::status_panel(line))
+            && let Some(top) = lines.iter().rposition(|line| codex::status_panel(line) || codex::resume_panel(line))
         {
             return Some((top, lines.iter().rposition(|line| !line.trim().is_empty()).unwrap_or(top)));
         }
@@ -1439,17 +1439,22 @@ impl Session {
         let slash =
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
         let waiting = self.activity == Activity::Waiting;
-        let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting));
-        let screen = self.agent().is_some_and(|agent| agent.screen_menu) && self.remote.is_none();
+        let is_codex = self.is_codex();
+        let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting || is_codex));
+        let screen = (self.agent().is_some_and(|agent| agent.screen_menu) || is_codex) && self.remote.is_none();
         if !watch || !self.is_running() || !screen {
             return;
         }
         let lines = self.terminal.screen_lines();
         let peek = self.chat.peek;
+        let resume = is_codex && lines.iter().any(|line| codex::resume_panel(line));
+        if is_codex && peek == Peek::Off && !resume {
+            return;
+        }
         if peek == Peek::Off && crate::strip::limit_wait(&lines).is_some() {
             return;
         }
-        if self.input_box(&lines).is_some() {
+        if (is_codex && !resume) || (!is_codex && self.input_box(&lines).is_some()) {
             if peek == Peek::Off {
                 return;
             }
@@ -1462,7 +1467,7 @@ impl Session {
                 return;
             }
             self.chat.shown = true;
-        } else if peek == Peek::Off && (slash || self.asked(&lines).is_none()) {
+        } else if peek == Peek::Off && (resume || slash || self.asked(&lines).is_none()) {
             self.chat.peek = Peek::Terminal;
             self.chat.shown = false;
         } else {
@@ -4780,6 +4785,10 @@ mod tests {
         );
         assert!(codex::confirms(&form));
         assert!(codex::pending_questions(&form).is_none());
+        let resume = screen(
+            " Resume a previous session\n\n Type to search\n\n  › 2m ago    Scratch conversation\n\n enter resume   ⌃a archive   esc exit\n ⌃o comfy   ⌃t preview   ⌃e exp   ↑/↓ browse",
+        );
+        assert!(codex::confirms(&resume));
     }
 
     #[test]

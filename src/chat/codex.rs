@@ -6,15 +6,20 @@ pub(crate) fn status_panel(line: &str) -> bool {
     })
 }
 
+pub(super) fn resume_panel(line: &str) -> bool {
+    screen_text(line) == "Resume a previous session"
+}
+
 pub(super) fn nudges(lines: &[String]) -> bool {
     lines.iter().any(|line| screen_text(line) == "Approaching rate limits")
 }
 
 pub(super) fn confirms(lines: &[String]) -> bool {
-    lines.iter().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| {
-        let text = screen_text(line).to_lowercase();
-        (text.contains("enter") && text.contains("esc") && !text.contains("interrupt")) || async_question(line)
-    })
+    lines.iter().any(|line| resume_panel(line))
+        || lines.iter().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| {
+            let text = screen_text(line).to_lowercase();
+            (text.contains("enter") && text.contains("esc") && !text.contains("interrupt")) || async_question(line)
+        })
 }
 
 pub(super) fn async_question(line: &str) -> bool {
@@ -149,7 +154,7 @@ pub(super) fn receipt<'a>(sent: &str, line: &'a str) -> Option<Result<(), &'a st
     }
     let accepted = match name {
         "/status" => status_panel(line),
-        "/resume" => text == "Resume a previous session",
+        "/resume" => resume_panel(line),
         "/model" => match model {
             None => matches!(text, "Select Model" | "Select Model and Effort"),
             Some(model) => output
