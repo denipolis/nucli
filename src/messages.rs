@@ -693,10 +693,9 @@ impl Log {
     fn settle_late(&mut self, id: &str) {
         let Some(&new) = self.calls.get(id) else { return };
         let Some(detail) = self.messages[new].call.as_ref().map(|call| call.detail.clone()) else { return };
-        let Some(old) = self.messages[..new]
-            .iter()
-            .position(|message| message.call.as_ref().is_some_and(|call| call.name == "exec" && call.detail == detail))
-        else {
+        let Some(old) = self.messages[..new].iter().position(|message| {
+            message.call.as_ref().is_some_and(|call| call.name == "exec" && call.done == 0 && call.detail == detail)
+        }) else {
             return;
         };
         if new + 1 == self.messages.len()
