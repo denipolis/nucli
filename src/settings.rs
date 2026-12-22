@@ -33,6 +33,7 @@ pub enum StatusChips {
     #[default]
     Focused,
     EveryPane,
+    Off,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]

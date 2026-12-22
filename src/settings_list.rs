@@ -519,12 +519,12 @@ pub static SETTINGS: &[Setting] = &[
         .words("breadcrumbs"),
     Setting::new(
         Page::Chips,
-        "Placement",
+        "Bar",
         "status_chips",
         "Show under",
-        Control::Choice(&[("Focused pane", "focused"), ("Every pane", "every_pane")]),
+        Control::Choice(&[("Focused pane", "focused"), ("Every pane", "every_pane"), ("Off", "off")]),
     )
-    .words("split"),
+    .words("split hide bar status none"),
     Setting::new(Page::Chips, "Chips", "hidden_chips", "Hidden chips", Control::Custom)
         .words("folder branch changes program skills model context session mcp"),
     Setting::new(Page::Chips, "Chips", "chip_order", "Order of the chips", Control::Custom),

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, PromptLevel, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
@@ -26,7 +27,9 @@ use nucli_core::chips::{duration, level, running, tokens};
 type Chips = Vec<(Chip, AnyElement)>;
 
 #[derive(Clone, Copy)]
-struct DraggedChip(Chip);
+pub struct DraggedChip(pub Chip);
+
+pub const BARS: [&str; 2] = ["Terminals and agents", "File view"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Chip {
@@ -103,14 +106,51 @@ impl Chip {
         chips
     }
 
-    fn move_to(self, target: Chip, cx: &mut App) {
+    pub fn move_to(self, target: Chip, cx: &mut App) {
         let mut order = Chip::ordered(cx);
         let Some(index) = order.iter().position(|chip| *chip == target).filter(|_| self != target) else {
             return;
         };
         order.retain(|chip| *chip != self);
         order.insert(index, self);
-        settings::update(cx, |settings| settings.chip_order = order.iter().map(|chip| chip.id().to_string()).collect());
+        save_order(&order, cx);
+    }
+
+    pub fn move_last(self, cx: &mut App) {
+        let mut order = Chip::ordered(cx);
+        order.retain(|chip| *chip != self);
+        order.push(self);
+        save_order(&order, cx);
+    }
+
+    pub fn shift(self, forward: bool, cx: &mut App) {
+        let near: Vec<Chip> =
+            Chip::ordered(cx).into_iter().filter(|chip| chip.bar() == self.bar() && chip.shown(cx)).collect();
+        let Some(index) = near.iter().position(|chip| *chip == self) else { return };
+        let next = if forward { Some(index + 1) } else { index.checked_sub(1) };
+        if let Some(target) = next.and_then(|next| near.get(next)) {
+            self.move_to(*target, cx);
+        }
+    }
+
+    pub fn reset_bar(bar: &str, cx: &mut App) {
+        settings::update(cx, |settings| {
+            let other = |id: &String| Chip::from_id(id).is_none_or(|chip| chip.bar() != bar);
+            settings.chip_order.retain(other);
+            settings.hidden_chips.retain(other);
+            if Chip::Usage.bar() == bar {
+                settings.usage_limits = false;
+            }
+        });
+    }
+
+    pub fn bar(self) -> &'static str {
+        BARS[usize::from(self.group() == "File view")]
+    }
+
+    pub fn about(self) -> String {
+        let only = if self.group() == "Agent" { ". Only for agents" } else { "" };
+        format!("{}{only}", self.hint())
     }
 
     pub fn title(self) -> &'static str {
@@ -192,6 +232,18 @@ impl Chip {
     }
 }
 
+fn order_ids(order: &[Chip]) -> Vec<String> {
+    let own = |chip: &Chip| {
+        let bar = |known: &Chip| known.bar() == chip.bar();
+        !order.iter().copied().filter(bar).eq(Chip::ALL.into_iter().filter(bar))
+    };
+    order.iter().filter(|chip| own(chip)).map(|chip| chip.id().to_string()).collect()
+}
+
+fn save_order(order: &[Chip], cx: &mut App) {
+    settings::update(cx, |settings| settings.chip_order = order_ids(order));
+}
+
 pub fn ask_usage(window: &mut Window, cx: &mut App) {
     let actions = ["Turn On", "Details", "Cancel"];
     let answer = window.prompt(PromptLevel::Info, "Show usage limits?", Some(USAGE_NOTICE), &actions, cx);
@@ -211,8 +263,11 @@ const USAGE_NOTICE: &str = "Some agents report their usage limits only through t
 const USAGE_DETAILS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/USAGE_LIMITS.md");
 
 fn frame(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    shape(theme).id(id)
+}
+
+fn shape(theme: &Theme) -> Div {
     div()
-        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -226,6 +281,57 @@ fn frame(id: &'static str, theme: &Theme) -> Stateful<Div> {
 
 fn chip(id: &'static str, glyph: &'static str, theme: &Theme) -> Stateful<Div> {
     frame(id, theme).child(div().flex_none().text_color(theme.muted).child(glyph))
+}
+
+pub fn sample(kind: Chip, theme: &Theme) -> Div {
+    let glyph = match kind {
+        Chip::Folder => icons::FOLDER,
+        Chip::Branch => icons::BRANCH,
+        Chip::Changes => "±",
+        Chip::Program => icons::PLAY,
+        Chip::Uplink => icons::UPLINK,
+        Chip::Skills => SKILLS,
+        Chip::Instructions => INSTRUCTIONS,
+        Chip::Model => MODEL,
+        Chip::Context => icons::GAUGE,
+        Chip::Usage => LIMITS,
+        Chip::Mcp => MCP,
+        Chip::Session => CLOCK,
+        Chip::Language => icons::FILE,
+        Chip::Commit => icons::COMMIT,
+        Chip::Position | Chip::FileChanges => "",
+    };
+    let lines = |files: &'static str| {
+        div()
+            .flex()
+            .gap(px(4.0))
+            .child(files)
+            .child(div().text_color(theme.green).child("+24"))
+            .child(div().text_color(theme.red).child("-6"))
+    };
+    let value = match kind {
+        Chip::Changes => lines("3"),
+        Chip::FileChanges => lines("Lines"),
+        _ => div().child(match kind {
+            Chip::Folder => "~/garden",
+            Chip::Branch => "main",
+            Chip::Program => "node",
+            Chip::Uplink => "Laptop",
+            Chip::Skills => "Skills 4",
+            Chip::Instructions => "AGENTS.md",
+            Chip::Model => "Model, high",
+            Chip::Context => "Context 42%",
+            Chip::Usage => "5h 30%  7d 12%",
+            Chip::Mcp => "MCP 2",
+            Chip::Session => "1h 5m",
+            Chip::Position => "Ln 12, Col 4",
+            Chip::Language => "Rust",
+            _ => "a1b2c3d",
+        }),
+    };
+    shape(theme)
+        .when(!glyph.is_empty(), |this| this.child(div().flex_none().text_color(theme.muted).child(glyph)))
+        .child(value)
 }
 
 fn clickable(element: Stateful<Div>, kind: Chip, theme: &Theme, cx: &Context<WorkspaceView>) -> Stateful<Div> {
@@ -827,7 +933,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
         .and_then(SettingsError::text)
         .or_else(|| cx.try_global::<crate::commands::Keys>().and_then(|keys| keys.error.clone()))
         .or_else(|| cx.try_global::<crate::theme::Themes>().and_then(|themes| themes.error.clone()));
-    let focused = !every_pane(cx) && view.settings.is_none();
+    let focused = settings::get(cx).status_chips == StatusChips::Focused && view.settings.is_none();
     let file_shown = focused && view.file_shown(cx);
     let session = if focused && !file_shown { view.selected_session(cx) } else { None };
     let theme = session.as_ref().map(|session| session_theme(session, cx)).unwrap_or_else(|| ui::theme(cx));
@@ -846,8 +952,6 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
     (session.is_some() || !chips.is_empty()).then(|| fill(row(&theme, cx), chips, chat).into_any_element())
 }
 
-use gpui::prelude::FluentBuilder;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,5 +964,17 @@ mod tests {
         unique.dedup();
         assert_eq!(ids.len(), unique.len());
         assert!(ids.iter().all(|id| Chip::from_id(id).is_some()));
+    }
+
+    #[test]
+    fn only_a_bar_with_its_own_order_is_saved() {
+        let mut order = Chip::ALL.to_vec();
+        assert!(order_ids(&order).is_empty());
+        order.swap(14, 15);
+        assert_eq!(order_ids(&order), ["position", "language", "commit", "file_changes"]);
+        order.swap(14, 15);
+        order.retain(|chip| *chip != Chip::Position);
+        order.insert(0, Chip::Position);
+        assert!(order_ids(&order).is_empty());
     }
 }
