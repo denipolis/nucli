@@ -1194,8 +1194,12 @@ fn claude(json: &Value, log: &mut Log) {
     }
 }
 
+fn codex_reply(text: &str) -> String {
+    text.replace("<proposed_plan>", "**Proposed plan**\n").replace("</proposed_plan>", "").trim().to_string()
+}
+
 fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source: CodexSource) {
-    let text = if role == Role::User { codex_user_text(text) } else { Some(text.trim().to_string()) };
+    let text = if role == Role::User { codex_user_text(text) } else { Some(codex_reply(text)) };
     let Some(text) = text.filter(|text| !text.is_empty()) else { return };
     let id = id.filter(|id| !id.is_empty());
     if let Some(index) = id.and_then(|id| log.codex_ids.get(id)).copied() {
@@ -1813,6 +1817,13 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn shows_a_codex_proposed_plan_without_its_tags() {
+        let line = r##"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"<proposed_plan>\n# Fake plan\n</proposed_plan>"}]}}"##;
+        let messages = parse(Format::Codex, [line].into_iter());
+        assert_eq!(messages[0].text, "**Proposed plan**\n\n# Fake plan");
     }
 
     #[test]
