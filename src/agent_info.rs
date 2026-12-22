@@ -766,6 +766,9 @@ fn claimed(path: &Path, taken: &[String]) -> bool {
 
 fn shown(screen: &str, prompt: &str) -> bool {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(command) = prompt.strip_prefix('!') {
+        return words(screen).contains(&format!("• You ran {}", words(command).chars().take(39).collect::<String>()));
+    }
     let prompt: String = words(prompt).chars().take(40).collect();
     !prompt.is_empty() && words(screen).contains(&prompt)
 }
@@ -824,6 +827,14 @@ pub(crate) fn codex_screen_prompt(screen: &str) -> Option<String> {
         let text = history[first].trim_start_matches('›');
         let prompt = std::iter::once(text).chain(history[first + 1..].iter().copied()).collect::<Vec<_>>().join(" ");
         return Some(prompt.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    if let Some(first) = history.iter().position(|line| line.starts_with("• You ran ")) {
+        let text = history[first].strip_prefix("• You ran ")?;
+        let command = std::iter::once(text)
+            .chain(history[first + 1..].iter().copied().take_while(|line| !line.is_empty() && !line.starts_with('└')))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(format!("!{}", command.split_whitespace().collect::<Vec<_>>().join(" ")));
     }
     let welcome = history.iter().filter(|line| !line.is_empty()).count() <= 1
         || history.iter().any(|line| {
@@ -1197,6 +1208,30 @@ mod tests {
         let status = format!("│ >_ Session status │\n│ Session: {id} │");
         assert_eq!(search(&status, &[]), Some(empty));
         assert_eq!(search(&status, &[id.into()]), None);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn matches_a_codex_conversation_started_with_a_shell_command() {
+        let home = temp_dir("codex-shell-first");
+        let now = SystemTime::now();
+        let (year, month, day) = civil(now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 / 86400);
+        let folder = home.join(format!("sessions/{year:04}/{month:02}/{day:02}"));
+        let id = "01900000-0000-7000-8000-000000000001";
+        let path = folder.join(format!("rollout-{id}.jsonl"));
+        write(
+            &path,
+            &format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/work\"}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"<user_shell_command>\\n<command>\\nprintf fresh-shell\\n</command>\\n<result>\\nOutput:\\nfresh-shell\\n</result>\\n</user_shell_command>\"}}]}}}}"
+            ),
+        );
+        let screen = "  >_ OpenAI Codex (v0.179.0)\n     /work\n\n• You ran printf fresh-shell\n  └ fresh-shell\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work";
+        assert_eq!(codex_screen_prompt(screen).as_deref(), Some("!printf fresh-shell"));
+        assert_eq!(history::codex_thread(&path).1.as_deref(), Some("!printf fresh-shell"));
+        assert_eq!(
+            codex_rollout(&home, Path::new("/work"), None, now - Duration::from_secs(60), &[], Some(screen)),
+            Some(path)
+        );
         fs::remove_dir_all(home).unwrap();
     }
 

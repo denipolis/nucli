@@ -1145,6 +1145,13 @@ pub(crate) fn codex_user_text(text: &str) -> Option<String> {
     .then_some(text)
 }
 
+pub(crate) fn codex_shell_command(text: &str) -> Option<(&str, &str)> {
+    let record = tag(text, "user_shell_command").filter(|_| text.trim_start().starts_with("<user_shell_command>"))?;
+    let command = tag(record, "command").unwrap_or_default();
+    let result = tag(record, "result").unwrap_or_default();
+    Some((command, result.split_once("Output:").map_or("", |(_, output)| output)))
+}
+
 fn codex_event(payload: &Value, log: &mut Log) {
     match payload["type"].as_str() {
         Some("item_completed") => {
@@ -1265,11 +1272,10 @@ fn codex(json: &Value, log: &mut Log) {
     match (payload["type"].as_str(), payload["role"].as_str()) {
         (Some("message"), Some("user")) => {
             let text = text_of(&payload["content"]);
-            match tag(&text, "user_shell_command").filter(|_| text.trim_start().starts_with("<user_shell_command>")) {
-                Some(record) => {
-                    let result = tag(record, "result").unwrap_or_default();
-                    log.say(Role::User, &format!("!{}", tag(record, "command").unwrap_or_default()));
-                    log.attach(Command::Shell, result.split_once("Output:").map_or("", |(_, output)| output));
+            match codex_shell_command(&text) {
+                Some((command, output)) => {
+                    log.say(Role::User, &format!("!{command}"));
+                    log.attach(Command::Shell, output);
                 }
                 None => codex_message(log, Role::User, &text, id, CodexSource::Response),
             }

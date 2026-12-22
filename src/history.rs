@@ -294,7 +294,7 @@ fn save_cache() {
 }
 
 fn cache_file() -> PathBuf {
-    paths::cache_dir().join("history-2.json")
+    paths::cache_dir().join("history-3.json")
 }
 
 fn read_prefix(path: &Path, limit: u64) -> String {
@@ -340,6 +340,7 @@ pub fn codex_thread(path: &Path) -> (Option<PathBuf>, Option<String>) {
 
 fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
     let mut meta = Meta { modified, length: None, id: None, cwd: None, title: None };
+    let mut shell = None;
     for line in read_prefix(path, 524288).lines() {
         let Ok(json) = serde_json::from_str::<Value>(line) else { continue };
         let payload = &json["payload"];
@@ -355,12 +356,22 @@ fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
             Some("event_msg") if meta.title.is_none() && payload["item"]["type"] == "UserMessage" => {
                 meta.title = prompt_text(&payload["item"]["content"]);
             }
+            Some("response_item") if shell.is_none() && payload["type"] == "message" && payload["role"] == "user" => {
+                shell = payload["content"].as_array().into_iter().flatten().find_map(|part| {
+                    let (command, _) = crate::messages::codex_shell_command(part["text"].as_str()?)?;
+                    if command.is_empty() {
+                        return None;
+                    }
+                    Some(format!("!{}", command.chars().take(199).collect::<String>().replace(['\r', '\n'], " ")))
+                });
+            }
             _ => {}
         }
         if meta.id.is_some() && meta.title.is_some() {
             break;
         }
     }
+    meta.title = meta.title.or(shell);
     meta
 }
 
