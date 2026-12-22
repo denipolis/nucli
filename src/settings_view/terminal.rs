@@ -281,6 +281,11 @@ fn shell_row(
     let theme = sheet.theme.clone();
     let row = SharedString::from(format!("shells.{index}"));
     let selected = sheet.selected.as_ref() == Some(&row);
+    if !shell.env.is_empty()
+        && let Some(page) = &mut view.settings
+    {
+        page.opened.insert(row.clone());
+    }
     let opened = !shell.env.is_empty() || sheet.opened.contains(&row);
     let arguments = shell.arguments.clone().unwrap_or_else(|| SHELL_ARGUMENTS.into());
     let cells = [
