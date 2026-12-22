@@ -17,7 +17,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, ui};
-pub(crate) use reply::Reply;
+pub(crate) use reply::{PREVIEW, Reply, has_reply, is_reply};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
     crate::ideas::of_note(&state.nucleus.ideas, &note.name)
@@ -106,6 +106,7 @@ pub(crate) fn checked_rows(
         let id = format!("idea-checked-{}-{}", member.id, entry.at);
         let reply = Reply::new(state, &member.id, subject, cx);
         let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx));
+        let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
         rows.push(
             note_ui::row(id, &theme)
                 .items_start()
@@ -122,6 +123,7 @@ pub(crate) fn checked_rows(
                 .children(button)
                 .into_any_element(),
         );
+        rows.extend(sent.map(|sent| div().when(!steps, |row| row.px(px(note_ui::END))).child(sent).into_any_element()));
     }
 }
 
@@ -284,9 +286,11 @@ pub(crate) fn question(
     entry: &Entry,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
-    let Event::Question { id, text, options, about, .. } = &entry.event else { unreachable!() };
+    let Event::Question { id, text, options, .. } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
-    let reply = Reply::new(state, about.as_deref().unwrap_or(&member.id), format!("question {id}: {text}"), cx);
+    let need = crate::ideas::Need::Question { owner: member, entry };
+    let (subject_idea, subject) = need.subject();
+    let reply = Reply::new(state, subject_idea, subject, cx);
     let menu = |initial| idea_question_menu(member, id, text, initial, reply.clone());
     let button = reply.as_ref().map(|reply| reply.button(format!("reply-question-{}-{id}", member.id), cx));
     let buttons = button.map(IntoElement::into_any_element).into_iter().collect();
@@ -297,6 +301,7 @@ pub(crate) fn question(
         buttons,
         &theme,
     )
+    .children(reply.as_ref().and_then(|reply| reply.sent(state, cx)))
     .nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
         return block.into_any_element();
@@ -394,6 +399,11 @@ pub(crate) fn attention_row(
         .child(prompt)
 }
 
+pub(crate) fn waiting_reply(state: &Workspace, tab: &str, question: &str, cx: &App) -> Option<Reply> {
+    let idea = state.nucleus.ideas.iter().find(|idea| idea.tab.as_deref() == Some(tab))?;
+    Reply::new(state, &idea.id, format!("question: {question}"), cx)
+}
+
 pub(crate) fn waiting_question(
     state: &Workspace,
     tab: &str,
@@ -418,13 +428,9 @@ pub(crate) fn waiting_question(
             crate::nucleus::watch(view, Some(watched.clone()), window, cx);
         },
     ));
-    let reply = state
-        .nucleus
-        .ideas
-        .iter()
-        .find(|idea| idea.tab.as_deref() == Some(tab))
-        .and_then(|idea| Reply::new(state, &idea.id, format!("question: {text}"), cx));
+    let reply = waiting_reply(state, tab, &text, cx);
     let buttons = reply.as_ref().map(|reply| reply.button(format!("reply-waiting-{tab}"), cx).into_any_element());
+    let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
     let menu = {
         let (tab, text) = (tab.to_owned(), text.clone());
         move |view: &WorkspaceView, cx: &App| {
@@ -439,8 +445,10 @@ pub(crate) fn waiting_question(
             question_menu(answer, Some(tab.clone()), &text, reply.as_ref())
         }
     };
-    let mut block =
-        attention_row(icons::QUESTION, text, who, buttons.into_iter().collect(), &theme).nucleus_menu(menu).child(open);
+    let mut block = attention_row(icons::QUESTION, text, who, buttons.into_iter().collect(), &theme)
+        .children(sent)
+        .nucleus_menu(menu)
+        .child(open);
     if state.host.is_none() || crate::uplink::remote_actions::control(&state.id, cx) {
         let key = SharedString::from(format!("idea-answer-{tab}"));
         let target = tab.to_string();
@@ -480,6 +488,7 @@ pub(crate) fn needs_rows(
     let theme = ui::theme(cx);
     let mut rows = Vec::new();
     for need in crate::ideas::needs(&state.nucleus.ideas, family, |tab| is_waiting(tab, cx)) {
+        let subject = need.subject().1;
         match need {
             crate::ideas::Need::Agent { owner, tab } => {
                 let who = (owner.id != root.id && !owner.title.is_empty()).then(|| owner.title.clone());
@@ -489,10 +498,10 @@ pub(crate) fn needs_rows(
             crate::ideas::Need::Blocker { owner, id, text, entry } => {
                 let event = Event::Unblocked { blocker: id.to_string() };
                 let (owner_id, row_id) = (owner.id.clone(), SharedString::from(format!("idea-item-{}:{id}", owner.id)));
-                let subject = format!("blocker {id}: {text}");
                 let reply = Reply::new(state, &owner_id, subject, cx);
                 let reply_button =
                     reply.as_ref().map(|reply| reply.button(format!("reply-{row_id}"), cx).into_any_element());
+                let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
                 let menu = {
                     let (owner, event, text) = (owner_id.clone(), event.clone(), prefixed(root, owner, text));
                     move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, None, reply.as_ref())
@@ -516,6 +525,7 @@ pub(crate) fn needs_rows(
                         buttons,
                         &theme,
                     )
+                    .children(sent)
                     .nucleus_menu(menu)
                     .into_any_element(),
                 );
@@ -546,6 +556,7 @@ pub(crate) fn step_rows(
         let subject = format!("step {}: {}", item.id, item.text);
         let reply = Reply::new(state, &owner, subject, cx);
         let reply_button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx).into_any_element());
+        let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
         let menu = {
             let (owner, event, text) = (owner.clone(), item.event.clone(), text.clone());
             move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, quote.clone(), reply.as_ref())
@@ -575,6 +586,7 @@ pub(crate) fn step_rows(
                 .children(reply_button)
                 .into_any_element(),
         );
+        steps.extend(sent);
     }
 }
 
@@ -688,6 +700,7 @@ pub(crate) fn activity_rows(
         let id = format!("idea-activity-{}-{}", member.id, entry.at);
         let reply = Reply::new(state, &member.id, format!("activity entry: {text}"), cx);
         let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx));
+        let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
         let row = note_ui::row(id, &theme)
             .when_some(reply, |row, reply| row.nucleus_menu(move |_, _| vec![reply.menu()]))
             .tooltip(ui::tooltip(text.clone()))
@@ -699,6 +712,7 @@ pub(crate) fn activity_rows(
             }))
             .children(button);
         rows.push(row.into_any_element());
+        rows.extend(sent);
     }
 }
 
@@ -1108,15 +1122,18 @@ fn text_rows(
             let id = format!("idea-text-{}", idea.id);
             let reply = Reply::new(state, &idea.id, format!("idea text: {}", idea.text), cx);
             let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx));
-            note_ui::row(id, &theme)
+            let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
+            let row = note_ui::row(id, &theme)
                 .pl(note_ui::text_start(depth))
                 .text_color(theme.muted)
                 .child(div().flex_1().min_w_0().child(content::idea(view, idea, cx)))
                 .children(button)
                 .when_some(reply, |row, reply| row.nucleus_menu(move |_, _| vec![reply.menu()]))
-                .into_any_element()
+                .into_any_element();
+            std::iter::once(row).chain(sent)
         })
         .into_iter()
+        .flatten()
 }
 
 fn add_action(note: &Note, card: &str, status: crate::ideas::Status, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -1201,6 +1218,7 @@ fn idea_rows(
     let value = div().flex().gap(px(note_ui::GAP)).children(checking).children(badge(view, state, idea, cx));
     let reply = Reply::new(state, &idea.id, format!("idea: {}", idea.title()), cx);
     let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx).into_any_element());
+    let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
     let mut actions: Vec<AnyElement> = button.into_iter().collect();
     if open && !crate::nucleus::watch_only(view, cx) {
         let owner = idea.id.clone();
@@ -1253,6 +1271,7 @@ fn idea_rows(
         items
     });
     rows.push(row.into_any_element());
+    rows.extend(sent);
     if depth == 0 && of_note(state, note).is_some_and(|card| card.id == crate::ideas::PLAN) {
         rows.extend(text_rows(view, state, idea, depth, cx));
         return;

@@ -943,6 +943,7 @@ impl Store {
     }
 
     pub fn remove_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.forward_replies(id, cx);
         if let Some(target) = self.workspaces.iter_mut().find(|workspace| workspace.nucleus.tab.as_deref() == Some(id))
         {
             target.nucleus.tab = None;
@@ -1220,6 +1221,7 @@ impl Store {
                     session.task = tab.task.clone();
                     session.worktree = worktree;
                     session.chat.draft = draft.unwrap_or_default();
+                    session.inbox.extend_from_slice(&tab.replies);
                 });
             }
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {

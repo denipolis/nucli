@@ -230,6 +230,19 @@ impl Need<'_> {
         }
     }
 
+    pub fn subject(&self) -> (&str, String) {
+        match self {
+            Need::Question { owner, entry } => match &entry.event {
+                Event::Question { id, text, about, .. } => {
+                    (about.as_deref().unwrap_or(&owner.id), format!("question {id}: {text}"))
+                }
+                _ => (&owner.id, format!("notice: {}", self.text())),
+            },
+            Need::Blocker { owner, id, text, .. } => (&owner.id, format!("blocker {id}: {text}")),
+            Need::Agent { owner, .. } => (&owner.id, format!("notice: {}", self.text())),
+        }
+    }
+
     pub fn owner(&self) -> &Idea {
         match self {
             Need::Agent { owner, .. } | Need::Question { owner, .. } | Need::Blocker { owner, .. } => owner,

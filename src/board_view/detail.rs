@@ -205,6 +205,7 @@ impl Detail {
                 .tooltip(ui::tooltip(tip))
                 .child(glyph)
         };
+        let reply = card.task_reply(state, cx);
         let header = div()
             .flex_none()
             .flex()
@@ -235,7 +236,7 @@ impl Detail {
                 )
             })
             .child(note_ui::meter(card.progress.0, card.progress.1, tint, &theme))
-            .children(card.task_reply(state, cx).map(|reply| reply.button("board-task-reply", cx).self_center()))
+            .children(reply.as_ref().map(|reply| reply.button("board-task-reply", cx).self_center()))
             .child(action("board-chat", icons::NUCLEUS, "Open in Chat").on_click(cx.listener(
                 move |view, _, window, cx| crate::nucleus_actions::open_card(view, &idea, &chat, window, cx),
             )));
@@ -264,6 +265,9 @@ impl Detail {
             .border_color(theme.border)
             .child(div().flex_none().text_color(tone_color).child(tone_glyph))
             .child(div().flex_1().min_w_0().text_color(theme.text).child(line));
+        let replied = reply
+            .and_then(|reply| reply.sent(state, cx))
+            .map(|line| div().flex_none().px(px(16.0)).pt(px(6.0)).child(line));
         let stack = || div().flex().flex_col().min_w_0().gap(px(12.0));
         let main_empty = content.needs.is_empty() && content.now.is_empty() && content.steps.is_empty();
         let side_empty = notes.is_empty() && content.results.is_empty();
@@ -339,6 +343,7 @@ impl Detail {
             .flex_col()
             .child(header)
             .child(status_line)
+            .children(replied)
             .child(
                 div()
                     .id("board-content")

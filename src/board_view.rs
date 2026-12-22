@@ -98,6 +98,7 @@ struct Attention {
     text: String,
     agent: Option<String>,
     blocker: Option<String>,
+    subject: (String, String),
 }
 
 struct Card {
@@ -139,7 +140,17 @@ impl Card {
     }
 
     fn reply(&self, state: &Workspace, cx: &App) -> Option<Reply> {
-        self.attention.as_ref().and_then(|item| Reply::new(state, &item.owner, format!("notice: {}", item.text), cx))
+        let attention = self.attention.as_ref()?;
+        let waiting = attention.agent.as_deref().and_then(|tab| {
+            let session = crate::store::store(cx).read(cx).session(tab)?.read(cx);
+            idea_view::waiting_reply(state, tab, &crate::answer::question(state, session)?.text, cx)
+        });
+        waiting.or_else(|| Reply::new(state, &attention.subject.0, &*attention.subject.1, cx))
+    }
+
+    fn replied(&self, state: &Workspace, cx: &App) -> Option<AnyElement> {
+        let sent = |reply: Option<Reply>| reply.and_then(|reply| reply.sent(state, cx));
+        sent(self.reply(state, cx)).or_else(|| sent(self.task_reply(state, cx)))
     }
 
     fn rows(&self) -> impl Iterator<Item = CardRow<'_>> {
@@ -213,6 +224,10 @@ fn card(
         blocker: match need {
             crate::ideas::Need::Blocker { id, .. } => Some((*id).to_owned()),
             _ => None,
+        },
+        subject: {
+            let (idea, item) = need.subject();
+            (idea.to_owned(), item)
         },
     });
     if project.is_empty()
@@ -538,7 +553,8 @@ fn tile(
                 .pl(px(note_ui::PAD))
                 .pr(note_ui::inset())
                 .py(px(note_ui::END))
-                .children(rows),
+                .children(rows)
+                .children(card.replied(state, cx)),
         )
         .nucleus_menu({
             let key = key.clone();
@@ -941,8 +957,13 @@ mod tests {
         card.tab = Some("writer".into());
         assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
 
-        card.attention =
-            Some(Attention { owner: card.idea.clone(), text: "Which tone?".into(), agent: None, blocker: None });
+        card.attention = Some(Attention {
+            owner: card.idea.clone(),
+            text: "Which tone?".into(),
+            agent: None,
+            blocker: None,
+            subject: Default::default(),
+        });
         card.more = 2;
         for parked in [false, true] {
             card.parked = parked;

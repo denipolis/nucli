@@ -270,7 +270,10 @@ impl Store {
                 if let Some(entity) = tab.as_ref().and_then(|id| store.sessions.get(id))
                     && let Some(saved) = &saved
                 {
-                    entity.update(cx, |session, _| session.name = saved.name.clone());
+                    entity.update(cx, |session, _| {
+                        session.name = saved.name.clone();
+                        session.inbox.extend_from_slice(&saved.replies);
+                    });
                 }
                 if let Some(target) = store.workspace_mut(&workspace) {
                     if tab.is_some() {
@@ -305,10 +308,15 @@ impl Store {
         if fresh {
             target.nucleus.continuity = Continuity::default();
             target.nucleus.saved = None;
-        } else if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)) {
-            let saved = session.read(cx).saved_tab();
+        }
+        if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)) {
+            let mut saved = Some(session.read(cx).saved_tab());
+            if fresh {
+                let replies = saved.take().map(|tab| tab.replies).filter(|replies| !replies.is_empty());
+                saved = replies.map(|replies| SavedTab { replies, ..Default::default() });
+            }
             if let Some(target) = self.workspace_mut(workspace) {
-                target.nucleus.saved = Some(saved);
+                target.nucleus.saved = saved;
             }
         }
         if let Some(id) = current {
@@ -487,14 +495,31 @@ impl Store {
         }
     }
 
+    pub(crate) fn forward_replies(&mut self, tab: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.get(tab).filter(|session| !session.read(cx).nucleus).cloned() else { return };
+        let Some(nucleus) = self.nucleus_for(tab) else { return };
+        let replies: Vec<String> = session
+            .update(cx, |session, _| session.inbox.extract_if(.., |line| crate::idea_view::is_reply(line)).collect());
+        if !replies.is_empty() {
+            nucleus.update(cx, |nucleus, _| nucleus.inbox.extend(replies));
+            self.schedule_save(cx);
+        }
+    }
+
     pub fn deliver(&mut self, cx: &mut Context<Self>) {
         self.queue_handoffs(cx);
         let sessions: Vec<_> = self.sessions.values().cloned().collect();
         for session in sessions {
-            let Some(text) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
             let id = session.read(cx).id.clone();
-            self.handoffs_sent(&id, &text, cx);
-            for line in text.lines() {
+            if session.read(cx).exit.is_some() {
+                self.forward_replies(&id, cx);
+            }
+            let Some(typed) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
+            if typed.iter().any(|line| crate::idea_view::is_reply(line)) {
+                self.snapshot(false, cx).write();
+            }
+            self.handoffs_sent(&id, &typed.join("\n"), cx);
+            for line in typed.iter().filter(|line| !crate::idea_view::is_reply(line)).flat_map(|text| text.lines()) {
                 crate::ideas::log_message(self, &id, crate::ideas::Actor::Nucli, line, cx);
             }
         }
@@ -548,7 +573,7 @@ impl Session {
         input.strip_prefix(['❯', '›', '>']).is_some_and(|command| self.reset_nucleus(command, cx))
     }
 
-    fn flush_inbox(&mut self, cx: &mut Context<Self>) -> Option<String> {
+    fn flush_inbox(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
         if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
             return None;
@@ -556,12 +581,18 @@ impl Session {
         if self.activity != Activity::Idle {
             return None;
         }
-        if self.idea_fork && !self.idea_chat_ready() {
+        let replied = self.inbox.iter().any(|line| crate::idea_view::is_reply(line));
+        let starts = self.idea_fork || replied && self.kind == Kind::Agent;
+        if starts && !self.idea_chat_ready() || self.asked(&self.terminal.screen_lines()).is_some() {
             return None;
         }
-        let text = std::mem::take(&mut self.inbox).join("\n");
-        self.type_message(&text, cx);
-        Some(text)
+        let typed = std::mem::take(&mut self.inbox);
+        if replied {
+            self.say(&typed.join("\n"), cx);
+        } else {
+            self.type_message(&typed.join("\n"), cx);
+        }
+        Some(typed)
     }
 }
 

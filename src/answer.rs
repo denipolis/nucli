@@ -150,6 +150,7 @@ pub(crate) fn agent_then(
     if nucleus::watch_only(view, cx) {
         return;
     }
+    crate::uplink::watch(tab, cx);
     let Some(state) = view.state(cx) else { return };
     let Some(entity) = view.store(cx).session(tab) else { return };
     let session = entity.read(cx);

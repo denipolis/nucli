@@ -4,7 +4,7 @@ use gpui::{
     div, px,
 };
 
-use crate::idea_view::Reply;
+use crate::idea_view::{PREVIEW, Reply};
 use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::Activity;
@@ -20,11 +20,7 @@ pub(super) fn render(
     owner: &str,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<AnyElement> {
-    if state.host.is_some()
-        && let Some(uplink) = crate::uplink::uplink(cx)
-    {
-        uplink.update(cx, |uplink, cx| uplink.watch_unseen(tab, cx));
-    }
+    crate::uplink::watch(tab, cx);
     let theme = ui::theme(cx);
     let shown = idea_view::described(view, state, tab, member.map(|idea| idea.id.as_str()), cx)?;
     let session = view.store(cx).session(tab)?.read(cx);
@@ -34,8 +30,9 @@ pub(super) fn render(
     let latest = super::super::headline::latest(session);
     let reply = latest
         .as_ref()
-        .and_then(|action| Reply::new(state, owner, format!("agent activity: {action}"), cx))
+        .and_then(|action| Reply::new(state, owner, format!("{PREVIEW}{action}"), cx))
         .map(|reply| reply.on_tab(tab));
+    let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
     let icon = |id, glyph, tip| note_ui::icon_action(id, glyph, tip, &theme).cursor_pointer();
     let target = tab.to_owned();
     let mut tools = div().flex_none().flex().gap(px(note_ui::ACTION_GAP)).child(
@@ -125,6 +122,7 @@ pub(super) fn render(
             .tooltip(ui::tooltip(shown.tooltip))
             .child(heading)
             .child(second)
+            .children(sent)
             .into_any_element(),
     )
 }

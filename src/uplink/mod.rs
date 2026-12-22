@@ -41,6 +41,12 @@ pub fn uplink(cx: &App) -> Option<Entity<Uplink>> {
     cx.try_global::<UplinkHandle>().map(|handle| handle.0.clone())
 }
 
+pub fn watch(tab: &str, cx: &mut App) {
+    if let Some(uplink) = uplink(cx) {
+        uplink.update(cx, |uplink, cx| uplink.watch_unseen(tab, cx));
+    }
+}
+
 pub fn is_mirror(id: &str) -> bool {
     id.starts_with(MIRROR)
 }

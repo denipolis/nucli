@@ -234,6 +234,7 @@ pub struct Chat {
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: std::rc::Rc<Vec<Message>>,
+    replies: Vec<usize>,
     pub outgoing: Vec<Sent>,
     codex_screen: Vec<String>,
     codex_queue: Vec<String>,
@@ -490,6 +491,11 @@ impl Chat {
         parts.join("\n\n")
     }
 
+    pub(crate) fn replies(&self) -> impl Iterator<Item = &str> {
+        let taken = self.replies.iter().rev().filter_map(|&at| self.messages.get(at));
+        self.outgoing.iter().rev().map(|sent| sent.text.as_str()).chain(taken.map(|message| &*message.text))
+    }
+
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
         self.length = Some(length);
         let before = self.outgoing.len();
@@ -521,6 +527,8 @@ impl Chat {
         });
         if *self.messages != messages || before != self.outgoing.len() {
             self.messages = std::rc::Rc::new(messages);
+            let replied = |message: &Message| message.role == Role::User && crate::idea_view::has_reply(&message.text);
+            self.replies = (0..self.messages.len()).filter(|&at| replied(&self.messages[at])).collect();
             let rows = rows(&self.messages);
             if self.list.as_ref().is_some_and(behind) {
                 self.unseen += rows.len().saturating_sub(self.rows.len());
@@ -741,6 +749,7 @@ impl Chat {
         }
         self.length = None;
         self.messages = Default::default();
+        self.replies.clear();
         self.rows.clear();
         self.codex_screen = screen;
         self.codex_queue.clear();
@@ -2751,9 +2760,7 @@ struct ChatPreview {
 
 pub fn preview(tab: &Entity<Session>, cx: &mut App) -> gpui::AnyView {
     let id = tab.read(cx).id.clone();
-    if let Some(uplink) = crate::uplink::uplink(cx) {
-        uplink.update(cx, |uplink, cx| uplink.watch_unseen(&id, cx));
-    }
+    crate::uplink::watch(&id, cx);
     let session = tab.clone();
     cx.new(|_| ChatPreview { session }).into()
 }
