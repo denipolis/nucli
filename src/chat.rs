@@ -1574,6 +1574,12 @@ impl Session {
         self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy) && self.asked(lines).is_some()
     }
 
+    pub fn pi_asks(&self, lines: &[String]) -> bool {
+        self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Pi)
+            && self.chat.messages.last().and_then(|last| last.call.as_ref()).is_some_and(|call| call.done < call.count)
+            && self.asked(lines).is_some()
+    }
+
     fn is_codex(&self) -> bool {
         self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Codex))
     }
