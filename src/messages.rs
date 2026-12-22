@@ -1290,9 +1290,21 @@ fn exec_command(script: &str) -> Option<String> {
     serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()
 }
 
-fn yielded(call: &Call) -> bool {
-    call.name == "exec"
-        && call.result.as_deref().is_some_and(|result| result.starts_with("Script running with cell ID"))
+fn script_patch(script: &str) -> Option<String> {
+    let start = script.find("*** Begin Patch")?.checked_sub(1)?;
+    serde_json::Deserializer::from_str(script.get(start..)?).into_iter::<String>().next()?.ok()
+}
+
+fn patched(call: &mut Call, patch: &str) {
+    let file = patch.lines().find_map(|line| {
+        ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|prefix| line.strip_prefix(prefix))
+    });
+    if let Some(file) = file {
+        call.detail = file.to_string();
+    }
+    call.patch(patch.lines().filter(|line| {
+        (line.starts_with('+') || line.starts_with('-')) && !line.starts_with("+++") && !line.starts_with("---")
+    }));
 }
 
 fn codex_item(item: &Value, log: &mut Log) {
@@ -1321,7 +1333,7 @@ fn codex_item(item: &Value, log: &mut Log) {
     if let Some(exec) = log.codex_exec.take()
         && let Some(&index) = log.calls.get(&exec)
         && index + 1 == log.messages.len()
-        && log.messages[index].call.as_ref().is_some_and(|call| call.name == "exec" && call.done == 0 || yielded(call))
+        && log.messages[index].call.as_ref().is_some_and(|call| call.done == 0)
     {
         log.messages.pop();
         log.calls.remove(&exec);
@@ -1411,11 +1423,20 @@ fn codex(json: &Value, log: &mut Log) {
             if name == "exec" && payload["type"] == "custom_tool_call" {
                 log.codex_exec = payload["call_id"].as_str().map(String::from);
                 let script = input.as_str().unwrap_or_default();
+                let id = payload["call_id"].as_str();
+                if script.contains("tools.apply_patch(")
+                    && let Some(patch) = script_patch(script)
+                {
+                    if let Some(call) = log.call(id, "apply_patch", &Value::Null) {
+                        patched(call, &patch);
+                    }
+                    return;
+                }
                 let command = exec_command(script)
                     .or_else(|| script.split('`').nth(1).filter(|_| script.contains('`')).map(String::from))
                     .unwrap_or_else(|| script.to_string());
                 let shown = serde_json::json!({ "command": command });
-                if let Some(call) = log.call(payload["call_id"].as_str(), name, &shown) {
+                if let Some(call) = log.call(id, name, &shown) {
                     call.input = capped(script);
                 }
                 return;
@@ -1430,19 +1451,7 @@ fn codex(json: &Value, log: &mut Log) {
                 call.detail = task.to_string();
             }
             if let (Some(call), Some(patch)) = (call, input.as_str().filter(|_| name == "apply_patch")) {
-                let file = patch.lines().find_map(|line| {
-                    ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
-                        .iter()
-                        .find_map(|prefix| line.strip_prefix(prefix))
-                });
-                if let Some(file) = file {
-                    call.detail = file.to_string();
-                }
-                call.patch(patch.lines().filter(|line| {
-                    (line.starts_with('+') || line.starts_with('-'))
-                        && !line.starts_with("+++")
-                        && !line.starts_with("---")
-                }));
+                patched(call, patch);
             }
         }
         (Some("function_call_output" | "custom_tool_call_output"), _) => {
@@ -1455,7 +1464,16 @@ fn codex(json: &Value, log: &mut Log) {
                     .as_ref()
                     .and_then(|value| value["metadata"]["exit_code"].as_i64())
                     .is_some_and(|code| code != 0);
-            log.result(payload["call_id"].as_str().unwrap_or_default(), summary(output), output, failed);
+            let id = payload["call_id"].as_str().unwrap_or_default();
+            let running = !failed
+                && log
+                    .calls
+                    .get(id)
+                    .and_then(|&index| log.messages.get(index)?.call.as_ref())
+                    .is_some_and(|call| call.name == "exec" && call.input.contains("tools.exec_command("));
+            if !running {
+                log.result(id, summary(output), output, failed);
+            }
         }
         _ => {}
     }
@@ -1772,6 +1790,21 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn leaves_a_background_codex_command_unfinished_and_names_a_code_mode_patch() {
+        let lines = [
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"e1","input":"await tools.exec_command({cmd:\"sleep 30\"})"}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"e1","output":"Script completed"}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"e2","input":"await tools.apply_patch(\"*** Begin Patch\\n*** Add File: /tmp/a.txt\\n+alpha\\n*** End Patch\")"}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.iter().copied());
+        assert_eq!(roles(&messages), vec![(Role::Tool, "exec sleep 30"), (Role::Tool, "apply_patch")]);
+        let background = messages[0].call.as_ref().unwrap();
+        assert_eq!((background.done, background.result.is_some()), (0, false));
+        let patch = messages[1].call.as_ref().unwrap();
+        assert_eq!((patch.detail.as_str(), patch.diff.as_slice()), ("/tmp/a.txt", ["+alpha".to_string()].as_slice()));
     }
 
     #[test]
