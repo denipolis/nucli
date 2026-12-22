@@ -100,13 +100,16 @@ pub fn conversations(dir: &Path) -> Vec<Conversation> {
                 id: summary["ID"].as_str()?.to_string(),
                 title: summary["Title"].as_str().filter(|title| !title.is_empty())?.to_string(),
                 modified: summary["UpdatedAt"].as_str().and_then(crate::usage::parse_time)?,
-                cwd: crate::folder_from_url(summary["WorkspaceURIs"][0].as_str()?)?,
+                cwd: folders
+                    .filter_map(crate::folder_from_url)
+                    .find(|folder| !folder.ends_with(crate::nucleus::visualization::GUIDE))?,
             })
         })
         .collect()
 }
 
 fn run(arguments: &[&str]) -> Option<String> {
+            let folders = summary["WorkspaceURIs"].as_array().into_iter().flatten().filter_map(Value::as_str);
     let executable = crate::agents::executable("agy")?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let output = Command::new(executable)
@@ -194,7 +197,7 @@ mod tests {
         let dir = std::env::temp_dir().join("nucli-antigravity-history");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("cache")).unwrap();
-        let summary = |id: &str, title: &str| serde_json::json!({"summary": {"ID": id, "Title": title, "UpdatedAt": "2026-12-04T08:57:21.268585Z", "WorkspaceURIs": ["file:///work/my%20app"]}});
+        let summary = |id: &str, title: &str| serde_json::json!({"summary": {"ID": id, "Title": title, "UpdatedAt": "2026-12-04T08:57:21.268585Z", "WorkspaceURIs": ["file:///cache/visualization-authoring", "file:///work/my%20app"]}});
         let json = serde_json::json!({"conversations": {"a": summary("a-1", "Fix it"), "b": summary("b-2", "")}});
         fs::write(dir.join("cache/conversation_metadata.json"), json.to_string()).unwrap();
         let listed = conversations(&dir);

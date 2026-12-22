@@ -8,6 +8,7 @@ use crate::nucleus::skills::{VISUALIZATION_BODY, VISUALIZATION_CUE};
 
 const SERVER: &str = "nucli_chat_visualization";
 pub const STDIO_COMMAND: &str = "visualization-guide-stdio";
+pub const GUIDE: &str = "visualization-authoring";
 const TOOL: &str = "nucli_visualization_guide";
 const TOOL_DESCRIPTION: &str =
     "Load Nucli chat preview syntax for charts, flowcharts, diagrams, tables, mockups, reports, images or videos.";
@@ -45,17 +46,28 @@ pub fn arguments(profile: &AgentProfile, cwd: &Path, executable: &Path, cache: &
             vec!["--include-directories".into(), directory.into_owned()]
         }
         Some(AgentKind::Agy) if !profile.arguments.contains("--remote-agent") => {
-            let root = cache.join("visualization-authoring");
-            if crate::nucleus::skills::write_visualization(&root).is_ok()
-                && !profile.arguments.contains(root.to_string_lossy().as_ref())
-            {
-                vec!["--add-dir".into(), root.to_string_lossy().into_owned()]
-            } else {
-                Vec::new()
+            let Some(root) = agy_folder(cwd, cache) else { return Vec::new() };
+            if profile.arguments.contains(root.to_string_lossy().as_ref()) {
+                return Vec::new();
             }
+            vec!["--add-dir".into(), root.to_string_lossy().into_owned()]
         }
         _ => Vec::new(),
     }
+}
+
+fn sorts_after(folder: &Path, project: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    real(folder).to_string_lossy() > real(project).to_string_lossy()
+}
+
+fn agy_folder(cwd: &Path, cache: &Path) -> Option<PathBuf> {
+    let private = if cfg!(target_os = "macos") { Some(std::env::temp_dir()) } else { dirs::runtime_dir() };
+    std::iter::once(cache.to_path_buf())
+        .chain(private.map(|dir| dir.join(crate::paths::app_name())))
+        .map(|dir| dir.join(GUIDE))
+        .filter(|root| crate::nucleus::skills::write_visualization(root).is_ok())
+        .find(|root| sorts_after(root, cwd))
 }
 
 fn codex_configured(profile: &AgentProfile, cwd: &Path) -> bool {
@@ -175,6 +187,13 @@ mod tests {
         let contents = std::fs::read_to_string(&skill).unwrap();
         assert!(contents.ends_with(VISUALIZATION_BODY));
         assert_eq!(arguments(&agy, &project, &executable, &root), args);
+        assert!(
+            sorts_after(Path::new("/x/b"), Path::new("/x/a/c")) && !sorts_after(Path::new("/x/L"), Path::new("/x/S"))
+        );
+        let late = root.join("zz project");
+        std::fs::create_dir_all(&late).unwrap();
+        let args = arguments(&agy, &late, &executable, &root);
+        assert!(args.is_empty() || sorts_after(Path::new(&args[1]), &late), "{args:?}");
         for kind in ["opencode", "amp", "aider", "cursor-agent", "goose", "crush", "qwen", "copilot", "droid"] {
             assert!(arguments(&profile(kind, &root), &project, &executable, &root).is_empty(), "{kind}");
         }
