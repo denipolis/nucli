@@ -245,6 +245,7 @@ pub struct Chat {
     pub unsent: bool,
     cache_gate: CacheGate,
     cache_focus: Option<gpui::FocusHandle>,
+    dialog: bool,
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
@@ -1481,8 +1482,19 @@ impl Session {
         cx.notify();
     }
 
+    fn settle_pi_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Pi) || self.remote.is_some() {
+            return;
+        }
+        let open = self.chat.shown && self.asked(&self.terminal.screen_lines()).is_some();
+        if std::mem::replace(&mut self.chat.dialog, open) && !open && self.chat.shown {
+            self.take_restored(cx);
+        }
+    }
+
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_commands(window, cx);
+        self.settle_pi_dialog(cx);
         let now = crate::terminal::now_ms();
         let slash =
             self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
