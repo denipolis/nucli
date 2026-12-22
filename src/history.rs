@@ -393,13 +393,18 @@ fn pi_meta(path: &Path, modified: SystemTime) -> Meta {
             }
             Some("session_info") => name = json["name"].as_str().filter(|name| !name.is_empty()).map(String::from),
             Some("message") if meta.title.is_none() && json["message"]["role"] == "user" => {
-                meta.title = prompt_text(&json["message"]["content"]);
+                meta.title = pi_title(&json["message"]["content"]);
             }
             _ => {}
         }
     }
     meta.title = name.or(meta.title);
     meta
+}
+
+fn pi_title(content: &Value) -> Option<String> {
+    let text = crate::messages::pi_prompt(&crate::messages::text_of(content));
+    Some(text.chars().take(200).collect::<String>().replace(['\r', '\n'], " ")).filter(|title| !title.is_empty())
 }
 
 fn prompt_text(content: &Value) -> Option<String> {

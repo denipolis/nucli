@@ -1440,13 +1440,17 @@ fn pi(json: &Value, log: &mut Log) {
     }
 }
 
-fn pi_user(text: &str, images: Vec<Picture>, log: &mut Log) {
+pub(crate) fn pi_prompt(text: &str) -> String {
     let skill = text.strip_prefix("<skill name=\"").and_then(|rest| {
         let (name, rest) = rest.split_once('"')?;
         let (_, arguments) = rest.split_once("\n</skill>")?;
         Some(format!("/skill:{name} {}", arguments.trim()))
     });
-    let text = unpasted(skill.as_deref().unwrap_or(text).trim()).trim().to_string();
+    unpasted(skill.as_deref().unwrap_or(text).trim()).trim().to_string()
+}
+
+fn pi_user(text: &str, images: Vec<Picture>, log: &mut Log) {
+    let text = pi_prompt(text);
     if !text.is_empty() || !images.is_empty() {
         log.messages.push(Message { at: log.time, images, ..Message::new(Role::User, text) });
     }
