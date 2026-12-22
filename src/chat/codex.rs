@@ -22,6 +22,19 @@ pub(super) fn confirms(lines: &[String]) -> bool {
         })
 }
 
+pub(super) fn dialog_top(lines: &[String], top: usize, last: usize) -> usize {
+    if !lines[top..=last].iter().any(|line| line.contains("tell Codex what to do differently")) {
+        return top;
+    }
+    let title = |line: &String| line.trim_start().starts_with("Would you like to ");
+    lines[..=last].iter().rposition(title).map_or(top, |row| row.min(top))
+}
+
+pub(crate) fn abandoned(lines: &[String]) -> bool {
+    lines.iter().any(|line| line.trim_start().starts_with("■ Conversation interrupted"))
+        && !lines.iter().any(|line| line.contains("to interrupt)"))
+}
+
 pub(super) fn async_question(line: &str) -> bool {
     line.contains("enter submit") && line.contains("main prompt")
 }

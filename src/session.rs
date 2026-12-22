@@ -117,6 +117,10 @@ pub struct Remote {
 impl EventEmitter<SessionEvent> for Session {}
 
 fn agent_title(title: &str) -> &str {
+    let title = match title.split_once("Action Required | ") {
+        Some((mark, rest)) if mark.starts_with('[') => rest,
+        _ => title,
+    };
     title
         .trim_start_matches(|c: char| {
             c.is_whitespace() || matches!(c, '✳' | '✶' | '✻' | '✽' | '✢' | '*' | '·' | '\u{25D0}'..='\u{25D3}' | '\u{2800}'..='\u{28FF}')
@@ -854,6 +858,8 @@ mod tests {
         assert_eq!(agent_title("◐ thinking"), "thinking");
         assert_eq!(agent_title("✳"), "");
         assert_eq!(agent_title("plain"), "plain");
+        assert_eq!(agent_title("[ ! ] Action Required | app"), "app");
+        assert_eq!(agent_title("[ . ] Action Required | app"), "app");
     }
 
     #[test]

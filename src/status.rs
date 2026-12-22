@@ -657,7 +657,8 @@ impl Session {
             .as_ref()
             .filter(|info| agent_running && AgentKind::from_executable(&info.agent) == Some(AgentKind::Codex))
         {
-            self.activity = if info.turn == Some(true) { Activity::Working } else { Activity::Idle };
+            let working = info.turn == Some(true) && !crate::chat::codex::abandoned(&lines);
+            self.activity = if working { Activity::Working } else { Activity::Idle };
         } else if agent_running && self.agent().is_some_and(|agent| agent.kind == AgentKind::Agy) {
             self.activity = match crate::strip::antigravity_working(&lines) {
                 Some(true) => Activity::Working,

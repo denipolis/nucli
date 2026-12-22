@@ -1459,9 +1459,13 @@ impl Session {
             .contains(TermMode::SHOW_CURSOR)
             .then(|| self.terminal.cursor_line().line.0)
             .and_then(|line| usize::try_from(line).ok());
-        self.is_running().then(|| crate::strip::strip(lines, cursor)).flatten().filter(|(top, last)| {
+        let found = self.is_running().then(|| crate::strip::strip(lines, cursor)).flatten().filter(|(top, last)| {
             crate::strip::dialog(lines, *top, *last) || self.is_codex() && codex::async_question(&lines[*last])
-        })
+        });
+        match found {
+            Some((top, last)) if self.is_codex() => Some((codex::dialog_top(lines, top, last), last)),
+            found => found,
+        }
     }
 
     fn settle_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3522,7 +3526,7 @@ fn question(
     lines: &[String],
     top: usize,
     last: usize,
-    columns: usize,
+    (columns, hanging): (usize, bool),
     marked: impl Fn(usize) -> Option<std::ops::Range<usize>>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
@@ -3572,7 +3576,11 @@ fn question(
     let picker = (top..last).any(|row| crate::strip::pi_picker(lines, row));
     let mut paragraph: Option<(usize, String)> = None;
     let mut gap = true;
+    let mut taken = 0;
     for (row, line) in lines.iter().enumerate().take(last + 1).skip(top) {
+        if row < taken {
+            continue;
+        }
         if crate::strip::is_rule(line) || (row > end && footer(line)) {
             card = card.children(paragraph.take().map(prose));
             continue;
@@ -3596,13 +3604,22 @@ fn question(
         if let Some(index) = option {
             let selected = row == current;
             let entity = cx.entity();
+            let mut label = crate::strip::label(line);
+            taken = row + 1;
+            while hanging && taken <= last && !rows.contains(&taken) && wrapped(taken) && hangs(line, &lines[taken]) {
+                if !(label.ends_with('-') && !label.ends_with(" -")) {
+                    label.push(' ');
+                }
+                label.push_str(lines[taken].trim());
+                taken += 1;
+            }
             card = card.child(
                 div()
                     .id(SharedString::from(format!("chat-option-{row}")))
                     .px(px(6.0))
                     .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
                     .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
-                    .child(crate::strip::label(line))
+                    .child(label)
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -3641,6 +3658,11 @@ fn question(
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
     card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+}
+
+fn hangs(option: &str, line: &str) -> bool {
+    let indent = |text: &str| text.chars().take_while(|character| character.is_whitespace()).count();
+    !line.trim().is_empty() && indent(line) > indent(option) + 2
 }
 
 fn squeeze(line: &str) -> String {
@@ -4539,7 +4561,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let input = match asked {
         Some((top, last)) => {
             let marked = |row| session.terminal.marked(row);
-            question(&lines, top, last, session.terminal.size().cols, marked, &theme, cx)
+            question(&lines, top, last, (session.terminal.size().cols, session.is_codex()), marked, &theme, cx)
         }
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
@@ -4937,6 +4959,34 @@ mod tests {
             chat.codex_screen(screen("■ Model 'not-a-model' is unavailable. Use /model to see available models."));
         assert_eq!(rejected.len(), 1);
         assert!(chat.outgoing.is_empty());
+    }
+
+    #[test]
+    fn codex_approvals_start_at_their_question() {
+        let lines: Vec<String> = [
+            "  Would you like to run the following command?",
+            "",
+            "  Environment: local",
+            "",
+            "  Reason: allow it?",
+            "",
+            "  $ touch x",
+            "",
+            "› 1. Yes, proceed (y)",
+            "  2. No, and tell Codex what to do differently (esc)",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(super::codex::dialog_top(&lines, 4, 9), 0);
+        assert_eq!(super::codex::dialog_top(&lines, 4, 8), 4);
+    }
+
+    #[test]
+    fn codex_resumed_after_a_lost_turn_is_not_working() {
+        let lost = ["■ Conversation interrupted - use /feedback".to_string(), "› Ask Codex".to_string()];
+        assert!(super::codex::abandoned(&lost));
+        let again = [lost[0].clone(), "• Working (3s • esc to interrupt)".to_string()];
+        assert!(!super::codex::abandoned(&again));
     }
 
     #[test]
