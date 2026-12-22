@@ -230,6 +230,7 @@ pub struct Chat {
     codex_screen: Vec<String>,
     codex_queue: Vec<String>,
     codex_error: Option<String>,
+    codex_question_opened: bool,
     pub asking: bool,
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
@@ -544,6 +545,12 @@ impl Chat {
         {
             self.outgoing.remove(index);
         }
+        if codex::plan_mode(&self.codex_screen) {
+            self.outgoing.retain(|sent| {
+                sent.text.trim() != "/plan"
+                    || sent.codex.as_ref().is_none_or(|codex| codex.dispatch.get() != Dispatch::Unconfirmed)
+            });
+        }
         changed |= before != self.outgoing.len();
         if changed {
             self.relist(self.rows.len());
@@ -708,6 +715,7 @@ impl Chat {
         self.codex_screen = screen;
         self.codex_queue.clear();
         self.codex_error = None;
+        self.codex_question_opened = false;
         self.agent = None;
         self.tasks = Default::default();
         self.scanned = 0;
@@ -759,6 +767,7 @@ impl Session {
         if self.chat.shown {
             self.chat.length = None;
             self.terminal.scroll(alacritty_terminal::grid::Scroll::Bottom);
+            self.follow_codex_output(cx);
         }
         self.focus_view(window, cx);
         cx.notify();
@@ -1420,10 +1429,9 @@ impl Session {
             .contains(TermMode::SHOW_CURSOR)
             .then(|| self.terminal.cursor_line().line.0)
             .and_then(|line| usize::try_from(line).ok());
-        self.is_running()
-            .then(|| crate::strip::strip(lines, cursor))
-            .flatten()
-            .filter(|(top, last)| crate::strip::dialog(lines, *top, *last))
+        self.is_running().then(|| crate::strip::strip(lines, cursor)).flatten().filter(|(top, last)| {
+            crate::strip::dialog(lines, *top, *last) || self.is_codex() && codex::async_question(&lines[*last])
+        })
     }
 
     pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1470,7 +1478,9 @@ impl Session {
     }
 
     pub fn codex_asks(&self, lines: &[String]) -> bool {
-        self.is_codex() && !codex::nudges(lines) && codex::confirms(lines) && self.asked(lines).is_some()
+        self.is_codex()
+            && !codex::nudges(lines)
+            && (codex::pending_questions(lines).is_some() || codex::confirms(lines) && self.asked(lines).is_some())
     }
 
     pub fn codex_nudges(&self, lines: &[String]) -> bool {
@@ -1482,10 +1492,23 @@ impl Session {
     }
 
     pub fn follow_codex_output(&mut self, cx: &mut Context<Self>) {
-        if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some()) {
+        if !self.is_codex() {
             return;
         }
         let screen = self.terminal.screen_lines();
+        if codex::pending_questions(&screen).is_some() {
+            if self.chat.shown && !self.chat.codex_question_opened && self.remote.is_none() {
+                self.chat.codex_question_opened = true;
+                self.terminal.write(b"\x1b[1;2D");
+            }
+        } else if screen.iter().any(|line| codex::async_question(line)) {
+            self.chat.codex_question_opened = true;
+        } else {
+            self.chat.codex_question_opened = false;
+        }
+        if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some()) {
+            return;
+        }
         let recovered = self.chat.shown.then(|| self.chat.recover_codex_draft(&screen)).flatten();
         let (changed, mut unsent) = self.chat.codex_screen(screen);
         unsent.extend(recovered);
@@ -4335,6 +4358,22 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
+    let pending_questions =
+        (asked.is_none() && session.is_codex()).then(|| codex::pending_questions(&lines)).flatten().map(|label| {
+            div()
+                .id("codex-questions")
+                .mx(px(10.0))
+                .mb(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .border_1()
+                .border_color(theme.orange)
+                .text_color(theme.orange)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .child(format!("? {label} · answer"))
+                .on_click(cx.listener(|session, _, _, cx| session.input(b"\x1b[1;2D", cx)))
+        });
     let input = match asked {
         Some((top, last)) => {
             let marked = |row| session.terminal.marked(row);
@@ -4352,6 +4391,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .children(tasks)
         .children(edits)
         .children(notice)
+        .children(pending_questions)
         .child(input);
     let tint = theme.hover;
     div()
@@ -4733,6 +4773,15 @@ mod tests {
         assert!(!codex::confirms(&working) && !codex::confirms(&idle));
         let (top, last) = crate::strip::strip(&approval, None).unwrap();
         assert!(crate::strip::dialog(&approval, top, last));
+        let pending = screen(
+            "• Queued follow-up inputs\n  ? 2 questions\n    ⇧← to answer\n\n› Ask Codex to do anything\n\n  model low · ~/demo",
+        );
+        assert_eq!(codex::pending_questions(&pending), Some("2 questions"));
+        let form = screen(
+            "• Queued follow-up inputs\n\n  Color?\n\n  › 1. Red\n    2. Blue\n\n  enter submit   ⌃] skip   ⇧→ main prompt",
+        );
+        assert!(codex::confirms(&form));
+        assert!(codex::pending_questions(&form).is_none());
     }
 
     #[test]
@@ -4752,6 +4801,16 @@ mod tests {
         assert!(chat.codex_screen(lines(&output)).0);
         assert_eq!(chat.outgoing.len(), 2);
         assert!(chat.codex_screen(lines(&[output[1], "  Making room to continue.", "  Select Model"])).0);
+        assert!(chat.outgoing.is_empty());
+        chat.outgoing.push(Sent::for_codex("/plan", true));
+        assert!(chat.codex_screen(lines(&["• Model changed to gpt-6.2-sol medium for Plan mode."])).0);
+        assert!(chat.outgoing.is_empty());
+        chat.outgoing.push(Sent::for_codex("/plan", true));
+        chat.outgoing[0].codex.as_ref().unwrap().dispatch.set(Dispatch::Unconfirmed);
+        chat.codex_screen(lines(&[
+            "› Ask Codex to do anything",
+            "  ← for agents · ? for shortcuts  Plan mode (⇧tab to cycle)",
+        ]));
         assert!(chat.outgoing.is_empty());
     }
 

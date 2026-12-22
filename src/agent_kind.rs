@@ -178,6 +178,7 @@ const CODEX: Agent = Agent {
         ("approvals", "choose what runs without asking"),
         ("review", "review the current changes"),
         ("new", "start a new conversation"),
+        ("plan", "switch to plan mode"),
         ("init", "write an AGENTS.md for this project"),
         ("compact", "summarize the conversation to free context"),
         ("diff", "show the git diff"),

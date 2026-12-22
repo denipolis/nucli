@@ -13,7 +13,31 @@ pub(super) fn nudges(lines: &[String]) -> bool {
 pub(super) fn confirms(lines: &[String]) -> bool {
     lines.iter().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| {
         let text = screen_text(line).to_lowercase();
-        text.contains("enter") && text.contains("esc") && !text.contains("interrupt")
+        (text.contains("enter") && text.contains("esc") && !text.contains("interrupt")) || async_question(line)
+    })
+}
+
+pub(super) fn async_question(line: &str) -> bool {
+    line.contains("enter submit") && line.contains("main prompt")
+}
+
+pub(super) fn plan_mode(lines: &[String]) -> bool {
+    lines.iter().rev().take(3).any(|line| {
+        line.contains("? for shortcuts") && line.contains("Plan mode")
+            || line.trim().starts_with("Plan mode (⇧tab to cycle)")
+    })
+}
+
+pub(super) fn pending_questions(lines: &[String]) -> Option<&str> {
+    let prompt = lines.iter().rposition(|line| line.trim_start().starts_with('›'))?;
+    let queue = lines[..prompt].iter().rposition(|line| line.trim() == "• Queued follow-up inputs")?;
+    lines[queue + 1..prompt].windows(2).find_map(|pair| {
+        let label = pair[0].trim().strip_prefix("? ")?;
+        (pair[1].trim() == "⇧← to answer"
+            && label.split_once(' ').is_some_and(|(count, noun)| {
+                count.parse::<usize>().is_ok() && matches!(noun, "question" | "questions")
+            }))
+        .then_some(label)
     })
 }
 
@@ -27,7 +51,9 @@ pub(super) fn receipt_lines(lines: &[String]) -> Vec<String> {
         let text = screen_text(line);
         if let Some(last) = receipts.last_mut().filter(|last| {
             let output = last.trim_start_matches(['•', '✗', '⚠', '■', ' ']);
-            output.starts_with("Model changed to ") && !output.ends_with(" for this session only")
+            output.starts_with("Model changed to ")
+                && !output.ends_with(" for this session only")
+                && !output.ends_with(" for Plan mode.")
                 || output.starts_with("Model '") && !output.contains("' is unavailable")
                 || output.starts_with("Reasoning level '")
                     && !output
@@ -137,6 +163,7 @@ pub(super) fn receipt<'a>(sent: &str, line: &'a str) -> Option<Result<(), &'a st
         "/approvals" | "/permissions" => text == "Update Model Permissions",
         "/review" => text == "Select a review preset",
         "/compact" => output == "Making room to continue.",
+        "/plan" => output.starts_with("Model changed to ") && output.ends_with(" for Plan mode."),
         "/pwd" => output.starts_with("Current working directory: "),
         "/diff" => text == "D I F F" || output == "No changes detected.",
         "/mcp" => text == "MCP Servers" || output.starts_with("No MCP servers configured"),
