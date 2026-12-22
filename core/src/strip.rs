@@ -46,7 +46,21 @@ fn border(line: &str) -> bool {
     is_rule(line) || (text.starts_with("──") && text.ends_with("──"))
 }
 
+const PI_PICKERS: [(&str, &str); 3] =
+    [("Session Tree", "↑/↓ move"), ("Fork from Message", "Select a user message"), ("Resume Session (", "")];
+
+fn pi_picker(lines: &[String], row: usize) -> bool {
+    PI_PICKERS.iter().any(|(title, next)| {
+        lines[row].trim_start().starts_with(title)
+            && lines.get(row + 1).is_some_and(|line| line.trim_start().starts_with(next))
+    })
+}
+
 pub fn frame(lines: &[String]) -> Option<(usize, usize)> {
+    if let Some(top) = (0..lines.len()).rev().find(|&row| pi_picker(lines, row)) {
+        let bottom = (top..lines.len()).rev().find(|&row| border(&lines[row]))?;
+        return Some((top, bottom));
+    }
     let mut rules = (0..lines.len()).rev().filter(|&row| border(&lines[row]));
     let bottom = rules.next()?;
     Some((rules.next()?, bottom))
@@ -110,7 +124,10 @@ fn navigated(lines: &[String]) -> Option<(usize, usize)> {
 }
 
 pub fn dialog(lines: &[String], top: usize, last: usize) -> bool {
-    navigates(&lines[last]) || asks(lines, top, last) || options(lines, top, last).is_some()
+    (top..last).any(|row| pi_picker(lines, row))
+        || navigates(&lines[last])
+        || asks(lines, top, last)
+        || options(lines, top, last).is_some()
 }
 
 fn block_start(lines: &[String], mut row: usize) -> usize {
@@ -834,6 +851,17 @@ mod tests {
         assert_eq!(frame(&screen("one rule\n─────────────────────", 5)), None);
         let working = screen(&format!("read README.md\n── ⠧ Working ───────\n/co\n{RULE_LINE}\n{footer}"), 10);
         assert_eq!(frame(&working), Some((1, 3)));
+    }
+
+    #[test]
+    fn reads_the_pi_session_pickers() {
+        let text = format!(
+            "answer\n{RULE_LINE}\n   Session Tree\n  ↑/↓ move · ←/→ page\n  Type to search:\n{RULE_LINE}\n\n  • user: hi\n› • assistant: yo\n  (2/2)\n\n{RULE_LINE}\n/work\n0.0%/1.0M (auto)   qwen"
+        );
+        let lines = screen(&text, 20);
+        let (top, bottom) = frame(&lines).unwrap();
+        assert_eq!((top, bottom), (2, 11));
+        assert!(dialog(&lines, top, bottom));
     }
 
     #[test]
