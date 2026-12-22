@@ -1130,6 +1130,15 @@ fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source
 }
 
 pub(crate) fn codex_user_text(text: &str) -> Option<String> {
+    if text.trim_start().starts_with("<send_user_message_question_reply>") {
+        let replies: Vec<Value> = serde_json::from_str(tag(text, "send_user_message_question_reply")?).ok()?;
+        let text = replies
+            .iter()
+            .filter_map(|reply| Some(format!("Re: {}\n\n{}", reply["question"].as_str()?, reply["answer"].as_str()?)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        return (!text.is_empty()).then_some(text);
+    }
     let text = user_text(text)?;
     (!text.starts_with("# AGENTS.md instructions for ")
         && !text.starts_with("# AGENTS.md instructions\n\n<INSTRUCTIONS>"))
@@ -1925,6 +1934,15 @@ mod tests {
         let event = r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Still running."}}"#;
         let messages = parse(Format::Codex, [response, event, event].into_iter());
         assert_eq!(roles(&messages), [(Role::Assistant, "Still running."), (Role::Assistant, "Still running.")]);
+    }
+
+    #[test]
+    fn codex_reads_async_question_replies_once() {
+        let text = "<send_user_message_question_reply>\n[{\"question\":\"Color?\",\"answer\":\"Blue\"}]\n</send_user_message_question_reply>";
+        let response = serde_json::json!({"type":"response_item","payload":{"type":"message","id":"reply","role":"user","content":[{"type":"input_text","text":text}]}}).to_string();
+        let completed = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"input","content":[{"type":"text","text":text}]}}}).to_string();
+        let messages = parse(Format::Codex, [response.as_str(), completed.as_str()].into_iter());
+        assert_eq!(roles(&messages), [(Role::User, "Re: Color?\n\nBlue")]);
     }
 
     #[test]
