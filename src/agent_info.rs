@@ -64,7 +64,7 @@ pub fn probe(request: &Request) -> AgentInfo {
         request.dirs.clone()
     };
     let (transcript, conversation) = if agent.kind == AgentKind::Codex {
-        locate_codex(request, &dirs)
+        follow_codex_fork(request, &dirs, locate_codex(request, &dirs))
     } else if let Some(reported) =
         (agent.kind == AgentKind::Pi).then(|| crate::pi::reported(request.pid, since(request))).flatten()
     {
@@ -683,6 +683,38 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf], id: Option<&str>)
     }
     located.insert(key, found.clone());
     Some(found)
+}
+
+fn follow_codex_fork(
+    request: &Request,
+    dirs: &[PathBuf],
+    (path, conversation): (Option<PathBuf>, Option<String>),
+) -> (Option<PathBuf>, Option<String>) {
+    let fork =
+        path.as_deref().filter(|_| request.screen.as_deref().and_then(codex_screen_id).is_none()).and_then(|path| {
+            let parent = path.file_stem()?.to_str()?;
+            let written = fs::metadata(path).and_then(|metadata| metadata.modified()).ok()?;
+            dirs.iter().flat_map(|dir| history::codex_files(dir)).filter(|(_, modified)| *modified >= written).find_map(
+                |(file, _)| {
+                    let (from, _) = history::codex_fork(&file)?;
+                    (parent.ends_with(&from)
+                        && !claimed(&file, &request.taken)
+                        && history::codex_thread(&file).0.is_some())
+                    .then_some(file)
+                },
+            )
+        });
+    match fork {
+        Some(fork) => {
+            let id = fork
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.get(stem.len().checked_sub(36)?..));
+            let id = id.map(String::from);
+            (Some(fork), id)
+        }
+        None => (path, conversation),
+    }
 }
 
 fn locate_codex(request: &Request, dirs: &[PathBuf]) -> (Option<PathBuf>, Option<String>) {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -295,6 +295,14 @@ fn save_cache() {
 
 fn cache_file() -> PathBuf {
     paths::cache_dir().join("history-3.json")
+}
+
+pub fn codex_fork(path: &Path) -> Option<(String, u64)> {
+    let mut line = String::new();
+    BufReader::new(File::open(path).ok()?).read_line(&mut line).ok()?;
+    let json: Value = serde_json::from_str(&line).ok()?;
+    let parent = json["payload"]["forked_from_id"].as_str()?;
+    Some((parent.to_string(), json["payload"]["forked_from_ordinal_exclusive"].as_u64()?))
 }
 
 fn read_prefix(path: &Path, limit: u64) -> String {

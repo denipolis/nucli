@@ -350,6 +350,27 @@ impl Tree {
     }
 }
 
+fn codex_parent(path: &Path, before: u64, log: &mut Log) {
+    let Some(sessions) = path.ancestors().nth(4) else { return };
+    let Some((parent, inherited)) = crate::history::codex_fork(path) else { return };
+    let files = crate::history::newest(sessions, usize::MAX, usize::MAX);
+    let Some((parent, _)) = files
+        .into_iter()
+        .find(|(file, _)| file.file_stem().is_some_and(|stem| stem.to_string_lossy().ends_with(&parent)))
+    else {
+        return;
+    };
+    let before = before.min(inherited);
+    codex_parent(&parent, before, log);
+    let Ok(text) = std::fs::read_to_string(&parent) else { return };
+    for line in text.lines() {
+        let ordinal = serde_json::from_str::<Value>(line).ok().and_then(|json| json["ordinal"].as_u64());
+        if ordinal.is_some_and(|ordinal| ordinal < before) {
+            log.line(Format::Codex, line);
+        }
+    }
+}
+
 static TAILS: Mutex<Option<HashMap<PathBuf, Tail>>> = Mutex::new(None);
 
 pub fn read(path: &Path, format: Format) -> Vec<Message> {
@@ -365,6 +386,9 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
         *tail = Tail::default();
         let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         tail.log.sidechain = real.parent().is_some_and(|folder| folder.ends_with("subagents"));
+        if format == Format::Codex {
+            codex_parent(path, u64::MAX, &mut tail.log);
+        }
     }
     let mut bytes = Vec::new();
     if len > tail.offset
@@ -1789,6 +1813,24 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn reads_the_history_a_codex_fork_inherits() {
+        let folder = std::env::temp_dir().join("nucli-codex-fork/sessions/2026/01/01");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let say = |ordinal: u64, text: &str| {
+            format!(
+                "{{\"ordinal\":{ordinal},\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}}}\n"
+            )
+        };
+        std::fs::write(folder.join("rollout-a-parent.jsonl"), say(1, "shared") + &say(2, "after the fork")).unwrap();
+        let fork = folder.join("rollout-b-child.jsonl");
+        let meta = "{\"ordinal\":2,\"type\":\"session_meta\",\"payload\":{\"forked_from_id\":\"parent\",\"forked_from_ordinal_exclusive\":2}}\n";
+        std::fs::write(&fork, meta.to_string() + &say(3, "forked")).unwrap();
+        let texts: Vec<String> = read(&fork, Format::Codex).into_iter().map(|message| message.text).collect();
+        assert_eq!(texts, ["shared", "forked"]);
     }
 
     #[test]
