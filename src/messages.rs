@@ -1397,13 +1397,19 @@ fn pi(json: &Value, log: &mut Log) {
                     Some("toolCall") => {
                         let arguments = &block["arguments"];
                         let call = log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), arguments);
-                        if let (Some(call), Some(old), Some(new)) =
-                            (call, arguments["oldText"].as_str(), arguments["newText"].as_str())
-                        {
-                            let removed = old.lines().map(|line| format!("-{line}"));
-                            let lines: Vec<String> =
-                                removed.chain(new.lines().map(|line| format!("+{line}"))).collect();
-                            call.patch(lines.iter().map(String::as_str));
+                        if let Some(call) = call {
+                            let edits =
+                                arguments["edits"].as_array().map_or(std::slice::from_ref(arguments), |list| list);
+                            for edit in edits {
+                                let (Some(old), Some(new)) = (edit["oldText"].as_str(), edit["newText"].as_str())
+                                else {
+                                    continue;
+                                };
+                                let removed = old.lines().map(|line| format!("-{line}"));
+                                let lines: Vec<String> =
+                                    removed.chain(new.lines().map(|line| format!("+{line}"))).collect();
+                                call.patch(lines.iter().map(String::as_str));
+                            }
                         }
                     }
                     _ => {}
@@ -1627,6 +1633,14 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn counts_the_lines_pi_edits() {
+        let line = r#"{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"e","name":"edit","arguments":{"path":"/a","edits":[{"oldText":"one","newText":"two\nthree"},{"oldText":"four","newText":""}]}}]}}"#;
+        let messages = parse(Format::Pi, [line].into_iter());
+        let call = messages[0].call.as_ref().unwrap();
+        assert_eq!((call.added, call.removed), (2, 2));
     }
 
     #[test]
