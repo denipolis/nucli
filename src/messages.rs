@@ -689,6 +689,24 @@ impl Log {
         self.codex_previous = None;
     }
 
+    fn settle_yielded(&mut self, id: &str) {
+        let Some(&new) = self.calls.get(id) else { return };
+        let Some(detail) = self.messages[new].call.as_ref().map(|call| call.detail.clone()) else { return };
+        let Some(old) = self.messages[..new]
+            .iter()
+            .rposition(|message| message.call.as_ref().is_some_and(|call| yielded(call) && call.detail == detail))
+        else {
+            return;
+        };
+        if new + 1 == self.messages.len()
+            && let Some(mut message) = self.messages.pop()
+        {
+            message.at = self.messages[old].at;
+            self.messages[old] = message;
+            self.calls.insert(id.to_string(), old);
+        }
+    }
+
     fn result(&mut self, id: &str, text: String, output: &str, failed: bool) -> Option<&mut Call> {
         let index = *self.calls.get(id)?;
         let call = self.messages.get_mut(index).and_then(|message| message.call.as_mut())?;
@@ -1321,6 +1339,7 @@ fn codex_item(item: &Value, log: &mut Log) {
         || item["exit_code"].as_i64().is_some_and(|code| code != 0);
     let text = if output.trim().is_empty() && !failed { "Done".to_string() } else { summary(&output) };
     log.result(id, text, &output, failed);
+    log.settle_yielded(id);
 }
 
 fn codex(json: &Value, log: &mut Log) {
@@ -2560,6 +2579,15 @@ mod tests {
         ];
         let messages = parse(Format::Codex, lines.into_iter());
         assert_eq!(roles(&messages), vec![(Role::Tool, "exec_command sleep 60")]);
+
+        let late = [
+            lines[0],
+            lines[1],
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"waiting"}]}}"#,
+            lines[3],
+        ];
+        let messages = parse(Format::Codex, late.into_iter());
+        assert_eq!(roles(&messages), vec![(Role::Tool, "exec_command sleep 60"), (Role::Assistant, "waiting")]);
     }
 
     #[test]
