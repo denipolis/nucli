@@ -543,11 +543,12 @@ impl Session {
         if self.reset_nucleus(text, cx) {
             return;
         }
-        self.type_message_with(text, |_, _| {}, cx);
+        self.type_message_with(&[], text, |_, _| {}, cx);
     }
 
     pub fn type_message_with(
         &mut self,
+        images: &[String],
         text: &str,
         dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -562,7 +563,9 @@ impl Session {
             }
             None => crate::terminal::keys::paste(text, self.terminal.mode()),
         };
-        let pasted = self.terminal.dispatch(&bytes);
+        let mode = self.terminal.mode();
+        let attached = images.iter().flat_map(|image| crate::terminal::keys::paste(image, mode));
+        let pasted = self.terminal.dispatch(&attached.chain(bytes).collect::<Vec<u8>>());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             let _ = this.update(cx, |session, cx| {

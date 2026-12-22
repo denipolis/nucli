@@ -1849,8 +1849,10 @@ impl Session {
         self.typed = Some(std::time::Instant::now());
         if let Some(codex) = &sent.codex {
             let dispatch = codex.dispatch.clone();
+            let images: Vec<String> = sent.images.iter().map(|path| shell_word(path)).collect();
             self.type_message_with(
-                &sent.typed(),
+                &images,
+                &sent.text,
                 move |ok, cx| {
                     dispatch.set(if ok { Dispatch::Unconfirmed } else { Dispatch::Failed });
                     cx.notify();
