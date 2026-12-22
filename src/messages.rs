@@ -1455,7 +1455,11 @@ fn antigravity(json: &Value, log: &mut Log) {
             log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default());
         }
         Some("PLANNER_RESPONSE") => {
-            log.paragraph(content);
+            let last = log.messages.last().and_then(|last| last.text.lines().last());
+            match last.is_some_and(|line| line.starts_with(['✓', '▸', '○'])) {
+                true => log.paragraph(content),
+                false => log.say(Role::Assistant, content),
+            }
             for (offset, call) in json["tool_calls"].as_array().into_iter().flatten().enumerate() {
                 let id = (step + 1 + offset as u64).to_string();
                 antigravity_call(log, id, call["name"].as_str().unwrap_or("tool"), &call["args"]);
