@@ -1501,10 +1501,8 @@ impl Session {
                 self.chat.codex_question_opened = true;
                 self.terminal.write(b"\x1b[1;2D");
             }
-        } else if screen.iter().any(|line| codex::async_question(line)) {
-            self.chat.codex_question_opened = true;
         } else {
-            self.chat.codex_question_opened = false;
+            self.chat.codex_question_opened = screen.iter().any(|line| codex::async_question(line));
         }
         if !self.chat.outgoing.iter().any(|sent| sent.codex.is_some()) {
             return;
