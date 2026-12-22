@@ -210,7 +210,8 @@ mod tests {
         let dir = std::env::temp_dir().join("nucli-antigravity-log");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("log")).unwrap();
-        let lines = "I 1 resolver.go:85] Model ID x\nI 68 server.go:3345] Starting language server process with pid 41\n";
+        let lines =
+            "I 1 resolver.go:85] Model ID x\nI 68 server.go:3345] Starting language server process with pid 41\n";
         fs::write(dir.join("log/cli-a.log"), lines).unwrap();
         assert!(log(&dir, 41, SystemTime::UNIX_EPOCH).is_some());
         assert!(log(&dir, 1, SystemTime::UNIX_EPOCH).is_none());
