@@ -41,12 +41,12 @@ pub fn log_arguments(profile: &AgentProfile) -> Vec<String> {
 }
 
 fn log(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
-    let started = format!("pid {pid}");
+    let started = format!("Starting language server process with pid {pid}");
     fs::read_dir(dir.join("log")).ok()?.flatten().map(|entry| entry.path()).find(|path| {
-        let mut head = String::new();
+        let mut head = Vec::new();
         fs::metadata(path).and_then(|meta| meta.modified()).is_ok_and(|modified| modified >= since)
-            && File::open(path).is_ok_and(|file| file.take(512).read_to_string(&mut head).is_ok())
-            && head.lines().next().is_some_and(|line| line.ends_with(&started))
+            && File::open(path).is_ok_and(|file| file.take(4096).read_to_end(&mut head).is_ok())
+            && String::from_utf8_lossy(&head).lines().any(|line| line.ends_with(&started))
     })
 }
 
@@ -203,6 +203,18 @@ mod tests {
         assert_ne!(first[1], second[1]);
         assert!(log_arguments(&profile("--log-file /x")).is_empty());
         assert!(log_arguments(&AgentProfile { executable: "claude".into(), ..profile("") }).is_empty());
+    }
+
+    #[test]
+    fn finds_the_log_of_a_process() {
+        let dir = std::env::temp_dir().join("nucli-antigravity-log");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("log")).unwrap();
+        let lines = "I 1 resolver.go:85] Model ID x\nI 68 server.go:3345] Starting language server process with pid 41\n";
+        fs::write(dir.join("log/cli-a.log"), lines).unwrap();
+        assert!(log(&dir, 41, SystemTime::UNIX_EPOCH).is_some());
+        assert!(log(&dir, 1, SystemTime::UNIX_EPOCH).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
