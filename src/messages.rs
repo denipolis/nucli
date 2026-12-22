@@ -1271,6 +1271,11 @@ fn exec_command(script: &str) -> Option<String> {
     serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()
 }
 
+fn yielded(call: &Call) -> bool {
+    call.name == "exec"
+        && call.result.as_deref().is_some_and(|result| result.starts_with("Script running with cell ID"))
+}
+
 fn codex_item(item: &Value, log: &mut Log) {
     let Some(id) = item["id"].as_str() else { return };
     let (name, input) = match item["type"].as_str() {
@@ -1296,7 +1301,7 @@ fn codex_item(item: &Value, log: &mut Log) {
     if let Some(exec) = log.codex_exec.take()
         && let Some(&index) = log.calls.get(&exec)
         && index + 1 == log.messages.len()
-        && log.messages[index].call.as_ref().is_some_and(|call| call.name == "exec" && call.done == 0)
+        && log.messages[index].call.as_ref().is_some_and(|call| call.name == "exec" && call.done == 0 || yielded(call))
     {
         log.messages.pop();
         log.calls.remove(&exec);
@@ -1346,6 +1351,7 @@ fn codex(json: &Value, log: &mut Log) {
             let steps = steps.map(|step| (step["status"].as_str(), step["step"].as_str().unwrap_or_default()));
             log.say(Role::Assistant, &plan(steps));
         }
+        (Some("function_call"), _) if payload["name"] == "wait" => {}
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
             let name = payload["name"].as_str().unwrap_or("tool");
@@ -2528,6 +2534,19 @@ mod tests {
         assert!(calls[1].failed);
         assert_eq!((calls[2].detail.as_str(), calls[2].added, calls[2].removed), ("/work/a.rs", 2, 1));
         assert_eq!(calls[5].result.as_deref(), Some("Script completed"));
+    }
+
+    #[test]
+    fn replaces_a_codex_script_that_yielded_before_its_command_ended() {
+        let lines = [
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"e1","input":"await tools.exec_command({cmd:\"sleep 60\"})"}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"e1","output":"Script running with cell ID 1"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"wait","call_id":"w1","arguments":"{\"cell_id\":\"1\"}"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"x1","command":["/bin/zsh","-lc","sleep 60"],"status":"completed","aggregated_output":"","exit_code":0}}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"w1","output":"Script completed"}}"#,
+        ];
+        let messages = parse(Format::Codex, lines.into_iter());
+        assert_eq!(roles(&messages), vec![(Role::Tool, "exec_command sleep 60")]);
     }
 
     #[test]

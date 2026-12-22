@@ -68,8 +68,17 @@ fn screen(lines: &[String], top: usize, last: usize) -> Question {
         .filter(|line| !line.is_empty() && !strip::is_rule(line))
         .collect::<Vec<_>>()
         .join(" ");
-    let options = rows.iter().map(|&row| strip::label(&lines[row])).collect();
+    let options = rows.iter().map(|&row| unnumbered(strip::label(&lines[row]))).collect();
     Question { text, options, rows }
+}
+
+fn unnumbered(label: String) -> String {
+    match label.split_once(". ") {
+        Some((number, rest)) if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            rest.to_owned()
+        }
+        _ => label,
+    }
 }
 
 fn fallback(state: &Workspace, tab: &str, latest: Option<String>) -> Question {
@@ -198,6 +207,12 @@ mod tests {
         assert_eq!(prompt.text, "What color?");
         assert_eq!(prompt.options, ["Red", "Green", "Blue"]);
         assert_eq!(strip::choose(&lines, 1, 5, prompt.rows[2], false).unwrap(), b"\x1b[B\r");
+    }
+
+    #[test]
+    fn drops_the_menu_numbers_the_palette_adds_itself() {
+        assert_eq!(unnumbered("2. Yes, always".into()), "Yes, always");
+        assert_eq!(unnumbered("Use v1. then stop".into()), "Use v1. then stop");
     }
 
     #[test]
