@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
-use nucli_core::ideas::{Actor, Event, Status, preview};
+use nucli_core::ideas::{Actor, Event, Status, long_content, preview};
 use nucli_core::markdown::{Block, block};
 use nucli_core::notes::{DONE, closed, count, linked, outline, status};
 use nucli_core::session::Activity;
@@ -778,13 +778,30 @@ impl Home {
             }
             bubbles::inline(key.into(), line, &links, theme, &card.open)
         };
-        let expandable = summary != text || summary.chars().count() > 60;
+        let expandable = long_content(text);
         let key = id.clone();
-        let head = div()
+        let content = if text.is_empty() || (expandable && !open) {
+            div().line_clamp(3).child(render(&summary, format!("{id}-summary")))
+        } else {
+            div().flex().flex_col().children(text.lines().enumerate().map(|(index, line)| {
+                let id = format!("{id}-{index}");
+                match block(line) {
+                    Block::Heading(line) => div().font_weight(FontWeight::BOLD).child(render(line, id)),
+                    Block::Item(_, mark, line) => div()
+                        .flex()
+                        .gap(px(4.0))
+                        .child(mark.to_owned())
+                        .child(div().flex_1().min_w_0().child(render(line, id))),
+                    Block::Quote(line) | Block::Text(line) => div().child(render(line, id)),
+                    Block::Rule => div().h(px(1.0)).bg(theme.border),
+                }
+            }))
+        };
+        div()
             .flex()
             .gap(px(4.0))
             .items_start()
-            .child(div().flex_1().min_w_0().line_clamp(3).child(render(&summary, format!("{id}-summary"))))
+            .child(div().flex_1().min_w_0().child(content))
             .when(expandable, |row| {
                 row.child(
                     div()
@@ -800,26 +817,6 @@ impl Home {
                             cx.notify();
                         })),
                 )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(head)
-            .when(expandable && open, |row| {
-                row.children(text.lines().enumerate().map(|(index, line)| {
-                    let id = format!("{id}-{index}");
-                    match block(line) {
-                        Block::Heading(line) => div().font_weight(FontWeight::BOLD).child(render(line, id)),
-                        Block::Item(_, mark, line) => div()
-                            .flex()
-                            .gap(px(4.0))
-                            .child(mark.to_owned())
-                            .child(div().flex_1().min_w_0().child(render(line, id))),
-                        Block::Quote(line) | Block::Text(line) => div().child(render(line, id)),
-                        Block::Rule => div().h(px(1.0)).bg(theme.border),
-                    }
-                }))
             })
             .into_any_element()
     }

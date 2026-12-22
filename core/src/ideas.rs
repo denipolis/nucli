@@ -136,6 +136,10 @@ pub struct Entry {
 
 pub const SUMMARY_LIMIT: usize = 120;
 
+pub fn long_content(text: &str) -> bool {
+    text.chars().count() > 400 || text.lines().count() > 5
+}
+
 pub fn preview(text: &str, summary: &str) -> String {
     if !summary.is_empty() {
         return summary.to_owned();
@@ -243,6 +247,17 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_long_content_needs_a_preview() {
+        assert!(!long_content(
+            "Done. The sample report opens in the viewer and shows every row; the example chart below uses the same data."
+        ));
+        assert!(!long_content(&"é".repeat(400)));
+        assert!(!long_content("One\nTwo\nThree\nFour\nFive"));
+        assert!(long_content(&"é".repeat(401)));
+        assert!(long_content("One\nTwo\nThree\nFour\nFive\nSix"));
+    }
 
     #[test]
     fn previews_the_first_sentence_within_the_limit() {

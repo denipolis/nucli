@@ -1,4 +1,3 @@
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
@@ -22,26 +21,26 @@ pub(crate) fn entry(
         _ => idea.tab.as_deref(),
     };
     let summary = entry.event.summary();
-    let expandable = !text.is_empty() && (summary != text || summary.chars().count() > 60);
-    render(view, format!("{}-{}-{}", idea.id, entry.at, label != summary), tab, label, text, expandable, cx)
+    let prefix = label.strip_suffix(&summary).unwrap_or_default();
+    render(view, format!("{}-{}-{}", idea.id, entry.at, label != summary), tab, &label, text, prefix, cx)
 }
 
 pub(super) fn idea(view: &WorkspaceView, idea: &Idea, cx: &Context<WorkspaceView>) -> AnyElement {
     let summary = idea.summary();
-    let expandable = !idea.text.is_empty() && (summary != idea.text || summary.chars().count() > 60);
-    render(view, idea.id.clone(), idea.tab.as_deref(), summary, &idea.text, expandable, cx)
+    render(view, idea.id.clone(), idea.tab.as_deref(), &summary, &idea.text, "", cx)
 }
 
 fn render(
     view: &WorkspaceView,
     id: String,
     tab: Option<&str>,
-    summary: String,
+    summary: &str,
     text: &str,
-    expandable: bool,
+    prefix: &str,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
+    let expandable = nucli_core::ideas::long_content(text);
     let open = view.idea_details.contains(&id);
     let button = expandable.then(|| {
         let key = id.clone();
@@ -61,15 +60,12 @@ fn render(
             cx.notify();
         }))
     });
-    let head = div()
-        .flex()
-        .items_start()
-        .gap(px(note_ui::GAP))
-        .child(div().flex_1().min_w_0().line_clamp(3).child(inline(view, tab, format!("{id}-summary"), &summary, cx)))
-        .children(button);
     let body = || {
+        use nucli_core::markdown::{Block, block};
+        let first_is_text = matches!(text.lines().next().map(block), Some(Block::Text(_)));
+        let attribution = (!prefix.is_empty() && !first_is_text)
+            .then(|| inline(view, tab, format!("{id}-prefix"), prefix.trim_end(), cx));
         let rows = text.lines().enumerate().map(|(index, line)| {
-            use nucli_core::markdown::{Block, block};
             let key = format!("{id}-line-{index}");
             match block(line) {
                 Block::Heading(line) => div().font_weight(FontWeight::BOLD).child(inline(view, tab, key, line, cx)),
@@ -83,18 +79,26 @@ fn render(
                     div().pl(px(4.0)).border_l_1().border_color(theme.border).child(inline(view, tab, key, line, cx))
                 }
                 Block::Rule => div().h(px(1.0)).bg(theme.border),
-                Block::Text(line) => div().child(inline(view, tab, key, line, cx)),
+                Block::Text(line) => {
+                    let line = if index == 0 { format!("{prefix}{line}") } else { line.to_owned() };
+                    div().child(inline(view, tab, key, &line, cx))
+                }
             }
         });
-        div().flex().flex_col().min_w_0().text_color(theme.text).children(rows)
+        div().flex().flex_col().min_w_0().children(attribution).children(rows)
+    };
+    let content = if text.is_empty() || (expandable && !open) {
+        div().line_clamp(3).child(inline(view, tab, format!("{id}-summary"), summary, cx))
+    } else {
+        body()
     };
     div()
         .flex()
-        .flex_col()
+        .items_start()
         .min_w_0()
-        .gap(px(4.0))
-        .child(head)
-        .when(open && expandable, |element| element.child(body()))
+        .gap(px(note_ui::GAP))
+        .child(div().flex_1().min_w_0().child(content))
+        .children(button)
         .into_any_element()
 }
 

@@ -693,7 +693,7 @@ pub(crate) fn activity_rows(
             .tooltip(ui::tooltip(text.clone()))
             .child(note_ui::mark(glyph, color))
             .child(div().flex_1().min_w_0().text_color(theme.muted).child(if entry.event.content().is_some() {
-                content::entry(view, member, entry, text.replace(['\n', '\r'], " "), cx)
+                content::entry(view, member, entry, text, cx)
             } else {
                 div().truncate().child(text.replace(['\n', '\r'], " ")).into_any_element()
             }))
