@@ -1131,7 +1131,9 @@ fn codex_message(log: &mut Log, role: Role, text: &str, id: Option<&str>, source
 
 pub(crate) fn codex_user_text(text: &str) -> Option<String> {
     let text = user_text(text)?;
-    (!text.starts_with("# AGENTS.md instructions for ")).then_some(text)
+    (!text.starts_with("# AGENTS.md instructions for ")
+        && !text.starts_with("# AGENTS.md instructions\n\n<INSTRUCTIONS>"))
+    .then_some(text)
 }
 
 fn codex_event(payload: &Value, log: &mut Log) {
@@ -2064,6 +2066,7 @@ mod tests {
         };
         let lines = [
             r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /work\n\nBe brief."}]}}"##.to_string(),
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>"}]}}"##.to_string(),
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix it"}]}}"#.to_string(),
             exec("e1", "await run(`ls -la`)"),
             item(r#"{"type":"CommandExecution","id":"x1","command":["/bin/zsh","-lc","ls -la"],"status":"completed","aggregated_output":"a.rs\nb.rs\n","exit_code":0}"#),
