@@ -592,6 +592,13 @@ impl Log {
         }
     }
 
+    fn paragraph(&mut self, text: &str) {
+        if let Some(last) = self.messages.last_mut().filter(|last| last.role == Role::Assistant && !text.is_empty()) {
+            last.text.push('\n');
+        }
+        self.say(Role::Assistant, text);
+    }
+
     fn attach(&mut self, kind: Command, output: &str) -> bool {
         let Some(last) = self.messages.last_mut() else { return false };
         if last.role != Role::User || command(&last.text) != Some(kind) || !last.output.is_empty() {
@@ -658,7 +665,10 @@ impl Log {
     fn roll_back(&mut self, turns: usize) {
         let Some(back) = turns.checked_sub(1) else { return };
         let users = self.messages.iter().enumerate().filter(|(_, message)| message.role == Role::User);
-        let cut = users.map(|(index, _)| index).rev().nth(back).unwrap_or(0);
+        self.cut(users.map(|(index, _)| index).rev().nth(back).unwrap_or(0));
+    }
+
+    fn cut(&mut self, cut: usize) {
         self.messages.truncate(cut);
         self.calls.retain(|_, index| *index < cut);
         self.pictures.retain(|index| *index < cut);
@@ -1438,21 +1448,29 @@ fn antigravity(json: &Value, log: &mut Log) {
             let kept = log.prompts.iter().take_while(|(known, _)| *known < step).count();
             if let Some(&(_, start)) = log.prompts.get(kept) {
                 log.prompts.truncate(kept);
-                log.messages.truncate(start);
-                log.calls.retain(|_, index| *index < start);
+                log.cut(start);
             }
             log.prompts.push((step, log.messages.len()));
             log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default());
         }
         Some("PLANNER_RESPONSE") => {
-            log.say(Role::Assistant, content);
+            log.paragraph(content);
             for (offset, call) in json["tool_calls"].as_array().into_iter().flatten().enumerate() {
                 let id = (step + 1 + offset as u64).to_string();
                 antigravity_call(log, id, call["name"].as_str().unwrap_or("tool"), &call["args"]);
             }
         }
         Some("SYSTEM_MESSAGE") => antigravity_notice(log, content),
-        Some("GENERIC") => antigravity_result(log, &step.to_string(), content, json["status"].as_str()),
+        Some("GENERIC") => {
+            let id = step.to_string();
+            antigravity_result(log, &id, content, json["status"].as_str());
+            let media = json["media"].as_array().into_iter().flatten().filter_map(|media| media["uri"].as_str());
+            let pictures: Vec<Picture> =
+                media.filter_map(|uri| picture_file(Path::new(&crate::folder_from_url(uri)?))).collect();
+            if let Some(&index) = log.calls.get(&id).filter(|_| !pictures.is_empty()) {
+                log.picture(index, pictures);
+            }
+        }
         _ => {}
     }
 }
@@ -1466,17 +1484,22 @@ fn antigravity_call(log: &mut Log, id: String, name: &str, arguments: &Value) {
     match name {
         "ask_question" if arguments["questions"].is_array() => {
             log.questions.insert(id);
-            return log.say(Role::Assistant, &questions(arguments));
+            return log.paragraph(&questions(arguments));
         }
         "update_steps" if arguments["steps"].is_array() => {
             let steps = arguments["steps"].as_array().into_iter().flatten();
             let steps = steps.map(|step| (step["status"].as_str(), step["title"].as_str().unwrap_or_default()));
-            return log.say(Role::Assistant, &plan(steps));
+            return log.paragraph(&plan(steps));
         }
         "send_message" => match antigravity_task(log, text("Recipient")) {
             Some(task) => task.status = None,
-            None => return log.say(Role::Assistant, text("Message")),
+            None => return log.paragraph(text("Message")),
         },
+        "call_mcp_tool" => {
+            let name = format!("mcp__{}__{}", text("ServerName"), text("ToolName"));
+            log.call(Some(&id), &name, &arguments["Arguments"]);
+            return;
+        }
         _ => {}
     }
     let Some(entry) = log.call(Some(&id), name, arguments) else { return };
@@ -1602,8 +1625,10 @@ mod tests {
     }
 
     #[test]
-    fn drops_the_turns_an_antigravity_rewind_leaves() {
+    fn reads_antigravity_rewinds_pictures_and_mcp_tools() {
         let path = std::env::temp_dir().join(format!("nucli-messages-agy-rewind-{}.jsonl", std::process::id()));
+        let image = path.with_extension("png");
+        std::fs::write(&image, b"png").unwrap();
         let line = |step: u64, kind: &str, content: &str| {
             serde_json::json!({"step_index": step, "type": kind, "status": "DONE", "content": content}).to_string()
         };
@@ -1617,12 +1642,19 @@ mod tests {
             user(4, "three"),
             user(2, "again"),
             line(3, "PLANNER_RESPONSE", "2b"),
+            serde_json::json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "read_file", "args": {"Path": "/a.png"}}]}).to_string(),
+            serde_json::json!({"step_index": 6, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "call_mcp_tool", "args": {"Arguments": {"a": 20}, "ServerName": "tiny", "ToolName": "add_numbers"}}]}).to_string(),
+            serde_json::json!({"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "Showing binary file", "media": [{"mime_type": "image/png", "uri": format!("file://{}", image.display())}]}).to_string(),
         ];
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let messages = read(&path, Format::Antigravity);
         let texts: Vec<_> = messages.iter().map(|message| message.text.as_str()).collect();
-        assert_eq!(texts, ["one", "1", "again", "2b"]);
+        assert_eq!(texts[..4], ["one", "1", "again", "2b"]);
+        assert_eq!((messages.len(), messages[4].images.len()), (6, 1));
+        let call = messages[5].call.as_ref().unwrap();
+        assert_eq!((call.name.as_str(), call.server.as_deref()), ("tiny · add_numbers", Some("tiny")));
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(image).unwrap();
     }
 
     #[test]
