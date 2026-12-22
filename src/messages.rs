@@ -1202,6 +1202,7 @@ fn exec_command(script: &str) -> Option<String> {
 fn codex_item(item: &Value, log: &mut Log) {
     let Some(id) = item["id"].as_str() else { return };
     let (name, input) = match item["type"].as_str() {
+        Some("CommandExecution") if item["source"] == "user_shell" => return,
         Some("CommandExecution") => {
             let parts: Vec<&str> = item["command"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let command = match parts.as_slice() {
@@ -2013,6 +2014,7 @@ mod tests {
             r#"{"type":"message","message":{"role":"bashExecution","command":"pwd","output":"/w","exitCode":0,"excludeFromContext":true}}"#,
         ];
         let codex = [
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"shell-1","command":["/bin/zsh","-lc","git status"],"source":"user_shell","status":"completed","aggregated_output":" M a.rs\n","exit_code":0}}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\ngit status\n</command>\n<result>\nExit code: 0\nDuration: 0.0123 seconds\nOutput:\n M a.rs\n</result>\n</user_shell_command>"}]}}"#,
         ];
         let shown = |messages: &[Message]| {
