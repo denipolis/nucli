@@ -469,6 +469,7 @@ struct Log {
     time: Option<std::time::SystemTime>,
     calls: HashMap<String, usize>,
     questions: std::collections::HashSet<String>,
+    prompts: Vec<(u64, usize)>,
     pictures: std::collections::VecDeque<usize>,
     codex_ids: HashMap<String, usize>,
     codex_previous: Option<(usize, CodexSource, bool)>,
@@ -1433,7 +1434,16 @@ fn antigravity(json: &Value, log: &mut Log) {
     let step = json["step_index"].as_u64().unwrap_or_default();
     let content = json["content"].as_str().unwrap_or_default();
     match json["type"].as_str() {
-        Some("USER_INPUT") => log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default()),
+        Some("USER_INPUT") => {
+            let kept = log.prompts.iter().take_while(|(known, _)| *known < step).count();
+            if let Some(&(_, start)) = log.prompts.get(kept) {
+                log.prompts.truncate(kept);
+                log.messages.truncate(start);
+                log.calls.retain(|_, index| *index < start);
+            }
+            log.prompts.push((step, log.messages.len()));
+            log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default());
+        }
         Some("PLANNER_RESPONSE") => {
             log.say(Role::Assistant, content);
             for (offset, call) in json["tool_calls"].as_array().into_iter().flatten().enumerate() {
@@ -1589,6 +1599,30 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn drops_the_turns_an_antigravity_rewind_leaves() {
+        let path = std::env::temp_dir().join(format!("nucli-messages-agy-rewind-{}.jsonl", std::process::id()));
+        let line = |step: u64, kind: &str, content: &str| {
+            serde_json::json!({"step_index": step, "type": kind, "status": "DONE", "content": content}).to_string()
+        };
+        let user =
+            |step: u64, text: &str| line(step, "USER_INPUT", &format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"));
+        let lines = [
+            user(0, "one"),
+            line(1, "PLANNER_RESPONSE", "1"),
+            user(2, "two"),
+            line(3, "PLANNER_RESPONSE", "2"),
+            user(4, "three"),
+            user(2, "again"),
+            line(3, "PLANNER_RESPONSE", "2b"),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let messages = read(&path, Format::Antigravity);
+        let texts: Vec<_> = messages.iter().map(|message| message.text.as_str()).collect();
+        assert_eq!(texts, ["one", "1", "again", "2b"]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

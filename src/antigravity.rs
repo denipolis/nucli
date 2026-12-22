@@ -54,8 +54,11 @@ pub fn selected_model(dir: &Path, pid: u32, since: SystemTime) -> Option<String>
     shown(&log(dir, pid, since)?)?.model
 }
 
-pub fn transcript(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
-    let id = shown(&log(dir, pid, since)?)?.conversation?;
+pub fn transcript(dir: &Path, pid: u32, since: SystemTime, known: Option<&str>) -> Option<PathBuf> {
+    let id = match log(dir, pid, since) {
+        Some(log) => shown(&log)?.conversation?,
+        None => known?.to_string(),
+    };
     let file = dir.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
     file.is_file().then_some(file)
 }

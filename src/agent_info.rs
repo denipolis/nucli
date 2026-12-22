@@ -637,7 +637,7 @@ fn locate(format: Format, request: &Request, dirs: &[PathBuf], id: Option<&str>)
         };
     }
     if format == Format::Antigravity {
-        return dirs.iter().find_map(|dir| crate::antigravity::transcript(dir, request.pid, since));
+        return dirs.iter().find_map(|dir| crate::antigravity::transcript(dir, request.pid, since, id));
     }
     let key = (request.pid, id.map(String::from));
     let cached = LOCATED
@@ -1405,6 +1405,13 @@ mod tests {
         text.push_str("I3 server.go] Sending user message to conversation b-2 (items=1)\n");
         fs::write(&log, text).unwrap();
         assert_eq!(probe(&request).model.as_deref(), Some("gemini-b"));
+        let mut text = fs::read_to_string(&log).unwrap();
+        text.push_str("I4 x.go] Streaming conversation c-3\n");
+        fs::write(&log, text).unwrap();
+        assert_eq!(probe(&request).transcript, None);
+        fs::remove_file(&log).unwrap();
+        let request = Request { conversation: Some("a-1".into()), ..request };
+        assert_eq!(probe(&request).transcript.as_deref(), Some(transcript("a-1").as_path()));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -387,6 +387,15 @@ fn recall_step(
     }
 }
 
+fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
+    let squash = |text: &str| text.split_whitespace().collect::<String>();
+    let shown = squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›']));
+    let sent = messages.iter().rev().filter(|message| message.role == Role::User && !shown.is_empty());
+    sent.map(|message| &message.text)
+        .find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
+        .cloned()
+}
+
 fn clear_input(sent: &[Sent]) -> Vec<u8> {
     let lines: usize = sent.iter().map(|sent| sent.typed().lines().count() + 1).sum();
     std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
@@ -1506,6 +1515,7 @@ impl Session {
                 return;
             }
             self.chat.shown = true;
+            self.take_restored(cx);
         } else if peek == Peek::Off && (resume || slash || self.asked(&lines).is_none()) {
             self.chat.peek = Peek::Terminal;
             self.chat.shown = false;
@@ -1514,6 +1524,23 @@ impl Session {
         }
         cx.defer_in(window, |session, window, cx| session.focus_view(window, cx));
         cx.notify();
+    }
+
+    fn take_restored(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |session, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let _ = session.update(cx, |session, cx| {
+                let lines = session.terminal.screen_lines();
+                let Some((top, bottom)) = session.input_box(&lines).filter(|_| session.chat.mirror.is_none()) else {
+                    return;
+                };
+                let Some(text) = restored(&lines[top + 1..bottom], &session.chat.messages) else { return };
+                let sent = [Sent::new(&text)];
+                session.terminal.write(&clear_input(&sent));
+                session.take_back(sent.into(), cx);
+            });
+        })
+        .detach();
     }
 
     pub fn agent(&self) -> Option<&'static crate::agent_kind::Agent> {
@@ -4597,6 +4624,16 @@ mod tests {
     use crate::chat_text::Inline;
 
     mod visual_replay;
+
+    #[test]
+    fn finds_the_prompt_a_rewind_puts_back() {
+        let messages = [Message::new(Role::User, "fix the\nlong bug"), Message::new(Role::Assistant, "done")];
+        let rows = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(restored(&rows("> fix the\n  long bug"), &messages).as_deref(), Some("fix the\nlong bug"));
+        assert_eq!(restored(&rows("> "), &messages), None);
+        assert_eq!(restored(&rows("> done"), &messages), None);
+        assert_eq!(restored(&rows("> Auto mode: edits auto-approved"), &messages), None);
+    }
 
     #[test]
     fn queued_messages_sent_as_one_are_taken_together() {

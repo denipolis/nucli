@@ -127,7 +127,9 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
     };
     let messages = job.chat.as_ref().and_then(|(previous, known)| {
         let info = info.as_ref()?;
-        let path = info.transcript.as_ref()?;
+        let Some(path) = info.transcript.as_ref() else {
+            return (kind == Some(AgentKind::Agy) && previous.is_some()).then(|| (0, Vec::new()));
+        };
         let format = agent_info::format(&info.agent)?;
         let length = std::fs::metadata(path).ok()?.len();
         (previous.as_ref() != Some(path) || Some(length) != *known)
