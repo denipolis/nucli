@@ -491,7 +491,7 @@ fn questions(input: &Value) -> String {
         .flatten()
         .map(|question| {
             let options = question["options"].as_array().into_iter().flatten().map(|option| {
-                let label = option["label"].as_str().unwrap_or_default();
+                let label = option.as_str().or(option["label"].as_str()).unwrap_or_default();
                 match option["description"].as_str().filter(|text| !text.is_empty()) {
                     Some(description) => format!("- **{label}**: {description}"),
                     None => format!("- **{label}**"),
@@ -504,6 +504,35 @@ fn questions(input: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn plan<'a>(steps: impl Iterator<Item = (Option<&'a str>, &'a str)>) -> String {
+    let steps: Vec<String> = steps
+        .map(|(status, title)| {
+            let mark = match status {
+                Some("completed" | "done") => "✓",
+                Some("in_progress") => "▸",
+                _ => "○",
+            };
+            format!("{mark} {title}")
+        })
+        .collect();
+    if steps.is_empty() { String::new() } else { format!("**Plan**\n\n{}", steps.join("\n")) }
+}
+
+fn replaced(old: &str, new: &str) -> Vec<String> {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let same = |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(old, new)| old == new).count();
+    let head = same(&mut old.iter().zip(&new));
+    let tail = same(&mut old[head..].iter().rev().zip(new[head..].iter().rev()));
+    let signed = |sign: char, lines: &[&str]| lines.iter().map(|line| format!("{sign}{line}")).collect::<Vec<_>>();
+    [
+        signed(' ', &old[..head]),
+        signed('-', &old[head..old.len() - tail]),
+        signed('+', &new[head..new.len() - tail]),
+        signed(' ', &old[old.len() - tail..]),
+    ]
+    .concat()
 }
 
 fn answers(input: &Value) -> String {
@@ -681,6 +710,8 @@ pub(crate) fn detail(input: &Value) -> String {
         "prompt",
         "query",
         "url",
+        "Role",
+        "Message",
     ];
     let detail = keys
         .iter()
@@ -1286,22 +1317,9 @@ fn codex(json: &Value, log: &mut Log) {
         (Some("function_call"), _) if payload["name"] == "update_plan" => {
             let arguments: Value =
                 payload["arguments"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
-            let steps: Vec<String> = arguments["plan"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|step| {
-                    let mark = match step["status"].as_str() {
-                        Some("completed") => "✓",
-                        Some("in_progress") => "▸",
-                        _ => "○",
-                    };
-                    format!("{mark} {}", step["step"].as_str().unwrap_or_default())
-                })
-                .collect();
-            if !steps.is_empty() {
-                log.say(Role::Assistant, &format!("**Plan**\n\n{}", steps.join("\n")));
-            }
+            let steps = arguments["plan"].as_array().into_iter().flatten();
+            let steps = steps.map(|step| (step["status"].as_str(), step["step"].as_str().unwrap_or_default()));
+            log.say(Role::Assistant, &plan(steps));
         }
         (Some("function_call" | "custom_tool_call"), _) => {
             let input = if payload["arguments"].is_null() { &payload["input"] } else { &payload["arguments"] };
@@ -1420,41 +1438,143 @@ fn antigravity(json: &Value, log: &mut Log) {
             log.say(Role::Assistant, content);
             for (offset, call) in json["tool_calls"].as_array().into_iter().flatten().enumerate() {
                 let id = (step + 1 + offset as u64).to_string();
-                let arguments = &call["args"];
-                let Some(entry) = log.call(Some(&id), call["name"].as_str().unwrap_or("tool"), arguments) else {
-                    continue;
-                };
-                let side = |value: &Value, sign: char| -> Vec<String> {
-                    value.as_str().unwrap_or_default().lines().map(|line| format!("{sign}{line}")).collect()
-                };
-                let mut lines = side(&arguments["Target"], '-');
-                lines.extend(side(&arguments["Replacement"], '+'));
-                for chunk in arguments["ReplacementChunks"].as_array().into_iter().flatten() {
-                    lines.extend(side(&chunk["TargetContent"], '-'));
-                    lines.extend(side(&chunk["ReplacementContent"], '+'));
-                }
-                lines.extend(
-                    arguments["CodeContent"].as_str().unwrap_or_default().lines().map(|line| format!("+{line}")),
-                );
-                entry.patch(lines.iter().map(String::as_str));
+                antigravity_call(log, id, call["name"].as_str().unwrap_or("tool"), &call["args"]);
             }
         }
-        Some("GENERIC") => {
-            let exit = "Command exited with code ";
-            let failed = json["status"] == "ERROR"
-                || content.lines().any(|line| line.starts_with(exit) && line != "Command exited with code 0.");
-            let output: Vec<&str> = content
-                .lines()
-                .filter(|line| {
-                    !["Created At: ", "Completed At: ", exit, "Command output:"]
-                        .iter()
-                        .any(|start| line.starts_with(start))
-                })
-                .collect();
-            let output = output.join("\n");
-            log.result(&step.to_string(), summary(&output), output.trim(), failed);
-        }
+        Some("SYSTEM_MESSAGE") => antigravity_notice(log, content),
+        Some("GENERIC") => antigravity_result(log, &step.to_string(), content, json["status"].as_str()),
         _ => {}
+    }
+}
+
+fn antigravity_task<'a>(log: &'a mut Log, id: &str) -> Option<&'a mut Task> {
+    log.messages.iter_mut().rev().filter_map(|message| message.task.as_mut()).find(|task| task.id == id)
+}
+
+fn antigravity_call(log: &mut Log, id: String, name: &str, arguments: &Value) {
+    let text = |key: &str| arguments[key].as_str().unwrap_or_default();
+    match name {
+        "ask_question" if arguments["questions"].is_array() => {
+            log.questions.insert(id);
+            return log.say(Role::Assistant, &questions(arguments));
+        }
+        "update_steps" if arguments["steps"].is_array() => {
+            let steps = arguments["steps"].as_array().into_iter().flatten();
+            let steps = steps.map(|step| (step["status"].as_str(), step["title"].as_str().unwrap_or_default()));
+            return log.say(Role::Assistant, &plan(steps));
+        }
+        "send_message" => match antigravity_task(log, text("Recipient")) {
+            Some(task) => task.status = None,
+            None => return log.say(Role::Assistant, text("Message")),
+        },
+        _ => {}
+    }
+    let Some(entry) = log.call(Some(&id), name, arguments) else { return };
+    let mut lines = replaced(text("Target"), text("Replacement"));
+    for chunk in arguments["ReplacementChunks"].as_array().into_iter().flatten() {
+        let side = |key: &str| chunk[key].as_str().unwrap_or_default();
+        lines.extend(replaced(side("TargetContent"), side("ReplacementContent")));
+    }
+    if name.starts_with("write") {
+        lines.extend(replaced("", text("CodeContent")));
+        lines.extend(replaced("", text("Content")));
+    }
+    entry.patch(lines.iter().map(String::as_str));
+}
+
+fn antigravity_notice(log: &mut Log, content: &str) {
+    let Some((_, notice)) = content.rsplit_once("<SYSTEM_MESSAGE>\n") else { return };
+    let notice = notice.trim_end().trim_end_matches("</SYSTEM_MESSAGE>").trim_end();
+    let Some((head, text)) = notice.split_once(" content=") else { return };
+    let sender = head.split_whitespace().find_map(|part| part.strip_prefix("sender=")).unwrap_or_default();
+    if sender == "system" {
+        if text.contains("subagents and background tasks have been stopped") {
+            let tasks = log.messages.iter_mut().filter_map(|message| message.task.as_mut());
+            tasks.filter(|task| task.status.is_none()).for_each(|task| task.status = Some("stopped".into()));
+        }
+        return;
+    }
+    match antigravity_task(log, sender) {
+        Some(task) => task.status = Some("completed".into()),
+        None if !sender.contains('/') => log.say(Role::User, text),
+        None => {}
+    }
+}
+
+fn antigravity_result(log: &mut Log, id: &str, content: &str, status: Option<&str>) {
+    let exit = "Command exited with code ";
+    let failed = status == Some("ERROR")
+        || content.lines().any(|line| line.starts_with(exit) && line != "Command exited with code 0.");
+    let field = |name: &str| content.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
+    if log.questions.remove(id) {
+        let mut answers: Vec<String> = Vec::new();
+        for line in content.lines() {
+            let answer = line.split_once(": ").filter(|(key, _)| {
+                key.strip_prefix('A').is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_numeric()))
+            });
+            match (answer, answers.last_mut()) {
+                (Some((_, answer)), _) => answers.push(answer.to_string()),
+                (None, Some(last)) => *last = format!("{last}\n{line}"),
+                _ => {}
+            }
+        }
+        return log.say(Role::User, &answers.join("\n"));
+    }
+    let (index, at) = (log.calls.get(id).copied(), log.time);
+    if status == Some("RUNNING")
+        && let Some(task) = field("Tool is running as a background task with task id: ")
+    {
+        let output = content.split_once("Log output:").map_or("", |(_, output)| output);
+        let Some(call) = log.result(id, "running in the background".into(), output.trim(), false) else { return };
+        let command = field("Task Description: ").unwrap_or(&call.detail).to_string();
+        let path = field("Task logs are available at: ").and_then(crate::folder_from_url).unwrap_or_default();
+        let task = Task {
+            id: task.to_string(),
+            kind: TaskKind::Shell,
+            label: call.detail.clone(),
+            detail: command,
+            output: path,
+            status: None,
+            at,
+            owner: None,
+        };
+        if let Some(message) = index.and_then(|index| log.messages.get_mut(index)) {
+            message.task = Some(task);
+        }
+        return;
+    }
+    let output: Vec<&str> = content
+        .lines()
+        .filter(|line| {
+            !["Created At: ", "Completed At: ", exit, "Command output:"].iter().any(|start| line.starts_with(start))
+        })
+        .collect();
+    let output = output.join("\n");
+    let Some(call) = log.result(id, summary(&output), output.trim(), failed) else { return };
+    let child = content
+        .strip_suffix("There is no need to poll for its response.")
+        .and_then(|text| text.split_once("Created the following subagent:"))
+        .and_then(|(_, text)| serde_json::Deserializer::from_str(text).into_iter::<Value>().next()?.ok());
+    let Some(child) = child.filter(|_| call.name == "invoke_subagent") else { return };
+    let Some(name) = child["conversationId"].as_str() else { return };
+    let input = serde_json::from_str::<Value>(&call.input).unwrap_or_default();
+    call.result = Some("running in the background".into());
+    let task = Task {
+        id: name.to_string(),
+        kind: TaskKind::Agent,
+        label: call.detail.clone(),
+        detail: input["Prompt"].as_str().unwrap_or_default().to_string(),
+        output: child["logAbsoluteUri"]
+            .as_str()
+            .and_then(crate::folder_from_url)
+            .map(|path| path.with_file_name("transcript_full.jsonl"))
+            .unwrap_or_default(),
+        status: None,
+        at,
+        owner: None,
+    };
+    if let Some(message) = index.and_then(|index| log.messages.get_mut(index)) {
+        message.task = Some(task);
     }
 }
 
@@ -1468,6 +1588,86 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn reads_antigravity_questions_steps_and_background_work() {
+        let step = |index: u64, kind: &str, rest: Value| {
+            let mut line = serde_json::json!({"step_index": index, "type": kind, "status": "DONE"});
+            line.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+            line.to_string()
+        };
+        let call = |index: u64, name: &str, args: Value| {
+            step(index, "PLANNER_RESPONSE", serde_json::json!({"tool_calls": [{"name": name, "args": args}]}))
+        };
+        let notice = |index: u64, sender: &str, text: &str| {
+            let content = format!(
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender={sender} priority=HIGH content={text}\n</SYSTEM_MESSAGE>"
+            );
+            step(index, "SYSTEM_MESSAGE", serde_json::json!({ "content": content }))
+        };
+        let result = |index: u64, content: &str| step(index, "GENERIC", serde_json::json!({ "content": content }));
+        let questions = serde_json::json!({"questions": [
+            {"question": "Which?", "options": ["Red", "Green"]}, {"question": "What?", "options": ["Cheese"], "is_multi_select": true}
+        ]});
+        let running = step(
+            7,
+            "GENERIC",
+            serde_json::json!({"status": "RUNNING", "content": "Created At: 1\nTool is running as a background task with task id: c-1/task-7\nTask Description: sleep 9\nTask logs are available at: file:///b/my%20task.log\nLog output:\nhi"}),
+        );
+        let child = "Created At: 1\nCreated the following subagent:\n{\"conversationId\": \"c-2\", \"logAbsoluteUri\": \"file:///b/c-2/transcript.jsonl\"}\nThe subagent will send you a message. There is no need to poll for its response.";
+        let mut lines = vec![
+            call(0, "ask_question", questions),
+            result(1, "Created At: 1\nDuration: 18s\nA1: Green\nA2: Cheese"),
+            call(
+                2,
+                "update_steps",
+                serde_json::json!({"steps": [{"status": "done", "title": "One"}, {"status": "in_progress", "title": "Two"}]}),
+            ),
+            result(3, "OK"),
+            call(4, "edit_file", serde_json::json!({"Path": "/a", "Target": "a\nb\nc", "Replacement": "a\nx\nc"})),
+            result(5, "Edited."),
+            call(6, "run_command", serde_json::json!({"CommandLine": "sleep 9"})),
+            running,
+            call(8, "invoke_subagent", serde_json::json!({"Prompt": "Count", "Role": "Counter"})),
+            result(9, child),
+        ];
+        let read = |lines: &[String]| parse(Format::Antigravity, lines.iter().map(String::as_str));
+        let messages = read(&lines);
+        assert_eq!(messages[0].text, "**Which?**\n- **Red**\n- **Green**\n\n**What?**\n- **Cheese**");
+        assert_eq!((messages[1].role, messages[1].text.as_str()), (Role::User, "Green\nCheese"));
+        assert_eq!(messages[2].text, "**Plan**\n\n✓ One\n▸ Two");
+        let edit = messages[3].call.as_ref().unwrap();
+        assert_eq!((edit.added, edit.removed, edit.diff.join("|")), (1, 1, " a|-b|+x| c".to_string()));
+        let shell = messages[4].task.as_ref().unwrap();
+        assert_eq!((shell.kind, shell.detail.as_str(), shell.status.as_deref()), (TaskKind::Shell, "sleep 9", None));
+        assert_eq!(shell.output, Path::new("/b/my task.log"));
+        let agent = messages[5].task.as_ref().unwrap();
+        assert_eq!((agent.kind, agent.label.as_str(), agent.detail.as_str()), (TaskKind::Agent, "Counter", "Count"));
+        assert_eq!(agent.output, Path::new("/b/c-2/transcript_full.jsonl"));
+        let states = |lines: &[String]| -> Vec<Option<String>> {
+            read(lines).into_iter().filter_map(|message| message.task).map(|task| task.status).collect()
+        };
+        let done = Some("completed".to_string());
+        lines.push(notice(10, "c-1/task-7", "Task id \"c-1/task-7\" finished with result:\ndone"));
+        assert_eq!(states(&lines), [done.clone(), None]);
+        lines.push(notice(11, "c-2", "Four"));
+        assert_eq!(states(&lines), [done.clone(), done.clone()]);
+        assert_eq!(read(&lines).len(), messages.len());
+        lines.push(call(12, "send_message", serde_json::json!({"Recipient": "c-2", "Message": "again"})));
+        assert_eq!(states(&lines), [done.clone(), None]);
+        lines.push(notice(
+            14,
+            "system",
+            "[Notice] All your subagents and background tasks have been stopped due to server restart.",
+        ));
+        assert_eq!(states(&lines), [done, Some("stopped".to_string())]);
+        let inside = [
+            notice(0, "c-1", "Count"),
+            call(1, "send_message", serde_json::json!({"Recipient": "c-1", "Message": "Four"})),
+            result(2, "Message sent."),
+        ];
+        assert_eq!(roles(&read(&inside)), [(Role::User, "Count"), (Role::Assistant, "Four")]);
     }
 
     #[test]

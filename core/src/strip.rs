@@ -86,7 +86,10 @@ pub fn limit_wait(lines: &[String]) -> Option<String> {
 }
 
 fn navigates(line: &str) -> bool {
-    line.trim_start().starts_with("↑/↓ Navigate · ")
+    let line = line.trim();
+    line.starts_with("↑/↓ Navigate · ") && !line.contains("tab Complete")
+        || line == "enter Submit"
+        || line.starts_with("enter Submit · ")
 }
 
 fn navigated(lines: &[String]) -> Option<(usize, usize)> {
@@ -301,8 +304,29 @@ pub fn retrying(line: &str) -> bool {
     text.contains("retrying in") || text.contains("retrying (")
 }
 
+fn antigravity_footer(line: &str) -> Option<&str> {
+    let (left, right) = line.trim_end().rsplit_once("  ")?;
+    let known = left.len() > 8 && ["", "? for shortcuts", "esc to cancel"].contains(&left.trim());
+    (known && right.contains(" · ")).then_some(right)
+}
+
+pub fn antigravity_working(lines: &[String]) -> Option<bool> {
+    let mut rows = lines.iter().rev().filter(|line| !blank(line));
+    let working = rows.next().is_some_and(|line| line.starts_with("esc to cancel  "));
+    (!rows.next().is_some_and(|line| line.contains("↑/↓ Navigate"))).then_some(working)
+}
+
 pub fn mode(lines: &[String]) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
+    if let Some(footer) = antigravity_footer(&lines[last]) {
+        let mode = match footer.split(" · ").next()? {
+            "auto" => "auto mode",
+            "plan" => "plan mode",
+            "accept-edits" => "accept edits",
+            _ => "default mode",
+        };
+        return Some(mode.into());
+    }
     lines[last.saturating_sub(15)..=last].iter().rev().find_map(|line| {
         let rest = line.trim_start().strip_prefix(['⏵', '⏸'])?.trim_start_matches(['⏵', '⏸']);
         let name = match [" on (", " on ·"].iter().find_map(|end| rest.split_once(end)) {
@@ -322,18 +346,21 @@ pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
         let key = text.chars().next().filter(|key| ARROWS.contains(key));
         let text = text.trim_start_matches(ARROWS).trim_start();
         let (count, noun) = text.split_once(' ')?;
+        let plural = if count == "1" { "" } else { "s" };
+        match noun {
+            "task(s)" => return Some(('↓', format!("{count} shell{plural}"))),
+            "subagent(s)" => return Some(('↓', format!("{count} agent{plural}"))),
+            _ => {}
+        }
         let words = noun.chars().all(|character| character.is_alphabetic() || character == ' ');
         (count.parse::<usize>().is_ok() && words).then(|| (key.unwrap_or('↓'), text.to_string()))
     };
-    Some(
-        lines[bottom + 1..]
-            .iter()
-            .take(3)
-            .flat_map(|line| line.split(" · "))
-            .flat_map(|part| part.split(", "))
-            .filter_map(task)
-            .collect(),
-    )
+    let last = lines.iter().rposition(|line| !blank(line)).unwrap_or(bottom);
+    let below = match antigravity_footer(&lines[last]).filter(|_| last > bottom) {
+        Some(_) => &lines[last..=last],
+        None => &lines[bottom + 1..lines.len().min(bottom + 4)],
+    };
+    Some(below.iter().flat_map(|line| line.split(" · ")).flat_map(|part| part.split(", ")).filter_map(task).collect())
 }
 
 pub fn background(lines: &[String], agents: bool) -> Option<bool> {
@@ -477,6 +504,41 @@ mod tests {
         assert_eq!(options(&trust, 4, 11), Some((8, vec![8, 9])));
         let done = screen(&format!("  ↑/↓ Navigate · enter Select\n{RULE_LINE}\n> \n{RULE_LINE}\n{footer}"), 30);
         assert!(!strip(&done, None).is_some_and(|(top, last)| dialog(&done, top, last)));
+        let amend = screen(
+            &format!(
+                "> earlier\n\nCommand\n{RULE_LINE}\n\nRun this command?\n> 1. Yes, and tell Antigravity CLI what to do next\n    >\n  2. No, cancel\n\n  enter Submit\n{footer}"
+            ),
+            30,
+        );
+        assert_eq!(strip(&amend, None), Some((4, 10)));
+        assert!(dialog(&amend, 4, 10));
+        let menu = screen(
+            &format!(
+                "{RULE_LINE}\n> /mo\n{RULE_LINE}\n> /model  Choose\n  /mode   Mode\n\n  ↑/↓ Navigate · enter Select · tab Complete\n{footer}"
+            ),
+            30,
+        );
+        assert!(!strip(&menu, None).is_some_and(|(top, last)| dialog(&menu, top, last)));
+        assert_eq!((antigravity_working(&menu), antigravity_working(&one)), (None, None));
+    }
+
+    #[test]
+    fn reads_the_antigravity_footer() {
+        let footer = |left: &str, right: &str| {
+            let list =
+                "  ● [01:05:15] sleep 45 running\n  ● [01:05:16] sleep 46 running\n  ● Agent(research: Counter)\n";
+            screen(&format!("  answer\n{RULE_LINE}\n> \n{RULE_LINE}\n{list}{RULE_LINE}\n{left:<40}{right}"), 30)
+        };
+        let busy = footer("esc to cancel", "auto · Gemini Helium · high · 2 task(s) · 1 subagent(s) · /tasks");
+        assert_eq!(antigravity_working(&busy), Some(true));
+        assert_eq!(mode(&busy).as_deref(), Some("auto mode"));
+        assert_eq!(tasks(&busy), Some(vec![('↓', "2 shells".to_string()), ('↓', "1 agent".to_string())]));
+        assert_eq!(background(&busy, false), Some(true));
+        let idle = footer("? for shortcuts", "Gemini Helium · high");
+        assert_eq!(antigravity_working(&idle), Some(false));
+        assert_eq!((mode(&idle).as_deref(), tasks(&idle)), (Some("default mode"), Some(Vec::new())));
+        assert_eq!(mode(&footer("", "accept-edits · Gemini Helium · high")).as_deref(), Some("accept edits"));
+        assert_eq!(mode(&footer("? for shortcuts", "plan · Gemini Helium · high")).as_deref(), Some("plan mode"));
     }
 
     #[test]

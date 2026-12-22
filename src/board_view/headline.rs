@@ -67,12 +67,12 @@ fn command_phrase(command: &str) -> &'static str {
 fn tool_phrase(tool: &str, detail: &str) -> &'static str {
     match tool.to_ascii_lowercase().as_str() {
         "apply_patch" | "edit" | "multiedit" | "notebookedit" | "edit_file" | "replace" => "editing files",
-        "write" | "write_file" => "writing files",
+        "write" | "write_file" | "write_to_file" => "writing files",
         "read" | "read_file" => "reading files",
-        "bash" | "exec" | "exec_command" | "shell" | "run_shell_command" => command_phrase(detail),
+        "bash" | "exec" | "exec_command" | "shell" | "run_shell_command" | "run_command" => command_phrase(detail),
         "grep" | "glob" | "search" => "searching files",
-        "webfetch" | "websearch" | "web_search" | "web.run" => "browsing",
-        "task" | "agent" | "spawn_agent" => "delegating work",
+        "webfetch" | "websearch" | "web_search" | "search_web" | "web.run" => "browsing",
+        "task" | "agent" | "spawn_agent" | "invoke_subagent" => "delegating work",
         "update_plan" | "todowrite" => "updating the plan",
         _ => "using a tool",
     }

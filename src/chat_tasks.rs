@@ -272,6 +272,42 @@ async fn stop_agent(session: &WeakEntity<Session>, cx: &mut AsyncApp, label: &st
     done
 }
 
+async fn stop_antigravity(session: &WeakEntity<Session>, cx: &mut AsyncApp, kind: TaskKind, label: &str) -> bool {
+    let (command, step, label) = match kind {
+        TaskKind::Agent => ("/agents", '↑', format!(": {label})")),
+        _ => ("/tasks", '↓', label.chars().take(AGENT_NAME).collect()),
+    };
+    let manager = |lines: &[String]| lines.iter().any(|line| line.contains("k Kill "));
+    let listed = |line: &String| {
+        line.contains(&label)
+            && !["Killed", "· worked", " completed", " failed", " cancelled"].iter().any(|end| line.contains(end))
+    };
+    let chosen = |lines: &[String]| lines.iter().any(|line| line.starts_with('>') && listed(line));
+    let _ = session.update(cx, |session, _| session.terminal.write(command.as_bytes()));
+    screen(session, cx, 1000, |lines| lines.iter().any(|line| line.trim_end().ends_with(command))).await;
+    press(session, cx, &['\r']);
+    let mut done = false;
+    if screen(session, cx, 3000, manager).await.is_some() {
+        for _ in 0..30 {
+            let Some(lines) = screen(session, cx, 0, |_| true).await else { return false };
+            if chosen(&lines) {
+                press(session, cx, &['k']);
+                done = screen(session, cx, 3000, |lines| !chosen(lines)).await.is_some();
+                break;
+            }
+            press(session, cx, &[step]);
+            screen(session, cx, 300, |now| now != lines).await;
+        }
+    }
+    for _ in 0..3 {
+        if screen(session, cx, 0, manager).await.is_none() || press(session, cx, &['\x1b']).is_none() {
+            break;
+        }
+        screen(session, cx, 1000, |lines| !manager(lines)).await;
+    }
+    done
+}
+
 impl Session {
     pub(crate) fn stop_task(&mut self, task: Task, cx: &mut Context<Self>) {
         if self.chat.tasks.managing.is_some() || !self.is_running() {
@@ -284,8 +320,10 @@ impl Session {
         self.chat.tasks.managing = Some(task.id.clone());
         self.chat.tasks.error = None;
         cx.notify();
+        let antigravity = self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy);
         cx.spawn(async move |session, cx| {
             let done = match task.kind {
+                kind if antigravity => stop_antigravity(&session, cx, kind, &task.label).await,
                 TaskKind::Agent => stop_agent(&session, cx, &task.label).await,
                 _ => stop(&session, cx, &task.label, newer).await,
             };

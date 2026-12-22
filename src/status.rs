@@ -118,6 +118,11 @@ fn probe(job: &Job, profiles: &[AgentProfile], agents: &HashSet<String>, usage: 
                 .unwrap_or(std::path::Path::new("")),
             &info.codex_agents,
         ),
+        Some(info) if kind == Some(AgentKind::Agy) => info
+            .transcript
+            .as_deref()
+            .map(|path| crate::subagents::antigravity_children(path, job.footer.map(|footer| footer.agents)))
+            .unwrap_or_default(),
         _ => subagents,
     };
     let messages = job.chat.as_ref().and_then(|(previous, known)| {
@@ -652,6 +657,12 @@ impl Session {
             .filter(|info| agent_running && AgentKind::from_executable(&info.agent) == Some(AgentKind::Codex))
         {
             self.activity = if info.turn == Some(true) { Activity::Working } else { Activity::Idle };
+        } else if agent_running && self.agent().is_some_and(|agent| agent.kind == AgentKind::Agy) {
+            self.activity = match crate::strip::antigravity_working(&lines) {
+                Some(true) => Activity::Working,
+                None if previous == Activity::Working => previous,
+                _ => Activity::Idle,
+            };
         } else if agent_running {
             if previous == Activity::Waiting {
                 self.activity = Activity::Idle;

@@ -2206,7 +2206,7 @@ fn outcome(text: String, color: gpui::Hsla) -> gpui::Div {
 }
 
 fn subagent_step(call: &Call, look: &Look) -> Option<String> {
-    if !matches!(call.name.as_str(), "Agent" | "Task") {
+    if !matches!(call.name.as_str(), "Agent" | "Task" | "invoke_subagent") {
         return None;
     }
     let subagent = look.subagents.iter().find(|subagent| subagent.description == call.detail)?;
@@ -2853,7 +2853,7 @@ fn tally(call: &Call) -> Tally {
         "WebSearch" | "web_search" | "google_web_search" | "search_web" => Tally::Count("ran", "web search"),
         "WebFetch" | "web_fetch" => Tally::Count("fetched", "page"),
         "Skill" => Tally::Count("loaded", "skill"),
-        "Agent" | "Task" => Tally::Count("ran", "agent"),
+        "Agent" | "Task" | "invoke_subagent" => Tally::Count("ran", "agent"),
         other => Tally::Named("used", other.to_string()),
     }
 }

@@ -14,6 +14,7 @@ const TITLE: usize = 60;
 pub fn format(kind: AgentKind) -> Format {
     match kind {
         AgentKind::Codex => Format::Codex,
+        AgentKind::Agy => Format::Antigravity,
         _ => Format::Claude,
     }
 }
@@ -40,6 +41,30 @@ pub fn codex_children(dir: &Path, ids: &[String]) -> Vec<Subagent> {
                 path: path.clone(),
                 waiting: false,
             })
+        })
+        .collect()
+}
+
+pub fn antigravity_children(transcript: &Path, shown: Option<usize>) -> Vec<Subagent> {
+    let running: Vec<crate::messages::Task> = crate::messages::read(transcript, Format::Antigravity)
+        .into_iter()
+        .filter_map(|message| message.task)
+        .filter(|task| task.kind == crate::messages::TaskKind::Agent && task.status.is_none())
+        .collect();
+    let hidden = running.len().saturating_sub(shown.unwrap_or(running.len()));
+    running
+        .into_iter()
+        .skip(hidden)
+        .map(|task| Subagent {
+            latest: crate::messages::read(&task.output, Format::Antigravity)
+                .into_iter()
+                .rev()
+                .find_map(|message| message.call.map(|call| format!("{} {}", call.name, call.detail))),
+            id: task.id,
+            description: task.label,
+            kind: "agy".into(),
+            path: task.output,
+            waiting: false,
         })
         .collect()
 }
@@ -374,7 +399,7 @@ pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<S
         .unwrap_or_default();
     let (parent, id) = (link.parent.clone(), session.id.clone());
     let running = session.is_running();
-    let stoppable = running && link.kind == AgentKind::Claude && session.remote.is_none();
+    let stoppable = running && matches!(link.kind, AgentKind::Claude | AgentKind::Agy) && session.remote.is_none();
     let (open_id, stop_id) = (id.clone(), id.clone());
     Some(
         div()
