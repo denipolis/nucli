@@ -189,15 +189,41 @@ impl Setting {
         }
     }
 
-    pub fn matches(&self, query: &str) -> bool {
-        let choices = match self.control {
+    pub fn choices(&self) -> String {
+        match self.control {
             Control::Choice(choices) => choices.iter().map(|(label, _)| *label).collect::<Vec<_>>().join(" "),
             _ => String::new(),
-        };
-        let text =
-            [self.name, self.group, self.note, self.help, self.words, self.key, &choices].join(" ").to_lowercase();
-        query.split_whitespace().all(|word| text.contains(word))
+        }
     }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let choices = self.choices();
+        found(&[self.name, self.group, self.note, self.help, self.words, self.key, &choices].join(" "), query)
+    }
+}
+
+const FILLER: [&str; 17] =
+    ["a", "an", "the", "my", "to", "of", "i", "how", "do", "is", "it", "change", "set", "make", "turn", "can", "be"];
+
+pub fn terms(query: &str) -> Vec<String> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let meant: Vec<String> = words.iter().filter(|word| !FILLER.contains(&word.as_str())).cloned().collect();
+    if meant.is_empty() { words } else { meant }
+}
+
+pub fn spot(text: &str, term: &str) -> Option<std::ops::Range<usize>> {
+    let lower = text.to_ascii_lowercase();
+    let single = term.strip_suffix('s').filter(|single| single.len() > 2);
+    std::iter::once(term).chain(single).find_map(|term| {
+        lower
+            .match_indices(term)
+            .find(|(at, _)| !lower[..*at].chars().next_back().is_some_and(char::is_alphanumeric))
+            .map(|(at, found)| at..at + found.len())
+    })
+}
+
+pub fn found(text: &str, query: &str) -> bool {
+    terms(query).iter().all(|term| spot(text, term).is_some())
 }
 
 pub fn number_text(number: f64) -> String {
@@ -233,7 +259,7 @@ const fn feature(group: &'static str, feature: Feature, name: &'static str) -> S
 pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::General, "Start", "restore_tabs", "Reopen tabs", Control::Switch)
         .note("With their agent conversations")
-        .words("restore session startup launch")
+        .words("restore session startup launch open again remember")
         .scope(Scope::Workspace),
     Setting::new(
         Page::General,
@@ -244,7 +270,7 @@ pub static SETTINGS: &[Setting] = &[
     )
     .note("Install waits for the next start")
     .help("Nucli asks GitHub for a new release at launch and every 4 hours. Tell me shows a button in the title bar. Install downloads the release and puts it in place at the next start.")
-    .words("auto update upgrade release"),
+    .words("auto update upgrade release download install"),
     Setting::new(
         Page::Appearance,
         "Theme",
@@ -253,9 +279,9 @@ pub static SETTINGS: &[Setting] = &[
         Control::Choice(&[("System", "system"), ("Light", "light"), ("Dark", "dark")]),
     )
     .note("Which side of a light and dark theme")
-    .words("appearance night"),
+    .words("appearance night dark light day color scheme"),
     Setting::new(Page::Appearance, "Theme", "theme", "Theme", Control::Custom)
-        .words("colors palette custom import folder vitesse amber phosphor"),
+        .words("colors colour palette custom import folder vitesse amber phosphor dark light skin look background style"),
     Setting::new(
         Page::Appearance,
         "Text",
@@ -264,14 +290,14 @@ pub static SETTINGS: &[Setting] = &[
         Control::Number { min: 8.0, max: 24.0, step: 1.0 },
     )
     .note("Lists, menus and settings")
-    .words("font zoom scale"),
+    .words("font zoom scale text bigger smaller larger size"),
     Setting::new(Page::Notifications, "Banners", "notifications", "Notifications", Control::Switch)
         .note("When an agent finishes or waits")
         .help("Nucli notifies you while the agent's tab is hidden. A project's or tab's own menu can mute it.")
-        .words("notify alert banner mute")
+        .words("notify alert banner mute sound popup done ping")
         .scope(Scope::Beside),
     Setting::new(Page::Uplink, "Uplink", "uplink.enabled", "Uplink", Control::Switch)
-        .words("remote phone pair devices network"),
+        .words("remote phone pair devices network mobile iphone share computer connect"),
     Setting::new(Page::Uplink, "This computer", "uplink.name", "Name", Control::Text("This computer's name"))
         .note("How your other devices list it")
         .words("device host"),
@@ -293,7 +319,7 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Chat, "Agent tabs", "agent_chat", "Show agents as chat", Control::Switch)
         .note("For new tabs")
         .help("Agent tabs open as a chat with Nucli's own input. The agent's terminal runs under it and is one key away.")
-        .words("terminal view"),
+        .words("terminal view bubbles messages conversation"),
     Setting::new(Page::Nucleus, "The Nucleus", "nucleus.model", "Model", Control::Text("The CLI's choice"))
         .note("From its next start")
         .words("opus sonnet")
@@ -351,13 +377,13 @@ pub static SETTINGS: &[Setting] = &[
     feature("Shows you", Feature::Reviews, "Reviews").note("A card with the changes when work is ready"),
     Setting::new(Page::Limits, "Usage limits", "usage_limits", "Show usage limits", Control::Switch)
         .note("Asks each account for its numbers")
-        .words("quota 5 hour week chip"),
+        .words("quota 5 hour week chip rate cost tokens spent"),
     Setting::new(Page::Limits, "After a limit", "auto_ping", "Continue after the reset", Control::Switch)
         .note("Tells a limited agent to go on")
         .help("A minute after the limit resets, Nucli types a message that tells the agent to continue.")
-        .words("auto-ping autoping resume")
+        .words("auto-ping autoping resume rate limit quota retry")
         .scope(Scope::Workspace),
-    Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font).words("family typeface"),
+    Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font).words("family typeface letters text monospace"),
     Setting::new(
         Page::Terminal,
         "Text",
@@ -365,7 +391,7 @@ pub static SETTINGS: &[Setting] = &[
         "Font size",
         Control::Number { min: 6.0, max: 48.0, step: 1.0 },
     )
-    .words("zoom"),
+    .words("zoom text bigger smaller larger terminal"),
     Setting::new(
         Page::Terminal,
         "Text",
@@ -373,7 +399,7 @@ pub static SETTINGS: &[Setting] = &[
         "Line height",
         Control::Number { min: 1.0, max: 2.0, step: 0.05 },
     )
-    .words("spacing"),
+    .words("spacing gap rows text"),
     Setting::new(Page::Terminal, "Text", "ligatures", "Ligatures", Control::Switch).note("Joins -> and != into one sign"),
     Setting::new(
         Page::Terminal,
@@ -382,12 +408,12 @@ pub static SETTINGS: &[Setting] = &[
         "Cursor shape",
         Control::Choice(&[("Block", "block"), ("Bar", "bar"), ("Underline", "underline")]),
     )
-    .words("cursor caret"),
-    Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret"),
-    Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom).words("zsh bash fish path detect"),
+    .words("cursor caret pointer"),
+    Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret flash animation"),
+    Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom).words("zsh bash fish path detect powershell prompt command line"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
         .note("For folders, files and symbols")
-        .words("breadcrumbs glyphs"),
+        .words("breadcrumbs glyphs file header"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_symbols", "Symbol at the cursor", Control::Switch)
         .note("The function or class you are in")
         .words("breadcrumbs"),
@@ -463,5 +489,12 @@ mod tests {
         assert_eq!(reach("uplink.share"), Reach::None);
         assert!(find("font_size").unwrap().matches("font"));
         assert!(!find("auto_ping").unwrap().matches("font"));
+        assert!(find("appearance").unwrap().matches("how do I make it dark"));
+        assert!(find("font_size").unwrap().matches("bigger text"));
+        assert!(find("uplink.port").unwrap().matches("uplink.po"));
+        assert!(!find("uplink.port").unwrap().matches("ort"));
+        assert!(find("ligatures").unwrap().matches("ligature"));
+        assert_eq!(spot("Copy on select", "sel"), Some(8..11));
+        assert_eq!(terms("the"), ["the"]);
     }
 }

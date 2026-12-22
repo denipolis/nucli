@@ -83,7 +83,9 @@ fn parse(text: &str) -> Vec<String> {
 }
 
 pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    sheet.heading("Agents it may start", Vec::new());
+    if !sheet.searching {
+        sheet.heading("Agents it may start", Vec::new());
+    }
     let theme = sheet.theme.clone();
     let all = all_names(cx);
     let allowed = names(&settings::value(sheet.scope(), &AGENTS, cx), &all);
@@ -99,6 +101,9 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         let models = ["nucleus", "models", name.as_str()];
         let limited = settings::is_set(sheet.scope(), &models, cx);
         let changed = differs || limited;
+        if sheet.changed_only && !changed {
+            continue;
+        }
         let row = SharedString::from(format!("nucleus.agents.{name}"));
         let workspace = sheet.workspace.clone();
         let takes_model = profile.kind().and_then(|kind| kind.model_flag()).is_some();

@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, HighlightStyle, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window, canvas,
+    div, px,
 };
 use serde_json::Value;
 
@@ -12,7 +13,7 @@ use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu::{self, Run};
 use crate::settings;
-use crate::settings_list::{Control, Setting, number_text};
+use crate::settings_list::{Control, Setting, found, number_text, spot, terms};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui;
@@ -72,6 +73,9 @@ pub struct Sheet {
     pub workspace: Option<String>,
     pub names: Vec<(String, String)>,
     pub query: String,
+    pub searching: bool,
+    pub changed_only: bool,
+    pub heads: Vec<usize>,
     pub locked: bool,
     pub selected: Option<SharedString>,
     pub reveal: Rc<Cell<bool>>,
@@ -87,8 +91,15 @@ impl Sheet {
     }
 
     pub fn wants(&self, text: &str) -> bool {
-        let text = text.to_lowercase();
-        self.query.split_whitespace().all(|word| text.contains(word))
+        found(text, &self.query)
+    }
+
+    fn marked(&self, name: SharedString) -> AnyElement {
+        let mut spots: Vec<_> = terms(&self.query).iter().filter_map(|term| spot(&name, term)).collect();
+        spots.sort_by_key(|spot| (spot.start, spot.end));
+        spots.dedup_by(|next, kept| next.start < kept.end);
+        let style = HighlightStyle { background_color: Some(self.theme.yellow.opacity(0.35)), ..Default::default() };
+        StyledText::new(name).with_highlights(spots.into_iter().map(|spot| (spot, style))).into_any_element()
     }
 
     pub fn heading(&mut self, title: impl Into<SharedString>, icons: Vec<AnyElement>) {
@@ -263,7 +274,7 @@ impl Row {
                     .when_some(self.glyph, |this, (glyph, color)| {
                         this.child(div().flex_none().w(px(grid.char * 2.0)).text_color(color).child(glyph))
                     })
-                    .child(div().min_w_0().truncate().child(self.name))
+                    .child(div().min_w_0().truncate().child(sheet.marked(self.name)))
                     .when(!tip.is_empty(), |this| this.tooltip(ui::tooltip(tip))),
             )
             .child(div().flex().flex_none().max_w_full().items_center().child(self.control))

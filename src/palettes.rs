@@ -8,6 +8,7 @@ use crate::palette::{Item, Kind, Palette};
 use crate::paths;
 use crate::persist::Selected;
 use crate::settings;
+use crate::settings_list::{Control, SETTINGS};
 use crate::store::{self, Launcher};
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -211,6 +212,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
     if view.state(cx).is_some_and(|state| state.host.is_some()) {
         items.extend(crate::uplink::remote_actions::palette_items(view, &target, cx));
         items.extend(commands(&theme, cx));
+        items.extend(setting_items(view, &theme, cx));
         items.extend(reopen_items(view.store(cx)));
         return items;
     }
@@ -264,7 +266,46 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
         }
     }
     items.extend(commands(&theme, cx));
+    items.extend(setting_items(view, &theme, cx));
     items.extend(reopen_items(store));
+    items
+}
+
+fn setting_items(view: &WorkspaceView, theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
+    let mut items = Vec::new();
+    for setting in
+        SETTINGS.iter().filter(|setting| !matches!(setting.control, Control::Custom) || setting.key == "theme")
+    {
+        let own = Some(view.workspace.clone())
+            .filter(|id| setting.per_workspace() && settings::is_set(Some(id), &setting.path(), cx));
+        let value = setting.value(setting.per_workspace().then_some(&view.workspace).map(String::as_str), cx);
+        let switch = matches!(setting.control, Control::Switch);
+        let scope = own.clone();
+        let mut item = Item::new(setting.name, move |view, window, cx| {
+            if switch {
+                let on = setting.value(scope.as_deref(), cx).as_bool().unwrap_or_default();
+                crate::settings_view::row::change(setting, scope.as_deref(), (!on).into(), window, cx);
+            } else {
+                crate::settings_view::show_setting(view, setting, scope.clone(), window, cx);
+            }
+        })
+        .glyph(setting.page.glyph(), Some(theme.faint))
+        .detail(match &own {
+            Some(_) => format!("{} here", setting.show(&value, cx)),
+            None => setting.show(&value, cx),
+        })
+        .kind(Kind::Setting, format!("setting:{}", setting.key))
+        .id(setting.page.title())
+        .keywords(setting.words.split_whitespace().map(String::from).chain([setting.choices(), setting.key.into()]))
+        .rank(-4);
+        item.hidden_when_empty = true;
+        if switch {
+            item.alternate = Some(std::rc::Rc::new(move |view, window, cx| {
+                crate::settings_view::show_setting(view, setting, own.clone(), window, cx)
+            }));
+        }
+        items.push(item);
+    }
     items
 }
 

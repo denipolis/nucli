@@ -119,10 +119,11 @@ pub enum Kind {
     Shell,
     Conversation,
     Command,
+    Setting,
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [
+    const ALL: [Kind; 9] = [
         Kind::Tab,
         Kind::File,
         Kind::Project,
@@ -131,6 +132,7 @@ impl Kind {
         Kind::Shell,
         Kind::Conversation,
         Kind::Command,
+        Kind::Setting,
     ];
 
     pub fn label(self) -> &'static str {
@@ -143,6 +145,7 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Conversation => "conversation",
             Kind::Command => "command",
+            Kind::Setting => "setting",
         }
     }
 
@@ -156,6 +159,7 @@ impl Kind {
             Kind::Shell => "new shell",
             Kind::Conversation => "conversations",
             Kind::Command => "commands",
+            Kind::Setting => "settings",
         }
     }
 
@@ -644,11 +648,17 @@ impl Palette {
             hints.extend([hint(icons::OPEN, "open", enter), close]);
             return hints.join("  ");
         }
-        let command = self.current().is_some_and(|item| item.kind == Some(Kind::Command));
-        hints.push(if command { hint(icons::RUN, "run", enter) } else { hint(icons::OPEN, "open", enter) });
+        let kind = self.current().and_then(|item| item.kind);
+        let switches = kind == Some(Kind::Setting) && self.current().is_some_and(|item| item.alternate.is_some());
+        hints.push(match kind {
+            Some(Kind::Command) => hint(icons::RUN, "run", enter),
+            _ if switches => hint(icons::RUN, "switch", enter),
+            _ => hint(icons::OPEN, "open", enter),
+        });
         if self.current().is_some_and(|item| item.alternate.is_some()) {
             let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
-            hints.push(hint(icons::REVEAL, "default app", &format!("{primary}{enter}")));
+            let (glyph, word) = if switches { (icons::SETTINGS, "settings") } else { (icons::REVEAL, "default app") };
+            hints.push(hint(glyph, word, &format!("{primary}{enter}")));
         }
         hints.push(if self.scoped {
             hint(icons::SEARCH, "everything", icons::KEY_BACKSPACE)

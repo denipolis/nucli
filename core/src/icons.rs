@@ -90,6 +90,7 @@ pub const EYE: &str = "\u{ea70}";
 pub const LOCK: &str = "\u{ea75}";
 pub const DEVICE: &str = "\u{f0379}";
 pub const SEARCH: &str = "\u{ea6d}";
+pub const FILTER: &str = "\u{eaf1}";
 pub const REFRESH: &str = "\u{eb37}";
 pub const COLLAPSE_ALL: &str = "\u{eac5}";
 pub const EXPAND_ALL: &str = "\u{eb95}";

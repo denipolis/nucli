@@ -4,6 +4,7 @@ mod keys;
 pub mod look;
 mod nucleus;
 pub mod row;
+mod search;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -55,6 +56,8 @@ pub struct SettingsPage {
     pub scope: Option<String>,
     maximized: bool,
     filter: Entity<TextInput>,
+    changed_only: bool,
+    heads: Vec<usize>,
     selected: Option<SharedString>,
     reveal: Rc<Cell<bool>>,
     scroll: ScrollHandle,
@@ -105,6 +108,8 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             scope: remembered.scope,
             maximized: remembered.maximized,
             filter,
+            changed_only: false,
+            heads: Vec::new(),
             selected: None,
             reveal: Default::default(),
             scroll: ScrollHandle::new(),
@@ -125,6 +130,18 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
     }
     view.focus_current(window, cx);
     cx.notify();
+}
+
+pub fn show_setting(
+    view: &mut WorkspaceView,
+    setting: &'static Setting,
+    scope: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    show(view, None, window, cx);
+    open_scope(view, scope, cx);
+    search::go(view, setting.page, Some(setting.key.into()), window, cx);
 }
 
 pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -176,12 +193,13 @@ fn open_scope(view: &mut WorkspaceView, scope: Option<String>, cx: &mut Context<
 
 fn turn(view: &mut WorkspaceView, forward: bool, cx: &mut Context<WorkspaceView>) {
     let Some(page) = &view.settings else { return };
-    let query = query(page, cx);
-    let pages: Vec<Page> = Page::all().filter(|page| found(*page, &query)).collect();
-    let Some(current) = shown_page(view, &query, cx).and_then(|page| pages.iter().position(|known| *known == page))
-    else {
+    if search::searching(page, cx) {
+        search::jump(view, forward, cx);
         return;
-    };
+    }
+    let pages: Vec<Page> = Page::all().collect();
+    let shown = view.store(cx).ui.settings_page;
+    let current = pages.iter().position(|known| *known == shown).unwrap_or(0);
     let next = if forward { current + 1 } else { current + pages.len() - 1 } % pages.len();
     open_page(view, pages[next], cx);
 }
@@ -220,7 +238,17 @@ fn key_down(view: &mut WorkspaceView, event: &KeyDownEvent, window: &mut Window,
     let Some(page) = &view.settings else { return };
     let stroke = &event.keystroke;
     if stroke.key == "escape" {
-        close(view, window, cx);
+        if search::searching(page, cx) {
+            search::leave(view, cx);
+            view.focus_current(window, cx);
+        } else {
+            close(view, window, cx);
+        }
+        cx.stop_propagation();
+        return;
+    }
+    if stroke.key == "enter" && stroke.modifiers.secondary(cx) && page.focus.is_focused(window) {
+        search::go_to_selected(view, window, cx);
         cx.stop_propagation();
         return;
     }
@@ -408,7 +436,7 @@ fn reset(
     let path = setting.path();
     let before = settings::value(workspace, &path, cx);
     settings::reset(workspace, &path, cx);
-    if matches!(setting.control, Control::Text(_) | Control::Custom) {
+    if before != settings::value(workspace, &path, cx) {
         let workspace = workspace.map(String::from);
         offer_undo(
             view,
@@ -617,7 +645,14 @@ pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -
         }))
         .menu({
             let (workspace, names) = (workspace.clone(), names.clone());
-            move |cx| items(setting, workspace.as_deref(), &names, cx)
+            let searching = sheet.searching;
+            move |cx| {
+                let mut items = items(setting, workspace.as_deref(), &names, cx);
+                if searching {
+                    items.insert(0, search::go_item(setting.page, setting.key));
+                }
+                items
+            }
         });
     let fault = settings::fault(sheet.scope(), &path, cx);
     let wrong = fault.is_some();
@@ -731,6 +766,7 @@ fn custom(
     cx: &mut Context<WorkspaceView>,
 ) {
     match setting.key {
+        "agents" | "shells" if sheet.searching => search::named(sheet, setting, cx),
         "theme" => look::theme_row(sheet, setting, cx),
         "agents" => agents::agents(view, sheet, window, cx),
         "shells" => agents::shells(view, sheet, window, cx),
@@ -746,15 +782,12 @@ fn custom(
 fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     match page {
         Page::Keybindings => return keys::keys(view, sheet, cx),
-        Page::Terminal if sheet.query.is_empty() && (sheet.workspace.is_none() || page.differs()) => {
-            look::sample(sheet, cx)
-        }
+        Page::Terminal if sheet.workspace.is_none() || page.differs() => look::sample(sheet, cx),
         _ => {}
     }
     let mut group = "";
     let mut shared = 0;
-    let query = sheet.query.clone();
-    for setting in page.settings().filter(|setting| setting.matches(&query)) {
+    for setting in page.settings() {
         if sheet.workspace.is_some() && !setting.per_workspace() {
             shared += 1;
             continue;
@@ -780,52 +813,41 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
             crate::uplink::page::render(view, sheet, window, cx);
         }
     }
-    if page == Page::Appearance && sheet.query.is_empty() && sheet.workspace.is_none() {
+    if page == Page::Appearance && sheet.workspace.is_none() {
         look::font_link(sheet, cx);
     }
-    if shared > 0 {
-        let theme = sheet.theme.clone();
-        let text = match (shared, sheet.body.is_empty()) {
-            (1, true) => "This is the same in every workspace".to_string(),
-            (_, true) => "These settings are the same in every workspace".to_string(),
-            (1, false) => "1 more is the same in every workspace".to_string(),
-            (count, false) => format!("{count} more are the same in every workspace"),
-        };
-        sheet.body.push(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x(px(16.0))
-                .pl(px(12.0))
-                .pt(px(sheet.grid.line))
-                .child(div().text_color(theme.faint).child(text))
-                .child(
-                    link("all-workspaces", "All workspaces", &theme)
-                        .on_click(cx.listener(|view, _, _, cx| open_scope(view, None, cx))),
-                )
-                .into_any_element(),
-        );
+    shared_line(sheet, shared, cx);
+}
+
+fn shared_line(sheet: &mut Sheet, shared: usize, cx: &Context<WorkspaceView>) {
+    if shared == 0 {
+        return;
     }
+    let theme = sheet.theme.clone();
+    let text = match (shared, sheet.body.is_empty()) {
+        (1, true) => "This is the same in every workspace".to_string(),
+        (_, true) => "These settings are the same in every workspace".to_string(),
+        (1, false) => "1 more is the same in every workspace".to_string(),
+        (count, false) => format!("{count} more are the same in every workspace"),
+    };
+    sheet.body.push(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(16.0))
+            .pl(px(12.0))
+            .pt(px(sheet.grid.line))
+            .child(div().text_color(theme.faint).child(text))
+            .child(
+                link("all-workspaces", "All workspaces", &theme)
+                    .on_click(cx.listener(|view, _, _, cx| open_scope(view, None, cx))),
+            )
+            .into_any_element(),
+    );
 }
 
 fn query(page: &SettingsPage, cx: &App) -> String {
     page.filter.read(cx).text.trim().to_lowercase()
-}
-
-fn titled(page: Page, query: &str) -> bool {
-    page.title().to_lowercase().contains(query)
-}
-
-fn found(page: Page, query: &str) -> bool {
-    titled(page, query)
-        || page.settings().any(|setting| setting.matches(query))
-        || page == Page::Keybindings && keys::found(query)
-}
-
-fn shown_page(view: &WorkspaceView, query: &str, cx: &App) -> Option<Page> {
-    let stored = view.store(cx).ui.settings_page;
-    let known = |page: Page| Page::all().any(|other| other == page) && found(page, query);
-    if known(stored) { Some(stored) } else { Page::all().find(|page| found(*page, query)) }
 }
 
 struct Frame {
@@ -853,7 +875,7 @@ impl Frame {
 fn nav(
     frame: &Frame,
     current: Option<Page>,
-    query: &str,
+    hits: Option<&[Page]>,
     scope: Option<&str>,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
@@ -880,7 +902,10 @@ fn nav(
         };
         for page in Page::all().filter(|page| pages.contains(page)) {
             let active = Some(page) == current;
-            let quiet = !found(page, query) || scope.is_some() && !page.differs();
+            let quiet = match hits {
+                Some(hits) => !hits.contains(&page),
+                None => scope.is_some() && !page.differs(),
+            };
             let changes = match page {
                 Page::Keybindings if scope.is_none() => keys::changes(cx),
                 _ => page.changes(scope, cx),
@@ -911,11 +936,7 @@ fn nav(
                     })
                     .when(!frame.wide_nav, |this| this.tooltip(ui::tooltip(page.title())))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(settings) = &view.settings
-                            && !found(page, &self::query(settings, cx))
-                        {
-                            settings.filter.clone().update(cx, |filter, cx| filter.clear(cx));
-                        }
+                        search::leave(view, cx);
                         open_page(view, page, cx);
                         view.focus_current(window, cx);
                     })),
@@ -1028,7 +1049,8 @@ fn header(
                             }
                         },
                     )))
-                }),
+                })
+                .child(search::filter_button(page.changed_only, theme, cx)),
         )
         .child(scopes(frame, search, names, scope, theme, cx))
         .child(
@@ -1081,7 +1103,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         view.store(cx).workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone())).collect();
     let workspace = page.scope.clone().filter(|scope| names.iter().any(|(id, _)| id == scope));
     let query = query(page, cx);
-    let current = shown_page(view, &query, cx);
+    let searching = search::searching(page, cx);
+    let changed_only = page.changed_only;
+    let stored = view.store(cx).ui.settings_page;
+    let current = (!searching).then(|| Page::all().find(|known| *known == stored).unwrap_or_default());
+    let hits = searching.then(|| search::pages(&query, changed_only, workspace.as_deref(), cx));
     let frame = Frame::new(view, window, cx);
     let unreadable = cx.try_global::<SettingsError>().and_then(|error| error.unreadable.clone());
     let margin = if frame.wide_nav { 22.0 } else { 14.0 };
@@ -1092,7 +1118,10 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         grid: Grid::new(frame.size, content),
         workspace: workspace.clone(),
         names: names.clone(),
-        query: if current.is_some_and(|page| titled(page, &query)) { String::new() } else { query.clone() },
+        query: query.clone(),
+        searching,
+        changed_only,
+        heads: Vec::new(),
         locked: unreadable.is_some() && current != Some(Page::Keybindings),
         selected: page.selected.clone().filter(|_| shown),
         reveal: page.reveal.clone(),
@@ -1104,11 +1133,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     page.font_picker.clone().update(cx, |fonts, _| fonts.workspace.clone_from(&workspace));
     match current {
         Some(current) => fill(view, &mut sheet, current, window, cx),
-        None => sheet.text("No setting matches the search", theme.muted),
+        None => search::results(view, &mut sheet, window, cx),
     }
-    let Sheet { lines, fields, body, locked, .. } = sheet;
+    let Sheet { lines, fields, body, locked, heads, .. } = sheet;
     let Some(page) = &mut view.settings else { return div().into_any_element() };
-    (page.lines, page.order) = (lines, fields);
+    (page.lines, page.order, page.heads) = (lines, fields, heads);
     let Some(page) = &view.settings else { return div().into_any_element() };
     let content = div()
         .relative()
@@ -1159,7 +1188,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(nav(&frame, current, &query, workspace.as_deref(), &theme, cx))
+                .child(nav(&frame, current, hits.as_deref(), workspace.as_deref(), &theme, cx))
                 .child(
                     div()
                         .id("settings-content")
@@ -1231,12 +1260,5 @@ mod tests {
         assert_eq!(next_choice(&choices, &"a".into(), Press::More), Some("b".into()));
         assert_eq!(next_choice(&choices, &"b".into(), Press::More), None);
         assert_eq!(next_choice(&choices, &"b".into(), Press::Open), Some("a".into()));
-    }
-
-    #[test]
-    fn searches_pages_by_their_settings() {
-        assert!(found(Page::Terminal, "font") && found(Page::Appearance, "interface"));
-        assert!(!found(Page::Uplink, "ligatures"));
-        assert!(found(Page::Keybindings, "split right"));
     }
 }

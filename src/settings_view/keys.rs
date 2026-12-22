@@ -11,7 +11,12 @@ use crate::window::WorkspaceView;
 
 fn matches(command: &Command, key: &str, query: &str) -> bool {
     let text = format!("{} {} {key}", command.title, command.name).to_lowercase();
-    query.split_whitespace().all(|word| text.contains(word))
+    crate::settings_list::found(&text, query)
+}
+
+pub fn differs(command: &Command, cx: &App) -> bool {
+    let Some(keys) = cx.try_global::<Keys>() else { return false };
+    keys.by_name.get(command.name).cloned().unwrap_or_default() != commands::default_key(command)
 }
 
 pub fn found(query: &str) -> bool {
@@ -19,9 +24,7 @@ pub fn found(query: &str) -> bool {
 }
 
 pub fn changes(cx: &App) -> usize {
-    let Some(keys) = cx.try_global::<Keys>() else { return 0 };
-    let bound = |command: &Command| keys.by_name.get(command.name).cloned().unwrap_or_default();
-    COMMANDS.iter().filter(|command| bound(command) != commands::default_key(command)).count()
+    COMMANDS.iter().filter(|command| differs(command, cx)).count()
 }
 
 fn record(view: &mut WorkspaceView, name: &'static str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -53,12 +56,17 @@ pub fn keys(view: &mut WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Worksp
     let file = icon("keybindings-file", icons::CODE, "Open keybindings.json", &theme)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenKeybindingsFile), cx));
     sheet.heading("Click a key, then press the new one", vec![file.into_any_element()]);
+    rows(view, sheet, cx);
+}
+
+pub fn rows(view: &mut WorkspaceView, sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
+    let theme = sheet.theme.clone();
     let recording = view.settings.as_ref().and_then(|page| page.recording.as_ref()).map(|(name, _)| *name);
     let bound = cx.try_global::<Keys>().map(|keys| keys.by_name.clone()).unwrap_or_default();
     for command in COMMANDS {
         let key = bound.get(command.name).cloned().unwrap_or_default();
         let shown = commands::display(&key);
-        if !matches(command, &shown, &sheet.query) {
+        if !matches(command, &shown, &sheet.query) || sheet.changed_only && !differs(command, cx) {
             continue;
         }
         let name = command.name;

@@ -13,6 +13,7 @@ pub fn chips(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
             .into_iter()
             .filter(|chip| chip.group() == group)
             .filter(|chip| sheet.wants(&format!("{} {} hidden chips", chip.title(), chip.hint())))
+            .filter(|chip| !sheet.changed_only || chip.shown(cx) != (*chip != Chip::Usage))
             .collect();
         if !chips.is_empty() {
             sheet.heading(format!("{group} chips"), Vec::new());
@@ -53,7 +54,9 @@ pub fn order(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<Workspac
     } else {
         "Default order"
     });
-    sheet.heading("Order", Vec::new());
+    if !sheet.searching {
+        sheet.heading("Order", Vec::new());
+    }
     let row = Row::new(setting.key, setting.name, control).note("Drag a chip in the bar to move it");
     let row = frame_row(setting, row, sheet, cx).act(None);
     sheet.push(row, cx);
