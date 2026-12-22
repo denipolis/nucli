@@ -695,13 +695,15 @@ fn locate_codex(request: &Request, dirs: &[PathBuf]) -> (Option<PathBuf>, Option
         return (None, None);
     }
     let path = locate(Format::Codex, request, dirs, id);
-    let Some(prompt) = screen.filter(|_| screen_id.is_none()).and_then(codex_screen_prompt) else {
+    let prompt = screen.filter(|_| screen_id.is_none()).and_then(codex_screen_prompt);
+    let footer = screen.filter(|_| screen_id.is_none() && prompt.is_none()).and_then(codex_footer_title);
+    if prompt.is_none() && footer.is_none() {
         if screen_id.is_some() {
             remember(path.as_deref());
         }
         return (path, id.map(String::from));
-    };
-    if prompt.is_empty() {
+    }
+    if prompt.as_ref().is_some_and(String::is_empty) {
         if path.as_ref().is_some_and(|path| history::codex_thread(path).1.is_some()) {
             if let Some(located) = LOCATED.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
                 located.retain(|(pid, _), _| *pid != request.pid);
@@ -715,7 +717,11 @@ fn locate_codex(request: &Request, dirs: &[PathBuf]) -> (Option<PathBuf>, Option
         cwd.as_deref() == Some(&request.cwd)
             && title.is_some_and(|title| {
                 let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-                !title.is_empty() && prompt.starts_with(&title)
+                !title.is_empty()
+                    && (prompt.as_ref().is_some_and(|prompt| prompt.starts_with(&title))
+                        || footer.as_ref().is_some_and(|(prefix, truncated)| {
+                            if *truncated { title.starts_with(prefix) } else { title == *prefix }
+                        }))
             })
     };
     if path.as_deref().is_some_and(matches) {
@@ -846,6 +852,18 @@ pub(crate) fn codex_screen_prompt(screen: &str) -> Option<String> {
         && lines[composer] == "› Ask Codex to do anything"
         && !history.iter().any(|line| line.starts_with(['•', '■', '◦'])))
     .then(String::new)
+}
+
+fn codex_footer_title(screen: &str) -> Option<(String, bool)> {
+    let lines: Vec<&str> = screen.lines().map(crate::chat::codex::screen_text).collect();
+    let composer = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let shortcut = lines[composer + 1..].iter().position(|line| line.contains("? for shortcuts"))? + composer + 1;
+    let start = (composer + 1..shortcut).find(|&row| lines[row].contains(" · "))?;
+    let footer = lines[start..shortcut].join(" ");
+    let title = footer.splitn(3, " · ").nth(2)?.trim();
+    let truncated = title.ends_with('…') || title.ends_with("...");
+    let title = title.trim_end_matches('…').trim_end_matches("...");
+    (!title.is_empty()).then(|| (title.split_whitespace().collect::<Vec<_>>().join(" "), truncated))
 }
 
 pub fn codex_conversation(
@@ -1099,6 +1117,9 @@ mod tests {
         request.screen = Some("  >_ OpenAI Codex (v0.179.0)\n     /work\n\n  ⢀⣀⣤⣶⣶⣶⣤⣤⣀\n\n  Local  ⌃x b cycle\n  ⚠ weekly limit: 9% left · /status\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work\n  ← for agents · ? for shortcuts".into());
         let info = probe(&request);
         assert!(info.transcript.is_none() && info.conversation.is_none());
+        request.conversation = Some(id_a.into());
+        request.screen = Some("• A scrolled reply\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol low · /work · Local\n  probe B…\n  ← for agents · ? for shortcuts".into());
+        assert_eq!(probe(&request).conversation.as_deref(), Some(id_b));
         request.conversation = None;
         request.screen = Some(screen("› Local probe B\n\n■ Conversation interrupted"));
         assert_eq!(probe(&request).conversation.as_deref(), Some(id_b));
