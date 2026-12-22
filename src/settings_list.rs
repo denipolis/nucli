@@ -78,7 +78,7 @@ impl Page {
     }
 
     pub fn settings(self) -> impl Iterator<Item = &'static Setting> {
-        SETTINGS.iter().filter(move |setting| setting.page == self)
+        SETTINGS.iter().filter(move |setting| setting.page == self && setting.shown)
     }
 
     fn exists(self) -> bool {
@@ -129,11 +129,12 @@ pub struct Setting {
     pub words: &'static str,
     pub control: Control,
     pub scope: Scope,
+    pub shown: bool,
 }
 
 impl Setting {
     const fn new(page: Page, group: &'static str, key: &'static str, name: &'static str, control: Control) -> Setting {
-        Setting { key, page, group, name, note: "", help: "", words: "", control, scope: Scope::General }
+        Setting { key, page, group, name, note: "", help: "", words: "", control, scope: Scope::General, shown: true }
     }
 
     const fn note(self, note: &'static str) -> Setting {
@@ -150,6 +151,10 @@ impl Setting {
 
     const fn scope(self, scope: Scope) -> Setting {
         Setting { scope, ..self }
+    }
+
+    const fn only(self, shown: bool) -> Setting {
+        Setting { shown, ..self }
     }
 
     pub fn path(&self) -> Vec<&'static str> {
@@ -423,7 +428,89 @@ pub static SETTINGS: &[Setting] = &[
     )
     .words("cursor caret pointer"),
     Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret flash animation"),
-    Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom).words("zsh bash fish path detect powershell prompt command line"),
+    Setting::new(
+        Page::Terminal,
+        "Screen",
+        "terminal.padding",
+        "Padding",
+        Control::Choice(&[("Tight", "tight"), ("Normal", "normal"), ("Roomy", "roomy")]),
+    )
+    .words("margin space border edge")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::Terminal,
+        "Screen",
+        "terminal.minimum_contrast",
+        "Minimum contrast",
+        Control::Choice(&[("Off", "off"), ("3:1", "low"), ("4.5:1", "high"), ("7:1", "max")]),
+    )
+    .note("Lifts text that is hard to read")
+    .help("Text too close to its background is drawn lighter or darker until it reaches this ratio.")
+    .words("readable faint dim grey gray color accessibility")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Screen", "terminal.prompt_at_bottom", "Prompt at the bottom", Control::Switch)
+        .note("Even in an empty terminal")
+        .words("anchor empty top line position")
+        .only(!cfg!(windows))
+        .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Mouse and clipboard", "terminal.copy_on_select", "Copy on select", Control::Switch)
+        .words("selection clipboard mouse")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Mouse and clipboard", "terminal.paste_warning", "Warn before pasting", Control::Switch)
+        .note("Several lines that would run at once")
+        .help("Asks first when the program has not turned on bracketed paste, so each line would run as soon as it arrives.")
+        .words("paste multiline newline confirm safety clipboard bracketed")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Mouse and clipboard", "terminal.clipboard_write", "Programs may copy", Control::Switch)
+        .note("They write to your clipboard")
+        .words("osc 52 clipboard remote ssh tmux vim yank")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Terminal,
+        "Mouse and clipboard",
+        "terminal.right_click",
+        "Right click",
+        Control::Choice(&[("Menu", "menu"), ("Paste", "paste")]),
+    )
+    .help("With Paste, hold shift and right click for the menu.")
+    .words("mouse context clipboard button"),
+    Setting::new(
+        Page::Terminal,
+        "Mouse and clipboard",
+        "terminal.scroll_speed",
+        "Scroll speed",
+        Control::Number { min: 0.25, max: 5.0, step: 0.25 },
+    )
+    .words("mouse wheel trackpad lines faster slower"),
+    Setting::new(Page::Terminal, "Keyboard", "terminal.option_as_meta", "Option is Meta", Control::Switch)
+        .note("Off types special characters")
+        .words("alt key escape accents symbols international layout")
+        .only(cfg!(target_os = "macos")),
+    Setting::new(
+        Page::Terminal,
+        "History",
+        "terminal.scrollback",
+        "Scrollback lines",
+        Control::Number { min: 0.0, max: 100000.0, step: 1000.0 },
+    )
+    .note("For new tabs")
+    .words("buffer history memory scroll back output")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::Terminal,
+        "History",
+        "terminal.restored_lines",
+        "Lines kept on quit",
+        Control::Number { min: 0.0, max: 100000.0, step: 1000.0 },
+    )
+    .note("Shown again at the next start. 0 is none")
+    .help("Output of shell tabs and terminals saved on this computer. Agent tabs resume their own conversation.")
+    .words("restore scrollback save disk privacy history"),
+    Setting::new(Page::Terminal, "Environment", "env", "Variables", Control::Custom)
+        .words("env environment variable export proxy editor path shell agent")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom)
+        .words("zsh bash fish path detect powershell prompt command line arguments login environment"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
         .note("For folders, files and symbols")
         .words("breadcrumbs glyphs file header"),
@@ -477,7 +564,7 @@ mod tests {
             let values = match setting.control {
                 Control::Switch => vec![json!(true), json!(false)],
                 Control::Choice(choices) => choices.iter().map(|(_, value)| json!(value)).collect(),
-                Control::Number { min, max, .. } => vec![json!(min as u64), json!(max as u64)],
+                Control::Number { min, max, .. } => vec![json!(min.ceil() as u64), json!(max as u64)],
                 Control::Text(_) | Control::Select(_) | Control::Font => vec![json!("text")],
                 Control::Custom => Vec::new(),
             };

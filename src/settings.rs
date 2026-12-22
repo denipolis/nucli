@@ -50,6 +50,100 @@ pub struct TabSettings {
     pub default_agent: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    #[default]
+    Menu,
+    Paste,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Padding {
+    Tight,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+impl Padding {
+    pub fn points(self) -> (f32, f32) {
+        match self {
+            Padding::Tight => (2.0, 2.0),
+            Padding::Normal => (10.0, 6.0),
+            Padding::Roomy => (20.0, 14.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Contrast {
+    #[default]
+    Off,
+    Low,
+    High,
+    Max,
+}
+
+impl Contrast {
+    pub fn ratio(self) -> f32 {
+        match self {
+            Contrast::Off => 1.0,
+            Contrast::Low => 3.0,
+            Contrast::High => 4.5,
+            Contrast::Max => 7.0,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct TerminalSettings {
+    pub scrollback: u32,
+    pub restored_lines: u32,
+    pub copy_on_select: bool,
+    pub paste_warning: bool,
+    pub clipboard_write: bool,
+    pub right_click: RightClick,
+    pub option_as_meta: bool,
+    pub scroll_speed: f32,
+    pub padding: Padding,
+    pub minimum_contrast: Contrast,
+    pub prompt_at_bottom: bool,
+}
+
+pub const MAX_SCROLLBACK: u32 = 100000;
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        TerminalSettings {
+            scrollback: 10000,
+            restored_lines: 5000,
+            copy_on_select: false,
+            paste_warning: true,
+            clipboard_write: true,
+            right_click: RightClick::Menu,
+            option_as_meta: true,
+            scroll_speed: 1.0,
+            padding: Padding::Normal,
+            minimum_contrast: Contrast::Off,
+            prompt_at_bottom: true,
+        }
+    }
+}
+
+impl TerminalSettings {
+    pub fn scrollback(&self) -> usize {
+        self.scrollback.min(MAX_SCROLLBACK) as usize
+    }
+
+    pub fn scroll_speed(&self) -> f32 {
+        self.scroll_speed.clamp(0.25, 5.0)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct UplinkSettings {
@@ -198,6 +292,8 @@ pub struct Settings {
     pub hidden_agents: Vec<String>,
     pub tabs: TabSettings,
     pub shells: Vec<ShellProfile>,
+    pub terminal: TerminalSettings,
+    pub env: BTreeMap<String, String>,
     pub uplink: UplinkSettings,
     pub nucleus: NucleusSettings,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -231,6 +327,8 @@ impl Default for Settings {
             hidden_agents: Vec::new(),
             tabs: TabSettings::default(),
             shells: Vec::new(),
+            terminal: TerminalSettings::default(),
+            env: BTreeMap::new(),
             uplink: UplinkSettings::default(),
             nucleus: NucleusSettings::default(),
             workspaces: BTreeMap::new(),

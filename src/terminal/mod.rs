@@ -218,13 +218,18 @@ pub struct Terminal {
     backend: Backend,
     pub pid: Option<u32>,
     anchor: Arc<AtomicBool>,
+    at_bottom: bool,
+    history: usize,
+    cursor: CursorStyle,
     pub activity: Arc<Activity>,
     size: GridSize,
     local: Processor,
 }
 
-fn config(cursor: CursorStyle) -> Config {
-    Config { scrolling_history: 10000, kitty_keyboard: true, default_cursor_style: cursor, ..Config::default() }
+const HISTORY: usize = 10000;
+
+fn config(history: usize, cursor: CursorStyle) -> Config {
+    Config { scrolling_history: history, kitty_keyboard: true, default_cursor_style: cursor, ..Config::default() }
 }
 
 impl Terminal {
@@ -260,7 +265,7 @@ impl Terminal {
             size: Arc::new(Mutex::new(size)),
             pending: Arc::new(AtomicBool::new(false)),
         };
-        let term = Arc::new(FairMutex::new(Term::new(config(cursor), &size, listener.clone())));
+        let term = Arc::new(FairMutex::new(Term::new(config(HISTORY, cursor), &size, listener.clone())));
         let anchor = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(Activity { last_output: AtomicU64::new(0), busy_since: AtomicU64::new(0) });
         let taps: Taps = Arc::new(Mutex::new(Vec::new()));
@@ -273,6 +278,9 @@ impl Terminal {
                 backend: Backend::Pty { master: pair.master, killer, work, taps, local: None, votes: Vec::new() },
                 pid,
                 anchor,
+                at_bottom: true,
+                history: HISTORY,
+                cursor,
                 activity,
                 size,
                 local: Processor::new(),
@@ -294,7 +302,7 @@ impl Terminal {
             size: Arc::new(Mutex::new(size)),
             pending: Arc::new(AtomicBool::new(false)),
         };
-        let term = Arc::new(FairMutex::new(Term::new(config(cursor), &size, listener.clone())));
+        let term = Arc::new(FairMutex::new(Term::new(config(HISTORY, cursor), &size, listener.clone())));
         let activity = Arc::new(Activity { last_output: AtomicU64::new(0), busy_since: AtomicU64::new(0) });
         let feeds = spawn_mirror(term.clone(), listener.clone(), activity.clone());
         let terminal = Terminal {
@@ -303,6 +311,9 @@ impl Terminal {
             backend: Backend::Mirror { requests, requested: None },
             pid: None,
             anchor: Arc::new(AtomicBool::new(false)),
+            at_bottom: true,
+            history: HISTORY,
+            cursor,
             activity,
             size,
             local: Processor::new(),
@@ -315,7 +326,15 @@ impl Terminal {
     }
 
     pub fn anchor_prompt(&self, on: bool) {
-        self.anchor.store(on, Ordering::Release);
+        self.anchor.store(on && self.at_bottom, Ordering::Release);
+    }
+
+    pub fn set_prompt_at_bottom(&mut self, at_bottom: bool, shell_in_front: bool) {
+        if self.at_bottom == at_bottom {
+            return;
+        }
+        self.at_bottom = at_bottom;
+        self.anchor_prompt(shell_in_front);
     }
 
     pub fn prompt_lift(&self) -> usize {
@@ -370,8 +389,14 @@ impl Terminal {
         }
     }
 
-    pub fn set_cursor(&self, cursor: CursorStyle) {
-        self.term.lock().set_options(config(cursor));
+    pub fn set_cursor(&mut self, cursor: CursorStyle) {
+        self.cursor = cursor;
+        self.term.lock().set_options(config(self.history, cursor));
+    }
+
+    pub fn set_history(&mut self, history: usize) {
+        self.history = history;
+        self.term.lock().set_options(config(history, self.cursor));
     }
 
     pub fn take_wakeup(&self) {

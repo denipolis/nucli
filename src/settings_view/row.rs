@@ -82,6 +82,7 @@ pub struct Sheet {
     pub scroll: gpui::ScrollHandle,
     pub lines: Vec<Line>,
     pub fields: Vec<SharedString>,
+    pub opened: std::collections::HashSet<SharedString>,
     pub body: Vec<AnyElement>,
 }
 

@@ -112,15 +112,3 @@ pub fn font_link(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
         .act(act(|_, view, _, cx| open_page(view, Page::Terminal, cx)));
     sheet.push(row, cx);
 }
-
-pub fn sample(sheet: &mut Sheet, cx: &App) {
-    let current = sheet.scope().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
-    let preview = crate::onboarding::terminal_preview(current, 0, &sheet.theme).border_0();
-    let preview = div()
-        .max_h(px(sheet.grid.line * 9.0))
-        .overflow_hidden()
-        .border_1()
-        .border_color(sheet.theme.border)
-        .child(preview);
-    sheet.body.push(div().py(px(8.0)).child(preview).into_any_element());
-}

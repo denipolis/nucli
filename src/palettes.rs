@@ -273,8 +273,9 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
 
 fn setting_items(view: &WorkspaceView, theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
     let mut items = Vec::new();
-    for setting in
-        SETTINGS.iter().filter(|setting| !matches!(setting.control, Control::Custom) || setting.key == "theme")
+    for setting in SETTINGS
+        .iter()
+        .filter(|setting| setting.shown && (!matches!(setting.control, Control::Custom) || setting.key == "theme"))
     {
         let own = Some(view.workspace.clone())
             .filter(|id| setting.per_workspace() && settings::is_set(Some(id), &setting.path(), cx));

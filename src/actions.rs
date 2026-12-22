@@ -113,7 +113,13 @@ fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::
 fn last_shell(view: &WorkspaceView, cx: &App) -> Option<agents::ShellProfile> {
     let shells = settings::get(cx).shells.iter().filter(|shell| shell.is_launchable());
     let last = view.store(cx).last_shell.as_ref();
-    shells.clone().find(|shell| Some(&shell.path) == last).or_else(|| shells.clone().next()).cloned()
+    let name = view.store(cx).last_launcher.as_ref();
+    shells
+        .clone()
+        .find(|shell| Some(&shell.path) == last && Some(&shell.name) == name)
+        .or_else(|| shells.clone().find(|shell| Some(&shell.path) == last))
+        .or_else(|| shells.clone().next())
+        .cloned()
 }
 
 fn remote(view: &WorkspaceView, cx: &App) -> bool {

@@ -257,11 +257,26 @@ pub fn quote(text: &str) -> String {
 pub struct ShellProfile {
     pub name: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
 
+pub const SHELL_ARGUMENTS: &str = if cfg!(windows) { "" } else { "-l" };
+
 impl ShellProfile {
+    pub fn start_arguments(&self) -> Vec<String> {
+        self.arguments.as_deref().unwrap_or(SHELL_ARGUMENTS).split_whitespace().map(String::from).collect()
+    }
+
+    pub fn find<'a>(shells: &'a [ShellProfile], name: Option<&str>, path: &str) -> Option<&'a ShellProfile> {
+        let same = || shells.iter().filter(|shell| shell.path == path);
+        same().find(|shell| Some(shell.name.as_str()) == name).or_else(|| same().next())
+    }
+
     pub fn is_launchable(&self) -> bool {
         let path = paths::expand(&self.path);
         path.is_file() || (!path.is_absolute() && find_in_path(&self.path).is_some())

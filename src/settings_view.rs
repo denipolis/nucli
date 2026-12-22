@@ -5,10 +5,10 @@ pub mod look;
 mod nucleus;
 pub mod row;
 mod search;
-mod shells;
+mod terminal;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -67,6 +67,7 @@ pub struct SettingsPage {
     fields: HashMap<SharedString, Field>,
     order: Vec<SharedString>,
     fresh: Option<SharedString>,
+    opened: HashSet<SharedString>,
     spots: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     recording: Option<(&'static str, Subscription)>,
     font_picker: Entity<FontPicker>,
@@ -121,6 +122,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             fields: HashMap::new(),
             order: Vec::new(),
             fresh: None,
+            opened: HashSet::new(),
             spots: Default::default(),
             recording: None,
             font_picker: cx.new(|cx| FontPicker::new(window, cx)),
@@ -788,7 +790,8 @@ fn custom(
         "agents" | "shells" if sheet.searching => search::named(sheet, setting, cx),
         "theme" => look::theme_row(sheet, setting, cx),
         "hidden_agents" => agents::offered(sheet, cx),
-        "shells" => shells::shells(view, sheet, window, cx),
+        "shells" => terminal::shells(view, sheet, window, cx),
+        "env" => terminal::environment(view, sheet, setting, window, cx),
         "hidden_chips" => chips::chips(sheet, cx),
         "chip_order" => chips::order(sheet, setting, cx),
         "nucleus.prompt" => nucleus::prompt(view, sheet, setting, window, cx),
@@ -801,7 +804,7 @@ fn custom(
 fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     match page {
         Page::Keybindings => return keys::keys(view, sheet, cx),
-        Page::Terminal if sheet.workspace.is_none() || page.differs() => look::sample(sheet, cx),
+        Page::Terminal if sheet.workspace.is_none() || page.differs() => terminal::sample(sheet, window, cx),
         _ => {}
     }
     let mut group = "";
@@ -819,7 +822,7 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
             continue;
         }
         let own = matches!(setting.control, Control::Custom);
-        if setting.group != group && !own {
+        if setting.group != group && (!own || setting.key == "env") {
             sheet.heading(setting.group, Vec::new());
         }
         group = setting.group;
@@ -1147,6 +1150,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         scroll: page.scroll.clone(),
         lines: Vec::new(),
         fields: Vec::new(),
+        opened: page.opened.clone(),
         body: Vec::new(),
     };
     page.font_picker.clone().update(cx, |fonts, _| fonts.workspace.clone_from(&workspace));

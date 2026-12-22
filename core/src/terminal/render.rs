@@ -28,6 +28,7 @@ pub struct Look<'a> {
     pub hover: Option<(GridPoint, GridPoint)>,
     pub found: &'a [(GridPoint, GridPoint)],
     pub current: usize,
+    pub contrast: f32,
 }
 
 pub fn color_table(theme: &Theme) -> Vec<Rgb> {
@@ -75,6 +76,36 @@ fn resolve(color: Color, overrides: &alacritty_terminal::term::color::Colors, ta
 fn dim(color: Rgb, background: Rgb) -> Rgb {
     let mix = |a: u8, b: u8| (a as f32 * 0.66 + b as f32 * 0.34) as u8;
     Rgb { r: mix(color.r, background.r), g: mix(color.g, background.g), b: mix(color.b, background.b) }
+}
+
+fn luminance(color: Rgb) -> f32 {
+    let channel = |value: u8| {
+        let value = value as f32 / 255.0;
+        if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+fn contrast_of(a: Rgb, b: Rgb) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn readable(fg: Rgb, bg: Rgb, ratio: f32) -> Rgb {
+    if contrast_of(fg, bg) >= ratio {
+        return fg;
+    }
+    let white = Rgb { r: 255, g: 255, b: 255 };
+    let black = Rgb { r: 0, g: 0, b: 0 };
+    let target = if contrast_of(white, bg) >= contrast_of(black, bg) { white } else { black };
+    let mix = |from: u8, to: u8, part: f32| (from as f32 + (to as f32 - from as f32) * part).round() as u8;
+    (1..=10)
+        .map(|step| {
+            let part = step as f32 / 10.0;
+            Rgb { r: mix(fg.r, target.r, part), g: mix(fg.g, target.g, part), b: mix(fg.b, target.b, part) }
+        })
+        .find(|color| contrast_of(*color, bg) >= ratio)
+        .unwrap_or(target)
 }
 
 pub fn font(family: &str, bold: bool, italic: bool, ligatures: bool) -> Font {
@@ -139,7 +170,8 @@ pub fn layout<T: EventListener>(
     look: Look,
     window: &mut Window,
 ) -> Frame {
-    let Look { theme, family, ligatures, font_size, cell, cursor_hidden, marked, found, current, .. } = look;
+    let Look { theme, family, ligatures, font_size, cell, cursor_hidden, marked, found, current, contrast, .. } = look;
+    let mut lifted: Option<(Rgb, Rgb, Rgb)> = None;
     let table = color_table(theme);
     let background = Rgb {
         r: (theme.background_rgb.r * 255.0) as u8,
@@ -206,6 +238,16 @@ pub fn layout<T: EventListener>(
         if boxes::is_drawn(character) {
             frame.rects.extend(boxes::rects(character, origin, cell, to_hsla(fg)));
             continue;
+        }
+        if contrast > 1.0 && matched.is_none() && !selected && !matches!(character, '\u{e0a0}'..='\u{e0d7}') {
+            fg = match lifted {
+                Some((from, on, to)) if from == fg && on == bg => to,
+                _ => {
+                    let to = readable(fg, bg, contrast);
+                    lifted = Some((fg, bg, to));
+                    to
+                }
+            };
         }
         let mut text = String::new();
         text.push(character);
@@ -369,4 +411,18 @@ fn split_run(run: &Run, index: usize, cursor_color: Hsla) -> Vec<Run> {
         parts.push(make(run.column + index + 1, &text[index + 1..], run.color));
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifts_only_text_that_is_too_close_to_its_background() {
+        let gray = |level: u8| Rgb { r: level, g: level, b: level };
+        assert_eq!(readable(gray(200), gray(0), 4.5), gray(200));
+        for (fg, bg) in [(gray(40), gray(20)), (gray(230), gray(250)), (gray(128), gray(128))] {
+            assert!(contrast_of(readable(fg, bg, 4.5), bg) >= 4.5);
+        }
+    }
 }

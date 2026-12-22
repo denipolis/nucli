@@ -744,7 +744,7 @@ impl Store {
             }
             _ => None,
         };
-        let (spec, panel) = match &launcher {
+        let (mut spec, panel) = match &launcher {
             Launcher::Agent(profile) | Launcher::Task { profile, .. } => {
                 let conversation = profile
                     .kind()
@@ -766,10 +766,13 @@ impl Store {
             }
             Launcher::Shell(shell) => {
                 self.last_shell = Some(shell.path.clone());
-                (spec(Kind::Shell, None, Some(shell.path.clone()), None, false, cwd), false)
+                let mut spec = spec(Kind::Shell, None, Some(shell.path.clone()), None, false, cwd);
+                spec.shell_name = Some(shell.name.clone());
+                (spec, false)
             }
             Launcher::Terminal => (spec(Kind::Terminal, None, Some(self.terminal_shell(cx)), None, false, cwd), true),
         };
+        spec.workspace = workspace.to_string();
         let id = self.spawn(spec, cx)?;
         if let Some(session) = self.sessions.get(&id).filter(|_| worktree.is_some()) {
             session.update(cx, |session, _| session.worktree = worktree);
@@ -1063,8 +1066,11 @@ impl Store {
                 .map(|entity| {
                     let session = entity.read(cx);
                     if with_output && session.kind != Kind::Agent {
-                        let text = session.terminal.text(5000);
-                        if !text.trim().is_empty() {
+                        let lines = settings::get(cx).terminal.restored_lines as usize;
+                        let text = session.terminal.text(lines);
+                        if lines == 0 {
+                            let _ = std::fs::remove_file(crate::persist::scrollback_file(&session.id));
+                        } else if !text.trim().is_empty() {
                             let _ = std::fs::write(crate::persist::scrollback_file(&session.id), text);
                         }
                     }
@@ -1249,11 +1255,14 @@ impl Store {
                 _ => {
                     let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
                     let mut spec = spec(kind, None, tab.shell.clone(), None, false, folder);
-                    spec.restored = crate::persist::read_scrollback(&tab.id);
+                    spec.shell_name = tab.shell_name.clone();
+                    let kept = settings::get(cx).terminal.restored_lines > 0;
+                    spec.restored = crate::persist::read_scrollback(&tab.id).filter(|_| kept);
                     spec
                 }
             };
             spec.id = Some(tab.id.clone());
+            spec.workspace = workspace.to_string();
             let Some(id) = self.spawn(spec, cx) else { continue };
             if let Some(entity) = self.sessions.get(&id) {
                 entity.update(cx, |session, _| {
@@ -1419,6 +1428,8 @@ pub fn spec(
     cwd: PathBuf,
 ) -> Spec {
     Spec {
+        workspace: String::new(),
+        shell_name: None,
         id: None,
         kind,
         profile,

@@ -262,6 +262,7 @@ fn layout(mirror: &Entity<Mirror>, bounds: Bounds<Pixels>, focused: bool, window
         hover: None,
         found: &[],
         current: 0,
+        contrast: 1.0,
     };
     render::layout(&term, rows, grid, look, window)
 }

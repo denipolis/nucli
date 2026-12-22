@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use futures::StreamExt;
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Size, Task};
 
-use crate::agents::{self, AgentKind, AgentProfile};
+use crate::agents::{self, AgentKind, AgentProfile, ShellProfile};
 use crate::settings;
 use crate::terminal::{self, Event, GridSize, Launch, Terminal};
 use crate::theme::ItemColor;
@@ -35,6 +35,8 @@ pub struct Link {
 }
 
 pub struct Spec {
+    pub workspace: String,
+    pub shell_name: Option<String>,
     pub id: Option<String>,
     pub kind: Kind,
     pub profile: Option<AgentProfile>,
@@ -55,6 +57,7 @@ pub struct Session {
     pub profile: Option<String>,
     pub agent: Option<AgentKind>,
     pub shell: Option<String>,
+    pub shell_name: Option<String>,
     pub name: Option<String>,
     pub title: Option<String>,
     pub color: Option<ItemColor>,
@@ -169,11 +172,25 @@ impl Session {
             let command = command(&spec, chat);
             (spec, command)
         }));
+        let settings = settings::of(cx, &spec.workspace);
+        let shell = spec
+            .shell
+            .as_deref()
+            .filter(|_| spec.kind != Kind::Agent)
+            .and_then(|path| ShellProfile::find(&settings.shells, spec.shell_name.as_deref(), path));
+        let (args, own) = match shell {
+            Some(shell) => (shell.start_arguments(), Some(&shell.env)),
+            None => (args, None),
+        };
+        profile_env = variables(&settings.env).chain(own.into_iter().flat_map(variables)).chain(profile_env).collect();
+        let options = settings.terminal.clone();
         profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
         let (mut terminal, events) = Terminal::spawn(launch, size, cursor)?;
+        terminal.set_history(options.scrollback());
+        terminal.set_prompt_at_bottom(options.prompt_at_bottom, false);
         terminal.anchor_prompt(spec.kind != Kind::Agent);
         if let Some(text) = spec.restored.as_deref().filter(|text| !text.trim().is_empty()) {
             let body = text.replace('\n', "\r\n");
@@ -184,6 +201,7 @@ impl Session {
             session.profile = spec.profile.as_ref().map(|profile| profile.name.clone());
             session.agent = spec.profile.as_ref().and_then(AgentProfile::kind);
             session.shell = spec.shell.clone();
+            session.shell_name = spec.shell_name.clone();
             session.conversation = spec.conversation.clone();
             session.project = spec.cwd.clone();
             session.pending = spec.prompt.clone().filter(|_| !prompt_argument(&spec));
@@ -253,6 +271,7 @@ impl Session {
                 profile: None,
                 agent: None,
                 shell: None,
+                shell_name: None,
                 name: None,
                 title: None,
                 color: None,
@@ -405,7 +424,11 @@ impl Session {
             }
             Event::Bell => cx.emit(SessionEvent::Attention("Needs attention".into())),
             Event::Notify(text) => cx.emit(SessionEvent::Attention(text)),
-            Event::Clipboard(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Clipboard(text) => {
+                if self.options(cx).clipboard_write {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
             Event::Exit(code) => {
                 self.exit = Some(code);
                 self.activity = Activity::Idle;
@@ -421,6 +444,11 @@ impl Session {
                 cx.notify();
             }
         }
+    }
+
+    pub fn options<'a>(&self, cx: &'a App) -> &'a settings::TerminalSettings {
+        let workspace = crate::store::store(cx).read(cx).workspace_of(&self.id);
+        &workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, &workspace.id)).terminal
     }
 
     pub fn display_title(&self) -> String {
@@ -507,6 +535,7 @@ impl Session {
             kind: Some(self.kind),
             profile: self.profile.clone(),
             shell: self.shell.clone(),
+            shell_name: self.shell_name.clone(),
             name: self.name.clone(),
             color: self.color,
             conversation: self.conversation.clone(),
@@ -724,6 +753,12 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
     }
 }
 
+fn variables(env: &std::collections::BTreeMap<String, String>) -> impl Iterator<Item = (String, String)> {
+    env.iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, value)| (name.clone(), crate::paths::expand(value).to_string_lossy().into_owned()))
+}
+
 pub fn default_shell() -> String {
     if cfg!(windows) {
         agents::find_in_path("pwsh.exe")
@@ -793,6 +828,8 @@ mod tests {
     fn puts_the_prompt_after_an_option() {
         let profile = AgentProfile { name: "c".into(), executable: "claude".into(), ..Default::default() };
         let spec = Spec {
+            workspace: String::new(),
+            shell_name: None,
             id: None,
             kind: Kind::Agent,
             profile: Some(profile),
@@ -830,6 +867,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nucli-launch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mut spec = Spec {
+            workspace: String::new(),
+            shell_name: None,
             id: None,
             kind: Kind::Agent,
             profile: None,

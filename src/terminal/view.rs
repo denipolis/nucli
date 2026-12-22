@@ -10,14 +10,14 @@ use gpui::{
     Anchor, AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size, Style, Styled,
-    UTF16Selection, Window, anchored, deferred, div, img, point, px, relative, size,
+    MouseUpEvent, ParentElement, Pixels, Point, PromptButton, PromptLevel, Render, ScrollDelta, ScrollEvent,
+    SharedString, Size, Style, Styled, UTF16Selection, Window, anchored, deferred, div, img, point, px, relative, size,
 };
 
 use super::viewport::{self, Viewport};
 use crate::commands;
-use crate::session::{Session, SessionEvent};
-use crate::settings::{self};
+use crate::session::{Kind, Session, SessionEvent};
+use crate::settings::{self, RightClick};
 use crate::terminal::find::Find;
 use crate::terminal::keys;
 use crate::terminal::links::{self, Link, Target};
@@ -108,7 +108,12 @@ impl Element for TerminalElement {
             super::GridSize { cols, rows, cell_width: f32::from(cell.width), cell_height: f32::from(cell.height) };
         let (family, ligatures) = (settings::get(cx).font.clone(), settings::get(cx).ligatures);
         let global_theme = ui::theme(cx);
+        let options = self.session.read(cx).options(cx);
+        let (contrast, at_bottom) = (options.minimum_contrast.ratio(), options.prompt_at_bottom);
         let (lift, scale, rows, pan) = self.session.update(cx, |session, _| {
+            let shell_in_front =
+                session.kind != Kind::Agent && session.running_agent.is_none() && session.remote.is_none();
+            session.terminal.set_prompt_at_bottom(at_bottom, shell_in_front);
             session.terminal.resize(grid);
             let lift = cell.height * session.terminal.prompt_lift() as f32;
             if session.remote.is_some() {
@@ -165,6 +170,7 @@ impl Element for TerminalElement {
                 hover: hover.map(|link| (link.start, link.end)),
                 found: &found,
                 current,
+                contrast,
             },
             window,
         )
@@ -184,6 +190,24 @@ impl Element for TerminalElement {
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.session.clone()), cx);
         render::paint(frame, bounds, window, cx);
     }
+}
+
+const PASTE_LINES: usize = 6;
+const PASTE_COLUMNS: usize = 60;
+
+fn runs_on_paste(text: &str) -> bool {
+    text.trim_end_matches(['\r', '\n']).contains(['\r', '\n'])
+}
+
+fn paste_preview(text: &str) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let shown = lines.iter().take(PASTE_LINES).map(|line| match line.char_indices().nth(PASTE_COLUMNS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
+    });
+    let more = lines.len().saturating_sub(PASTE_LINES);
+    let rest = (more > 0).then(|| format!("and {more} more"));
+    shown.chain(rest).collect::<Vec<_>>().join("\n")
 }
 
 const PREVIEW_MARGIN: f32 = 8.0;
@@ -293,12 +317,12 @@ impl Session {
             }
             if keys::plain_control(&event.keystroke, "v") {
                 cx.stop_propagation();
-                self.paste_clipboard(cx);
+                self.paste_clipboard(window, cx);
                 return;
             }
         }
         let mode = self.terminal.mode();
-        if let Some(bytes) = keys::encode(&event.keystroke, mode, true) {
+        if let Some(bytes) = keys::encode(&event.keystroke, mode, self.options(cx).option_as_meta) {
             cx.stop_propagation();
             if self.composing() {
                 let modifiers = event.keystroke.modifiers;
@@ -319,17 +343,33 @@ impl Session {
         }
     }
 
-    fn paste(&mut self, _: &commands::Paste, _window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_clipboard(cx);
+    fn paste(&mut self, _: &commands::Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(window, cx);
     }
 
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote.is_some() && self.attach_clipboard(cx) {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let bracketed = self.terminal.mode().contains(TermMode::BRACKETED_PASTE);
+        if bracketed || self.exit.is_some() || !runs_on_paste(&text) || !self.options(cx).paste_warning {
             self.paste_text(&text, cx);
+            return;
         }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Paste {} lines?", text.trim_end().lines().count()),
+            Some(&paste_preview(&text)),
+            &[PromptButton::ok("Paste"), PromptButton::cancel("Cancel")],
+            cx,
+        );
+        cx.spawn(async move |session, cx| {
+            if answer.await == Ok(0) {
+                let _ = session.update(cx, |session, cx| session.paste_text(&text, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -509,6 +549,13 @@ impl Session {
             }
             return;
         }
+        if event.button == MouseButton::Right
+            && !event.modifiers.shift
+            && self.options(cx).right_click == RightClick::Paste
+        {
+            self.paste_clipboard(window, cx);
+            return;
+        }
         if event.button == MouseButton::Right {
             let target = self.link_at(event.position, files.as_deref()).map(|link| link.target);
             cx.emit(SessionEvent::Menu(event.position, target));
@@ -569,7 +616,12 @@ impl Session {
             }
             return;
         }
-        self.view.selecting = false;
+        if std::mem::take(&mut self.view.selecting)
+            && self.options(cx).copy_on_select
+            && let Some(text) = self.terminal.selection_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         let empty = self.terminal.term.lock().selection.as_ref().is_some_and(|selection| selection.is_empty());
         if empty {
             self.terminal.term.lock().selection = None;
@@ -607,7 +659,7 @@ impl Session {
                 cx.notify();
             }
         }
-        self.view.scroll += lines;
+        self.view.scroll += lines * self.options(cx).scroll_speed();
         let whole = self.view.scroll.trunc() as i32;
         if whole == 0 {
             return;
@@ -699,6 +751,7 @@ impl Render for Session {
 impl Session {
     pub fn terminal_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
+        let (across, down) = self.options(cx).padding.points();
         let focused = self.focus.is_focused(window);
         let pointer = if self.view.hover.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam };
         div()
@@ -707,8 +760,8 @@ impl Session {
             .track_focus(&self.focus)
             .size_full()
             .bg(theme.background)
-            .px(px(10.0))
-            .py(px(6.0))
+            .px(px(across))
+            .py(px(down))
             .cursor(pointer)
             .on_key_down(cx.listener(Self::key_down))
             .on_modifiers_changed(cx.listener(|session, event: &gpui::ModifiersChangedEvent, window, cx| {
@@ -822,5 +875,17 @@ impl EntityInputHandler for Session {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_only_for_a_paste_that_runs_more_than_one_line() {
+        assert!(!runs_on_paste("ls -l") && !runs_on_paste("ls -l\n") && !runs_on_paste("ls\r\n\r\n"));
+        assert!(runs_on_paste("cd /tmp\nls") && runs_on_paste("a\rb"));
+        assert_eq!(paste_preview("1\n2\n3\n4\n5\n6\n7\n8"), "1\n2\n3\n4\n5\n6\nand 2 more");
     }
 }
