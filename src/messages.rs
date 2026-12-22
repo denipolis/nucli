@@ -693,9 +693,10 @@ impl Log {
     fn settle_late(&mut self, id: &str) {
         let Some(&new) = self.calls.get(id) else { return };
         let Some(detail) = self.messages[new].call.as_ref().map(|call| call.detail.clone()) else { return };
-        let Some(old) = self.messages[..new].iter().rposition(|message| {
-            message.call.as_ref().is_some_and(|call| call.name == "exec" && call.detail == detail)
-        }) else {
+        let Some(old) = self.messages[..new]
+            .iter()
+            .position(|message| message.call.as_ref().is_some_and(|call| call.name == "exec" && call.detail == detail))
+        else {
             return;
         };
         if new + 1 == self.messages.len()
@@ -1316,6 +1317,7 @@ fn codex_item(item: &Value, log: &mut Log) {
         }
         _ => return,
     };
+    let mut replaced = false;
     if let Some(exec) = log.codex_exec.take()
         && let Some(&index) = log.calls.get(&exec)
         && index + 1 == log.messages.len()
@@ -1323,6 +1325,7 @@ fn codex_item(item: &Value, log: &mut Log) {
     {
         log.messages.pop();
         log.calls.remove(&exec);
+        replaced = true;
     }
     let Some(call) = log.call(Some(id), name, &input) else { return };
     if let Some(changes) = item["changes"].as_object() {
@@ -1339,7 +1342,9 @@ fn codex_item(item: &Value, log: &mut Log) {
         || item["exit_code"].as_i64().is_some_and(|code| code != 0);
     let text = if output.trim().is_empty() && !failed { "Done".to_string() } else { summary(&output) };
     log.result(id, text, &output, failed);
-    log.settle_late(id);
+    if !replaced {
+        log.settle_late(id);
+    }
 }
 
 fn codex_prompt(content: &Value) -> String {
@@ -1767,6 +1772,26 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn keeps_a_codex_command_in_its_own_row_when_an_older_script_never_reported_one() {
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"custom_tool_call","name":"exec","call_id":"{id}","input":"await tools.exec_command({{cmd:\"ls\"}})"}}}}"#
+            )
+        };
+        let lines = [
+            call("e1"),
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"again"}]}}"#.to_string(),
+            call("e2"),
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"x2","command":["/bin/zsh","-lc","ls"],"status":"completed","aggregated_output":"","exit_code":0}}}"#.to_string(),
+        ];
+        let messages = parse(Format::Codex, lines.iter().map(String::as_str));
+        assert_eq!(
+            roles(&messages),
+            vec![(Role::Tool, "exec ls"), (Role::Assistant, "again"), (Role::Tool, "exec_command ls")]
+        );
     }
 
     #[test]
