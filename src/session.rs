@@ -625,6 +625,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         let cache = crate::paths::cache_dir();
         visualization = crate::nucleus::visualization::arguments(profile, &spec.cwd, &executable, cache);
     }
+    let log = spec.profile.as_ref().map(crate::antigravity::log_arguments).unwrap_or_default();
     let extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| {
@@ -638,6 +639,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         .unwrap_or_default()
         .into_iter()
         .chain(visualization)
+        .chain(log)
         .chain(model)
         .chain(extra)
         .chain(spec.prompt.clone().filter(|_| prompt_argument(spec)))

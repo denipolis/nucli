@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use crate::agents::{AgentKind, AgentProfile};
 use crate::transcript::{Entry, Parsed};
 use crate::usage::{Cache, Limit};
 
@@ -27,6 +28,16 @@ pub struct Conversation {
     pub title: String,
     pub modified: SystemTime,
     pub cwd: PathBuf,
+}
+
+pub fn log_arguments(profile: &AgentProfile) -> Vec<String> {
+    let Some(dir) = profile.data_dir().filter(|_| profile.kind() == Some(AgentKind::Agy)) else { return Vec::new() };
+    if profile.arguments.contains("--log-file") {
+        return Vec::new();
+    }
+    let started = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let name = format!("cli-{started}-{}.log", uuid::Uuid::new_v4().simple());
+    vec!["--log-file".into(), dir.join("log").join(name).to_string_lossy().into_owned()]
 }
 
 fn log(dir: &Path, pid: u32, since: SystemTime) -> Option<PathBuf> {
@@ -96,6 +107,7 @@ pub fn conversations(dir: &Path) -> Vec<Conversation> {
         .filter(|conversation| conversation["is_internal"] != true)
         .filter_map(|conversation| {
             let summary = &conversation["summary"];
+            let folders = summary["WorkspaceURIs"].as_array().into_iter().flatten().filter_map(Value::as_str);
             Some(Conversation {
                 id: summary["ID"].as_str()?.to_string(),
                 title: summary["Title"].as_str().filter(|title| !title.is_empty())?.to_string(),
@@ -109,7 +121,6 @@ pub fn conversations(dir: &Path) -> Vec<Conversation> {
 }
 
 fn run(arguments: &[&str]) -> Option<String> {
-            let folders = summary["WorkspaceURIs"].as_array().into_iter().flatten().filter_map(Value::as_str);
     let executable = crate::agents::executable("agy")?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let output = Command::new(executable)
@@ -174,6 +185,22 @@ fn model(line: &str) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_start_has_its_own_log() {
+        let profile = |arguments: &str| AgentProfile {
+            executable: "agy".into(),
+            config_dir: "/agy".into(),
+            arguments: arguments.into(),
+            ..Default::default()
+        };
+        let (first, second) = (log_arguments(&profile("")), log_arguments(&profile("")));
+        assert_eq!(first[0], "--log-file");
+        assert!(Path::new(&first[1]).starts_with(Path::new("/agy").join("log")));
+        assert_ne!(first[1], second[1]);
+        assert!(log_arguments(&profile("--log-file /x")).is_empty());
+        assert!(log_arguments(&AgentProfile { executable: "claude".into(), ..profile("") }).is_empty());
+    }
 
     #[test]
     fn reads_quota_and_models() {
