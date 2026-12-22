@@ -502,6 +502,7 @@ fn wanted(format: Format, line: &str) -> bool {
 
 #[derive(Default)]
 struct Log {
+    notified: bool,
     sidechain: bool,
     messages: Vec<Message>,
     time: Option<std::time::SystemTime>,
@@ -1646,7 +1647,8 @@ fn antigravity(json: &Value, log: &mut Log) {
         }
         Some("PLANNER_RESPONSE") => {
             let last = log.messages.last().and_then(|last| last.text.lines().last());
-            match last.is_some_and(|line| line.starts_with(['✓', '▸', '○'])) {
+            let notified = !content.is_empty() && std::mem::take(&mut log.notified);
+            match notified || last.is_some_and(|line| line.starts_with(['✓', '▸', '○'])) {
                 true => log.paragraph(content),
                 false => log.say(Role::Assistant, content),
             }
@@ -1655,7 +1657,10 @@ fn antigravity(json: &Value, log: &mut Log) {
                 antigravity_call(log, id, call["name"].as_str().unwrap_or("tool"), &call["args"]);
             }
         }
-        Some("SYSTEM_MESSAGE") => antigravity_notice(log, content),
+        Some("SYSTEM_MESSAGE") => {
+            log.notified = true;
+            antigravity_notice(log, content);
+        }
         Some("GENERIC") => {
             let id = step.to_string();
             antigravity_result(log, &id, content, json["status"].as_str());
@@ -1817,6 +1822,18 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn starts_a_paragraph_after_an_antigravity_notice() {
+        let lines = [
+            r#"{"step_index":0,"type":"PLANNER_RESPONSE","content":"ban"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","content":"ana"}"#,
+            r#"{"step_index":2,"type":"SYSTEM_MESSAGE","content":""}"#,
+            r#"{"step_index":3,"type":"PLANNER_RESPONSE","content":"ok"}"#,
+        ];
+        let messages = parse(Format::Antigravity, lines.into_iter());
+        assert_eq!(roles(&messages), vec![(Role::Assistant, "ban\nana\n\nok")]);
     }
 
     #[test]
