@@ -115,6 +115,17 @@ impl Session {
         .detach();
     }
 
+    pub fn open_conversation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::store::store(cx).read(cx).sessions.contains_key(id) {
+            crate::store::store(cx).update(cx, |store, cx| store.show_tab(id, cx));
+            return;
+        }
+        let mut task = self.chat.messages.iter().rev().filter_map(|message| message.task.as_ref());
+        if let Some(task) = task.find(|task| task.id == id).cloned() {
+            self.view_agent(task.id, task.label, String::new(), task.output, window, cx);
+        }
+    }
+
     pub fn close_agent(&mut self, cx: &mut Context<Self>) {
         if self.chat.agent.take().is_some() && self.remote.is_some() {
             crate::uplink::chat::watch_agent(self, None, cx);

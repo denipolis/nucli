@@ -3642,6 +3642,45 @@ fn question_tabs(tabs: &crate::strip::Tabs, theme: &crate::theme::Theme, cx: &mu
         .into_any_element()
 }
 
+fn approval_card(rows: Vec<String>, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> AnyElement {
+    let choice = |id: &'static str, label: String| {
+        div()
+            .id(id)
+            .px(px(6.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .child(label)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .mx(px(10.0))
+        .mb(px(10.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .border_1()
+        .border_color(theme.orange)
+        .bg(theme.surface)
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(row, text)| div().text_color(if row == 0 { theme.text } else { theme.muted }).child(text)),
+        )
+        .child(div().h(px(6.0)))
+        .child(
+            choice("chat-approve", format!("{} Approve", icons::CHECK))
+                .on_click(cx.listener(|session, _, _, cx| session.input(b"\x0b", cx))),
+        )
+        .child(choice("chat-manage", format!("{} Review in the terminal", icons::TERMINAL)).on_click(cx.listener(
+            |session, _, window, cx| {
+                session.input(b"\x1bj", cx);
+                session.toggle_chat(window, cx);
+            },
+        )))
+        .into_any_element()
+}
+
 fn cache_dialog(
     session: &Session,
     expired: &crate::cache::Expired,
@@ -4430,6 +4469,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         });
     let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
+    let blocked = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy);
+    let approval = blocked.then(|| crate::strip::antigravity_approval(&lines)).flatten();
+    let approval = approval.map(|rows| approval_card(rows, &theme, cx));
     let notice = stale.zip(dialog).map(|(expired, focus)| cache_dialog(session, &expired, &focus, &theme, cx));
     let pending_questions =
         (asked.is_none() && session.is_codex()).then(|| codex::pending_questions(&lines)).flatten().map(|label| {
@@ -4465,6 +4507,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .children(edits)
         .children(notice)
         .children(pending_questions)
+        .children(approval)
         .child(input);
     let tint = theme.hover;
     div()

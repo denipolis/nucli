@@ -663,6 +663,7 @@ impl Session {
             self.activity = match crate::strip::antigravity_working(&lines) {
                 Some(true) => Activity::Working,
                 None if previous == Activity::Working => previous,
+                _ if crate::strip::antigravity_approval(&lines).is_some() => Activity::Waiting,
                 _ => Activity::Idle,
             };
         } else if agent_running {

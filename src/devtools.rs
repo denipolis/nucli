@@ -257,6 +257,9 @@ fn run(line: &str, cx: &mut App) {
                     "CHAT mode={:?} background={} shown={} sent={sent:?}",
                     session.chat.mode, session.background, session.chat.shown
                 );
+                if let Some(agent) = &session.chat.agent {
+                    eprintln!("AGENT {} {} messages={}", agent.id, agent.label, agent.messages().len());
+                }
                 eprintln!("DRAFT {:?}", session.chat.draft);
                 eprintln!("TASKS {:?} {:?}", session.chat.tasks.footer, session.chat.background());
                 eprintln!("ASKED {asked:?}");

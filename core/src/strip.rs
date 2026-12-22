@@ -323,6 +323,15 @@ fn antigravity_panel(lines: &[String]) -> bool {
             .any(|line| navigates(line) || line.starts_with("Keyboard: ") || line.starts_with("↑/↓ Scroll · "))
 }
 
+pub fn antigravity_approval(lines: &[String]) -> Option<Vec<String>> {
+    let quoted = |line: &String| line.trim_start().strip_prefix('┃').map(|text| text.trim().to_string());
+    let hint = lines.iter().rposition(|line| quoted(line).is_some_and(|text| text.starts_with("ctrl+k approve")))?;
+    let mut rows: Vec<String> = lines[..hint].iter().rev().map_while(quoted).collect();
+    rows.retain(|text| !text.is_empty() && !is_rule(text));
+    rows.reverse();
+    Some(rows)
+}
+
 pub fn antigravity_working(lines: &[String]) -> Option<bool> {
     let spins = |line: &String| {
         let mut chars = line.chars();
@@ -554,6 +563,14 @@ mod tests {
             30,
         );
         assert_eq!((input_rows(&wrapped), antigravity_working(&wrapped)), (None, None));
+        let blocked = screen(
+            &format!(
+                " ┃ Upgrade\n\n ┃ self needs approval for Bash\n ┃ {RULE_LINE}\n ┃\n ┃ ● Bash(sleep 20)\n ┃\n ┃ ctrl+k approve · alt+j manage\n{RULE_LINE}\n> \n{RULE_LINE}\n{footer}"
+            ),
+            30,
+        );
+        assert_eq!(antigravity_approval(&blocked).unwrap(), ["self needs approval for Bash", "● Bash(sleep 20)"]);
+        assert_eq!(antigravity_approval(&wrapped), None);
         let compacting = screen(
             &format!("⣯  Compacting conversation… (3s · esc to cancel)\n{RULE_LINE}\n> \n{RULE_LINE}\n{footer}"),
             30,

@@ -667,7 +667,10 @@ fn draw(
                     session.chat.selection.clear();
                     cx.stop_propagation();
                     match targets.get(index) {
-                        Some(Hit::Link(Target::Url(url))) => cx.open_url(url),
+                        Some(Hit::Link(Target::Url(url))) => match url.strip_prefix("conversation://") {
+                            Some(id) => session.open_conversation(id, window, cx),
+                            None => cx.open_url(url),
+                        },
                         Some(Hit::Link(Target::File(path, line))) => {
                             cx.emit(SessionEvent::OpenPath(path.clone(), *line))
                         }

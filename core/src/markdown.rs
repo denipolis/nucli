@@ -66,7 +66,8 @@ fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let url = enclosed.unwrap_or(raw);
     let fine = !label.is_empty()
         && !label.contains(['[', ']'])
-        && (url.starts_with("http://") || url.starts_with("https://") || file_link(url).is_some())
+        && (["http://", "https://", "conversation://"].iter().any(|scheme| url.starts_with(scheme))
+            || file_link(url).is_some())
         && (enclosed.is_some() || !url.contains(char::is_whitespace));
     let label = label.strip_prefix('`').and_then(|inner| inner.strip_suffix('`')).unwrap_or(label);
     fine.then_some((label, url, close + 2 + end + 1))
@@ -292,6 +293,7 @@ mod tests {
         assert_eq!(links, vec![(4..12, "https://x.dev/a".to_string()), (32..33, "https://y.io".to_string())]);
         assert_eq!(marked("`[a](https://x)`").2, Vec::new());
         assert_eq!(marked("[a.rs](file:///x/a.rs#L5-L9)").0, "a.rs");
+        assert_eq!(marked("[a-1](conversation://a-1) done").0, "a-1 done");
         assert_eq!(marked("[`12c06cc`](https://x)").0, "12c06cc");
     }
 
