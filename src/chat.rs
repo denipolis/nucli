@@ -1860,7 +1860,10 @@ impl Session {
                 cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
                 let _ = session.update(cx, |session, cx| {
                     let before = session.chat.outgoing.len();
-                    session.chat.outgoing.retain(|sent| !sent.text.starts_with('/'));
+                    session
+                        .chat
+                        .outgoing
+                        .retain(|sent| !sent.text.starts_with('/') || sent.text.starts_with("/skill:"));
                     if session.chat.outgoing.len() != before {
                         let count = session.chat.rows.len() + session.chat.outgoing.len();
                         session.chat.relist(count);
