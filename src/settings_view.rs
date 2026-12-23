@@ -1038,11 +1038,6 @@ fn nav(
                 Some(hits) => !hits.contains(&page),
                 None => scope.is_some() && !page.differs(),
             };
-            let changes = match page {
-                Page::Keybindings if scope.is_none() => keys::changes(cx),
-                Page::Git => page.changes(scope, cx) + git::count(scope, cx),
-                _ => page.changes(scope, cx),
-            };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("page-{}", page.title())))
@@ -1058,15 +1053,7 @@ fn nav(
                             .hover(|style| style.bg(theme.hover).text_color(theme.text))
                     })
                     .child(div().flex_none().w(px(frame.size * 1.3)).child(page.glyph()))
-                    .when(frame.wide_nav, |this| {
-                        this.child(div().flex_1().min_w_0().truncate().child(page.title())).when(changes > 0, |this| {
-                            this.child(
-                                div()
-                                    .text_color(if active { theme.on_accent } else { theme.accent })
-                                    .child(changes.to_string()),
-                            )
-                        })
-                    })
+                    .when(frame.wide_nav, |this| this.child(div().flex_1().min_w_0().truncate().child(page.title())))
                     .when(!frame.wide_nav, |this| this.tooltip(ui::tooltip(page.title())))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         search::leave(view, cx);

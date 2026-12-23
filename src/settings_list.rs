@@ -88,10 +88,6 @@ impl Page {
     pub fn differs(self) -> bool {
         self.settings().any(Setting::per_workspace)
     }
-
-    pub fn changes(self, workspace: Option<&str>, cx: &App) -> usize {
-        self.settings().filter(|setting| setting.changed(workspace, cx)).count()
-    }
 }
 
 #[derive(Clone, Copy)]

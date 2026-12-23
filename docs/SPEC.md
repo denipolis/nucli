@@ -672,7 +672,7 @@ Nucli Uplink is the phone app: a remote control for the computers running Nucli.
 
 - `⌘,` (Settings… in the palette) opens Settings as a square panel over the window's content, under the title bar: a light dim over the window, which keeps its state behind it, and a centered panel with a 1px border. Below 900 px of width the panel fills the window. Every change applies at once and is written to `settings.json`. `esc`, the close icon, a click on the dim (on release, so nothing under the dim gets the click), `⌘,` again, or opening a file closes it. Focus stays in the panel while it is open, in the search field when it opens.
 - **Header**, one line: search, what the panel edits (`All workspaces`, then each local workspace by name; one button with a list when the names do not fit), and icons that open `settings.json` (`keybindings.json` on the Keybindings page), fill the window with the panel, and close it. While the app runs it reopens on the last choice, and filled or not as last left.
-- **Navigation**: three groups of pages. The number beside a page counts the changes there. In a narrow panel only the icons stay. The last page is remembered.
+- **Navigation**: three groups of pages. In a narrow panel only the icons stay. The last page is remembered.
   - App: General, Appearance, Window and tabs, Notifications, Keybindings, Uplink.
   - Agents: Agents, Chat, Nucleus, Usage limits.
   - Tools: Terminal, File view, Files and search, Git and worktrees, Status chips.

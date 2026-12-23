@@ -73,10 +73,6 @@ pub fn found(query: &str, cx: &App) -> bool {
     COMMANDS.iter().any(|command| matches(command, own(command, cx), query))
 }
 
-pub fn changes(cx: &App) -> usize {
-    COMMANDS.iter().filter(|command| differs(command, cx)).count()
-}
-
 fn clashes(command: &Command, cx: &App) -> Vec<(String, &'static Command)> {
     let keys = cx.try_global::<Keys>().map(|keys| keys.clashes.as_slice()).unwrap_or_default();
     keys.iter().filter_map(|clash| Some((clash.key.clone(), clash.other(command.name)?))).collect()

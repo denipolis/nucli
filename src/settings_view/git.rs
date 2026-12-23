@@ -155,10 +155,6 @@ pub fn found(query: &str, changed_only: bool, scope: Option<&str>, cx: &App) -> 
     (changed_only || !query.is_empty()) && spots(scope, &Default::default(), cx).iter().any(named)
 }
 
-pub fn count(scope: Option<&str>, cx: &App) -> usize {
-    spots(scope, &Default::default(), cx).len()
-}
-
 fn project(
     view: &mut WorkspaceView,
     sheet: &mut Sheet,
