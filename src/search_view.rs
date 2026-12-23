@@ -188,7 +188,9 @@ impl SearchPanel {
             include: text(&self.include),
             exclude: text(&self.exclude),
             template: saved.replace.then(|| self.replacement.read(cx).text.clone()),
+            max_file_mb: 0,
         }
+        .limited(&crate::settings::of(cx, &self.workspace).search)
     }
 
     fn change(&mut self, change: impl FnOnce(&mut search::Options), cx: &mut Context<Self>) {

@@ -278,6 +278,35 @@ fn on_disk(full: &Path, expected: &str) -> bool {
     std::fs::read(full).is_ok_and(|bytes| bytes == expected.as_bytes())
 }
 
+fn without_space_changes(rows: Vec<Row>) -> Vec<Row> {
+    let same = |a: &Row, b: &Row| {
+        a.text.chars().filter(|c| !c.is_whitespace()).eq(b.text.chars().filter(|c| !c.is_whitespace()))
+    };
+    let pair =
+        |(old, new): (&Row, &Row)| Row { kind: LineKind::Context, text: new.text.clone(), old: old.old, new: new.new };
+    let mut result = Vec::with_capacity(rows.len());
+    let mut rest = rows.as_slice();
+    while !rest.is_empty() {
+        let removed = rest.iter().take_while(|row| row.kind == LineKind::Removed).count();
+        let added = rest[removed..].iter().take_while(|row| row.kind == LineKind::Added).count();
+        if removed == 0 || added == 0 {
+            let kept = (removed + added).max(1);
+            result.extend_from_slice(&rest[..kept]);
+            rest = &rest[kept..];
+            continue;
+        }
+        let (old, new) = (&rest[..removed], &rest[removed..removed + added]);
+        let head = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+        result.extend(old[..head].iter().zip(&new[..head]).map(pair));
+        result.extend_from_slice(&old[head..removed - tail]);
+        result.extend_from_slice(&new[head..added - tail]);
+        result.extend(old[removed - tail..].iter().zip(&new[added - tail..]).map(pair));
+        rest = &rest[removed + added..];
+    }
+    result
+}
+
 pub struct Hidden {
     after: Option<usize>,
     rows: Vec<Row>,
@@ -576,6 +605,15 @@ impl Editor {
             writable,
         };
         editor.reload(cx);
+        let mut ignoring = settings::get(cx).diff.ignore_whitespace;
+        cx.observe_global::<settings::Settings>(move |editor, cx| {
+            let wanted = settings::get(cx).diff.ignore_whitespace;
+            if wanted != ignoring {
+                ignoring = wanted;
+                editor.reload(cx);
+            }
+        })
+        .detach();
         let store = crate::store::store(cx);
         editor.git_revision = store.read(cx).git_revision(&editor.project);
         cx.observe(&store, |editor, store, cx| {
@@ -1060,6 +1098,7 @@ impl Editor {
         self.generation += 1;
         let generation = self.generation;
         let language = self.current_language();
+        let quiet = commit.is_none() && settings::get(cx).diff.ignore_whitespace;
         self.writable = self.backend.writable(cx);
         let remote = self.backend.is_remote().then(|| {
             self.backend.ask::<Loaded>(crate::backend::Query::Load { path: path.clone(), commit: commit.clone() }, cx)
@@ -1080,6 +1119,9 @@ impl Editor {
                 .background_executor()
                 .spawn(async move {
                     let mut loaded = remote.unwrap_or_else(|| load(&project, &path, commit.as_deref()));
+                    if quiet {
+                        loaded.rows = without_space_changes(std::mem::take(&mut loaded.rows));
+                    }
                     let hidden = (plain && !all_removed(&loaded.rows)).then(|| {
                         let (rows, hidden) = hide_removed(std::mem::take(&mut loaded.rows));
                         loaded.rows = rows;
@@ -2739,6 +2781,30 @@ mod tests {
         assert!(!on_disk(&dir.join("crlf.txt"), "a\n"));
         assert!(!on_disk(&dir.join("gone.txt"), ""));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hides_changes_of_spaces_only() {
+        let quiet = without_space_changes(rows(&[
+            (LineKind::Removed, "  a"),
+            (LineKind::Removed, "b c"),
+            (LineKind::Added, "    a"),
+            (LineKind::Added, "bc"),
+            (LineKind::Context, "d"),
+            (LineKind::Removed, "e"),
+            (LineKind::Added, "f"),
+            (LineKind::Added, "g"),
+        ]));
+        assert_eq!(texts(&quiet), ["Context:    a", "Context:bc", "Context:d", "Removed:e", "Added:f", "Added:g"]);
+        assert_eq!(file_text(&quiet, false), "    a\nbc\nd\nf\ng");
+        let uneven = without_space_changes(rows(&[
+            (LineKind::Removed, "a"),
+            (LineKind::Removed, "x"),
+            (LineKind::Removed, "z"),
+            (LineKind::Added, " a"),
+            (LineKind::Added, " z"),
+        ]));
+        assert_eq!(texts(&uneven), ["Context: a", "Removed:x", "Context: z"]);
     }
 
     #[test]

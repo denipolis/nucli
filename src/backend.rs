@@ -22,17 +22,39 @@ pub enum Backend {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "query", rename_all = "snake_case")]
 pub enum Query {
-    List { expanded: Vec<String> },
+    List {
+        expanded: Vec<String>,
+        #[serde(default)]
+        files: crate::settings::FileSettings,
+    },
     Decorations,
     Status,
-    Log { limit: usize },
-    CommitChanges { hash: String },
-    CommitDetails { hash: String },
+    Log {
+        limit: usize,
+    },
+    CommitChanges {
+        hash: String,
+    },
+    CommitDetails {
+        hash: String,
+    },
     Files,
-    Branches { limit: usize },
-    Search { request: crate::search::Request },
-    Load { path: String, commit: Option<String> },
-    Resolve { path: String, text: String, offset: usize, language: Option<String> },
+    Branches {
+        limit: usize,
+    },
+    Search {
+        request: crate::search::Request,
+    },
+    Load {
+        path: String,
+        commit: Option<String>,
+    },
+    Resolve {
+        path: String,
+        text: String,
+        offset: usize,
+        language: Option<String>,
+    },
 }
 
 fn hash(text: &str) -> Result<&str, String> {
@@ -46,10 +68,10 @@ fn json(value: impl Serialize) -> Result<Value, String> {
 
 pub fn compute(root: &Path, query: Query) -> Result<Value, String> {
     match query {
-        Query::List { expanded } => {
+        Query::List { expanded, files } => {
             let inside: BTreeSet<String> =
                 expanded.into_iter().filter(|folder| crate::uplink::host::inside(root, folder).is_some()).collect();
-            json(crate::files::list(root, &inside))
+            json(crate::files::list(root, &inside, &files))
         }
         Query::Decorations => json(crate::files::decorations(root)),
         Query::Status => json(crate::git::status(root)),

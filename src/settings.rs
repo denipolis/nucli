@@ -646,6 +646,63 @@ impl EditorSettings {
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
+pub struct FileSettings {
+    pub hidden: Vec<String>,
+    pub show_ignored: bool,
+    pub folders_first: bool,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        FileSettings { hidden: vec![".git".into(), ".DS_Store".into()], show_ignored: true, folders_first: true }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct SearchSettings {
+    pub exclude: Vec<String>,
+    pub max_file_mb: u32,
+}
+
+impl Default for SearchSettings {
+    fn default() -> Self {
+        SearchSettings { exclude: Vec::new(), max_file_mb: 4 }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct HistorySettings {
+    pub limit: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        HistorySettings { limit: 150 }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct CommitSettings {
+    pub limit: u32,
+}
+
+impl Default for CommitSettings {
+    fn default() -> Self {
+        CommitSettings { limit: 500 }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct DiffSettings {
+    pub ignore_whitespace: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
 pub struct Settings {
     pub start_mode: StartMode,
     pub confirm_quit: ConfirmQuit,
@@ -670,6 +727,11 @@ pub struct Settings {
     pub cursor_blink: bool,
     pub ligatures: bool,
     pub editor: EditorSettings,
+    pub files: FileSettings,
+    pub search: SearchSettings,
+    pub history: HistorySettings,
+    pub commits: CommitSettings,
+    pub diff: DiffSettings,
     pub breadcrumb_icons: bool,
     pub breadcrumb_symbols: bool,
     pub restore_tabs: bool,
@@ -725,6 +787,11 @@ impl Default for Settings {
             cursor_blink: true,
             ligatures: true,
             editor: EditorSettings::default(),
+            files: FileSettings::default(),
+            search: SearchSettings::default(),
+            history: HistorySettings::default(),
+            commits: CommitSettings::default(),
+            diff: DiffSettings::default(),
             breadcrumb_icons: true,
             breadcrumb_symbols: true,
             restore_tabs: true,

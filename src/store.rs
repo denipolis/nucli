@@ -1416,9 +1416,10 @@ impl Store {
 
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
         let sources = crate::history::sources(&settings::get(cx).agents);
+        let limit = settings::get(cx).history.limit.clamp(10, 2000) as usize;
         let progress = self.begin("loading history");
         cx.spawn(async move |this, cx| {
-            let list = cx.background_executor().spawn(async move { crate::history::all(&sources, 150) }).await;
+            let list = cx.background_executor().spawn(async move { crate::history::all(&sources, limit) }).await;
             let _ = this.update(cx, |store, cx| {
                 store.finish(progress, cx);
                 store.history = Some(list);

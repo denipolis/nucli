@@ -13,6 +13,7 @@ use crate::actions::in_window;
 use crate::backend::{Backend, Query};
 use crate::file_ops::DraggedPath;
 use crate::icons;
+use crate::settings::{self, FileSettings};
 use crate::store;
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -44,29 +45,34 @@ pub struct Scan {
     ignored: HashSet<String>,
 }
 
-pub fn read_dir(root: &Path, relative: &str) -> Vec<Entry> {
+pub fn read_dir(root: &Path, relative: &str, rules: &FileSettings) -> Vec<Entry> {
     let folder = if relative.is_empty() { root.to_path_buf() } else { root.join(relative) };
     let Ok(read) = std::fs::read_dir(folder) else { return Vec::new() };
+    let hidden = crate::search::globs(&rules.hidden.join(",")).ok().flatten();
     let mut entries: Vec<Entry> = read
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name == ".git" || name == ".DS_Store" {
+            let path = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
+            if hidden.as_ref().is_some_and(|hidden| hidden.is_match(&path).unwrap_or(false)) {
                 return None;
             }
             let is_dir = entry.path().is_dir();
             Some(Entry { name, is_dir })
         })
         .collect();
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries.sort_by(|a, b| {
+        let kind = if rules.folders_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
+        kind.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     entries
 }
 
-pub fn list(root: &Path, expanded: &BTreeSet<String>) -> HashMap<String, Vec<Entry>> {
+pub fn list(root: &Path, expanded: &BTreeSet<String>, rules: &FileSettings) -> HashMap<String, Vec<Entry>> {
     let mut entries = HashMap::new();
-    entries.insert(String::new(), read_dir(root, ""));
+    entries.insert(String::new(), read_dir(root, "", rules));
     for folder in expanded {
-        entries.insert(folder.clone(), read_dir(root, folder));
+        entries.insert(folder.clone(), read_dir(root, folder, rules));
     }
     entries
 }
@@ -91,19 +97,23 @@ pub fn decorations(root: &Path) -> Scan {
     result
 }
 
-fn build_rows(scan: &Scan, expanded: &BTreeSet<String>) -> Vec<TreeRow> {
+fn build_rows(scan: &Scan, expanded: &BTreeSet<String>, show_ignored: bool) -> Vec<TreeRow> {
     fn walk(
         scan: &Scan,
         expanded: &BTreeSet<String>,
         folder: &str,
         depth: usize,
         ignored: bool,
+        show_ignored: bool,
         rows: &mut Vec<TreeRow>,
     ) {
         let Some(entries) = scan.entries.get(folder) else { return };
         for entry in entries {
             let path = if folder.is_empty() { entry.name.clone() } else { format!("{folder}/{}", entry.name) };
             let is_ignored = ignored || scan.ignored.contains(&path);
+            if is_ignored && !show_ignored {
+                continue;
+            }
             let is_expanded = entry.is_dir && expanded.contains(&path);
             rows.push(TreeRow {
                 path: path.clone(),
@@ -116,12 +126,12 @@ fn build_rows(scan: &Scan, expanded: &BTreeSet<String>) -> Vec<TreeRow> {
                 ignored: is_ignored,
             });
             if is_expanded {
-                walk(scan, expanded, &path, depth + 1, is_ignored, rows);
+                walk(scan, expanded, &path, depth + 1, is_ignored, show_ignored, rows);
             }
         }
     }
     let mut rows = Vec::new();
-    walk(scan, expanded, "", 0, false, &mut rows);
+    walk(scan, expanded, "", 0, false, show_ignored, &mut rows);
     rows
 }
 
@@ -132,6 +142,7 @@ pub struct FilesPanel {
     revision: u64,
     scans: HashMap<PathBuf, Scan>,
     rows: Vec<TreeRow>,
+    rules: FileSettings,
     listing: u64,
     decorating: bool,
     stale: bool,
@@ -148,7 +159,17 @@ impl FilesPanel {
             }
         })
         .detach();
+        cx.observe_global::<settings::Settings>(|panel, cx| {
+            let rules = &settings::of(cx, &panel.workspace).files;
+            if *rules != panel.rules {
+                panel.rules = rules.clone();
+                panel.rebuild(cx);
+                panel.list(cx);
+            }
+        })
+        .detach();
         let remote = Backend::of(&workspace, &root, cx).is_remote();
+        let rules = settings::of(cx, &workspace).files.clone();
         let mut panel = FilesPanel {
             workspace,
             root,
@@ -156,6 +177,7 @@ impl FilesPanel {
             revision: 0,
             scans: HashMap::new(),
             rows: Vec::new(),
+            rules,
             listing: 0,
             decorating: false,
             stale: false,
@@ -185,7 +207,8 @@ impl FilesPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let expanded = self.expanded(cx);
-        self.rows = self.scans.get(&self.root).map(|scan| build_rows(scan, &expanded)).unwrap_or_default();
+        let shown = self.rules.show_ignored;
+        self.rows = self.scans.get(&self.root).map(|scan| build_rows(scan, &expanded, shown)).unwrap_or_default();
         cx.notify();
     }
 
@@ -199,7 +222,8 @@ impl FilesPanel {
         let listing = self.listing;
         let root = self.root.clone();
         let expanded = self.expanded(cx).into_iter().collect();
-        let listed = Backend::of(&self.workspace, &root, cx).ask(Query::List { expanded }, cx);
+        let listed =
+            Backend::of(&self.workspace, &root, cx).ask(Query::List { expanded, files: self.rules.clone() }, cx);
         cx.spawn(async move |this, cx| {
             let Some(entries) = listed.await else { return };
             let _ = this.update(cx, |panel, cx| {
@@ -283,7 +307,7 @@ fn parent(path: &str) -> String {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
-        let line = px(crate::settings::here(cx).ui_line(1.7));
+        let line = px(settings::here(cx).ui_line(1.7));
         uniform_list(
             "files-list",
             count,
@@ -432,6 +456,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hides_names_and_orders_as_asked() {
+        let root = std::env::temp_dir().join(format!("nucli-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("zed/.git")).unwrap();
+        for name in ["a.log", "b.txt", ".DS_Store", "zed/c.log", "zed/d.txt"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let names = |relative: &str, rules: &FileSettings| {
+            read_dir(&root, relative, rules).into_iter().map(|entry| entry.name).collect::<Vec<_>>()
+        };
+        let usual = FileSettings::default();
+        assert_eq!(names("", &usual), ["zed", "a.log", "b.txt"]);
+        assert_eq!(names("zed", &usual), ["c.log", "d.txt"]);
+        let own = FileSettings { hidden: vec!["*.log".into()], folders_first: false, ..usual };
+        assert_eq!(names("", &own), [".DS_Store", "b.txt", "zed"]);
+        assert_eq!(names("zed", &own), [".git", "d.txt"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn builds_tree_rows() {
         let mut scan = Scan::default();
         scan.entries.insert(
@@ -443,12 +486,13 @@ mod tests {
         scan.folders.insert("src".into(), false);
         scan.ignored.insert("a.txt".into());
         let expanded = BTreeSet::from(["src".to_string()]);
-        let rows = build_rows(&scan, &expanded);
+        let rows = build_rows(&scan, &expanded, true);
+        assert_eq!(build_rows(&scan, &expanded, false).len(), 2);
         assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), vec!["src", "src/main.rs", "a.txt"]);
         assert_eq!(rows[1].depth, 1);
         assert_eq!(rows[1].letter, Some('M'));
         assert_eq!(rows[0].folder_new, Some(false));
         assert!(rows[2].ignored);
-        assert_eq!(build_rows(&scan, &BTreeSet::new()).len(), 2);
+        assert_eq!(build_rows(&scan, &BTreeSet::new(), true).len(), 2);
     }
 }

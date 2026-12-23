@@ -119,7 +119,10 @@ impl CommitsPanel {
         self.loading = true;
         let root = self.root.clone();
         let progress = store::begin_progress("git log", cx);
-        let asked = self.backend.ask::<(Option<Vec<Commit>>, Vec<GraphRow>)>(Query::Log { limit: 500 }, cx);
+        let asked = self.backend.ask::<(Option<Vec<Commit>>, Vec<GraphRow>)>(
+            Query::Log { limit: crate::settings::get(cx).commits.limit.clamp(50, 2000) as usize },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |panel, cx| {

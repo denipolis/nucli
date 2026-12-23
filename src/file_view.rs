@@ -269,7 +269,9 @@ fn references(
         include: String::new(),
         exclude: String::new(),
         template: None,
-    };
+        max_file_mb: 0,
+    }
+    .limited(&crate::settings::of(cx, &view.workspace).search);
     let progress = store::begin_progress("finding references", cx);
     let backend = crate::backend::Backend::of(&view.workspace, &project, cx);
     let searched = backend.ask::<Result<crate::search::Outcome, String>>(crate::backend::Query::Search { request }, cx);
@@ -319,8 +321,9 @@ pub fn dir_picker(
     cx: &mut Context<WorkspaceView>,
 ) {
     let listing = dir.clone();
+    let rules = crate::settings::within(window, cx).files.clone();
     cx.spawn_in(window, async move |this, cx| {
-        let entries = cx.background_executor().spawn(async move { crate::files::read_dir(&listing, "") }).await;
+        let entries = cx.background_executor().spawn(async move { crate::files::read_dir(&listing, "", &rules) }).await;
         let _ = this.update_in(cx, |view, window, cx| show_dir(view, dir, entries, selected, position, window, cx));
     })
     .detach();

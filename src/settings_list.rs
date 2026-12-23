@@ -916,12 +916,59 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::FileView, "Saving", "editor.final_newline", "End with a new line", Control::Switch)
         .note("Adds one on save when it is missing")
         .words("final newline eof last"),
+    Setting::new(Page::FileView, "Changes", "diff.ignore_whitespace", "Ignore space changes", Control::Switch)
+        .note("Lines that differ only in spaces")
+        .help("A changed line that differs only in spaces or tabs shows as unchanged. The file and git stay as they are.")
+        .words("diff whitespace indentation hide"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
         .note("For folders, files and symbols")
         .words("breadcrumbs glyphs file header"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_symbols", "Symbol at the cursor", Control::Switch)
         .note("The function or class you are in")
         .words("breadcrumbs"),
+    Setting::new(Page::Files, "Files view", "files.hidden", "Hidden names", Control::List("None"))
+        .note("Commas between. * matches any part")
+        .help("Files and folders left out of the Files view, such as node_modules or *.log. A pattern with a / is matched from any folder, and ./ starts at the project.")
+        .words("exclude ignore hide dotfiles folders")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Files, "Files view", "files.show_ignored", "Show ignored files", Control::Switch)
+        .note("Those git ignores, dimmed")
+        .words("gitignore hide target build")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Files, "Files view", "files.folders_first", "Folders first", Control::Switch)
+        .words("sort order tree"),
+    Setting::new(Page::Files, "Search", "search.exclude", "Never search in", Control::List("Nothing"))
+        .note("Same patterns as hidden names")
+        .help("Left out of every search and every list of references, added to what the search's own exclude field says.")
+        .words("exclude ignore find skip glob")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Files,
+        "Search",
+        "search.max_file_mb",
+        "Largest file, MB",
+        Control::Number { min: 1.0, max: 100.0, step: 1.0 },
+    )
+    .note("Larger files are skipped")
+    .words("find size limit big megabytes"),
+    Setting::new(
+        Page::Files,
+        "Lists",
+        "history.limit",
+        "Conversations listed",
+        Control::Number { min: 10.0, max: 2000.0, step: 50.0 },
+    )
+    .note("In History")
+    .words("history sessions count limit"),
+    Setting::new(
+        Page::Files,
+        "Lists",
+        "commits.limit",
+        "Commits listed",
+        Control::Number { min: 50.0, max: 2000.0, step: 100.0 },
+    )
+    .note("In History of commits")
+    .words("git log history count limit"),
     Setting::new(
         Page::Git,
         "Worktrees",

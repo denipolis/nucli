@@ -7,9 +7,10 @@ use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::find::{self, Hit, Query};
+use crate::settings::SearchSettings;
 
 pub const LIMIT: usize = 20000;
-const MAX_SIZE: u64 = 4000000;
+const MEGABYTE: u64 = 1000000;
 const BEFORE: usize = 20;
 const AFTER: usize = 200;
 
@@ -44,6 +45,24 @@ pub struct Request {
     pub include: String,
     pub exclude: String,
     pub template: Option<String>,
+    pub max_file_mb: u32,
+}
+
+impl Request {
+    pub fn limited(mut self, settings: &SearchSettings) -> Request {
+        let always = settings.exclude.join(",");
+        self.exclude = [self.exclude, always].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
+        self.max_file_mb = settings.max_file_mb;
+        self
+    }
+
+    fn largest(&self) -> u64 {
+        match self.max_file_mb {
+            0 => SearchSettings::default().max_file_mb.into(),
+            most => u64::from(most.min(100)),
+        }
+        .saturating_mul(MEGABYTE)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -143,9 +162,9 @@ fn preview(line: &str, start: usize, end: usize) -> (String, Range<usize>) {
     (format!("{prefix}{}", line[from..to].replace('\t', " ")), range)
 }
 
-fn read(full: &Path) -> Option<String> {
+fn read(full: &Path, largest: u64) -> Option<String> {
     let meta = std::fs::metadata(full).ok()?;
-    if !meta.is_file() || meta.len() > MAX_SIZE {
+    if !meta.is_file() || meta.len() > largest {
         return None;
     }
     let bytes = std::fs::read(full).ok()?;
@@ -195,7 +214,7 @@ pub fn search(root: &Path, request: &Request, cancelled: &(dyn Fn() -> bool + Sy
                         if cancelled() || total.load(Ordering::Relaxed) >= LIMIT {
                             break;
                         }
-                        let Some(text) = read(&root.join(path)) else { continue };
+                        let Some(text) = read(&root.join(path), request.largest()) else { continue };
                         let found = search_text(&text, &query, request);
                         if !found.is_empty() {
                             total.fetch_add(found.len(), Ordering::Relaxed);
@@ -228,7 +247,7 @@ pub fn search(root: &Path, request: &Request, cancelled: &(dyn Fn() -> bool + Sy
 }
 
 pub fn replace(full: &Path, request: &Request, hits: &[Hit]) -> Result<usize, String> {
-    let text = read(full).ok_or_else(|| format!("cannot read {}", full.display()))?;
+    let text = read(full, request.largest()).ok_or_else(|| format!("cannot read {}", full.display()))?;
     let query = Query::new(&request.text, request.options)?;
     let template = request.template.as_deref().unwrap_or("");
     let wanted: BTreeSet<_> = hits.iter().map(|hit| (hit.start, hit.end)).collect();
@@ -279,6 +298,15 @@ mod tests {
         assert!(matched("file?.[!a]s", "file1.rs"));
         assert!(!matched("file?.[!a]s", "file1.as"));
         assert!(globs(" , ").unwrap().is_none());
+    }
+
+    #[test]
+    fn settings_narrow_a_search() {
+        let settings = SearchSettings { exclude: vec!["dist".into(), "*.lock".into()], max_file_mb: 9 };
+        let narrowed = Request { exclude: "docs".into(), ..Default::default() }.limited(&settings);
+        assert_eq!(narrowed.exclude, "docs,dist,*.lock");
+        assert_eq!(narrowed.largest(), 9000000);
+        assert_eq!(Request::default().largest(), 4000000);
     }
 
     #[test]
