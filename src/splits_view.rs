@@ -252,7 +252,6 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(id != focused, |this| this.opacity(crate::settings::here(cx).pane_opacity()))
                 .child(div().flex_1().min_h_0().child(session))
                 .children(chips)
                 .child(
@@ -266,7 +265,11 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
                     .top_0()
                     .left_0()
                     .size_full(),
-                ),
+                )
+                .when(id != focused, |this| {
+                    let veil = ui::theme(cx).background.opacity(crate::settings::here(cx).pane_veil());
+                    this.child(div().absolute().top_0().left_0().size_full().bg(veil))
+                }),
         )
         .into_any_element()
 }

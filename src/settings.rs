@@ -954,8 +954,8 @@ impl Settings {
         self.cursor_blink && !self.reduce_motion
     }
 
-    pub fn pane_opacity(&self) -> f32 {
-        1.0 - self.pane_dim.min(MAX_DIM) as f32 / 100.0
+    pub fn pane_veil(&self) -> f32 {
+        self.pane_dim.min(MAX_DIM) as f32 / 100.0
     }
 
     pub fn is_dark(&self, cx: &App) -> bool {
