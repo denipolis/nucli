@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::settings;
 use crate::ui;
 
@@ -76,7 +77,6 @@ impl Render for Prompt {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(gpui::black().opacity(0.45))
             .font_family(settings::FONT)
             .text_size(px(size))
             .line_height(px(settings::here(cx).ui_line(1.5)))
@@ -108,8 +108,10 @@ impl Render for Prompt {
                                 icons::CLOSE,
                                 icons::KEY_ESC
                             ))),
-                    ),
+                    )
+                    .appear("prompt-appear", motion::BASE, -motion::NEAR),
             )
+            .dim("prompt-dim", 0.45)
     }
 }
 

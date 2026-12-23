@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu::{self, Run};
-use crate::motion;
+use crate::motion::{self, Appear};
 use crate::settings;
 use crate::settings_list::{Control, Page, Setting, found, number_text, spot, terms};
 use crate::text_input::TextInput;
@@ -333,13 +333,19 @@ impl Row {
             act: self.act.filter(|_| !locked),
             reset: self.reset.filter(|_| !locked).map(|(_, reset)| reset),
         });
-        div()
+        let block_id = SharedString::from(format!("{group}-block"));
+        let row = div()
             .flex()
             .flex_col()
             .when(self.dim && !selected, |this| this.opacity(0.6).hover(|style| style.opacity(1.0)))
             .child(line)
-            .children(self.block.map(|block| div().pl(px(12.0)).pt(px(4.0)).pb(px(8.0)).child(block)))
-            .into_any_element()
+            .children(self.block.map(|block| {
+                div().pl(px(12.0)).pt(px(4.0)).pb(px(8.0)).child(block).appear(block_id, motion::BASE, px(0.0))
+            }));
+        if sheet.searching {
+            return row.into_any_element();
+        }
+        div().child(row).appear(group, motion::BASE, px(0.0)).into_any_element()
     }
 }
 

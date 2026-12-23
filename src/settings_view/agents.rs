@@ -18,6 +18,7 @@ use super::{commit_all, focus, offer_undo};
 use crate::agent_kind::AGENTS;
 use crate::agents::{AgentKind, AgentProfile};
 use crate::menu;
+use crate::motion::{self, Appear};
 use crate::palette::{Item, Palette};
 use crate::sidebar::DragPreview;
 use crate::store::{self, Launcher};
@@ -344,7 +345,11 @@ pub fn page(
         let width = if narrow { width } else { width - char * LIST };
         sheet.scroll = details_scroll;
         panes = panes.child(match chosen.zip(slot) {
-            Some((agent, slot)) => details::details(view, sheet, (&agent, &slot), width, narrow, window, cx),
+            Some((agent, slot)) => {
+                let id = SharedString::from(format!("agent-details-{}", agent.name));
+                let details = details::details(view, sheet, (&agent, &slot), width, narrow, window, cx);
+                div().flex().flex_1().min_w_0().child(details).appear(id, motion::BASE, motion::NEAR).into_any_element()
+            }
             None => div()
                 .flex_1()
                 .p(px(22.0))
@@ -426,12 +431,14 @@ fn list(
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
     };
     for (index, agent) in on {
-        body = body.child(entry(sheet, agent, index, chosen == Some(&agent.name), false, cx));
+        let line = entry(sheet, agent, index, chosen == Some(&agent.name), false, cx);
+        body = body.child(arrive(agent, index, line));
     }
     if !off.is_empty() {
         body = body.child(title("Off"));
         for (index, agent) in off {
-            body = body.child(entry(sheet, agent, index, chosen == Some(&agent.name), true, cx));
+            let line = entry(sheet, agent, index, chosen == Some(&agent.name), true, cx);
+            body = body.child(arrive(agent, index, line));
         }
     }
     if !found.is_empty() {
@@ -466,6 +473,11 @@ fn list(
         }
     }
     div().flex().flex_col().h_full().min_w_0().border_color(theme.border).child(head).child(body)
+}
+
+fn arrive(agent: &AgentProfile, index: usize, line: AnyElement) -> impl IntoElement {
+    let id = SharedString::from(format!("agent-row-{}-{index}", agent.name));
+    div().child(line).appear(id, motion::BASE, px(0.0))
 }
 
 fn cells(sheet: &Sheet, glyph: &'static str, color: gpui::Hsla, name: &str, detail: String) -> gpui::Div {

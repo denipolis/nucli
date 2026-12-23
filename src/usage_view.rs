@@ -10,6 +10,7 @@ use gpui::{
 use crate::icons;
 use crate::limit;
 use crate::menu;
+use crate::motion::{self, Appear};
 use crate::settings;
 use crate::theme::Theme;
 use crate::ui;
@@ -161,7 +162,7 @@ fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceVi
             .anchor(Anchor::TopRight)
             .offset(point(px(0.0), px(1.0)))
             .snap_to_window_with_margin(px(8.0))
-            .child(list),
+            .child(div().child(list.appear("usage-appear", motion::FAST, -motion::NEAR))),
     )
     .with_priority(2)
     .into_any_element()

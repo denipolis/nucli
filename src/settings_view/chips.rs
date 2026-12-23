@@ -7,6 +7,7 @@ use gpui::{
 use super::row::{Line, Press, Row, Sheet, act, icon, revealer, switch};
 use super::{frame_row, offer_undo};
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::settings::{self, StatusChips};
 use crate::settings_list::Setting;
 use crate::sidebar::DragPreview;
@@ -84,7 +85,14 @@ fn tray(
     let (theme, grid) = (sheet.theme.clone(), sheet.grid);
     let accent = theme.accent;
     let empty = chips.is_empty();
-    let chips: Vec<AnyElement> = chips.into_iter().map(|chip| tile(sheet, chip, on, cx)).collect();
+    let chips: Vec<_> = chips
+        .into_iter()
+        .enumerate()
+        .map(|(at, chip)| {
+            let id = SharedString::from(format!("chip-tile-{}-{on}-{at}", chip.id()));
+            div().child(tile(sheet, chip, on, cx)).appear(id, motion::BASE, px(0.0))
+        })
+        .collect();
     div()
         .flex()
         .items_center()

@@ -3,14 +3,15 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Global, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    point, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Global, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px,
+    size,
 };
 
 use crate::agents::{self, AgentProfile, ShellProfile};
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::paths;
 use crate::persist::StateFile;
 use crate::settings::{self, Appearance, CursorShape, FONT, Settings};
@@ -741,10 +742,10 @@ impl Onboarding {
                                     .child(div().text_size(px(22.0)).line_height(px(32.0)).child(title))
                                     .child(div().text_color(theme.muted).child(description)),
                             )
-                            .child(div().flex_1().flex().flex_col().gap(px(12.0)).children(body).with_animation(
+                            .child(div().flex_1().flex().flex_col().gap(px(12.0)).children(body).appear(
                                 ("step-body", index),
-                                Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
-                                |this, delta| this.opacity(delta).relative().top(px((1.0 - delta) * 10.0)),
+                                motion::SLOW,
+                                motion::FAR,
                             )),
                     ),
             )

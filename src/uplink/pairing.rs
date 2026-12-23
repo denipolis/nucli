@@ -13,6 +13,7 @@ use super::protocol::Hello;
 use super::wire::Key;
 use super::{Uplink, invite, net};
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::settings;
 use crate::settings_view::{button, group};
 use crate::store;
@@ -653,59 +654,56 @@ pub fn render(view: &WorkspaceView, cx: &App) -> Option<AnyElement> {
     }
     let step = dialog.step.number();
     let keys = entity.clone();
-    Some(
-        div()
-            .id("pairing")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .flex_col()
-            .bg(theme.background)
-            .track_focus(&dialog.focus)
-            .on_key_down(move |event, _, cx| keys.update(cx, |uplink, cx| uplink.key_down(event, cx)))
-            .when(cfg!(target_os = "macos"), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(38.0))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
-                )
-            })
-            .child(
-                div().id("pairing-content").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .w_full()
-                        .max_w(px(760.0))
-                        .px(px(40.0))
-                        .pt(px(if cfg!(target_os = "macos") { 56.0 } else { 32.0 }))
-                        .pb(px(32.0))
-                        .children(body),
-                ),
+    let page = div()
+        .id("pairing")
+        .size_full()
+        .occlude()
+        .flex()
+        .flex_col()
+        .bg(theme.background)
+        .track_focus(&dialog.focus)
+        .on_key_down(move |event, _, cx| keys.update(cx, |uplink, cx| uplink.key_down(event, cx)))
+        .when(cfg!(target_os = "macos"), |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(38.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .child(
+        })
+        .child(
+            div().id("pairing-content").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().child(
                 div()
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .child(chips(step, &theme))
-                    .child(actions(&dialog.step, &theme)),
-            )
-            .into_any_element(),
-    )
+                    .flex_col()
+                    .gap(px(12.0))
+                    .w_full()
+                    .max_w(px(760.0))
+                    .px(px(40.0))
+                    .pt(px(if cfg!(target_os = "macos") { 56.0 } else { 32.0 }))
+                    .pb(px(32.0))
+                    .children(body)
+                    .appear(("pairing-step", step), motion::SLOW, motion::NEAR),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(chips(step, &theme))
+                .child(actions(&dialog.step, &theme)),
+        );
+    let place = div().absolute().top_0().left_0().size_full();
+    Some(place.child(page.appear("pairing-appear", motion::BASE, px(0.0))).into_any_element())
 }

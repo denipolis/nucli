@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::commands;
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
 use crate::store::PROGRESS_DELAY;
@@ -245,7 +246,7 @@ fn dropdown(
             .anchor(Anchor::TopRight)
             .offset(point(px(0.0), px(1.0)))
             .snap_to_window_with_margin(px(8.0))
-            .child(list),
+            .child(div().child(list.appear("status-appear", motion::FAST, -motion::NEAR))),
     )
     .with_priority(2)
     .into_any_element()
@@ -288,7 +289,8 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
                     .min_w_0()
                     .text_color(theme.muted)
                     .child(div().flex_none().text_color(theme.accent).child(spinner))
-                    .child(div().min_w_0().truncate().child(message.clone())),
+                    .child(div().min_w_0().truncate().child(message.clone()))
+                    .appear(gpui::SharedString::from(format!("status-message-{message}")), motion::BASE, px(0.0)),
             )
             .when(others > 0, |this| this.child(div().flex_none().text_color(theme.faint).child(format!("+{others}"))));
     } else {

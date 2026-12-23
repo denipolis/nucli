@@ -11,6 +11,7 @@ use super::{Editor, FindState, Pos, Row};
 use crate::find::{self, Hit, Query};
 use crate::git::LineKind;
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::settings;
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
@@ -164,43 +165,38 @@ impl Editor {
             .min_w_0()
             .child(field(find.input.clone(), find.invalid))
             .when(replacing, |this| this.child(field(find.replacement.clone(), false)));
-        Some(
-            div()
-                .id("find-bar")
-                .absolute()
-                .top(px(4.0))
-                .right(px(12.0))
-                .w(px(540.0))
-                .max_w(gpui::relative(0.95))
-                .flex()
-                .items_start()
-                .gap(px(4.0))
-                .p(px(6.0))
-                .occlude()
-                .text_size(px(size))
-                .line_height(px(settings::here(cx).ui_line(1.5)))
-                .bg(theme.elevated)
-                .border_1()
-                .border_color(theme.accent)
-                .on_key_down(cx.listener(Self::find_key))
-                .when(editable, |this| {
-                    this.child(
-                        find_button(
-                            "find-expand",
-                            if find.show_replace { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
-                            "Toggle Replace",
-                            &theme,
-                        )
-                        .h(row)
-                        .flex()
-                        .items_center()
-                        .on_click(cx.listener(|editor, _, window, cx| editor.toggle_replace(window, cx))),
+        let bar = div()
+            .id("find-bar")
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .p(px(6.0))
+            .occlude()
+            .text_size(px(size))
+            .line_height(px(settings::here(cx).ui_line(1.5)))
+            .bg(theme.elevated)
+            .border_1()
+            .border_color(theme.accent)
+            .on_key_down(cx.listener(Self::find_key))
+            .when(editable, |this| {
+                this.child(
+                    find_button(
+                        "find-expand",
+                        if find.show_replace { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
+                        "Toggle Replace",
+                        &theme,
                     )
-                })
-                .child(fields)
-                .child(column().flex_none().child(top).children(bottom))
-                .into_any_element(),
-        )
+                    .h(row)
+                    .flex()
+                    .items_center()
+                    .on_click(cx.listener(|editor, _, window, cx| editor.toggle_replace(window, cx))),
+                )
+            })
+            .child(fields)
+            .child(column().flex_none().child(top).children(bottom));
+        let place = div().absolute().top(px(4.0)).right(px(12.0)).w(px(540.0)).max_w(gpui::relative(0.95));
+        Some(place.child(bar.appear("find-appear", motion::FAST, -motion::NEAR)).into_any_element())
     }
 
     fn find_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

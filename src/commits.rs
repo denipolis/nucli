@@ -14,6 +14,7 @@ use crate::git::{self, Change, Commit, CommitDetails, GitRef, GraphRow};
 use crate::history::relative_age;
 use crate::icons;
 use crate::menu::{self, Item};
+use crate::motion::{self, Appear};
 use crate::store;
 use crate::theme::ItemColor;
 use crate::ui;
@@ -609,6 +610,7 @@ impl Render for CommitTooltip {
                     .child(div().flex_none().text_color(lane).child(icons::COMMIT))
                     .child(div().min_w_0().truncate().text_color(theme.yellow).child(self.commit.hash.clone())),
             )
+            .appear("commit-tooltip-appear", motion::FAST, px(0.0))
     }
 }
 

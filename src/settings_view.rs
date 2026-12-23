@@ -29,6 +29,7 @@ use crate::commands::{self, Find, OpenKeybindingsFile, OpenSettingsFile};
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu;
+use crate::motion::{self, Appear};
 use crate::palette::{Item, Palette};
 use crate::settings::{self, SettingsError};
 use crate::settings_list::{Control, PAGES, Page, Setting};
@@ -1278,6 +1279,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let Some(page) = &mut view.settings else { return div().into_any_element() };
     (page.lines, page.order, page.heads) = (lines, fields, heads);
     let Some(page) = &view.settings else { return div().into_any_element() };
+    let (key, travel, duration) = match current {
+        Some(current) => (current.title(), motion::NEAR, motion::SLOW),
+        None => ("search", px(0.0), motion::BASE),
+    };
+    let body_id = SharedString::from(format!("settings-body-{key}-{}", workspace.as_deref().unwrap_or_default()));
     let content = div()
         .relative()
         .flex()
@@ -1340,7 +1346,12 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .child(div().size_full().when(locked, |this| this.opacity(0.5)).child(panes))
+                        .child(
+                            div()
+                                .size_full()
+                                .child(div().size_full().when(locked, |this| this.opacity(0.5)).child(panes))
+                                .appear(body_id, duration, travel),
+                        )
                         .when(locked, |this| this.child(div().absolute().size_full().block_mouse_except_scroll()))
                         .into_any_element(),
                     None => div()
@@ -1350,12 +1361,13 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         .h_full()
                         .overflow_y_scroll()
                         .track_scroll(&page.scroll)
-                        .child(content)
+                        .child(div().child(content).appear(body_id, duration, travel))
                         .into_any_element(),
                 }),
         )
         .when_some(page.removed.as_ref(), |this, removed| {
             let undo = removed.undo.clone();
+            let id = SharedString::from(format!("undo-{}", removed.text));
             this.child(
                 strip(theme.text, &theme)
                     .border_t_1()
@@ -1375,7 +1387,8 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                                 }
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .appear(id, motion::BASE, motion::NEAR),
             )
         });
     div()
@@ -1388,9 +1401,9 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .items_center()
         .justify_center()
         .occlude()
-        .bg(gpui::black().opacity(0.3))
         .on_click(cx.listener(|view, _, window, cx| close(view, window, cx)))
-        .child(panel)
+        .child(panel.appear("settings-appear", motion::BASE, -motion::NEAR))
+        .dim("settings-dim", 0.3)
         .into_any_element()
 }
 

@@ -16,6 +16,7 @@ use gpui::{
 
 use super::viewport::{self, Viewport};
 use crate::commands;
+use crate::motion::{self, Appear};
 use crate::session::{Kind, Session, SessionEvent};
 use crate::settings::{self, RightClick};
 use crate::terminal::find::Find;
@@ -528,8 +529,11 @@ impl Session {
             .border_1()
             .border_color(theme.border)
             .child(img(path.clone()).w(shown.width).h(shown.height));
-        let anchor =
-            anchored().anchor(corner).position(point(x, y)).snap_to_window_with_margin(px(PREVIEW_MARGIN)).child(frame);
+        let anchor = anchored()
+            .anchor(corner)
+            .position(point(x, y))
+            .snap_to_window_with_margin(px(PREVIEW_MARGIN))
+            .child(div().child(frame.appear("preview-appear", motion::FAST, px(0.0))));
         Some(deferred(anchor).with_priority(2).into_any_element())
     }
 

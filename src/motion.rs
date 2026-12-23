@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, Pixels, SpringAnimation, SpringConfig,
-    Styled, Window, ease_out_quint, px,
+    Styled, Window, black, ease_out_quint, px,
 };
 
 use crate::settings::Settings;
@@ -29,6 +29,11 @@ pub trait Appear: Styled + IntoElement + Sized + 'static {
     fn appear(self, id: impl Into<ElementId>, duration: Duration, rise: Pixels) -> AnimationElement<Self> {
         let animation = Animation::new(duration).with_easing(ease_out_quint());
         self.with_animation(id, animation, move |this, delta| place(this, delta, rise))
+    }
+
+    fn dim(self, id: impl Into<ElementId>, alpha: f32) -> AnimationElement<Self> {
+        let animation = Animation::new(BASE).with_easing(ease_out_quint());
+        self.with_animation(id, animation, move |this, delta| this.bg(black().opacity(alpha * delta)))
     }
 }
 

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::settings::{self, FONT};
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
@@ -186,11 +187,6 @@ impl Render for FontPicker {
         .h(line * count.clamp(1, VISIBLE_ROWS) as f32);
         let dropdown = div()
             .id("font-dropdown")
-            .absolute()
-            .top(relative(1.0))
-            .left_0()
-            .w_full()
-            .mt(px(2.0))
             .occlude()
             .bg(theme.elevated)
             .border_1()
@@ -198,6 +194,11 @@ impl Render for FontPicker {
             .on_mouse_down_out(cx.listener(|picker, _, window, cx| picker.close(window, cx)))
             .when(count == 0, |this| this.child(div().px(px(8.0)).text_color(theme.faint).child("no fonts match")))
             .when(count > 0, |this| this.child(list));
+        let dropdown = div().absolute().top(relative(1.0)).left_0().w_full().mt(px(2.0)).child(dropdown.appear(
+            "font-appear",
+            motion::FAST,
+            -motion::NEAR,
+        ));
         div().relative().w_full().child(field).when(self.open, |this| this.child(deferred(dropdown).with_priority(2)))
     }
 }

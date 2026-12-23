@@ -7,6 +7,7 @@ use gpui::{
     Render, SharedString, Stateful, Styled, Window, div, px,
 };
 
+use crate::motion::{self, Appear};
 use crate::settings::{self, FONT, Settings};
 use crate::theme::{self, Theme};
 
@@ -85,6 +86,7 @@ impl Render for Tooltip {
             .border_color(theme.border)
             .text_color(theme.text)
             .child(self.0.clone())
+            .appear("tooltip-appear", motion::FAST, px(0.0))
     }
 }
 
