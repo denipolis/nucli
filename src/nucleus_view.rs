@@ -634,7 +634,7 @@ fn gutter(
             .track_scroll(scroll)
             .flex_none()
             .w(width)
-            .max_h_full()
+            .h_full()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -715,7 +715,14 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
     let trailed = trail.update(cx, |trail, cx| trail.follow(&now, |a, b| a.name == b.name, window, cx));
     let mut sides = sides.into_iter();
     let mut left = Vec::new();
-    let mut right = crate::review::cards(view, cx);
+    let (mut right, mut leaving_reviews) = (Vec::new(), Vec::new());
+    for (at, (key, card, pose)) in crate::review::cards(view, window, cx).into_iter().enumerate() {
+        match pose {
+            Some(pose) => leaving_reviews.push((at + 1, pose.over(card).into_any_element())),
+            None => right.push((key, card)),
+        }
+    }
+    let reviews = right.len() + leaving_reviews.len();
     let mut placed = Vec::new();
     let mut placed_keys = Vec::new();
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
@@ -755,9 +762,11 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
         }
     }
     let (left_scroll, right_scroll) = (left_scroll.clone(), right_scroll.clone());
-    let reviews = right.len() - right.iter().filter(|(key, _)| now.iter().any(|note| *key == note.name)).count();
     let mut left = column("left", left, window, cx);
     let mut right = column("right", right, window, cx);
+    for (at, card) in leaving_reviews {
+        right.insert(at.min(right.len()), card);
+    }
     let mut leaving = Vec::new();
     let mut above = [1, 1 + reviews];
     for (note, pose) in trailed {
@@ -1006,7 +1015,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             true => div()
                 .absolute()
                 .top_0()
-                .max_h_full()
+                .h_full()
                 .when(left, |this| this.left_0())
                 .when(!left, |this| this.right_0())
                 .child(gutter)

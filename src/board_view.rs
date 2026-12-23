@@ -824,7 +824,7 @@ pub fn render(
         .flex_1()
         .min_h_0()
         .child(
-            div()
+            motion::born(div(), page, motion::BASE, px(0.0))
                 .id("board-columns")
                 .track_scroll(&board.across)
                 .overflow_x_scroll()

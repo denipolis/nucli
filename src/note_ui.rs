@@ -1,10 +1,11 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
+    AnimationExt, AnyElement, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::icons;
+use crate::motion;
 use crate::theme::Theme;
 
 pub const PAD: f32 = 14.0;
@@ -76,6 +77,12 @@ pub fn count(done: usize, total: usize, theme: &Theme) -> Div {
         .when(total > 0, |this| this.child(format!("{done}/{total}")))
 }
 
+pub fn fill(done: usize, total: usize, color: Hsla) -> impl IntoElement {
+    div().h_full().bg(color).with_spring("fill", motion::glide(done as f32 / total as f32), |bar, at| {
+        bar.w(gpui::relative(at.clamp(0.0, 1.0)))
+    })
+}
+
 pub fn meter(done: usize, total: usize, tint: Hsla, theme: &Theme) -> Div {
     if total == 0 {
         return div();
@@ -87,7 +94,7 @@ pub fn meter(done: usize, total: usize, tint: Hsla, theme: &Theme) -> Div {
         .flex()
         .items_center()
         .gap(px(GAP))
-        .child(bar.child(div().h_full().w(gpui::relative(done as f32 / total as f32)).bg(fill)))
+        .child(bar.child(self::fill(done, total, fill)))
         .child(trail(count(done, total, theme)))
 }
 

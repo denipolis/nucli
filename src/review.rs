@@ -10,6 +10,7 @@ use nucli_core::notice::Event;
 
 use crate::git::Change;
 use crate::menu::{self, Item};
+use crate::motion::{Pose, Trail};
 use crate::nucleus_menu::NucleusMenu;
 use crate::palette::{self, Palette};
 use crate::store::{self, Store};
@@ -156,6 +157,7 @@ fn feedback(reason: &str) -> Result<String, String> {
     Ok(format!("declined by the user: {reason}"))
 }
 
+#[derive(Clone)]
 struct Shown {
     id: u64,
     project: PathBuf,
@@ -476,13 +478,19 @@ fn card_menu(view: &WorkspaceView, project: &Path, id: u64, cx: &App) -> Vec<Ite
     items
 }
 
-pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<(SharedString, AnyElement)> {
-    let Some(state) = view.state(cx) else { return Vec::new() };
+pub fn cards(
+    view: &WorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<(SharedString, AnyElement, Option<Pose>)> {
     let shown = shown(view, cx);
+    let trail = window.use_keyed_state("reviews-trail", cx, |_, _| Trail::<Shown>::default());
+    let shown = trail.update(cx, |trail, cx| trail.follow(&shown, |a, b| a.id == b.id, window, cx));
+    let Some(state) = view.state(cx) else { return Vec::new() };
     let theme = ui::theme(cx);
     shown
         .into_iter()
-        .map(|review| {
+        .map(|(review, pose)| {
             let id = review.id;
             let root = review.project.clone();
             let project = review.project.clone();
@@ -603,7 +611,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<(Shar
                         ),
                 )
                 .into_any_element();
-            (frame, card)
+            (frame, card, pose)
         })
         .collect()
 }

@@ -41,14 +41,7 @@ fn own<'a>(state: &'a Workspace, card: &'a Idea) -> Vec<&'a Idea> {
 pub fn progress_bar(family: &[&Idea], tint: Hsla, theme: &crate::theme::Theme) -> Option<gpui::Div> {
     let (done, total) = crate::ideas::progress(family);
     let fill = if done == total { theme.green } else { tint };
-    (total > 0).then(|| {
-        div()
-            .flex_none()
-            .w_full()
-            .h(px(2.0))
-            .bg(theme.border)
-            .child(div().h_full().w(gpui::relative(done as f32 / total as f32)).bg(fill))
-    })
+    (total > 0).then(|| div().flex_none().w_full().h(px(2.0)).bg(theme.border).child(note_ui::fill(done, total, fill)))
 }
 
 fn summary(family: &[&Idea]) -> Option<String> {
