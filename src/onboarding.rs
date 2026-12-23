@@ -156,7 +156,7 @@ impl Onboarding {
             shells: Vec::new(),
             import: None,
             legacy: legacy_import().is_some(),
-            font_picker: cx.new(|cx| crate::font_picker::FontPicker::new(window, cx)),
+            font_picker: cx.new(|cx| crate::font_picker::FontPicker::new(false, window, cx)),
             error: None,
             _ticker: ticker,
         };

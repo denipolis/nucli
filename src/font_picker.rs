@@ -11,9 +11,11 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
 
 const VISIBLE_ROWS: usize = 10;
+const SAME: &str = "As terminal";
 
 pub struct FontPicker {
     pub workspace: Option<String>,
+    editor: bool,
     input: Entity<TextInput>,
     fonts: Vec<String>,
     matches: Vec<usize>,
@@ -25,7 +27,7 @@ pub struct FontPicker {
 }
 
 impl FontPicker {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(editor: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("search fonts", cx));
         let subscription = cx.subscribe_in(&input, window, |picker, _, event, window, cx| match event {
             InputEvent::Changed => picker.filter(cx),
@@ -43,9 +45,11 @@ impl FontPicker {
         names.retain(|name| !name.starts_with('.') && name != FONT);
         names.sort_by_key(|name| name.to_lowercase());
         names.dedup();
-        let fonts: Vec<String> = std::iter::once(FONT.to_string()).chain(names).collect();
+        let same = editor.then(|| SAME.to_string());
+        let fonts: Vec<String> = same.into_iter().chain([FONT.to_string()]).chain(names).collect();
         FontPicker {
             workspace: None,
+            editor,
             input,
             matches: (0..fonts.len()).collect(),
             fonts,
@@ -75,8 +79,13 @@ impl FontPicker {
         cx.notify();
     }
 
+    fn path(&self) -> &'static [&'static str] {
+        if self.editor { &["editor", "font"] } else { &["font"] }
+    }
+
     fn current(&self, cx: &gpui::App) -> String {
-        settings::value(self.workspace.as_deref(), &["font"], cx).as_str().unwrap_or(FONT).into()
+        let value = settings::value(self.workspace.as_deref(), self.path(), cx);
+        value.as_str().unwrap_or(if self.editor { SAME } else { FONT }).into()
     }
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -102,7 +111,8 @@ impl FontPicker {
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let family = self.fonts[index].clone();
-        settings::set(self.workspace.as_deref(), &["font"], family.into(), cx);
+        let value = if self.editor && family == SAME { serde_json::Value::Null } else { family.into() };
+        settings::set(self.workspace.as_deref(), self.path(), value, cx);
         self.close(window, cx);
     }
 }
@@ -163,7 +173,7 @@ impl Render for FontPicker {
                             .child(
                                 div()
                                     .flex_none()
-                                    .font_family(name)
+                                    .font_family(if name == SAME { settings::here(cx).font.clone() } else { name })
                                     .text_color(if active { theme.on_accent } else { theme.muted })
                                     .child("Aa 0O1lI {}"),
                             )

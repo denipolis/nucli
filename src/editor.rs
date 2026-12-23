@@ -17,8 +17,8 @@ use crate::find::Hit;
 use crate::git::{self, LineKind};
 use crate::highlight::{self, Token};
 use crate::navigate::{self, Outcome};
-use crate::settings;
-use crate::terminal::view::{cell_size, font};
+use crate::settings::{self, IndentWith};
+use crate::terminal::view::{cell_for, font};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui;
@@ -1418,7 +1418,7 @@ impl Editor {
     }
 
     fn pos_at(&self, row: usize, x: Pixels, window: &Window, cx: &App) -> Pos {
-        let (_, cell) = cell_size(window, cx);
+        let (_, cell) = cell(settings::within(window, cx), window);
         let target = (f32::from(x - self.code_origin.x) / f32::from(cell.width)).max(0.0);
         let Some(line) = self.rows.get(row) else { return Pos { row: self.rows.len().saturating_sub(1), col: 0 } };
         let mut width = 0.0;
@@ -1462,18 +1462,27 @@ impl Editor {
     }
 }
 
-const TAB: f32 = 4.0;
+static TAB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4);
+
+pub(crate) fn tab() -> f32 {
+    TAB.load(Ordering::Relaxed) as f32
+}
+
+pub(crate) fn cell(settings: &settings::Settings, window: &Window) -> (Pixels, gpui::Size<Pixels>) {
+    cell_for(settings.editor_font(), settings.editor_font_size(), settings.line_height(), window)
+}
 
 static WIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
 static EMOJI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
 
 fn calibrate(window: &Window, cx: &App, cell: Pixels) {
     let settings = settings::within(window, cx);
+    TAB.store(settings.editor.tab_size(), Ordering::Relaxed);
     let system = window.text_system();
-    let font_id = system.resolve_font(&font(&settings.font, false, false, false));
+    let font_id = system.resolve_font(&font(settings.editor_font(), false, false, false));
     for (slot, sample) in [(&WIDE, '日'), (&EMOJI, '🚀')] {
         let measured = system
-            .advance(font_id, px(settings.font_size()), sample)
+            .advance(font_id, px(settings.editor_font_size()), sample)
             .map(|size| f32::from(size.width) / f32::from(cell))
             .unwrap_or(0.0);
         if (1.2..=3.0).contains(&measured) {
@@ -1495,10 +1504,10 @@ fn char_width(character: char) -> f32 {
 }
 
 fn advance(width: f32, character: char) -> f32 {
-    if character == '\t' { TAB - width % TAB } else { char_width(character) }
+    if character == '\t' { tab() - width % tab() } else { char_width(character) }
 }
 
-fn expand_tabs(text: &str, runs: Vec<TextRun>) -> (String, Vec<TextRun>) {
+pub(crate) fn expand_tabs(text: &str, runs: Vec<TextRun>) -> (String, Vec<TextRun>) {
     let mut out = String::with_capacity(text.len());
     let mut width = 0.0;
     let mut at = 0;
@@ -1531,7 +1540,7 @@ fn text_width(text: &str) -> f32 {
 fn widest_row(rows: &[Row]) -> usize {
     let mut widest = (0, 0.0);
     for (index, row) in rows.iter().enumerate() {
-        if row.text.len() as f32 * TAB > widest.1 {
+        if row.text.len() as f32 * tab() > widest.1 {
             let width = text_width(&row.text);
             if width > widest.1 {
                 widest = (index, width);
@@ -1546,22 +1555,27 @@ impl Render for Editor {
         let theme = ui::theme(cx);
         let focused = self.focus.is_focused(window);
         let count = self.rows.len();
-        let (font_size, cell) = cell_size(window, cx);
+        let (font_size, cell) = cell(settings::here(cx), window);
         calibrate(window, cx, cell.width);
+        let options = settings::here(cx).editor.clone();
         let two_columns = self.removed > 0;
         let plain = self.plain;
         let digits = self.rows.iter().filter_map(|row| row.new.or(row.old)).max().unwrap_or(1).to_string().len().max(3);
         let selection = self.selection();
         let cursor = self.cursor;
         let widest = widest_row(&self.rows);
-        let occurrence = self.occurrence();
+        let occurrence = self.occurrence().filter(|_| options.highlight_same);
         let pair = if focused { self.bracket_pair() } else { None };
-        let columns = if two_columns { 2.0 } else { 1.0 };
+        let columns = match (options.line_numbers, two_columns) {
+            (false, _) => 0.0,
+            (true, true) => 2.0,
+            (true, false) => 1.0,
+        };
         let gutter = cell.width * (columns * (digits as f32 + 1.0) + 3.0);
         if self.cursor != self.revealed {
             self.reveal_column(gutter, cell.width);
         }
-        let (family, ligatures) = (settings::here(cx).font.clone(), settings::here(cx).ligatures);
+        let (family, ligatures) = (settings::here(cx).editor_font().to_string(), settings::here(cx).ligatures);
         let list = uniform_list(
             "editor-rows",
             count,
@@ -1575,7 +1589,9 @@ impl Render for Editor {
                         let background = match shown {
                             LineKind::Added => Some(theme.added),
                             LineKind::Removed => Some(theme.removed),
-                            LineKind::Context if index == cursor.row && selection.is_none() => Some(theme.hover),
+                            LineKind::Context if options.current_line && index == cursor.row && selection.is_none() => {
+                                Some(theme.hover)
+                            }
                             LineKind::Context => None,
                         };
                         let marker = match shown {
@@ -1638,6 +1654,7 @@ impl Render for Editor {
                             .collect();
                         let caret = (index == cursor.row && focused)
                             .then(|| text_width(&row.text[..cursor.col.min(row.text.len())]));
+                        let spaces = if options.whitespace { edge_marks(&row.text) } else { Vec::new() };
                         let text = SharedString::from(row.text.clone());
                         let mut runs = editor.row_runs(index, &theme, &family, ligatures);
                         let link = editor.link.as_ref().filter(|link| link.row == index && link.ready());
@@ -1799,6 +1816,18 @@ impl Render for Editor {
                                                 theme.yellow.opacity(0.35)
                                             })
                                     }))
+                                    .when(options.ruler > 0, |this| {
+                                        this.child(ruler(cell.width * options.ruler as f32, theme.border))
+                                    })
+                                    .children(spaces.into_iter().map(|(from, marks)| {
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left(cell.width * from)
+                                            .whitespace_nowrap()
+                                            .text_color(theme.faint)
+                                            .child(marks)
+                                    }))
                                     .child(div().whitespace_nowrap().child(StyledText::new(text).with_runs(runs)))
                                     .when_some(caret, |this, x| {
                                         this.child(
@@ -1839,7 +1868,7 @@ impl Render for Editor {
                                     .pl(cell.width)
                                     .pr(cell.width)
                                     .text_color(if index == cursor.row { theme.muted } else { theme.faint })
-                                    .when(two_columns, |this| {
+                                    .when(options.line_numbers && two_columns, |this| {
                                         this.child(
                                             div()
                                                 .w(cell.width * digits as f32)
@@ -1848,9 +1877,15 @@ impl Render for Editor {
                                                 .child(number(row.old)),
                                         )
                                     })
-                                    .child(
-                                        div().w(cell.width * digits as f32).flex().justify_end().child(number(row.new)),
-                                    )
+                                    .when(options.line_numbers, |this| {
+                                        this.child(
+                                            div()
+                                                .w(cell.width * digits as f32)
+                                                .flex()
+                                                .justify_end()
+                                                .child(number(row.new)),
+                                        )
+                                    })
                                     .child(div().w(cell.width).child(marker)),
                             )
                             .into_any_element()
@@ -1872,7 +1907,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .size_full()
             .bg(theme.background)
-            .font_family(settings::here(cx).font.clone())
+            .font_family(settings::here(cx).editor_font().to_string())
             .text_size(font_size)
             .line_height(cell.height)
             .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.end_drag()))
@@ -2007,7 +2042,11 @@ impl Render for Editor {
                     .unwrap_or_default();
                 editor.insert(&format!("\n{indent}"), cx);
             }))
-            .on_action(cx.listener(|editor, _: &Indent, _, cx| editor.insert("    ", cx)))
+            .on_action(cx.listener(|editor, _: &Indent, _, cx| {
+                let options = &settings::here(cx).editor;
+                let unit = indent_unit(options.indent, options.tab_size(), &editor.rows);
+                editor.insert(&unit, cx)
+            }))
             .on_action(cx.listener(|editor, _: &commands::Copy, _, cx| {
                 if let Some(text) = editor.selected_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -2053,6 +2092,54 @@ impl Render for Editor {
                 .absolute()
                 .size_0(),
             )
+    }
+}
+
+pub(crate) fn ruler(left: Pixels, color: Hsla) -> gpui::Div {
+    div().absolute().top_0().bottom_0().left(left).w(px(1.0)).bg(color)
+}
+
+pub(crate) fn edge_marks(text: &str) -> Vec<(f32, SharedString)> {
+    let lead = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let body = text.trim_end_matches([' ', '\t']).len();
+    let mut marks = Vec::new();
+    for range in [0..lead, body.max(lead)..text.len()] {
+        if range.is_empty() {
+            continue;
+        }
+        let from = text_width(&text[..range.start]);
+        let mut width = from;
+        let mut shown = String::new();
+        for character in text[range].chars() {
+            let step = advance(width, character);
+            shown.push(if character == '\t' { '→' } else { '·' });
+            shown.extend(std::iter::repeat_n(' ', (step as usize).saturating_sub(1)));
+            width += step;
+        }
+        marks.push((from, shown.into()));
+    }
+    marks
+}
+
+fn indent_unit(wanted: IndentWith, size: u32, rows: &[Row]) -> String {
+    let spaces = |count: u32| " ".repeat(count as usize);
+    match wanted {
+        IndentWith::Spaces => spaces(size),
+        IndentWith::Tab => "\t".into(),
+        IndentWith::File => {
+            let lines = || rows.iter().filter(|row| row.kind != LineKind::Removed).map(|row| row.text.as_str());
+            let tabs = lines().filter(|line| line.starts_with('\t')).count();
+            let widths: Vec<u32> = lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| (line.len() - line.trim_start_matches(' ').len()) as u32)
+                .filter(|width| *width > 1)
+                .collect();
+            if tabs > widths.len() {
+                "\t".into()
+            } else {
+                spaces(widths.into_iter().min().map_or(size, |width| width.min(8)))
+            }
+        }
     }
 }
 
@@ -2352,7 +2439,7 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (_, cell) = cell_size(window, cx);
+        let (_, cell) = cell(settings::within(window, cx), window);
         let row = self.rows.get(self.cursor.row)?;
         let x = text_width(&row.text[..self.cursor.col.min(row.text.len())]);
         Some(Bounds::new(point(self.code_origin.x + cell.width * x, self.code_origin.y), size(cell.width, cell.height)))
@@ -2496,6 +2583,27 @@ mod tests {
         std::fs::write(root.join("huge.txt"), vec![b'a'; 4000001]).unwrap();
         assert_eq!(load(&root, "huge.txt", None).content, Content::Binary(4000001));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn indents_with_what_the_file_uses() {
+        let file = |lines: &[&str]| rows(&lines.iter().map(|line| (LineKind::Context, *line)).collect::<Vec<_>>());
+        let unit = |lines: &[&str]| indent_unit(IndentWith::File, 4, &file(lines));
+        assert_eq!(unit(&["a", "  b", "    c", " * note"]), "  ");
+        assert_eq!(unit(&["a", "\tb", "\t\tc"]), "\t");
+        assert_eq!(unit(&["a", "b"]), "    ");
+        assert_eq!(indent_unit(IndentWith::Spaces, 2, &[]), "  ");
+        assert_eq!(indent_unit(IndentWith::Tab, 2, &[]), "\t");
+    }
+
+    #[test]
+    fn marks_spaces_at_the_edges_of_a_line() {
+        let marks =
+            |text: &str| edge_marks(text).into_iter().map(|(at, shown)| (at, shown.to_string())).collect::<Vec<_>>();
+        assert_eq!(marks("  a b "), [(0.0, "··".to_string()), (5.0, "·".to_string())]);
+        assert_eq!(marks("\ta"), [(0.0, "→   ".to_string())]);
+        assert_eq!(marks("   "), [(0.0, "···".to_string())]);
+        assert!(marks("a b").is_empty());
     }
 
     #[test]

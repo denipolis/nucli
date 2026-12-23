@@ -1,6 +1,7 @@
 mod agents;
 mod chat;
 mod chips;
+mod file_view;
 pub mod git;
 mod keys;
 pub mod look;
@@ -74,10 +75,17 @@ pub struct SettingsPage {
     spots: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     keys: keys::State,
     font_picker: Entity<FontPicker>,
+    file_font_picker: Entity<FontPicker>,
     removed: Option<Removed>,
     pub device: Option<String>,
     agents: agents::State,
     _filter_subscription: Subscription,
+}
+
+impl SettingsPage {
+    fn fonts(&self, setting: &Setting) -> &Entity<FontPicker> {
+        if setting.key == "editor.font" { &self.file_font_picker } else { &self.font_picker }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -128,7 +136,8 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             opened: HashSet::new(),
             spots: Default::default(),
             keys: Default::default(),
-            font_picker: cx.new(|cx| FontPicker::new(window, cx)),
+            font_picker: cx.new(|cx| FontPicker::new(false, window, cx)),
+            file_font_picker: cx.new(|cx| FontPicker::new(true, window, cx)),
             removed: None,
             device: None,
             agents: Default::default(),
@@ -561,7 +570,7 @@ fn press_setting(
             None
         }
         (Control::Font, Press::Open) => {
-            if let Some(fonts) = view.settings.as_ref().map(|page| page.font_picker.clone()) {
+            if let Some(fonts) = view.settings.as_ref().map(|page| page.fonts(setting).clone()) {
                 fonts.update(cx, |fonts, cx| fonts.show(window, cx));
             }
             None
@@ -797,7 +806,7 @@ fn setting_row(
                 .into_any_element(),
         )
     });
-    let parts = Parts { input: input.as_ref(), words, fonts: Some(&page.font_picker) };
+    let parts = Parts { input: input.as_ref(), words, fonts: Some(page.fonts(setting)) };
     let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);
     if matches!(setting.control, Control::Select(_)) {
         let spots = page.spots.clone();
@@ -859,6 +868,7 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
         Page::Keybindings => return keys::keys(view, sheet, cx),
         Page::Terminal if sheet.workspace.is_none() || page.differs() => terminal::sample(sheet, window, cx),
         Page::Chat => chat::sample(sheet, cx),
+        Page::FileView if sheet.workspace.is_none() => file_view::sample(sheet, window, cx),
         _ => {}
     }
     let mut group = "";

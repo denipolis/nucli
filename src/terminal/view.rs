@@ -51,10 +51,14 @@ pub fn cell_size(window: &Window, cx: &App) -> (Pixels, Size<Pixels>) {
 }
 
 pub fn cell_of(settings: &settings::Settings, window: &Window) -> (Pixels, Size<Pixels>) {
-    let font_size = px(settings.font_size());
-    let font_id = window.text_system().resolve_font(&font(&settings.font, false, false, true));
+    cell_for(&settings.font, settings.font_size(), settings.line_height(), window)
+}
+
+pub fn cell_for(family: &str, size_points: f32, line_height: f32, window: &Window) -> (Pixels, Size<Pixels>) {
+    let font_size = px(size_points);
+    let font_id = window.text_system().resolve_font(&font(family, false, false, true));
     let width = window.text_system().advance(font_id, font_size, 'm').map(|size| size.width).unwrap_or(font_size * 0.6);
-    let height = (font_size * settings.line_height()).round();
+    let height = (font_size * line_height).round();
     (font_size, size(width, height))
 }
 

@@ -593,6 +593,51 @@ impl UplinkSettings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IndentWith {
+    #[default]
+    Spaces,
+    Tab,
+    File,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub font: Option<String>,
+    pub font_size: Option<f32>,
+    pub tab_size: u32,
+    pub indent: IndentWith,
+    pub line_numbers: bool,
+    pub current_line: bool,
+    pub highlight_same: bool,
+    pub whitespace: bool,
+    pub ruler: u32,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        EditorSettings {
+            font: None,
+            font_size: None,
+            tab_size: 4,
+            indent: IndentWith::Spaces,
+            line_numbers: true,
+            current_line: true,
+            highlight_same: true,
+            whitespace: false,
+            ruler: 0,
+        }
+    }
+}
+
+impl EditorSettings {
+    pub fn tab_size(&self) -> u32 {
+        self.tab_size.clamp(1, 16)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -618,6 +663,7 @@ pub struct Settings {
     pub cursor: CursorShape,
     pub cursor_blink: bool,
     pub ligatures: bool,
+    pub editor: EditorSettings,
     pub breadcrumb_icons: bool,
     pub breadcrumb_symbols: bool,
     pub restore_tabs: bool,
@@ -672,6 +718,7 @@ impl Default for Settings {
             cursor: CursorShape::Block,
             cursor_blink: true,
             ligatures: true,
+            editor: EditorSettings::default(),
             breadcrumb_icons: true,
             breadcrumb_symbols: true,
             restore_tabs: true,
@@ -797,6 +844,14 @@ impl Settings {
 
     pub fn font_size(&self) -> f32 {
         self.font_size.clamp(6.0, 48.0)
+    }
+
+    pub fn editor_font(&self) -> &str {
+        self.editor.font.as_deref().unwrap_or(&self.font)
+    }
+
+    pub fn editor_font_size(&self) -> f32 {
+        self.editor.font_size.map_or_else(|| self.font_size(), |size| size.clamp(6.0, 48.0))
     }
 
     pub fn ui_font_size(&self) -> f32 {

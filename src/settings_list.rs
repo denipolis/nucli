@@ -220,6 +220,7 @@ impl Setting {
                 .find(|(_, known)| known == value)
                 .map(|(label, _)| label)
                 .unwrap_or_else(|| value.as_str().unwrap_or_default().into()),
+            (Control::Font, Value::Null) => "As terminal".into(),
             (Control::List(_), Value::Array(items)) => list_text(items),
             (Control::Text(placeholder), Value::Null) => placeholder.into(),
             (Control::Text(placeholder), Value::String(value)) if value.trim().is_empty() => placeholder.into(),
@@ -301,6 +302,12 @@ fn agents(first: &str, cx: &App) -> Vec<(String, Value)> {
     let profiles = settings::get(cx).offered();
     std::iter::once((first.to_string(), Value::Null))
         .chain(profiles.map(|profile| (profile.name.clone(), Value::String(profile.name.clone()))))
+        .collect()
+}
+
+fn sizes(_: &App) -> Vec<(String, Value)> {
+    std::iter::once(("As terminal".to_string(), Value::Null))
+        .chain((9..=24).map(|size| (size.to_string(), Value::from(size as f64))))
         .collect()
 }
 
@@ -857,6 +864,47 @@ pub static SETTINGS: &[Setting] = &[
         .per_project(),
     Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom)
         .words("zsh bash fish path detect powershell prompt command line arguments login environment"),
+    Setting::new(Page::FileView, "Text", "editor.font", "Font", Control::Font)
+        .note("Files only")
+        .words("family typeface letters monospace editor"),
+    Setting::new(Page::FileView, "Text", "editor.font_size", "Font size", Control::Select(sizes))
+        .words("zoom text bigger smaller larger editor"),
+    Setting::new(Page::FileView, "Text", "editor.line_numbers", "Line numbers", Control::Switch)
+        .words("gutter numbers"),
+    Setting::new(Page::FileView, "Text", "editor.current_line", "Mark the current line", Control::Switch)
+        .words("highlight cursor row active"),
+    Setting::new(Page::FileView, "Text", "editor.highlight_same", "Mark the same word", Control::Switch)
+        .note("Other places of the word at the cursor")
+        .words("occurrences highlight selection matches"),
+    Setting::new(Page::FileView, "Text", "editor.whitespace", "Show edge spaces", Control::Switch)
+        .note("At the start and end of lines")
+        .words("whitespace invisible tabs trailing dots render"),
+    Setting::new(
+        Page::FileView,
+        "Text",
+        "editor.ruler",
+        "Ruler at column",
+        Control::Number { min: 0.0, max: 200.0, step: 10.0 },
+    )
+    .note("0 is none")
+    .words("guide line width limit margin"),
+    Setting::new(
+        Page::FileView,
+        "Indent",
+        "editor.indent",
+        "Tab key inserts",
+        Control::Choice(&[("Spaces", "spaces"), ("A tab", "tab"), ("Like the file", "file")]),
+    )
+    .words("indentation detect"),
+    Setting::new(
+        Page::FileView,
+        "Indent",
+        "editor.tab_size",
+        "Tab size",
+        Control::Number { min: 1.0, max: 16.0, step: 1.0 },
+    )
+    .note("Width of a tab and of one indent")
+    .words("indentation spaces width"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
         .note("For folders, files and symbols")
         .words("breadcrumbs glyphs file header"),
@@ -950,6 +998,7 @@ mod tests {
                 Control::Switch => vec![json!(true), json!(false)],
                 Control::Choice(choices) => choices.iter().map(|(_, value)| json!(value)).collect(),
                 Control::Number { min, max, .. } => vec![json!(min.ceil() as u64), json!(max as u64)],
+                Control::Select(_) if setting.key.ends_with("font_size") => Vec::new(),
                 Control::Text(_) | Control::Select(_) | Control::Font => vec![json!("text")],
                 Control::List(_) => vec![json!(["text"])],
                 Control::Custom => Vec::new(),
