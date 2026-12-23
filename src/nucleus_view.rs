@@ -89,7 +89,8 @@ pub fn nucleus_glyph(view: &WorkspaceView, cx: &App) -> Option<(SharedString, Hs
 }
 
 fn notes_width(window: &Window) -> gpui::Pixels {
-    (window.viewport_size().width * 0.30).clamp(px(300.0), px(440.0))
+    let window = window.viewport_size().width;
+    (window * 0.30).clamp(px(300.0), px(440.0)).min(window * 0.4)
 }
 
 pub fn frame(id: impl Into<SharedString>, tint: Hsla, selected: bool, theme: &crate::theme::Theme) -> Stateful<Div> {
@@ -963,6 +964,12 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         Tab::Session(id) => view.store(cx).session(id).cloned(),
         _ => None,
     };
+    let front = match active {
+        Tab::Session(_) if watched.is_some() => watched.clone(),
+        Tab::Chat | Tab::Session(_) => state.nucleus.shown_tab().and_then(|id| view.store(cx).session(id)).cloned(),
+        _ => None,
+    };
+    let gliding = front.map(|session| session.read(cx).view.gliding.clone()).unwrap_or_default();
     let main = match active {
         Tab::Board => crate::board_view::render(view, &state, window, cx),
         Tab::Session(_) if let Some(session) = watched => div()
@@ -1011,8 +1018,15 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let overlay = matches!(active, Tab::Chat | Tab::Session(_));
     let width = f32::from(notes_width(window));
     let [left_room, right_room] = room(merged(window), width, overlay && left.is_some(), overlay && right.is_some());
-    let spacer = |id: &'static str, room: f32| {
-        div().flex_none().with_spring(id, motion::glide(room), |this, at| this.w(px(at.max(0.0))))
+    let spacer = |id: &'static str, side: usize, room: f32| {
+        let gliding = gliding.clone();
+        div().flex_none().with_spring(id, motion::glide(room), move |this, at| {
+            let width = at.max(0.0);
+            let mut off = gliding.get();
+            off[side] = width - room;
+            gliding.set(off);
+            this.w(px(width))
+        })
     };
     let float = |gutter: Option<AnyElement>, left: bool| {
         gutter.map(|gutter| match overlay {
@@ -1051,7 +1065,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 cx.notify();
             }))
             .children(before)
-            .children(overlay.then(|| spacer("nucleus-room-left", left_room)))
+            .children(overlay.then(|| spacer("nucleus-room-left", 0, left_room)))
             .child(
                 div()
                     .flex_1()
@@ -1062,7 +1076,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                     .items_center()
                     .child(div().w_full().flex_1().min_h_0().child(main)),
             )
-            .children(overlay.then(|| spacer("nucleus-room-right", right_room)))
+            .children(overlay.then(|| spacer("nucleus-room-right", 1, right_room)))
             .children(right)
             .children(after)
             .children(placed)

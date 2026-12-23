@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -30,6 +31,7 @@ pub use nucli_core::terminal::render::{color_table, font};
 
 #[derive(Default)]
 pub struct ViewState {
+    pub gliding: Rc<Cell<[f32; 2]>>,
     pub layout: Option<(Point<Pixels>, Size<Pixels>)>,
     pub(super) viewport: Viewport,
     pub marked: Option<String>,
@@ -113,7 +115,8 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Frame {
         let (font_size, cell) = cell_size(window, cx);
-        let cols = (f32::from(bounds.size.width) / f32::from(cell.width)).floor().max(2.0) as usize;
+        let gliding: f32 = self.session.read(cx).view.gliding.take().iter().sum();
+        let cols = ((f32::from(bounds.size.width) + gliding) / f32::from(cell.width)).floor().max(2.0) as usize;
         let rows = (f32::from(bounds.size.height) / f32::from(cell.height)).floor().max(1.0) as usize;
         let grid =
             super::GridSize { cols, rows, cell_width: f32::from(cell.width), cell_height: f32::from(cell.height) };
