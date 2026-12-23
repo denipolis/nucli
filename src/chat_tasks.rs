@@ -24,7 +24,7 @@ pub struct Tasks {
     pub nested: Vec<Task>,
     pub live: HashSet<String>,
     pub stopped: HashSet<String>,
-    open: bool,
+    pub(crate) open: bool,
     shown: Option<String>,
     managing: Option<String>,
     error: Option<String>,
@@ -528,8 +528,9 @@ pub fn strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
             cx.notify();
         }));
     let tasks = session.chat.background();
+    let born = session.chat.task_list_born();
     let rows = open.then(|| {
-        div()
+        crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
             .id(SharedString::from(format!("chat-tasks-list-{id}")))
             .max_h(px(320.0))
             .overflow_y_scroll()

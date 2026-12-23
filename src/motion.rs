@@ -39,12 +39,22 @@ pub fn glide(target: f32) -> SpringAnimation<f32> {
 }
 
 pub fn since<E: Styled>(element: E, born: Instant, rise: Pixels, window: &mut Window, cx: &App) -> E {
-    let progress = born.elapsed().as_secs_f32() / SLOW.as_secs_f32();
-    if progress >= 1.0 || cx.reduce_motion() {
+    if born.elapsed() >= SLOW || cx.reduce_motion() {
         return element;
     }
     window.request_animation_frame();
-    place(element, ease_out_quint()(progress), rise)
+    place(element, eased(born, SLOW), rise)
+}
+
+pub fn born<E: Styled>(element: E, born: Option<Instant>, duration: Duration, rise: Pixels) -> E {
+    match born.filter(|born| born.elapsed() < duration) {
+        Some(born) => place(element, eased(born, duration), rise),
+        None => element,
+    }
+}
+
+pub fn eased(born: Instant, duration: Duration) -> f32 {
+    ease_out_quint()((born.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0))
 }
 
 fn place<E: Styled>(element: E, delta: f32, rise: Pixels) -> E {

@@ -25,6 +25,7 @@ pub struct AgentView {
     pub expanded: HashSet<usize>,
     pub opened: HashSet<usize>,
     loaded: bool,
+    arrived: Option<(std::ops::Range<usize>, std::time::Instant)>,
 }
 
 impl AgentView {
@@ -54,7 +55,7 @@ impl Chat {
         if agent.loaded && *agent.messages == messages {
             return false;
         }
-        agent.loaded = true;
+        let loaded = std::mem::replace(&mut agent.loaded, true);
         let first = agent
             .messages
             .iter()
@@ -67,6 +68,9 @@ impl Chat {
         let old = agent.list.item_count();
         let row = row.min(old);
         agent.list.splice(row..old, rows.len() - row);
+        if loaded && (old + 1..=old + crate::chat::ARRIVING).contains(&rows.len()) {
+            agent.arrived = Some((old..rows.len(), std::time::Instant::now()));
+        }
         agent.rows = rows;
         true
     }
@@ -100,6 +104,7 @@ impl Session {
             expanded: HashSet::new(),
             opened: HashSet::new(),
             loaded: false,
+            arrived: None,
         });
         cx.notify();
         if self.remote.is_some() {
@@ -147,6 +152,8 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let tick = crate::store::store(cx).read(cx).tick_fast;
     let running = session.subagents.iter().any(|subagent| subagent.id == agent.id);
     let messages = agent.messages.clone();
+    let arrived = agent.arrived.clone();
+    let entering = session.chat.entering.clone();
     let rows = agent.rows.clone();
     let expanded = agent.expanded.clone();
     let opened = agent.opened.clone();
@@ -162,7 +169,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
         true => messages.iter().rposition(|message| message.role != Role::Tool).map_or(0, |index| index + 1),
         false => usize::MAX,
     };
-    let items = list(agent.list.clone(), move |index, _, _| {
+    let items = list(agent.list.clone(), move |index, window, cx| {
         let runs = crate::chat_text::Runs::default();
         let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
         let look = Look {
@@ -177,6 +184,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             edits: &edits,
             subagents: &subagents,
             replies: true,
+            entering: &entering,
             options,
             paint: Paint {
                 theme: &item_theme,
@@ -192,7 +200,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
                 images: &[],
             },
         };
-        match rows.get(index) {
+        let row = match rows.get(index) {
             Some(Row::Message(at)) => crate::chat::bubble(&messages[*at], *at, false, &look),
             Some(Row::Tools(start, end)) => crate::chat::tools(
                 &messages[*start..*end],
@@ -203,6 +211,12 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
                 entity.clone(),
             ),
             None => div().into_any_element(),
+        };
+        match &arrived {
+            Some((range, born)) if range.contains(&index) => {
+                crate::motion::since(div(), *born, crate::motion::FAR, window, cx).child(row).into_any_element()
+            }
+            _ => row,
         }
     })
     .flex_1()

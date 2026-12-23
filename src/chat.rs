@@ -20,6 +20,7 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
 pub(crate) mod codex;
+mod enter;
 pub(crate) mod media;
 mod viz;
 
@@ -281,6 +282,7 @@ pub struct Chat {
     list: Option<ListState>,
     listed_outgoing: usize,
     arrived: Option<(std::ops::Range<usize>, std::time::Instant)>,
+    pub(crate) entering: enter::Entering,
     composer: Option<Entity<TextInput>>,
 }
 
@@ -338,6 +340,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
 }
 
 fn step_prompt(session: &mut Session, down: bool, cx: &mut Context<Session>) {
+    session.chat.entering.stop_glide();
     let Some(list) = &session.chat.list else { return };
     let top = list.logical_scroll_top();
     let (base, inside) = match session.chat.stepped {
@@ -360,6 +363,7 @@ fn step_prompt(session: &mut Session, down: bool, cx: &mut Context<Session>) {
 }
 
 fn page(session: &mut Session, down: bool, cx: &mut Context<Session>) {
+    session.chat.entering.stop_glide();
     let Some(list) = &session.chat.list else { return };
     let step = list.viewport_bounds().size.height * 0.85;
     let top = -list.scroll_px_offset_for_scrollbar().y;
@@ -465,6 +469,10 @@ fn marker(text: &str) -> bool {
 }
 
 impl Chat {
+    pub(crate) fn task_list_born(&self) -> Option<std::time::Instant> {
+        self.entering.born(enter::Part::TaskList)
+    }
+
     pub fn fresh(&self) -> bool {
         self.messages.is_empty() && self.outgoing.is_empty() && self.agent.is_none()
     }
@@ -500,7 +508,9 @@ impl Chat {
     }
 
     pub fn update(&mut self, length: u64, messages: Vec<Message>) {
-        self.length = Some(length);
+        let loaded = self.length.replace(length).is_some();
+        let arrived = self.arrived.clone();
+        let had = self.messages.len();
         let before = self.outgoing.len();
         let first = self
             .messages
@@ -543,8 +553,16 @@ impl Chat {
                 .zip(&rows)
                 .position(|(old, new)| old != new)
                 .unwrap_or(self.rows.len().min(rows.len()));
+            if loaded && rows.len() == self.rows.len() && (had + 1..=had + ARRIVING).contains(&self.messages.len()) {
+                for index in had..self.messages.len() {
+                    self.entering.start(enter::Part::NewCall(index));
+                }
+            }
             self.rows = rows;
             self.relist(row.min(changed));
+            if !loaded {
+                self.arrived = arrived;
+            }
         }
     }
 
@@ -654,6 +672,7 @@ impl Chat {
     }
 
     fn toggle(&mut self, start: usize, row: usize) {
+        self.entering.start(enter::Part::Run(start));
         if let Some(agent) = self.agent.as_mut() {
             if !agent.expanded.remove(&start) {
                 agent.expanded.insert(start);
@@ -670,6 +689,7 @@ impl Chat {
     }
 
     fn toggle_call(&mut self, index: usize, row: usize) {
+        self.entering.start(enter::Part::Call(index));
         if let Some(agent) = self.agent.as_mut() {
             if !agent.opened.remove(&index) {
                 agent.opened.insert(index);
@@ -694,6 +714,7 @@ impl Chat {
             return;
         };
         self.toggle_call(index, row);
+        self.entering.start(enter::Part::Message(index));
     }
 
     fn prompt_rows(&self) -> Vec<usize> {
@@ -1307,6 +1328,7 @@ impl Session {
     }
 
     pub fn reveal_chat_match(&mut self) {
+        self.chat.entering.stop_glide();
         let Some(spot) = self.view.find.as_ref().and_then(|find| self.chat.found.get(find.current)) else { return };
         let row = self.chat.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == spot.message));
         if let (Some(row), Some(list)) = (row, &self.chat.list) {
@@ -2336,6 +2358,7 @@ pub struct Look<'a> {
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
     pub replies: bool,
+    pub(crate) entering: &'a enter::Entering,
     pub options: ChatSettings,
     pub paint: Paint<'a>,
 }
@@ -2600,7 +2623,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
             })
     });
     let panes = open.then(|| {
-        div()
+        crate::motion::born(div(), look.entering.born(enter::Part::Call(index)), crate::motion::BASE, px(0.0))
             .ml(px(20.0))
             .flex()
             .flex_col()
@@ -2759,6 +2782,7 @@ pub(crate) fn transcript(
         opened: &opened,
         edits: &edits,
         subagents: &[],
+        entering: &Default::default(),
         replies: false,
         options: crate::settings::here(cx).chat,
         paint: Paint {
@@ -2798,6 +2822,7 @@ pub(crate) fn sample(
         opened: &opened,
         edits: &edits,
         subagents: &[],
+        entering: &Default::default(),
         replies: false,
         options,
         paint: Paint {
@@ -2860,6 +2885,7 @@ impl gpui::Render for ChatPreview {
             opened: &chat.opened,
             edits: &edits,
             subagents: &[],
+            entering: &Default::default(),
             replies: true,
             options: crate::settings::here(cx).chat,
             paint: Paint {
@@ -2977,8 +3003,10 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             session.chat.files_open = !session.chat.files_open;
             cx.notify();
         }));
+    let born = session.chat.entering.born(enter::Part::EditList);
     let rows = open.then(|| {
-        div().id(SharedString::from(format!("chat-edits-list-{id}"))).max_h(px(160.0)).overflow_y_scroll().children(
+        let list = crate::motion::born(div(), born, crate::motion::BASE, px(0.0));
+        list.id(SharedString::from(format!("chat-edits-list-{id}"))).max_h(px(160.0)).overflow_y_scroll().children(
             files.into_iter().enumerate().map(|(index, (file, added, removed))| {
                 let path = PathBuf::from(&file);
                 let shown = file.strip_prefix(&project).unwrap_or(&file).to_string();
@@ -3136,13 +3164,21 @@ pub fn tools(
         });
     let step = calls.last().filter(|_| live && !open).and_then(|call| subagent_step(call, look));
     let body = open.then(|| {
-        div()
+        crate::motion::born(div(), look.entering.born(enter::Part::Run(start)), crate::motion::BASE, px(0.0))
             .w_full()
             .ml(px(10.0))
             .pl(px(4.0))
             .border_l_1()
             .border_color(theme.border)
-            .children(messages.iter().enumerate().map(|(offset, message)| call(message, start + offset, row, look)))
+            .children(messages.iter().enumerate().map(|(offset, message)| {
+                let born = look.entering.born(enter::Part::NewCall(start + offset));
+                crate::motion::born(div(), born, crate::motion::SLOW, px(0.0)).child(call(
+                    message,
+                    start + offset,
+                    row,
+                    look,
+                ))
+            }))
     });
     div()
         .w_full()
@@ -3235,10 +3271,11 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             let paint = Paint { images: &numbered, ..look.paint.clone() };
             let lines = message.text.lines().take(folded.unwrap_or(total)).enumerate().map(|(line, text)| {
                 let key = (!pending).then_some((index, line, 0));
-                match crate::chat_text::quoted(text) {
+                let shown = match crate::chat_text::quoted(text) {
                     Some(quote) => quote_line(run(quote, key, false, &paint), theme),
                     None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
-                }
+                };
+                unfolded(shown, index, line, kept, look)
             });
             let fold = kept.filter(|_| !pending).map(|_| {
                 let session = look.paint.session.clone();
@@ -3403,11 +3440,12 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
         Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint, false, None).into_any_element(),
         _ => div()
             .children(shown.into_iter().enumerate().map(|(line, text)| {
-                div().min_h(px(4.0)).child(if text.contains('\x1b') {
+                let shown = div().min_h(px(4.0)).child(if text.contains('\x1b') {
                     ansi(text, theme)
                 } else {
                     run(text, Some((index, first + line, 0)), false, &look.paint)
-                })
+                });
+                unfolded(shown, index, line, kept, look)
             }))
             .into_any_element(),
     };
@@ -3455,6 +3493,11 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
                 .child(format!("{} copy", icons::COPY))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain(&text)))),
         )
+}
+
+fn unfolded(element: gpui::Div, index: usize, line: usize, kept: Option<usize>, look: &Look) -> gpui::Div {
+    let born = look.entering.born(enter::Part::Message(index)).filter(|_| kept.is_some_and(|kept| line >= kept));
+    crate::motion::born(element, born, crate::motion::BASE, px(0.0))
 }
 
 fn turn_footer(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
@@ -4147,6 +4190,9 @@ fn composer_box(
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
+    let entering = |part| session.chat.entering.born(part);
+    let (reply_born, attached_born) = (entering(enter::Part::Reply), entering(enter::Part::Attachments));
+    let completion_born = entering(enter::Part::Completion);
     let id = session.id.clone();
     let claude = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Claude);
     let mode = mode.or_else(|| claude.then(|| "default mode".to_string())).filter(|_| session.subagent.is_none());
@@ -4211,7 +4257,7 @@ fn composer_box(
             let first = reply.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().to_string();
             let more = reply.lines().count().saturating_sub(1);
             this.child(
-                div()
+                crate::motion::born(div(), reply_born, crate::motion::FAST, px(0.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -4242,9 +4288,13 @@ fn composer_box(
             )
         })
         .when(!attachments.is_empty(), |this| {
-            this.child(div().flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
+            let row = crate::motion::born(div(), attached_born, crate::motion::FAST, px(0.0));
+            this.child(row.flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
         })
-        .children(completion_list(session, theme, cx))
+        .children(
+            completion_list(session, theme, cx)
+                .map(|list| crate::motion::born(div(), completion_born, crate::motion::FAST, px(0.0)).child(list)),
+        )
         .child(div().px(px(12.0)).pt(px(10.0)).pb(px(12.0)).child(composer))
         .child(
             div()
@@ -4393,6 +4443,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let options = settings.chat;
     let (size, line) = settings.chat_text();
     session.chat.lay_out(options, size);
+    session.chat.entering.begin(cx);
     let composer = session.composer(cx);
     composer.update(cx, |composer, _| {
         composer.max_lines = options.input_lines();
@@ -4451,16 +4502,18 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             let _ = weak.update(cx, |session, cx| {
                 session.chat.stepped = None;
                 session.chat.selection.menu = None;
+                session.chat.entering.stop_glide();
                 cx.notify();
             });
         });
     }
+    session.chat.entering.glide(&list_state, window);
     let top = list_state.logical_scroll_top();
     if session.chat.drawn != Some(top) {
         session.chat.drawn = Some(top);
         window.request_animation_frame();
     }
-    let behind = behind(&list_state);
+    let behind = behind(&list_state) && !session.chat.entering.gliding();
     if !behind {
         session.chat.unseen = 0;
     }
@@ -4516,6 +4569,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
     let arrived = session.chat.arrived.clone();
+    let entering = std::rc::Rc::new(session.chat.entering.clone());
     let items = list(list_state.clone(), move |index, window, cx| {
         let sent = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at));
         let sending = sent.is_some_and(|sent| sent.now);
@@ -4530,6 +4584,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             opened: &opened,
             edits: &edits,
             subagents: &subagents,
+            entering: &entering,
             replies: true,
             options,
             paint: Paint {
@@ -4572,10 +4627,19 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .flex_1()
     .min_h_0();
     let status = status(session, &lines, &theme, cx);
+    let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
+    let latest_born = session.chat.entering.show(enter::Part::Latest, behind);
     let agent = crate::chat_agent::body(session, &theme, cx);
+    let agent_born = session.chat.entering.show(enter::Part::Agent, agent.is_some());
     let fresh = session.chat.fresh();
     let body = if let Some(agent) = agent {
-        agent
+        crate::motion::born(div(), agent_born, crate::motion::SLOW, crate::motion::FAR)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(agent)
+            .into_any_element()
     } else if fresh {
         empty(session, &theme, cx)
     } else {
@@ -4613,27 +4677,25 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     }))
             }))
             .when(behind, |this| {
-                this.child(
-                    div()
-                        .id(SharedString::from(format!("chat-latest-{}", session.id)))
-                        .absolute()
-                        .bottom(px(12.0))
-                        .right(px(14.0))
-                        .px(px(8.0))
-                        .border_1()
-                        .border_color(if unseen > 0 { theme.accent } else { theme.border })
-                        .bg(theme.elevated)
-                        .text_color(if unseen > 0 { theme.accent } else { theme.muted })
-                        .hover(|style| style.bg(theme.hover))
-                        .child(if unseen > 0 { format!("↓ {unseen} new") } else { "↓ latest".to_string() })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |session, _, _, cx| {
-                            to_latest(&jump);
-                            session.chat.stepped = None;
-                            session.chat.unseen = 0;
-                            cx.notify();
-                        })),
-                )
+                let button = div()
+                    .id(SharedString::from(format!("chat-latest-{}", session.id)))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(if unseen > 0 { theme.accent } else { theme.border })
+                    .bg(theme.elevated)
+                    .text_color(if unseen > 0 { theme.accent } else { theme.muted })
+                    .hover(|style| style.bg(theme.hover))
+                    .child(if unseen > 0 { format!("↓ {unseen} new") } else { "↓ latest".to_string() })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |session, _, _, cx| {
+                        session.chat.entering.glide_to_latest(&jump);
+                        to_latest(&jump);
+                        session.chat.stepped = None;
+                        session.chat.unseen = 0;
+                        cx.notify();
+                    }));
+                let shown = crate::motion::born(div(), latest_born, crate::motion::FAST, px(0.0)).child(button);
+                this.child(div().absolute().bottom(px(12.0)).right(px(14.0)).child(shown))
             })
             .into_any_element()
     };
@@ -4644,7 +4706,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .gap(px(8.0))
         .px(px(14.0))
         .py(px(2.0))
-        .children(status.map(|(text, color)| div().flex_1().min_w_0().truncate().text_color(color).child(text)))
+        .children(status.map(|(text, color)| {
+            let line = crate::motion::born(div(), status_born, crate::motion::FAST, px(0.0));
+            line.flex_1().min_w_0().truncate().text_color(color).child(text)
+        }))
         .when(nucleus && session.exit.is_some(), |this| {
             this.child(
                 div()
@@ -4655,6 +4720,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
             )
         });
+    let listing = session.chat.tasks.open && asked.is_none();
+    session.chat.entering.show(enter::Part::TaskList, listing);
+    let filing = session.chat.files_open && asked.is_none();
+    session.chat.entering.show(enter::Part::EditList, filing);
     let edits = (asked.is_none() && options.edited_files).then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let blocked = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy);
@@ -4677,11 +4746,28 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .child(format!("? {label} · answer"))
                 .on_click(cx.listener(|session, _, _, cx| session.input(b"\x1b[1;2D", cx)))
         });
-    let input = match asked {
-        Some((top, last)) => {
-            let marked = |row| session.terminal.marked(row);
-            question(&lines, top, last, (session.terminal.size().cols, session.is_codex()), marked, &theme, cx)
-        }
+    let card = asked.map(|(top, last)| {
+        let marked = |row| session.terminal.marked(row);
+        question(&lines, top, last, (session.terminal.size().cols, session.is_codex()), marked, &theme, cx)
+    });
+    let entering = &mut session.chat.entering;
+    let tasks = entering.enter(enter::Part::Tasks, tasks, crate::motion::BASE, crate::motion::FAR);
+    let edits = entering.enter(enter::Part::Edits, edits, crate::motion::BASE, crate::motion::FAR);
+    let notice = entering.enter(enter::Part::CacheDialog, notice, crate::motion::BASE, crate::motion::FAR);
+    let pending_questions = pending_questions.map(IntoElement::into_any_element);
+    let pending_questions =
+        entering.enter(enter::Part::PendingQuestions, pending_questions, crate::motion::BASE, crate::motion::FAR);
+    let approval = entering.enter(enter::Part::Approval, approval, crate::motion::BASE, crate::motion::FAR);
+    let card = entering.enter(enter::Part::Question, card, crate::motion::BASE, crate::motion::FAR);
+    let replying = session.chat.reply.is_some();
+    let attached = !session.chat.attachments.is_empty() || !image_words(&composer.read(cx).text).is_empty();
+    session.chat.entering.show(enter::Part::Reply, replying);
+    session.chat.entering.show(enter::Part::Attachments, attached);
+    session.chat.entering.show(enter::Part::Completion, session.chat.completion.is_some());
+    let selecting = session.chat.selection.menu.is_some() && session.chat.selection.ordered().is_some();
+    session.chat.entering.show(enter::Part::Selection, selecting);
+    let input = match card {
+        Some(card) => card,
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
     let header = crate::subagents::header(session, &theme, cx);
@@ -4699,6 +4785,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .children(pending_questions)
         .children(approval)
         .child(input);
+    let loaded = session.chat.length.is_some();
+    session.chat.entering.end(loaded, window);
     let tint = theme.hover;
     div()
         .id(SharedString::from(format!("chat-{id}")))
@@ -4732,6 +4820,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         list.set_offset_from_scrollbar(list.scroll_px_offset_for_scrollbar() + delta);
                         session.chat.stepped = None;
                         session.chat.selection.menu = None;
+                        session.chat.entering.stop_glide();
                         cx.notify();
                     }))
                 })
@@ -4837,15 +4926,23 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
                 .on_click(cx.listener(|session, _, window, cx| session.reply_selection(window, cx))),
         )
         .child(button(icons::COPY, "copy").on_click(cx.listener(|session, _, _, cx| session.copy_selection(cx))));
-    let anchored = gpui::anchored()
-        .position(position + gpui::point(px(0.0), px(14.0)))
-        .snap_to_window_with_margin(px(8.0))
-        .child(menu);
+    let anchored =
+        gpui::anchored().position(position + gpui::point(px(0.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(
+            div().child(
+                crate::motion::born(
+                    div(),
+                    session.chat.entering.born(enter::Part::Selection),
+                    crate::motion::FAST,
+                    crate::motion::NEAR,
+                )
+                .child(menu),
+            ),
+        );
     Some(gpui::deferred(anchored).with_priority(1).into_any_element())
 }
 
 const FRESH_COLUMN: f32 = 720.0;
-const ARRIVING: usize = 4;
+pub(crate) const ARRIVING: usize = 4;
 
 pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
     div()
