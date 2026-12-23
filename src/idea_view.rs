@@ -1215,9 +1215,16 @@ fn idea_rows(
     let mark = idea_mark(view, idea, color, format!("idea-mark-{}-{}", note.name, idea.id).into(), cx);
     let open = idea.status.open();
     let checking = idea.checking().then(|| div().text_color(theme.faint).child("checking"));
-    let value = div().flex().gap(px(note_ui::GAP)).children(checking).children(badge(view, state, idea, cx));
+    let badge = badge(view, state, idea, cx);
+    let covers = checking.is_some() || badge.is_some();
+    let value = div().flex().gap(px(note_ui::GAP)).children(checking).children(badge);
     let reply = Reply::new(state, &idea.id, format!("idea: {}", idea.title()), cx);
-    let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx).into_any_element());
+    let button = reply.as_ref().map(|reply| {
+        let button = reply.button(format!("reply-{id}"), cx);
+        button
+            .when(covers, |button| button.invisible().group_hover(id.clone(), |style| style.visible()))
+            .into_any_element()
+    });
     let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
     let mut actions: Vec<AnyElement> = button.into_iter().collect();
     if open && !crate::nucleus::watch_only(view, cx) {
