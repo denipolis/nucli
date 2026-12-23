@@ -438,7 +438,7 @@ fn agent_line(
     let trail = note_ui::trail(
         div().flex().items_center().gap(px(note_ui::GAP)).text_color(color).children(shown.status_time).child(glyph),
     );
-    let size = crate::settings::get(cx).ui_font_size();
+    let size = crate::settings::here(cx).ui_font_size();
     div()
         .id(SharedString::from(format!("board-agent-{key}")))
         .tooltip(ui::tooltip(shown.tooltip))

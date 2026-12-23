@@ -275,7 +275,7 @@ fn choose(
         .collect();
     let spot = view.settings.as_ref().and_then(|page| page.spots.borrow().get(row).copied()).unwrap_or_default();
     let below = point(spot.left(), spot.bottom() + px(2.0));
-    let width = f32::from(spot.size.width).max(settings::get(cx).ui_font_size() * 26.0);
+    let width = f32::from(spot.size.width).max(settings::within(window, cx).ui_font_size() * 26.0);
     let palette = cx.new(|cx| Palette::new(title, "type to filter", items, initial, cx).dropdown(below, width));
     view.show_palette(palette, window, cx);
 }

@@ -111,7 +111,7 @@ impl Render for FontPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let current = self.current(cx);
-        let line = px((settings::get(cx).ui_font_size() * 1.5).round() + 4.0);
+        let line = px(settings::here(cx).ui_line(1.5) + 4.0);
         let field = div()
             .id("font-field")
             .flex()

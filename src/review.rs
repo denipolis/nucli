@@ -337,7 +337,7 @@ fn next_action(view: &mut WorkspaceView, id: u64, stage: bool, window: &mut Wind
             }
         }
     };
-    let theme = ui::theme(cx);
+    let theme = view.theme(cx);
     let confirm = finish.clone();
     let first = palette::Item::new("Confirm without a next action", move |view, window, cx| {
         confirm(view.prompt_text.trim().to_string(), view, window, cx)

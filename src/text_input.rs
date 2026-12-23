@@ -1066,7 +1066,7 @@ impl TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = settings::get(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size();
         div()
             .relative()
             .key_context(if self.multiline { "TextInput multiline" } else { "TextInput" })
@@ -1074,7 +1074,7 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .font_family(FONT)
             .text_size(px(size))
-            .line_height(px((size * 1.6).round()))
+            .line_height(px(settings::here(cx).ui_line(1.6)))
             .w_full()
             .overflow_hidden()
             .when(!self.multiline, |this| {

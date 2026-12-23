@@ -720,7 +720,10 @@ impl Store {
         }
     }
 
-    pub fn terminal_shell(&self, cx: &App) -> String {
+    pub fn terminal_shell(&self, workspace: &str, cx: &App) -> String {
+        if let Some(shell) = settings::of(cx, workspace).default_shell() {
+            return shell.path.clone();
+        }
         let shells = &settings::get(cx).shells;
         self.last_shell
             .clone()
@@ -771,7 +774,9 @@ impl Store {
                 spec.shell_name = Some(shell.name.clone());
                 (spec, false)
             }
-            Launcher::Terminal => (spec(Kind::Terminal, None, Some(self.terminal_shell(cx)), None, false, cwd), true),
+            Launcher::Terminal => {
+                (spec(Kind::Terminal, None, Some(self.terminal_shell(workspace, cx)), None, false, cwd), true)
+            }
         };
         spec.workspace = workspace.to_string();
         let id = self.spawn(spec, cx)?;
@@ -810,7 +815,7 @@ impl Store {
     }
 
     pub fn spawn(&mut self, spec: Spec, cx: &mut Context<Self>) -> Option<String> {
-        let size = session::default_size(cx);
+        let size = session::default_size(settings::of(cx, &spec.workspace));
         let entity = match Session::spawn(spec, size, cx) {
             Ok(entity) => entity,
             Err(error) => {
@@ -867,12 +872,22 @@ impl Store {
             SessionEvent::Changed => cx.notify(),
             SessionEvent::Exited(_) if entity.read(cx).idea_fork => self.refresh_forks(cx),
             SessionEvent::Exited(Some(0)) if entity.read(cx).nucleus => cx.notify(),
-            SessionEvent::Exited(Some(0)) => self.remove_tab(&id, cx),
             SessionEvent::Exited(code) => {
-                let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
                 let session = entity.read(cx);
                 let failed = session.kind == Kind::Agent && session.remote.is_none();
-                self.mark_attention(&id, failed.then_some(Event::Failed), text, cx);
+                let closes = if session.remote.is_some() || session.nucleus || session.subagent.is_some() {
+                    *code == Some(0)
+                } else {
+                    let workspace = self.workspace_of(&id).map(|workspace| workspace.id.as_str()).unwrap_or_default();
+                    settings::of(cx, workspace).tabs.closes(*code, session.started.elapsed().unwrap_or_default())
+                };
+                if *code != Some(0) {
+                    let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
+                    self.mark_attention(&id, failed.then_some(Event::Failed), text, cx);
+                }
+                if closes {
+                    self.remove_tab(&id, cx);
+                }
                 cx.notify();
             }
             SessionEvent::Attention(event, text) => self.mark_attention(&id, Some(*event), text.clone(), cx),
@@ -965,6 +980,9 @@ impl Store {
             && let Some(session) = self.sessions.get(id)
         {
             session.update(cx, |session, cx| session.mark_seen(cx));
+            if crate::uplink::is_mirror(id) {
+                session.update(cx, |session, cx| session.apply_look(Some(workspace), cx));
+            }
         }
         let Some(target) = self.workspace_mut(workspace) else { return };
         target.touch_mru();

@@ -68,7 +68,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     let store = view.store(cx);
     let tick = store.tick_fast;
     let last_launcher = store.last_launcher.clone();
-    let shell = if remote { String::new() } else { store.terminal_shell(cx) };
+    let shell = if remote { String::new() } else { store.terminal_shell(&view.workspace, cx) };
     let conversations = store.conversations_for(&project.path).cloned();
     let tab_infos: Vec<crate::sidebar::TabInfo> = project
         .tabs

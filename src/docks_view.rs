@@ -47,7 +47,7 @@ fn expand_chevron(dock: Dock) -> &'static str {
 }
 
 fn strip_width(cx: &App) -> f32 {
-    (settings::get(cx).ui_font_size() * 2.2).round()
+    settings::here(cx).ui_line(2.2)
 }
 
 pub fn render(
@@ -303,7 +303,7 @@ fn header(
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = ui::theme(cx);
-    let char_width = settings::get(cx).ui_font_size() * 0.6;
+    let char_width = settings::here(cx).ui_font_size() * 0.6;
     let needed = 38.0
         + views.iter().map(|item| 16.0 + char_width * (1 + item.title().len()) as f32).sum::<f32>()
         + 6.0 * views.len().saturating_sub(1) as f32;

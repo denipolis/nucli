@@ -930,7 +930,7 @@ pub fn agent_rows(
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
-    let size = crate::settings::get(cx).ui_font_size();
+    let size = crate::settings::here(cx).ui_font_size();
     let Some(shown) = described(view, state, agent.tab, agent.idea, cx) else { return Vec::new() };
     let (done, total) = agent.progress;
     let tab = crate::store::store(cx).read(cx).session(agent.tab).is_some().then(|| agent.tab.to_string());

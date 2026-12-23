@@ -16,6 +16,7 @@ use crate::update::Phase;
 use crate::window::WorkspaceView;
 
 const TRAFFIC_LIGHT_CENTER: f32 = 17.0;
+pub const PARTS: [(&str, &str); 4] = [("status", "Status"), ("mode", "Mode"), ("usage", "Usage"), ("awake", "Awake")];
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -414,6 +415,7 @@ fn keep_awake(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     let remote = view.state(cx).is_some_and(|state| state.host.is_some());
     let catalog = crate::uplink::remote_actions::keep_awake_catalog(&view.workspace, cx);
     let on = if remote { catalog.and_then(|catalog| catalog.keep_awake) } else { Some(crate::awake::is_on(cx)) };
+    let for_work = !remote && on == Some(false) && crate::awake::is_held(cx);
     let control = !remote || catalog.is_some_and(|catalog| catalog.keep_awake_request().is_some());
     let tip = match (remote, on, control) {
         (true, None, _) => "Remote Keep awake unavailable",
@@ -422,9 +424,10 @@ fn keep_awake(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
         (true, Some(true), true) => "Turn off remote Keep awake",
         (true, Some(false), true) => "Turn on remote Keep awake",
         (_, Some(true), _) => "Keeping the computer awake",
+        _ if for_work => "Keeping the computer awake while agents work",
         _ => "Keep the computer awake",
     };
-    let active = on == Some(true);
+    let active = on == Some(true) || for_work;
     div()
         .id("keep-awake")
         .occlude()
@@ -502,9 +505,13 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .is_some_and(|key| crate::uplink::uplink(cx).is_none_or(|uplink| !uplink.read(cx).links.contains_key(&key)));
     let name = view.state(cx).map(|state| state.title()).unwrap_or_default();
     let name = if offline { format!("{name} · offline") } else { name };
-    let height = px((settings::get(cx).ui_font_size() * 2.4).round());
+    let height = px(settings::here(cx).ui_line(2.4));
     let client_decorated = matches!(window.window_decorations(), gpui::Decorations::Client { .. });
-    let status = status(view, cx);
+    let settings = settings::here(cx);
+    let shows = |part: &str| !settings.titlebar_hidden.iter().any(|hidden| hidden == part);
+    let [shows_status, shows_mode, shows_usage, shows_awake] = PARTS.map(|(id, _)| shows(id));
+    let color = if settings.titlebar_color { theme.tinted_bar() } else { theme.surface };
+    let status = shows_status.then(|| status(view, cx));
     let menus = (!cfg!(target_os = "macos")).then(|| menu_bar(view, cx).when(cfg!(windows), |this| this.ml(px(8.0))));
     div()
         .id("titlebar")
@@ -517,7 +524,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .px(px(if cfg!(windows) { 0.0 } else { 8.0 }))
         .gap(px(10.0))
         .when(cfg!(windows), |this| this.window_control_area(WindowControlArea::Drag))
-        .bg(theme.surface)
+        .bg(color)
         .border_b_1()
         .border_color(theme.border)
         .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.dragging_titlebar = true))
@@ -559,7 +566,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 )
                 .when(!cfg!(target_os = "macos"), |this| this.h_full().items_center()),
         )
-        .children(mode_switch(view, height, cx))
+        .children(shows_mode.then(|| mode_switch(view, height, cx)).flatten())
         .child(
             div()
                 .flex()
@@ -567,10 +574,10 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .h_full()
                 .items_center()
                 .justify_end()
-                .child(status)
+                .children(status)
                 .children(update(view, cx))
-                .children(crate::usage_view::button(view, window, cx))
-                .child(keep_awake(view, cx))
+                .children(shows_usage.then(|| crate::usage_view::button(view, window, cx)).flatten())
+                .children(shows_awake.then(|| keep_awake(view, cx)))
                 .when(client_decorated, |this| {
                     let control = |id: &'static str, glyph: &'static str| {
                         div()

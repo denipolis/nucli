@@ -408,8 +408,8 @@ fn mode_tiles(current: &Settings, custom: &[CustomTheme], theme: &Theme) -> Div 
         (Appearance::Light, "Light", "always light"),
         (Appearance::Dark, "Dark", "always dark"),
     ];
-    let light = crate::theme::resolve(&current.theme, false, custom);
-    let dark = crate::theme::resolve(&current.theme, true, custom);
+    let light = current.resolve_theme(false, custom);
+    let dark = current.resolve_theme(true, custom);
     div().flex().gap(px(8.0)).children(modes.map(|(mode, label, hint)| {
         let selected = current.appearance == mode;
         let preview = match mode {
@@ -678,7 +678,7 @@ impl Onboarding {
         let body = match step {
             Step::Appearance => vec![
                 section("Theme", "colors", &theme).into_any_element(),
-                settings_view::look::theme_cards(None, &theme, cx).into_any_element(),
+                settings_view::look::starting_themes(&theme, cx).into_any_element(),
                 section("Mode", "light or dark", &theme).mt(px(12.0)).into_any_element(),
                 mode_tiles(&current, &custom, &theme).into_any_element(),
             ],
@@ -838,7 +838,7 @@ fn list(
 impl Render for Onboarding {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let ui_size = settings::get(cx).ui_font_size();
+        let ui_size = settings::here(cx).ui_font_size();
         let content = match position(self.step) {
             Some(index) => self.steps(index, cx),
             None => self.welcome(cx),
@@ -853,7 +853,7 @@ impl Render for Onboarding {
             .text_color(theme.text)
             .font_family(FONT)
             .text_size(px(ui_size))
-            .line_height(px((ui_size * 1.5).round()))
+            .line_height(px(settings::get(cx).ui_line(1.5)))
             .on_key_down(cx.listener(Self::key_down))
             .child(content)
             .when(cfg!(target_os = "macos"), |this| {

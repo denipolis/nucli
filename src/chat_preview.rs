@@ -78,7 +78,7 @@ fn fit(width: u32, height: u32) -> (f32, f32) {
 
 fn frame(cx: &App) -> gpui::Div {
     let theme = ui::theme(cx);
-    let size = crate::settings::get(cx).ui_font_size();
+    let size = crate::settings::here(cx).ui_font_size();
     div()
         .occlude()
         .font_family(crate::settings::FONT)
@@ -121,7 +121,7 @@ pub struct FilePreview {
 impl Render for FilePreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let size = crate::settings::get(cx).ui_font_size();
+        let size = crate::settings::here(cx).ui_font_size();
         let (runs, tabs, links) = (Runs::default(), Tabs::default(), Default::default());
         let paint = Paint {
             theme: &theme,

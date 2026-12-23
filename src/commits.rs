@@ -529,7 +529,7 @@ impl CommitTooltip {
 impl Render for CommitTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let size = crate::settings::get(cx).ui_font_size();
+        let size = crate::settings::here(cx).ui_font_size();
         let time = UNIX_EPOCH + Duration::from_secs(self.commit.time.max(0) as u64);
         let details = self.details.clone();
         let message = details.as_ref().map(|details| details.message.clone()).unwrap_or(self.commit.subject.clone());
@@ -550,7 +550,7 @@ impl Render for CommitTooltip {
             .p(px(10.0))
             .font_family(crate::settings::FONT)
             .text_size(px(size))
-            .line_height(px((size * 1.5).round()))
+            .line_height(px(crate::settings::here(cx).ui_line(1.5)))
             .bg(theme.elevated)
             .border_1()
             .border_color(theme.border)
@@ -623,13 +623,13 @@ impl Render for CommitsPanel {
         }
         let rows = self.rows();
         let count = rows.len();
-        let line = px((crate::settings::get(cx).ui_font_size() * 1.7).round());
+        let line = px(crate::settings::here(cx).ui_line(1.7));
         uniform_list(
             "commits-list",
             count,
             cx.processor(move |panel: &mut CommitsPanel, range: std::ops::Range<usize>, _, cx| {
                 let theme = ui::theme(cx);
-                let age_width = px((crate::settings::get(cx).ui_font_size() * 0.6 * 4.0).ceil());
+                let age_width = px((crate::settings::here(cx).ui_font_size() * 0.6 * 4.0).ceil());
                 range
                     .map(|index| match rows[index].clone() {
                         Row::Note(text) => div()

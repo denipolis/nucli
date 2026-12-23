@@ -283,7 +283,7 @@ fn parent(path: &str) -> String {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
-        let line = px((crate::settings::get(cx).ui_font_size() * 1.7).round());
+        let line = px(crate::settings::here(cx).ui_line(1.7));
         uniform_list(
             "files-list",
             count,

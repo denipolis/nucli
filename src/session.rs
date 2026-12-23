@@ -151,9 +151,9 @@ fn pick_title(title: Option<&str>, task: Option<&str>, profile: Option<&str>) ->
     })
 }
 
-pub fn default_size(cx: &App) -> GridSize {
-    let size = settings::get(cx).font_size();
-    GridSize { cols: 100, rows: 30, cell_width: size * 0.6, cell_height: size * settings::get(cx).line_height() }
+pub fn default_size(settings: &settings::Settings) -> GridSize {
+    let size = settings.font_size();
+    GridSize { cols: 100, rows: 30, cell_width: size * 0.6, cell_height: size * settings.line_height() }
 }
 
 pub fn is_working(running: bool, activity: Activity, output_age: Option<std::time::Duration>) -> bool {
@@ -189,8 +189,8 @@ impl Session {
         let options = settings.terminal.clone();
         profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
-        let settings = settings::get(cx);
-        let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
+        let settings = settings::of(cx, &spec.workspace);
+        let cursor = terminal::cursor_style(settings.cursor, settings.blinks());
         let (mut terminal, events) = Terminal::spawn(launch, size, cursor)?;
         terminal.set_history(options.scrollback());
         terminal.set_prompt_at_bottom(options.prompt_at_bottom, false);
@@ -200,7 +200,7 @@ impl Session {
             let mark = terminal::RESTORED_MARK;
             terminal.feed(format!("\x1b[2m{body}\x1b[0m\r\n\x1b[2m{mark}\x1b[0m\r\n").as_bytes());
         }
-        Ok(Session::create(id, spec.kind, terminal, events, cx, |session| {
+        Ok(Session::create(id, spec.kind, Some(spec.workspace.clone()), terminal, events, cx, |session| {
             session.profile = spec.profile.as_ref().map(|profile| profile.name.clone());
             session.agent = spec.profile.as_ref().and_then(AgentProfile::kind);
             session.shell = spec.shell.clone();
@@ -228,9 +228,9 @@ impl Session {
         cx: &mut App,
     ) -> (Entity<Session>, std::sync::mpsc::Sender<terminal::Feed>) {
         let settings = settings::get(cx);
-        let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
-        let (terminal, events, feeds) = Terminal::mirror(default_size(cx), cursor, requests);
-        let entity = Session::create(id, tab.kind, terminal, events, cx, |session| {
+        let cursor = terminal::cursor_style(settings.cursor, settings.blinks());
+        let (terminal, events, feeds) = Terminal::mirror(default_size(settings), cursor, requests);
+        let entity = Session::create(id, tab.kind, None, terminal, events, cx, |session| {
             session.remote = Some(remote);
             session.apply_remote(tab);
         });
@@ -240,6 +240,7 @@ impl Session {
     fn create(
         id: String,
         kind: Kind,
+        workspace: Option<String>,
         terminal: Terminal,
         mut events: futures::channel::mpsc::UnboundedReceiver<Event>,
         cx: &mut App,
@@ -257,7 +258,7 @@ impl Session {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_millis(530)).await;
                     let alive = this.update(cx, |session, cx| {
-                        if session.view.focused && settings::get(cx).cursor_blink && session.exit.is_none() {
+                        if session.view.focused && session.view.blinks && session.exit.is_none() {
                             session.view.cursor_hidden = !session.view.cursor_hidden;
                             cx.notify();
                         }
@@ -323,7 +324,7 @@ impl Session {
                 _events: task,
             };
             setup(&mut session);
-            session.apply_theme(cx);
+            session.apply_look(workspace.as_deref(), cx);
             session
         })
     }
@@ -339,11 +340,11 @@ impl Session {
         cx: &mut App,
     ) -> Entity<Session> {
         let settings = settings::get(cx);
-        let cursor = terminal::cursor_style(settings.cursor, settings.cursor_blink);
-        let (terminal, events, _feeds) = Terminal::mirror(default_size(cx), cursor, Box::new(|_| {}));
+        let cursor = terminal::cursor_style(settings.cursor, settings.blinks());
+        let (terminal, events, _feeds) = Terminal::mirror(default_size(settings), cursor, Box::new(|_| {}));
         let (profile, agent, project, running_agent) = inherited;
         let description = description.to_string();
-        Session::create(link.id.clone(), Kind::Agent, terminal, events, cx, move |session| {
+        Session::create(link.id.clone(), Kind::Agent, None, terminal, events, cx, move |session| {
             session.name = Some(description);
             session.profile = profile;
             session.agent = agent;
@@ -438,7 +439,9 @@ impl Session {
                 self.exit = Some(code);
                 self.activity = Activity::Idle;
                 self.finish_codex_delivery(code, cx);
-                if code != Some(0) {
+                let own = self.remote.is_none() && !self.nucleus && !self.idea_fork && self.subagent.is_none();
+                let kept = own && self.settings(cx).tabs.close_on_exit == settings::CloseOnExit::Never;
+                if code != Some(0) || kept {
                     let text = match code {
                         Some(code) => format!("\r\n\x1b[2m[process exited with code {code}]\x1b[0m\r\n"),
                         None => "\r\n\x1b[2m[process exited]\x1b[0m\r\n".to_string(),
@@ -451,9 +454,13 @@ impl Session {
         }
     }
 
-    pub fn options<'a>(&self, cx: &'a App) -> &'a settings::TerminalSettings {
+    fn settings<'a>(&self, cx: &'a App) -> &'a settings::Settings {
         let workspace = crate::store::store(cx).read(cx).workspace_of(&self.id);
-        &workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, &workspace.id)).terminal
+        workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, &workspace.id))
+    }
+
+    pub fn options<'a>(&self, cx: &'a App) -> &'a settings::TerminalSettings {
+        &self.settings(cx).terminal
     }
 
     pub fn display_title(&self) -> String {
@@ -484,6 +491,14 @@ impl Session {
         is_working(self.is_running(), self.activity, self.output_age())
     }
 
+    pub fn is_agent_at_work(&self) -> bool {
+        self.remote.is_none()
+            && self.subagent.is_none()
+            && self.is_running()
+            && (self.kind == Kind::Agent || self.running_agent.is_some())
+            && self.activity == Activity::Working
+    }
+
     pub fn shown_activity(&self) -> Activity {
         if self.working() { Activity::Working } else { self.activity }
     }
@@ -512,16 +527,18 @@ impl Session {
             && self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire) == 0
     }
 
-    pub fn apply_theme(&mut self, cx: &App) {
+    pub fn apply_look(&mut self, workspace: Option<&str>, cx: &App) {
+        let settings = workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, workspace));
         let custom = crate::theme::custom(cx);
         let own =
-            self.profile_theme(cx).map(|id| std::rc::Rc::new(crate::theme::resolve(&id, ui::system_dark(cx), custom)));
-        let theme = own.clone().unwrap_or_else(|| ui::theme(cx));
+            self.profile_theme(cx).map(|id| std::rc::Rc::new(crate::theme::resolve(&id, settings.is_dark(cx), custom)));
+        let theme = own.clone().unwrap_or_else(|| ui::theme_of(workspace, cx));
         self.terminal.set_colors(terminal::view::color_table(&theme));
         self.view.theme = own;
-        let settings = settings::get(cx);
+        self.view.blinks = settings.blinks();
+        self.view.cursor_hidden &= self.view.blinks;
         self.tint = self.own_profile(settings).and_then(|profile| profile.color);
-        self.terminal.set_cursor(terminal::cursor_style(settings.cursor, settings.cursor_blink));
+        self.terminal.set_cursor(terminal::cursor_style(settings.cursor, settings.blinks()));
     }
 
     pub fn profile_theme(&self, cx: &App) -> Option<String> {

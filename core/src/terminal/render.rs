@@ -86,12 +86,12 @@ fn luminance(color: Rgb) -> f32 {
     0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
 }
 
-fn contrast_of(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn contrast_of(a: Rgb, b: Rgb) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn readable(fg: Rgb, bg: Rgb, ratio: f32) -> Rgb {
+pub(crate) fn readable(fg: Rgb, bg: Rgb, ratio: f32) -> Rgb {
     if contrast_of(fg, bg) >= ratio {
         return fg;
     }

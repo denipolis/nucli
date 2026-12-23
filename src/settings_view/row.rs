@@ -29,12 +29,12 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(ui_size: f32, width: f32) -> Grid {
-        let char = ui_size * 0.6;
+    pub fn new(settings: &settings::Settings, width: f32) -> Grid {
+        let char = settings.ui_font_size() * 0.6;
         let columns = width / char;
         Grid {
             char,
-            line: (ui_size * 1.5).round(),
+            line: settings.ui_line(1.5),
             name: char * (columns * 0.4).clamp(16.0, 30.0),
             field: char * (columns * 0.45).clamp(18.0, 32.0),
             notes: columns >= 92.0,

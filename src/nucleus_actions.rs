@@ -8,7 +8,7 @@ use crate::session::Activity;
 use crate::store::{self, Workspace};
 use crate::uplink::protocol::{NotePick, NucleusAction};
 use crate::window::WorkspaceView;
-use crate::{icons, nucleus, ui};
+use crate::{icons, nucleus};
 
 fn about(title: &str, idea: &str) -> String {
     format!("\"{title}\" (idea {idea})")
@@ -121,7 +121,7 @@ fn confirm_remove(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx:
     let Some(state) = view.state(cx) else { return };
     let Some(removal) = crate::ideas::removal(&state.nucleus.ideas, &idea.id) else { return };
     let (title, detail) = removal_prompt(&removal);
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let workspace = view.workspace.clone();
     let remove =
         Item::new("Remove", move |_, _, cx| remove_item(&workspace, &idea, cx)).glyph(icons::TRASH, Some(theme.red));
@@ -325,7 +325,7 @@ pub(crate) fn start_with_prompt(
 
 fn pick_start(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
-    let theme = ui::theme(cx);
+    let theme = view.theme(cx);
     let items: Vec<palette::Item> = state
         .all_projects()
         .filter(|project| !project.is_scratch())
@@ -542,7 +542,7 @@ fn as_palette(
 
 pub fn item_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.host.is_none()) else { return };
-    let theme = ui::theme(cx);
+    let theme = view.theme(cx);
     let ideas = &state.nucleus.ideas;
     let rows: Vec<palette::Item> = ideas
         .iter()

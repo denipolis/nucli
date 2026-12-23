@@ -177,6 +177,10 @@ impl Setting {
 
     pub fn show(&self, value: &Value, cx: &App) -> String {
         match (self.control, value) {
+            (Control::Custom, Value::String(id)) if matches!(self.key, "theme_dark" | "theme_light") => {
+                crate::theme::name(id, crate::theme::custom(cx)).to_string()
+            }
+            (Control::Custom, Value::Null) if self.key == "accent" => "Theme".into(),
             (_, Value::Bool(on)) => if *on { "On" } else { "Off" }.into(),
             (Control::Choice(choices), Value::String(value)) => {
                 choices.iter().find(|(_, known)| known == value).map_or(value.as_str(), |(label, _)| label).into()
@@ -257,6 +261,16 @@ fn agents(first: &str, cx: &App) -> Vec<(String, Value)> {
         .collect()
 }
 
+fn shells(cx: &App) -> Vec<(String, Value)> {
+    let shells = &settings::get(cx).shells;
+    std::iter::once(("Last used".to_string(), Value::Null))
+        .chain(shells.iter().map(|shell| (shell.name.clone(), Value::String(shell.name.clone()))))
+        .collect()
+}
+
+const THEME: &str =
+    "colors colour palette custom import folder vitesse amber phosphor dark light skin look background style";
+
 const fn feature(group: &'static str, feature: Feature, name: &'static str) -> Setting {
     Setting::new(Page::Nucleus, group, feature.path(), name, Control::Switch).scope(Scope::Workspace)
 }
@@ -282,6 +296,29 @@ pub static SETTINGS: &[Setting] = &[
         .scope(Scope::Workspace),
     Setting::new(
         Page::General,
+        "Start",
+        "start_mode",
+        "Windows open in",
+        Control::Choice(&[("Last used", "last"), ("Direct", "direct"), ("Nucleus", "nucleus")]),
+    )
+    .words("startup launch mode begin chat normal")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::General,
+        "Quit and sleep",
+        "confirm_quit",
+        "Ask before quitting",
+        Control::Choice(&[("Never", "never"), ("Agents work", "working"), ("Always", "always")]),
+    )
+    .note("Unsaved files always ask")
+    .help("Agents work asks only while an agent is in the middle of its work, also before a restart. Tabs come back at the next start, but the work of the moment stops.")
+    .words("exit close confirm warn prompt accident"),
+    Setting::new(Page::General, "Quit and sleep", "awake_while_working", "Awake while agents work", Control::Switch)
+        .note("The screen may still turn off")
+        .help("The computer does not fall asleep by itself while an agent works in any window. Closing the lid still puts it to sleep.")
+        .words("sleep caffeinate power energy battery keep"),
+    Setting::new(
+        Page::General,
         "Updates",
         "auto_update",
         "New versions",
@@ -297,10 +334,37 @@ pub static SETTINGS: &[Setting] = &[
         "Mode",
         Control::Choice(&[("System", "system"), ("Light", "light"), ("Dark", "dark")]),
     )
-    .note("Which side of a light and dark theme")
-    .words("appearance night dark light day color scheme"),
-    Setting::new(Page::Appearance, "Theme", "theme", "Theme", Control::Custom)
-        .words("colors colour palette custom import folder vitesse amber phosphor dark light skin look background style"),
+    .note("System follows the computer")
+    .words("appearance night dark light day color scheme")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Theme", "theme", "Theme", Control::Custom).only(false).scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Theme", "theme_dark", "Dark theme", Control::Custom)
+        .words(THEME)
+        .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Theme", "theme_light", "Light theme", Control::Custom)
+        .words(THEME)
+        .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Color", "accent", "Accent", Control::Custom)
+        .help("Any color works. It is made lighter or darker until it is readable on the theme.")
+        .words("color colour highlight selection cursor hex blue green red")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Color", "titlebar_color", "Color the title bar", Control::Switch)
+        .note("Tells windows apart at a glance")
+        .words("accent tint window header colour")
+        .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Color", "high_contrast", "Stronger grays", Control::Switch)
+        .note("For notes, hints and borders")
+        .words("contrast readable faint dim muted grey accessibility borders")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Appearance,
+        "Color",
+        "pane_dim",
+        "Dim unfocused panes",
+        Control::Number { min: 0.0, max: settings::MAX_DIM as f64, step: 5.0 },
+    )
+    .note("Percent. 0 is off")
+    .words("split inactive opacity fade focus"),
     Setting::new(
         Page::Appearance,
         "Text",
@@ -308,8 +372,79 @@ pub static SETTINGS: &[Setting] = &[
         "Interface size",
         Control::Number { min: 8.0, max: 24.0, step: 1.0 },
     )
+    .words("font zoom scale text bigger smaller larger size")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::Appearance,
+        "Text",
+        "density",
+        "Row height",
+        Control::Choice(&[("Compact", "compact"), ("Normal", "normal"), ("Roomy", "roomy")]),
+    )
     .note("Lists, menus and settings")
-    .words("font zoom scale text bigger smaller larger size"),
+    .words("density spacing dense tight comfortable line height padding")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Appearance, "Motion", "reduce_motion", "Reduce motion", Control::Switch)
+        .note("Still spinners and a steady cursor")
+        .words("animation spinner blink accessibility calm"),
+    Setting::new(Page::Window, "Title bar", "titlebar_hidden", "Title bar shows", Control::Custom)
+        .help("Click a part to hide or show it. Its shortcut and command keep working.")
+        .words("hide status mode switch usage keep awake cup button header"),
+    Setting::new(Page::Window, "New tabs", "tabs.default_shell", "New shell starts", Control::Select(shells))
+        .help("What the new shell shortcut and a new terminal open. Hold the shortcut to choose another one.")
+        .words("default shell terminal zsh bash fish last used")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Window,
+        "New tabs",
+        "tabs.position",
+        "New tab goes",
+        Control::Choice(&[("At the end", "end"), ("After the current", "next")]),
+    )
+    .words("position order place next"),
+    Setting::new(
+        Page::Window,
+        "New tabs",
+        "tabs.hold_ms",
+        "Hold to choose",
+        Control::Number { min: 50.0, max: 1000.0, step: 50.0 },
+    )
+    .note("Milliseconds, for new tab shortcuts")
+    .help("How long to hold the new tab, new agent or new shell shortcut until the list to choose from shows.")
+    .words("shortcut key press delay picker long"),
+    Setting::new(
+        Page::Window,
+        "Closing tabs",
+        "tabs.close_on_exit",
+        "Close when it ends",
+        Control::Choice(&[("If no error", "success"), ("Always", "always"), ("Never", "never")]),
+    )
+    .note("The program in the tab")
+    .help("If no error keeps the tab of a program that fails. Always still keeps one that fails within 3 seconds, so its message can be read.")
+    .words("exit finish quit close tab terminal error code")
+    .scope(Scope::Workspace),
+    Setting::new(
+        Page::Window,
+        "Closing tabs",
+        "tabs.confirm_close",
+        "Ask before closing",
+        Control::Choice(&[("Agents", "agents"), ("Any program", "programs"), ("Never", "never")]),
+    )
+    .note("When it still runs in the tab")
+    .help("Also for a project, whose tabs all close with it. An idle shell never asks.")
+    .words("confirm warn prompt running accident"),
+    Setting::new(
+        Page::Window,
+        "Focus",
+        "tabs.project_click",
+        "Click on a project",
+        Control::Choice(&[("Overview", "overview"), ("Last tab", "last_tab")]),
+    )
+    .note("A second click shows the overview")
+    .words("open project select sidebar"),
+    Setting::new(Page::Window, "Focus", "focus_follows_mouse", "Focus follows the mouse", Control::Switch)
+        .note("Pointing at a pane focuses it")
+        .words("hover split pane pointer"),
     Setting::new(Page::Notifications, "Notifications", "notifications", "Notifications", Control::Switch)
         .note("When an agent finishes or waits")
         .help("Nucli notifies you while the agent's tab is hidden. A project's or tab's own menu can mute it.")
@@ -451,7 +586,9 @@ pub static SETTINGS: &[Setting] = &[
         .help("A minute after the limit resets, Nucli types a message that tells the agent to continue.")
         .words("auto-ping autoping resume rate limit quota retry")
         .scope(Scope::Workspace),
-    Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font).words("family typeface letters text monospace"),
+    Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font)
+        .words("family typeface letters text monospace")
+        .scope(Scope::Workspace),
     Setting::new(
         Page::Terminal,
         "Text",
@@ -459,7 +596,8 @@ pub static SETTINGS: &[Setting] = &[
         "Font size",
         Control::Number { min: 6.0, max: 48.0, step: 1.0 },
     )
-    .words("zoom text bigger smaller larger terminal"),
+    .words("zoom text bigger smaller larger terminal")
+    .scope(Scope::Workspace),
     Setting::new(
         Page::Terminal,
         "Text",
@@ -467,8 +605,9 @@ pub static SETTINGS: &[Setting] = &[
         "Line height",
         Control::Number { min: 1.0, max: 2.0, step: 0.05 },
     )
-    .words("spacing gap rows text"),
-    Setting::new(Page::Terminal, "Text", "ligatures", "Ligatures", Control::Switch).note("Joins -> and != into one sign"),
+    .words("spacing gap rows text")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Text", "ligatures", "Ligatures", Control::Switch).note("Joins -> and != into one sign").scope(Scope::Workspace),
     Setting::new(
         Page::Terminal,
         "Cursor",
@@ -476,8 +615,9 @@ pub static SETTINGS: &[Setting] = &[
         "Cursor shape",
         Control::Choice(&[("Block", "block"), ("Bar", "bar"), ("Underline", "underline")]),
     )
-    .words("cursor caret pointer"),
-    Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret flash animation"),
+    .words("cursor caret pointer")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Terminal, "Cursor", "cursor_blink", "Cursor blinks", Control::Switch).words("cursor caret flash animation").scope(Scope::Workspace),
     Setting::new(
         Page::Terminal,
         "Screen",

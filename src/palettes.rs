@@ -147,7 +147,7 @@ pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Wi
 }
 
 pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<Item> {
-    let theme = ui::theme(cx);
+    let theme = view.theme(cx);
     let store = view.store(cx);
     let mut items = Vec::new();
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
@@ -273,10 +273,10 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
 
 fn setting_items(view: &WorkspaceView, theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
     let mut items = Vec::new();
-    for setting in SETTINGS
-        .iter()
-        .filter(|setting| setting.shown && (!matches!(setting.control, Control::Custom) || setting.key == "theme"))
-    {
+    for setting in SETTINGS.iter().filter(|setting| {
+        let custom = matches!(setting.control, Control::Custom);
+        setting.shown && (!custom || matches!(setting.key, "theme_dark" | "theme_light" | "accent"))
+    }) {
         let own = Some(view.workspace.clone())
             .filter(|id| setting.per_workspace() && settings::is_set(Some(id), &setting.path(), cx));
         let value = setting.value(setting.per_workspace().then_some(&view.workspace).map(String::as_str), cx);
@@ -349,29 +349,27 @@ fn reopen_items(store: &store::Store) -> Vec<Item> {
 }
 
 pub fn themes(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let current = settings::get(cx).theme.clone();
-    let mut initial = 0;
-    let items: Vec<Item> = crate::theme::all(crate::theme::custom(cx))
+    let workspace = view.workspace.clone();
+    let settings = settings::of(cx, &workspace);
+    let sides = [true, false].map(|dark| settings.theme_id(dark).to_string());
+    let current = settings.theme_id(settings.is_dark(cx)).to_string();
+    let themes = crate::theme::all(crate::theme::custom(cx));
+    let pair = |id: &str| [true, false].map(|dark| crate::theme::side(id, dark).to_string()) == sides;
+    let initial = themes.iter().position(|(id, _)| pair(id)).or(themes.iter().position(|(id, _)| *id == current));
+    let items: Vec<Item> = themes
         .into_iter()
-        .enumerate()
-        .map(|(index, (id, name))| {
-            if id == current {
-                initial = index;
-            }
-            let theme_id = id.to_string();
-            let preview_id = id.to_string();
-            let mut item =
-                Item::new(name, move |_, _, cx| settings::update(cx, |settings| settings.theme = theme_id.clone()))
-                    .glyph(icons::THEME, None)
-                    .detail(if crate::theme::is_automatic(&id) { "light + dark" } else { "" });
+        .map(|(id, name)| {
+            let (picked, previewed) = ((workspace.clone(), id.clone()), (workspace.clone(), id.clone()));
+            let mut item = Item::new(name, move |_, _, cx| settings::pick_theme(&picked.0, &picked.1, cx))
+                .glyph(icons::THEME, None)
+                .detail(if crate::theme::is_automatic(&id) { "light + dark" } else { "" });
             item.preview = Some(std::rc::Rc::new(move |_, _, cx| {
-                let mut settings = settings::get(cx).clone();
-                settings.theme = preview_id.clone();
-                settings::install(settings, cx);
+                settings::preview_theme(&previewed.0, &previewed.1, cx);
             }));
             item
         })
         .collect();
+    let initial = initial.unwrap_or(0);
     let palette = cx.new(|cx| Palette::new("theme", "select a theme", items, initial, cx));
     view.show_palette(palette, window, cx);
 }
@@ -381,7 +379,7 @@ pub fn languages(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context
     let editor = editor.read(cx);
     let chosen = editor.language;
     let detected = crate::highlight::language_name(&editor.full).unwrap_or(crate::highlight::PLAIN_TEXT);
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let (plain, plain_color) = icons::file("a.txt");
     let mut items = vec![
         Item::new("Auto Detect", |view, _, cx| crate::file_view::set_active_language(view, None, cx))

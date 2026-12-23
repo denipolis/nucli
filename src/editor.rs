@@ -1468,7 +1468,7 @@ static WIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x
 static EMOJI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
 
 fn calibrate(window: &Window, cx: &App, cell: Pixels) {
-    let settings = settings::get(cx);
+    let settings = settings::within(window, cx);
     let system = window.text_system();
     let font_id = system.resolve_font(&font(&settings.font, false, false, false));
     for (slot, sample) in [(&WIDE, '日'), (&EMOJI, '🚀')] {
@@ -1561,7 +1561,7 @@ impl Render for Editor {
         if self.cursor != self.revealed {
             self.reveal_column(gutter, cell.width);
         }
-        let (family, ligatures) = (settings::get(cx).font.clone(), settings::get(cx).ligatures);
+        let (family, ligatures) = (settings::here(cx).font.clone(), settings::here(cx).ligatures);
         let list = uniform_list(
             "editor-rows",
             count,
@@ -1872,7 +1872,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .size_full()
             .bg(theme.background)
-            .font_family(settings::get(cx).font.clone())
+            .font_family(settings::here(cx).font.clone())
             .text_size(font_size)
             .line_height(cell.height)
             .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.end_drag()))

@@ -155,6 +155,28 @@ fn header(view: &WorkspaceView, id: &str, focused: bool, cx: &mut Context<Worksp
         .into_any_element()
 }
 
+fn point_at(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let busy = view.menu.is_some()
+        || view.palette.is_some()
+        || view.settings.is_some()
+        || view.rename.is_some()
+        || cx.has_active_drag()
+        || !window.is_window_active();
+    if busy {
+        return;
+    }
+    let Some(selected) = view.state(cx).and_then(|state| state.selected_tab()) else { return };
+    let typing = view.store(cx).session(selected).map(|session| session.read(cx).focus.clone());
+    let other = selected != id;
+    if !typing.is_some_and(|focus| focus.contains_focused(window, cx)) {
+        return;
+    }
+    view.pointed = Some(id.to_string());
+    if other {
+        view.select_tab(id, window, cx);
+    }
+}
+
 fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(session) = view.store(cx).session(id).cloned() else { return div().into_any_element() };
     let (target, menu_target) = (id.to_string(), id.to_string());
@@ -184,6 +206,19 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
                 }
             }),
         )
+        .when(crate::settings::get(cx).focus_follows_mouse, |this| {
+            let (over, left) = (id.to_string(), id.to_string());
+            this.on_mouse_move(cx.listener(move |view, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_none() && view.pointed.as_deref() != Some(over.as_str()) {
+                    point_at(view, &over, window, cx);
+                }
+            }))
+            .on_hover(cx.listener(move |view, inside: &bool, _, _| {
+                if !inside && view.pointed.as_deref() == Some(left.as_str()) {
+                    view.pointed = None;
+                }
+            }))
+        })
         .on_drag_move::<DraggedTab>(cx.listener(move |view, event: &DragMoveEvent<DraggedTab>, _, cx| {
             let inside = event.bounds.contains(&event.event.position);
             let mine = matches!(&view.drop_target, Some(DropTarget::Pane { target, .. }) if *target == move_target);
@@ -217,7 +252,7 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(id != focused, |this| this.opacity(0.55))
+                .when(id != focused, |this| this.opacity(crate::settings::here(cx).pane_opacity()))
                 .child(div().flex_1().min_h_0().child(session))
                 .children(chips)
                 .child(

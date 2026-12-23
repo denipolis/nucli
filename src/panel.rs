@@ -124,9 +124,13 @@ pub fn terminal_panel(
                         .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
                         .child(icons::CLOSE)
                         .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            if crate::actions::asks_for_terminal(view, &close_id, cx) {
+                                crate::actions::close_tab(view, &close_id, window, cx);
+                                return;
+                            }
                             store::store(cx).update(cx, |store, cx| store.close_tab(&close_id, cx));
                             view.focus_current(window, cx);
-                            cx.stop_propagation();
                         })),
                 )
                 .on_drag(dragged, |drag: &crate::sidebar::DraggedTab, _, _, cx| {
@@ -250,6 +254,10 @@ fn panel_terminals(view: &WorkspaceView, cx: &App) -> Vec<String> {
 
 pub fn close_focused(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
     let Some(id) = focused_terminal(view, window, cx) else { return false };
+    if crate::actions::asks_for_terminal(view, &id, cx) {
+        crate::actions::close_tab(view, &id, window, cx);
+        return true;
+    }
     store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx));
     if panel_terminals(view, cx).is_empty() || !focus_active_terminal(view, window, cx) {
         view.focus_current(window, cx);

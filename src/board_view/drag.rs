@@ -385,7 +385,7 @@ fn ask(
                 Action::Approve => ("Approve review", "Optional next action for the agent"),
                 _ => return,
             };
-            let (target_title, _, _) = target.labels(&ui::theme(cx));
+            let (target_title, _, _) = target.labels(&view.theme(cx));
             let subject = actions
                 .blocker
                 .as_ref()

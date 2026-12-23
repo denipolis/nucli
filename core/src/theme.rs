@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use alacritty_terminal::vte::ansi::Rgb;
 use gpui::{App, Global, Hsla, Rgba, SharedString, rgb};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::terminal::render::readable;
 
 #[derive(PartialEq)]
 pub struct Theme {
@@ -194,15 +197,63 @@ pub const AUTOMATIC: [(&str, &str, &str, &str); 2] =
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Hex(u32);
 
-impl<'de> Deserialize<'de> for Hex {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
+impl Hex {
+    fn parse(text: &str) -> Option<Hex> {
         text.strip_prefix('#')
             .filter(|hex| hex.len() == 6 && hex.chars().all(|char| char.is_ascii_hexdigit()))
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
             .map(Hex)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid color \"{text}\", expected #rrggbb")))
     }
+}
+
+impl<'de> Deserialize<'de> for Hex {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Hex::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("invalid color \"{text}\", expected #rrggbb")))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Accent {
+    Named(ItemColor),
+    Custom(Hex),
+}
+
+impl Accent {
+    pub fn color(self, dark: bool) -> Hsla {
+        match self {
+            Accent::Named(item) => item.color(dark),
+            Accent::Custom(hex) => color(hex.0),
+        }
+    }
+}
+
+impl TryFrom<String> for Accent {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let named = ItemColor::ALL.into_iter().find(|item| item.title().eq_ignore_ascii_case(&text));
+        named
+            .map(Accent::Named)
+            .or_else(|| Hex::parse(&text).map(Accent::Custom))
+            .ok_or_else(|| format!("invalid color \"{text}\", expected a name such as blue, or #rrggbb"))
+    }
+}
+
+impl From<Accent> for String {
+    fn from(accent: Accent) -> String {
+        match accent {
+            Accent::Named(item) => item.title().to_lowercase(),
+            Accent::Custom(Hex(hex)) => format!("#{hex:06x}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Look {
+    pub accent: Option<Accent>,
+    pub high_contrast: bool,
 }
 
 #[derive(Clone, Deserialize, Debug, PartialEq)]
@@ -307,29 +358,65 @@ pub fn all(custom: &[CustomTheme]) -> Vec<(SharedString, SharedString)> {
         .collect()
 }
 
+pub fn name(id: &str, custom: &[CustomTheme]) -> SharedString {
+    all(custom).into_iter().find(|(known, _)| *known == id).map_or_else(|| id.to_string().into(), |(_, name)| name)
+}
+
 pub fn is_automatic(id: &str) -> bool {
     AUTOMATIC.iter().any(|(pair, ..)| *pair == id)
 }
 
-pub fn resolve(id: &str, system_dark: bool, custom: &[CustomTheme]) -> Theme {
-    let pair = AUTOMATIC.iter().find(|(pair, ..)| *pair == id);
-    let id = match pair {
-        Some((_, _, dark, light)) => {
-            if system_dark {
-                *dark
+pub fn side(id: &str, dark: bool) -> &str {
+    match AUTOMATIC.iter().find(|(pair, ..)| *pair == id) {
+        Some((_, _, on_dark, on_light)) => {
+            if dark {
+                on_dark
             } else {
-                *light
+                on_light
             }
         }
         None => id,
-    };
+    }
+}
+
+pub fn resolve(id: &str, system_dark: bool, custom: &[CustomTheme]) -> Theme {
+    resolve_look(id, system_dark, custom, Look::default())
+}
+
+pub fn resolve_look(id: &str, system_dark: bool, custom: &[CustomTheme], look: Look) -> Theme {
+    let id = side(id, system_dark);
     let fallback = if system_dark { NUCLI_DARK } else { NUCLI_LIGHT };
     let palette = palettes()
         .find(|palette| palette.id == id)
         .copied()
         .or_else(|| custom.iter().find(|theme| theme.name == id).map(CustomTheme::palette))
         .unwrap_or(fallback);
-    build(&palette)
+    build(&palette, look)
+}
+
+fn blend(a: Hsla, b: Hsla, amount: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let channel = |a: f32, b: f32| a + (b - a) * amount;
+    Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: 1.0 }.into()
+}
+
+const READABLE: f32 = 4.5;
+
+fn bytes(color: Hsla) -> Rgb {
+    let color = Rgba::from(color);
+    let [r, g, b] = [color.r, color.g, color.b].map(|value| (value * 255.0).round() as u8);
+    Rgb { r, g, b }
+}
+
+fn legible(color: Hsla, background: Hsla) -> Hsla {
+    let Rgb { r, g, b } = readable(bytes(color), bytes(background), READABLE);
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+impl Theme {
+    pub fn tinted_bar(&self) -> Hsla {
+        blend(self.surface, self.accent, if self.dark { 0.2 } else { 0.12 })
+    }
 }
 
 fn mix(a: u32, b: u32, amount: f32) -> Hsla {
@@ -345,24 +432,28 @@ fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-fn build(palette: &Palette) -> Theme {
+fn build(palette: &Palette, look: Look) -> Theme {
     let bg = palette.background;
     let fg = palette.foreground;
     let ansi = palette.ansi;
     let tint = if palette.dark { 0.22 } else { 0.16 };
+    let accent = look.accent.map(|accent| legible(accent.color(palette.dark), color(bg)));
+    let (border, muted, faint) = if look.high_contrast { (0.32, 0.16, 0.34) } else { (0.14, 0.38, 0.6) };
     Theme {
         dark: palette.dark,
         background: color(bg),
         surface: mix(bg, fg, 0.025),
         elevated: mix(bg, fg, 0.06),
-        border: mix(bg, fg, 0.14),
+        border: mix(bg, fg, border),
         hover: mix(bg, fg, 0.08),
         text: color(fg),
-        muted: mix(fg, bg, 0.38),
-        faint: mix(fg, bg, 0.6),
-        accent: color(palette.accent),
+        muted: mix(fg, bg, muted),
+        faint: mix(fg, bg, faint),
+        accent: accent.unwrap_or(color(palette.accent)),
         on_accent: color(bg),
-        selection: color(palette.selection),
+        selection: accent.map_or(color(palette.selection), |accent| {
+            blend(color(bg), accent, if palette.dark { 0.24 } else { 0.18 })
+        }),
         red: color(ansi[1]),
         green: color(ansi[2]),
         yellow: color(ansi[3]),
@@ -461,6 +552,42 @@ impl ItemColor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::render::contrast_of;
+
+    #[test]
+    fn every_accent_stays_readable_in_every_theme() {
+        let hex = ["#000000", "#ffffff", "#808080", "#ffee00", "#0000ff"].map(|hex| Accent::try_from(hex.to_string()));
+        let accents = ItemColor::ALL.map(Accent::Named).into_iter().chain(hex.into_iter().flatten());
+        for accent in accents {
+            for palette in palettes() {
+                for high_contrast in [false, true] {
+                    let theme = build(palette, Look { accent: Some(accent), high_contrast });
+                    let pairs = [
+                        (theme.on_accent, theme.accent, READABLE),
+                        (theme.text, theme.selection, READABLE),
+                        (theme.text, theme.tinted_bar(), READABLE),
+                        (theme.muted, theme.tinted_bar(), 2.5),
+                    ];
+                    for (text, background, least) in pairs {
+                        let found = contrast_of(bytes(text), bytes(background));
+                        assert!(found >= least - 0.01, "{accent:?} in {}: {found}", palette.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_accent_is_a_name_or_a_hex_color() {
+        for text in ["blue", "#a1b2c3"] {
+            let accent: Accent = serde_json::from_value(text.into()).unwrap();
+            assert_eq!(serde_json::to_value(accent).unwrap(), text);
+        }
+        assert!(serde_json::from_value::<Accent>("bluish".into()).is_err());
+        assert!(serde_json::from_value::<Accent>("#12".into()).is_err());
+        let plain = resolve("nucli-dark", true, &[]);
+        assert!(plain == resolve_look("nucli-dark", true, &[], Look::default()));
+    }
 
     #[test]
     fn custom_theme_overrides_its_base() {

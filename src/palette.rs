@@ -725,8 +725,8 @@ impl Render for Palette {
                 )
                 .child(Self::footer(format!("{} {save_key}", self.items[0].title), &theme, cx));
         }
-        let size = crate::settings::get(cx).ui_font_size();
-        let line = px((size * 1.9).round());
+        let size = crate::settings::here(cx).ui_font_size();
+        let line = px(crate::settings::here(cx).ui_line(1.9));
         let kind_width = px((size * 0.62 * 12.0).round());
         let count = self.rows.len();
         let selected = self.selected;

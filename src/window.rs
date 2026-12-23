@@ -13,7 +13,7 @@ use crate::menu::{self, Menu};
 use crate::palette::{Palette, PaletteEvent};
 use crate::persist::{Selected, View};
 use crate::session::Session;
-use crate::settings::{self, FONT};
+use crate::settings::{self, FONT, StartMode};
 use crate::store::{self, Store, Workspace};
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
@@ -31,6 +31,7 @@ pub struct WorkspaceView {
     pub menu: Option<Menu>,
     pub palette: Option<Entity<Palette>>,
     pub review_dialog: Option<crate::review::Dialog>,
+    pub pointed: Option<String>,
     pub press: Option<(crate::hold::Launch, std::time::Instant)>,
     pub title_menu: Option<usize>,
     pub title_menu_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
@@ -65,9 +66,15 @@ pub fn open(workspace: &str, cx: &mut App) -> Option<WindowHandle<WorkspaceView>
     }
     let state = store.read(cx).workspace(workspace)?.clone();
     let reopen = state.closed;
+    let mode = settings::of(cx, workspace).start_mode;
     store.update(cx, |store, cx| {
         if let Some(target) = store.workspace_mut(workspace) {
             target.closed = false;
+            match mode {
+                StartMode::Last => {}
+                _ if target.host.is_some() => {}
+                mode => target.nucleus.shown = mode == StartMode::Nucleus,
+            }
         }
         store.restore(workspace, cx);
     });
@@ -128,6 +135,7 @@ pub fn open(workspace: &str, cx: &mut App) -> Option<WindowHandle<WorkspaceView>
 impl WorkspaceView {
     pub fn new(workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         ui::watch_appearance(window, cx);
+        settings::assign_window(window, &workspace);
         let store = store::store(cx);
         let filters: HashMap<View, Entity<TextInput>> = View::ALL
             .into_iter()
@@ -217,6 +225,7 @@ impl WorkspaceView {
             menu: None,
             palette: None,
             review_dialog: None,
+            pointed: None,
             press: None,
             title_menu: None,
             title_menu_bounds: Default::default(),
@@ -242,6 +251,10 @@ impl WorkspaceView {
             flash: Default::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn theme(&self, cx: &App) -> Rc<crate::theme::Theme> {
+        ui::theme_of(Some(&self.workspace), cx)
     }
 
     pub fn state<'a>(&self, cx: &'a App) -> Option<&'a Workspace> {
@@ -458,8 +471,9 @@ impl Render for WorkspaceView {
             self.drop_target = None;
             self.view_drag = false;
         }
+        settings::begin_draw(&self.workspace, cx);
         let theme = ui::theme(cx);
-        let ui_size = settings::get(cx).ui_font_size();
+        let ui_size = settings::here(cx).ui_font_size();
         if self.state(cx).is_none() {
             return div().into_any_element();
         }
@@ -493,7 +507,7 @@ impl Render for WorkspaceView {
             .text_color(theme.text)
             .font_family(FONT)
             .text_size(px(ui_size))
-            .line_height(px((ui_size * 1.5).round()))
+            .line_height(px(settings::here(cx).ui_line(1.5)))
             .on_drop(cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
                 crate::actions::drop_folders(view, paths, window, cx)
             }))

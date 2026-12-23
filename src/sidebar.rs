@@ -248,7 +248,7 @@ fn project_row(
             if event.click_count() == 2 {
                 crate::actions::begin_rename(view, Rename::Project(click_path.clone()), window, cx);
             } else {
-                crate::actions::show_project(view, &click_path, window, cx);
+                crate::actions::click_project(view, &click_path, window, cx);
             }
         }))
         .on_mouse_down(

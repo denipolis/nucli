@@ -81,7 +81,7 @@ pub(super) fn render(
         .cursor_pointer()
         .on_click(cx.listener(move |view, _, window, cx| nucleus::watch(view, Some(target.clone()), window, cx)));
     let activity = if asked { Some("Question in Needs you".to_owned()) } else { latest };
-    let small = (crate::settings::get(cx).ui_font_size() * 0.85).round();
+    let small = crate::settings::here(cx).ui_line(0.85);
     let second = div()
         .flex()
         .items_center()

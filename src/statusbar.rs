@@ -381,7 +381,7 @@ pub fn every_pane(cx: &App) -> bool {
 }
 
 fn row(theme: &Theme, cx: &Context<WorkspaceView>) -> Div {
-    let size = (settings::get(cx).ui_font_size() - 2.0).max(8.0);
+    let size = (settings::here(cx).ui_font_size() - 2.0).max(8.0);
     div()
         .flex()
         .flex_none()

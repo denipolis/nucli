@@ -5,7 +5,6 @@ use gpui::{Context, Window};
 use crate::actions;
 use crate::window::WorkspaceView;
 
-const HOLD: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -41,10 +40,11 @@ pub fn press(view: &mut WorkspaceView, launch: Launch, window: &mut Window, cx: 
         return;
     }
     let started = Instant::now();
+    let hold = crate::settings::get(cx).tabs.hold();
     view.press = Some((launch, started));
     cx.spawn_in(window, async move |view, cx| {
         let mut released = false;
-        while !released && started.elapsed() < HOLD {
+        while !released && started.elapsed() < hold {
             cx.background_executor().timer(POLL).await;
             released = key_released();
         }

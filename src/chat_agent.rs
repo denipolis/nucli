@@ -147,7 +147,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let links = session.chat.links.clone();
     let code = session.chat.code.clone();
     let project = format!("{}/", session.project.display());
-    let size = crate::settings::get(cx).ui_font_size();
+    let size = crate::settings::here(cx).ui_font_size();
     let entity = cx.entity().downgrade();
     let item_theme = ui::theme(cx);
     let live = match running {

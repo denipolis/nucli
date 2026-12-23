@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -6,10 +7,14 @@ use gpui::{
     Render, SharedString, Stateful, Styled, Window, div, px,
 };
 
-use crate::settings::{self, Appearance, FONT, Settings};
+use crate::settings::{self, FONT, Settings};
 use crate::theme::{self, Theme};
 
-pub struct ActiveTheme(pub Rc<Theme>);
+#[derive(PartialEq)]
+pub struct ActiveTheme {
+    general: Rc<Theme>,
+    own: HashMap<String, Rc<Theme>>,
+}
 
 impl Global for ActiveTheme {}
 
@@ -23,28 +28,33 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-pub fn system_dark(cx: &App) -> bool {
-    match settings::get(cx).appearance {
-        Appearance::Dark => true,
-        Appearance::Light => false,
-        Appearance::System => {
-            matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
-        }
-    }
+fn resolve(settings: &Settings, cx: &App) -> Theme {
+    settings.resolve_theme(settings.is_dark(cx), theme::custom(cx))
 }
 
 pub fn refresh_theme(cx: &mut App) {
     let settings = settings::get(cx);
-    let theme = theme::resolve(&settings.theme, system_dark(cx), theme::custom(cx));
-    let changed = cx.try_global::<ActiveTheme>().is_none_or(|active| *active.0 != theme);
-    if changed {
-        cx.set_global(ActiveTheme(Rc::new(theme)));
+    let general = Rc::new(resolve(settings, cx));
+    let own = settings
+        .workspaces
+        .keys()
+        .map(|id| (id.clone(), Rc::new(resolve(settings::of(cx, id), cx))))
+        .filter(|(_, theme)| *theme != general)
+        .collect();
+    let next = ActiveTheme { general, own };
+    if cx.try_global::<ActiveTheme>() != Some(&next) {
+        cx.set_global(next);
         cx.refresh_windows();
     }
 }
 
 pub fn theme(cx: &App) -> Rc<Theme> {
-    cx.global::<ActiveTheme>().0.clone()
+    theme_of(settings::drawn().as_deref(), cx)
+}
+
+pub fn theme_of(workspace: Option<&str>, cx: &App) -> Rc<Theme> {
+    let active = cx.global::<ActiveTheme>();
+    workspace.and_then(|workspace| active.own.get(workspace)).unwrap_or(&active.general).clone()
 }
 
 pub fn watch_appearance<T: 'static>(window: &mut Window, cx: &mut gpui::Context<T>) {
@@ -64,11 +74,11 @@ struct Tooltip(SharedString);
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let size = settings::get(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size();
         div()
             .font_family(FONT)
             .text_size(px(size))
-            .line_height(px((size * 1.5).round()))
+            .line_height(px(settings::here(cx).ui_line(1.5)))
             .px(px(6.0))
             .bg(theme.elevated)
             .border_1()
@@ -90,7 +100,7 @@ pub fn tab_strip(id: &'static str, cx: &App) -> Stateful<Div> {
         .flex()
         .flex_none()
         .items_center()
-        .min_h(px((settings::get(cx).ui_font_size() * 1.5).round()))
+        .min_h(px(settings::here(cx).ui_line(1.5)))
         .border_b_1()
         .border_color(theme.border)
         .bg(theme.surface)

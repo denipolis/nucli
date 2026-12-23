@@ -361,7 +361,10 @@ fn primary(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> S
         .child(label.into())
 }
 
-fn spinner(id: &'static str, theme: &Theme) -> AnyElement {
+fn spinner(id: &'static str, theme: &Theme, cx: &App) -> AnyElement {
+    if crate::settings::get(cx).reduce_motion {
+        return div().text_color(theme.accent).child(icons::SPINNER[0]).into_any_element();
+    }
     div()
         .text_color(theme.accent)
         .with_animation(id, Animation::new(Duration::from_millis(1100)).repeat(), |this, delta| {
@@ -383,10 +386,10 @@ fn section(title: &'static str, theme: &Theme) -> Div {
     div().pt(px(8.0)).text_color(theme.faint).child(title)
 }
 
-fn number(sas: Option<&str>, theme: &Theme) -> Div {
+fn number(sas: Option<&str>, theme: &Theme, cx: &App) -> Div {
     let shown = match sas {
         Some(sas) => div().text_size(px(40.0)).line_height(px(52.0)).text_color(theme.accent).child(sas.to_string()),
-        None => div().flex().gap(px(8.0)).child(spinner("pairing-connecting", theme)).child("connecting…"),
+        None => div().flex().gap(px(8.0)).child(spinner("pairing-connecting", theme, cx)).child("connecting…"),
     };
     group(theme).px(px(16.0)).py(px(12.0)).child(div().text_color(theme.faint).child("both screens show")).child(shown)
 }
@@ -444,7 +447,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
                 .px(px(12.0))
                 .py(px(6.0))
                 .text_color(theme.muted)
-                .child(spinner("pairing-looking", theme))
+                .child(spinner("pairing-looking", theme, cx))
                 .child("Looking for computers on this network with Uplink on…"),
         );
     }
@@ -506,7 +509,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
     body
 }
 
-fn asked(name: &str, sas: &str, theme: &Theme) -> Vec<AnyElement> {
+fn asked(name: &str, sas: &str, theme: &Theme, cx: &App) -> Vec<AnyElement> {
     vec![
         heading(
             1,
@@ -515,12 +518,12 @@ fn asked(name: &str, sas: &str, theme: &Theme) -> Vec<AnyElement> {
             theme,
         )
         .into_any_element(),
-        number(Some(sas), theme).into_any_element(),
+        number(Some(sas), theme, cx).into_any_element(),
         div().text_color(theme.faint).child("If the numbers are not the same, deny.").into_any_element(),
     ]
 }
 
-fn waiting(name: &str, sas: Option<&str>, theme: &Theme) -> Vec<AnyElement> {
+fn waiting(name: &str, sas: Option<&str>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
     vec![
         heading(
             1,
@@ -529,12 +532,12 @@ fn waiting(name: &str, sas: Option<&str>, theme: &Theme) -> Vec<AnyElement> {
             theme,
         )
         .into_any_element(),
-        number(sas, theme).into_any_element(),
+        number(sas, theme, cx).into_any_element(),
         div()
             .flex()
             .gap(px(8.0))
             .text_color(theme.muted)
-            .child(spinner("pairing-waiting", theme))
+            .child(spinner("pairing-waiting", theme, cx))
             .child("waiting for an answer")
             .into_any_element(),
     ]
@@ -641,8 +644,8 @@ pub fn render(view: &WorkspaceView, cx: &App) -> Option<AnyElement> {
     let theme = ui::theme(cx);
     let mut body = match &dialog.step {
         Step::Connect => connect(dialog, uplink, cx, &theme),
-        Step::Asked { name, sas, .. } => asked(name, sas, &theme),
-        Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme),
+        Step::Asked { name, sas, .. } => asked(name, sas, &theme, cx),
+        Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme, cx),
         Step::Permissions { key, name } => permissions(*key, name, uplink.device(key), &theme),
     };
     if let Some(error) = &dialog.error {

@@ -40,13 +40,17 @@ pub struct ViewState {
     pub hover: Option<Link>,
     pub preview: Option<Size<Pixels>>,
     pub cursor_hidden: bool,
+    pub blinks: bool,
     pub focused: bool,
     pub observing_focus: bool,
     pub link_clicked: bool,
 }
 
 pub fn cell_size(window: &Window, cx: &App) -> (Pixels, Size<Pixels>) {
-    let settings = settings::get(cx);
+    cell_of(settings::within(window, cx), window)
+}
+
+pub fn cell_of(settings: &settings::Settings, window: &Window) -> (Pixels, Size<Pixels>) {
     let font_size = px(settings.font_size());
     let font_id = window.text_system().resolve_font(&font(&settings.font, false, false, true));
     let width = window.text_system().advance(font_id, font_size, 'm').map(|size| size.width).unwrap_or(font_size * 0.6);
@@ -106,7 +110,7 @@ impl Element for TerminalElement {
         let rows = (f32::from(bounds.size.height) / f32::from(cell.height)).floor().max(1.0) as usize;
         let grid =
             super::GridSize { cols, rows, cell_width: f32::from(cell.width), cell_height: f32::from(cell.height) };
-        let (family, ligatures) = (settings::get(cx).font.clone(), settings::get(cx).ligatures);
+        let (family, ligatures) = (settings::here(cx).font.clone(), settings::here(cx).ligatures);
         let global_theme = ui::theme(cx);
         let options = self.session.read(cx).options(cx);
         let (contrast, at_bottom) = (options.minimum_contrast.ratio(), options.prompt_at_bottom);

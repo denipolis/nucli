@@ -1,17 +1,46 @@
 use gpui::{App, Global};
 
 #[derive(Default)]
-struct Awake(Option<Hold>);
+struct Awake {
+    chosen: bool,
+    working: bool,
+    hold: Option<Hold>,
+}
 
 impl Global for Awake {}
 
+impl Awake {
+    fn sync(&mut self) {
+        let wanted = self.chosen || self.working;
+        if wanted != self.hold.is_some() {
+            self.hold = wanted.then(Hold::new).flatten();
+        }
+        self.chosen &= self.hold.is_some();
+    }
+}
+
 pub fn is_on(cx: &App) -> bool {
-    cx.try_global::<Awake>().is_some_and(|awake| awake.0.is_some())
+    cx.try_global::<Awake>().is_some_and(|awake| awake.chosen)
+}
+
+pub fn is_held(cx: &App) -> bool {
+    cx.try_global::<Awake>().is_some_and(|awake| awake.hold.is_some())
 }
 
 pub fn restore(cx: &mut App) {
     if crate::persist::StateFile::read().is_some_and(|state| state.keep_awake) {
-        cx.default_global::<Awake>().0 = Hold::new();
+        let awake = cx.default_global::<Awake>();
+        awake.chosen = true;
+        awake.sync();
+    }
+}
+
+pub fn follow(working: bool, cx: &mut App) {
+    if working != cx.try_global::<Awake>().is_some_and(|awake| awake.working) {
+        let awake = cx.default_global::<Awake>();
+        awake.working = working;
+        awake.sync();
+        cx.refresh_windows();
     }
 }
 
@@ -24,7 +53,8 @@ pub fn set(enabled: bool, cx: &mut App) -> bool {
         return true;
     }
     let awake = cx.default_global::<Awake>();
-    awake.0 = if enabled { Hold::new() } else { None };
+    awake.chosen = enabled;
+    awake.sync();
     if enabled != is_on(cx) {
         return false;
     }

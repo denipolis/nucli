@@ -2644,7 +2644,7 @@ struct DiffPreview {
 impl gpui::Render for DiffPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let size = crate::settings::get(cx).ui_font_size();
+        let size = crate::settings::here(cx).ui_font_size();
         let runs = crate::chat_text::Runs::default();
         let tabs = crate::chat_text::Tabs::default();
         let paint = Paint {
@@ -2741,7 +2741,7 @@ pub(crate) fn transcript(
             runs: &runs,
             links: &links,
             tabs: &tabs,
-            size: crate::settings::get(cx).ui_font_size(),
+            size: crate::settings::here(cx).ui_font_size(),
             session,
             query: "",
             current: None,
@@ -2768,7 +2768,7 @@ pub fn preview(tab: &Entity<Session>, cx: &mut App) -> gpui::AnyView {
 impl gpui::Render for ChatPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let size = crate::settings::get(cx).ui_font_size();
+        let size = crate::settings::here(cx).ui_font_size();
         let entity = self.session.downgrade();
         let session = self.session.read(cx);
         let chat = &session.chat;
@@ -4390,7 +4390,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
     let tabs = std::rc::Rc::new(nucleus_tabs(session, cx));
-    let size = crate::settings::get(cx).ui_font_size();
+    let size = crate::settings::here(cx).ui_font_size();
     let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),

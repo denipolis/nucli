@@ -161,7 +161,7 @@ impl Session {
             .border_1()
             .border_color(theme.accent)
             .font_family(crate::settings::FONT)
-            .text_size(px(crate::settings::get(cx).ui_font_size()))
+            .text_size(px(crate::settings::here(cx).ui_font_size()))
             .child(div().flex_1().min_w_0().child(find.input.clone()))
             .child(div().flex_none().text_color(theme.muted).child(label))
             .child(

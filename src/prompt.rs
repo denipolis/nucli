@@ -47,7 +47,7 @@ impl Prompt {
 impl Render for Prompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let size = settings::get(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size();
         let (label, color) = match self.level {
             PromptLevel::Info => ("Confirm", theme.accent),
             PromptLevel::Warning => ("Warning", theme.orange),
@@ -79,7 +79,7 @@ impl Render for Prompt {
             .bg(gpui::black().opacity(0.45))
             .font_family(settings::FONT)
             .text_size(px(size))
-            .line_height(px((size * 1.5).round()))
+            .line_height(px(settings::here(cx).ui_line(1.5)))
             .text_color(theme.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))

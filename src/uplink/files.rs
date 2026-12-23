@@ -178,7 +178,7 @@ pub fn pick_download(
                 .map(|file| {
                     let (project, path, workspace) = (project.clone(), file.clone(), workspace.clone());
                     let (glyph, color) = icons::file(&name_of(&file));
-                    let theme = crate::ui::theme(cx);
+                    let theme = view.theme(cx);
                     Item::new(file, move |_, _, cx| save(key, project.clone(), path.clone(), workspace.clone(), cx))
                         .glyph(glyph, Some(color.color(theme.dark)))
                 })

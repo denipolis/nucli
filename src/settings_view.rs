@@ -498,7 +498,7 @@ fn open_select(
     let spot =
         view.settings.as_ref().and_then(|page| page.spots.borrow().get(setting.key).copied()).unwrap_or_default();
     let below = point(spot.left(), spot.bottom() + px(2.0));
-    let width = f32::from(spot.size.width).max(settings::get(cx).ui_font_size() * 26.0);
+    let width = f32::from(spot.size.width).max(settings::within(window, cx).ui_font_size() * 26.0);
     if let Some(page) = &mut view.settings {
         page.selected = Some(setting.key.into());
     }
@@ -789,7 +789,9 @@ fn custom(
 ) {
     match setting.key {
         "agents" | "shells" if sheet.searching => search::named(sheet, setting, cx),
-        "theme" => look::theme_row(sheet, setting, cx),
+        "theme_dark" | "theme_light" => look::theme_row(sheet, setting, cx),
+        "accent" => look::accent_row(view, sheet, setting, window, cx),
+        "titlebar_hidden" => look::titlebar_row(sheet, setting, cx),
         "hidden_agents" => agents::offered(sheet, cx),
         "shells" => terminal::shells(view, sheet, window, cx),
         "env" => terminal::environment(view, sheet, setting, window, cx),
@@ -827,8 +829,9 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
         let event = setting.key.starts_with("notify.events.");
         if setting.group != group && event {
             notifications::events_heading(sheet);
-        } else if setting.group != group && (!own || setting.key == "env") {
-            sheet.heading(setting.group, Vec::new());
+        } else if setting.group != group && (!own || matches!(setting.key, "env" | "accent" | "titlebar_hidden")) {
+            let icons = if setting.group == "Theme" { look::theme_icons(&sheet.theme) } else { Vec::new() };
+            sheet.heading(setting.group, icons);
         }
         group = setting.group;
         if own {
@@ -838,15 +841,15 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
         } else {
             setting_row(view, sheet, setting, window, cx)
         }
+        if setting.key == "density" {
+            look::font_link(sheet, cx);
+        }
         if setting.key == "uplink.enabled" {
             crate::uplink::page::render(view, sheet, window, cx);
         }
     }
     if page == Page::Notifications {
         notifications::quiet(sheet, cx);
-    }
-    if page == Page::Appearance && sheet.workspace.is_none() {
-        look::font_link(sheet, cx);
     }
     shared_line(sheet, shared, cx);
 }
@@ -891,7 +894,7 @@ struct Frame {
 
 impl Frame {
     fn new(view: &WorkspaceView, window: &Window, cx: &App) -> Frame {
-        let size = settings::get(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size();
         let scale = size / 13.0;
         let available = f32::from(window.viewport_size().width);
         let full = view.settings.as_ref().is_some_and(|page| page.maximized) || available < 900.0 * scale;
@@ -1152,7 +1155,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
     let mut sheet = Sheet {
         theme: theme.clone(),
-        grid: Grid::new(frame.size, content),
+        grid: Grid::new(settings::here(cx), content),
         workspace: workspace.clone(),
         names: names.clone(),
         query: query.clone(),

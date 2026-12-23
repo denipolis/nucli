@@ -737,7 +737,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         choose_there(view, window, cx);
         return;
     }
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let profiles = offered(&view.workspace, cx);
     let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
     let last = remembered.or(view.store(cx).last_agent.clone());
@@ -826,7 +826,7 @@ pub fn attach_note(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
     if chat_session(view, cx).is_none() {
         return;
     }
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let notes: Vec<(String, String, String)> = view
         .state(cx)
         .map(|state| {
@@ -892,7 +892,7 @@ pub fn switch(workspace: &str, profile: &str, cx: &mut App) -> Result<(), String
 }
 
 fn choose_there(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let agents = crate::uplink::remote_actions::nucleus_agents(&view.workspace, cx);
     let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
     let initial = agents.iter().position(|(name, _)| Some(name) == remembered.as_ref()).unwrap_or(0);

@@ -153,7 +153,7 @@ pub fn launch(
     let Some(key) = host(&view.workspace, cx) else { return };
     let Some(catalog) = catalog(&key, cx).filter(|catalog| catalog.control) else { return };
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let items: Vec<palette::Item> = catalog
         .launchers
         .iter()
@@ -761,7 +761,7 @@ pub fn refresh_palette(
 
 pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<palette::Item> {
     let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) else { return Vec::new() };
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let mut items = Vec::new();
     for launcher in launchers(view, cx) {
         let (path, name) = (project.to_path_buf(), launcher.name.clone());

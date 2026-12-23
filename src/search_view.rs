@@ -485,8 +485,7 @@ impl SearchPanel {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let saved = options(cx);
-        let size = settings::get(cx).ui_font_size();
-        let height = px((size * 1.6).round() + 2.0);
+        let height = px(settings::here(cx).ui_line(1.6) + 2.0);
         let field = |input: &Entity<TextInput>, invalid: bool| {
             div()
                 .flex_1()
@@ -500,7 +499,14 @@ impl SearchPanel {
         };
         let line = || div().flex().items_center().gap(px(4.0));
         let gutter = || div().flex_none().w(px(16.0));
-        let controls = || div().flex().flex_none().items_center().gap(px(2.0)).w(px((size * 6.0).round()));
+        let controls = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.0))
+                .w(px((settings::here(cx).ui_font_size() * 6.0).round()))
+        };
         let chevron = if saved.replace { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
         let find_line = line()
             .child(
@@ -747,7 +753,7 @@ fn preview(found: &Found, theme: &Theme) -> (String, Vec<(Range<usize>, Highligh
 
 impl Render for SearchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = px((settings::get(cx).ui_font_size() * 1.7).round());
+        let line = px(settings::here(cx).ui_line(1.7));
         let replacing = options(cx).replace;
         let list = uniform_list(
             "search-results",

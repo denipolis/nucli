@@ -80,7 +80,7 @@ impl Editor {
         let find = self.find.as_ref()?;
         let theme = ui::theme(cx);
         let options = find_options(cx);
-        let size = settings::get(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size();
         let text = find.input.read(cx).text.clone();
         let (label, label_color) = if find.invalid {
             ("invalid".to_string(), theme.red)
@@ -93,7 +93,7 @@ impl Editor {
         } else {
             (format!("{} of {}", find.current + 1, find.hits.len()), theme.muted)
         };
-        let row = px((size * 1.6).round() + 2.0);
+        let row = px(settings::here(cx).ui_line(1.6) + 2.0);
         let field = |input: Entity<TextInput>, invalid: bool| {
             div()
                 .w_full()
@@ -178,7 +178,7 @@ impl Editor {
                 .p(px(6.0))
                 .occlude()
                 .text_size(px(size))
-                .line_height(px((size * 1.5).round()))
+                .line_height(px(settings::here(cx).ui_line(1.5)))
                 .bg(theme.elevated)
                 .border_1()
                 .border_color(theme.accent)

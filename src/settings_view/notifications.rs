@@ -181,7 +181,7 @@ fn mute_picker(
             .section(place.section())
         })
         .collect();
-    let width = settings::get(cx).ui_font_size() * 30.0;
+    let width = settings::within(window, cx).ui_font_size() * 30.0;
     let left = (f32::from(at.x) - width).max(8.0);
     let below = point(px(left), at.y + px(14.0));
     let palette = cx.new(|cx| Palette::new("Keep quiet", "type to filter", items, 0, cx).dropdown(below, width));

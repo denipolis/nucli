@@ -49,11 +49,12 @@ fn sample_text(theme: &Theme, at_bottom: bool) -> String {
 
 pub fn sample(sheet: &mut Sheet, window: &Window, cx: &App) {
     let workspace = sheet.workspace.clone();
-    let theme = sheet.theme.clone();
+    let theme = crate::ui::theme_of(sheet.scope(), cx);
+    let background = theme.background;
     let element = canvas(
         move |bounds, window, cx| {
             let current = workspace.as_deref().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
-            let (font_size, cell) = crate::terminal::view::cell_size(window, cx);
+            let (font_size, cell) = crate::terminal::view::cell_of(current, window);
             let (across, down) = current.terminal.padding.points();
             let inner = Bounds::new(
                 bounds.origin + gpui::point(px(across), px(down)),
@@ -92,14 +93,14 @@ pub fn sample(sheet: &mut Sheet, window: &Window, cx: &App) {
         |_, (mut frame, shown), window, cx| render::paint(&mut frame, shown, window, cx),
     );
     let current = sheet.scope().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
-    let (_, cell) = crate::terminal::view::cell_size(window, cx);
+    let (_, cell) = crate::terminal::view::cell_of(current, window);
     let height = cell.height * SAMPLE_ROWS as f32 + px(current.terminal.padding.points().1 * 2.0);
     sheet.body.push(
         div()
             .my(px(8.0))
             .border_1()
             .border_color(sheet.theme.border)
-            .bg(sheet.theme.background)
+            .bg(background)
             .overflow_hidden()
             .child(element.w_full().h(height))
             .into_any_element(),
@@ -191,6 +192,11 @@ fn write(index: usize, field: &'static str, value: &str, cx: &mut gpui::App) {
     let value = value.trim();
     let taken = list(cx).iter().enumerate().any(|(other, item)| other != index && item["name"] == value);
     if field == "name" && (value.is_empty() || taken) {
+        return;
+    }
+    if field == "name" {
+        let from = list(cx).get(index).and_then(|item| item["name"].as_str().map(String::from)).unwrap_or_default();
+        settings::rename_shell(&from, value, cx);
         return;
     }
     change(index, cx, |item| match field {

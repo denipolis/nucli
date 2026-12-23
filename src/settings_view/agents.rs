@@ -161,7 +161,7 @@ fn add_found(view: &mut WorkspaceView, profile: &AgentProfile, window: &mut Wind
 }
 
 fn add_menu(view: &mut WorkspaceView, at: Point<Pixels>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let dark = ui::theme(cx).dark;
+    let dark = view.theme(cx).dark;
     let installed = programs::get(cx).map(|programs| programs.installed.clone()).unwrap_or_default();
     let item = |kind: AgentKind, subtitle: String, section: &'static str| {
         let (glyph, color) = icons::agent(kind.command());
@@ -182,7 +182,7 @@ fn add_menu(view: &mut WorkspaceView, at: Point<Pixels>, window: &mut Window, cx
         .glyph(icons::TERMINAL, None)
         .section("Anything else"),
     );
-    let width = settings::get(cx).ui_font_size() * 34.0;
+    let width = settings::within(window, cx).ui_font_size() * 34.0;
     let palette = cx.new(|cx| Palette::new("add an agent", "Agent or program", items, 0, cx).dropdown(at, width));
     view.show_palette(palette, window, cx);
 }

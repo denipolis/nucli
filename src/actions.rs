@@ -16,7 +16,7 @@ use crate::menu::{self, Item};
 use crate::palette::{self, Palette};
 use crate::persist::{Dock, Selected, View};
 use crate::session::Kind;
-use crate::settings;
+use crate::settings::{self, ConfirmClose, ProjectClick, TabPosition};
 use crate::store::{self, Launcher, Workspace};
 use crate::terminal::links::Target;
 use crate::text_input::{InputEvent, TextInput};
@@ -66,7 +66,10 @@ pub fn launch(
     }
     let workspace = view.workspace.clone();
     let project = project.to_path_buf();
-    let id = store::store(cx).update(cx, |store, cx| store.open_tab(&workspace, &project, launcher, None, cx));
+    let after = (settings::get(cx).tabs.position == TabPosition::Next)
+        .then(|| view.state(cx).and_then(|state| state.selected_tab()).map(String::from))
+        .flatten();
+    let id = store::store(cx).update(cx, |store, cx| store.open_tab(&workspace, &project, launcher, after, cx));
     if let Some(id) = id {
         view.select_tab(&id, window, cx);
     }
@@ -111,6 +114,9 @@ fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::
 }
 
 fn last_shell(view: &WorkspaceView, cx: &App) -> Option<agents::ShellProfile> {
+    if let Some(shell) = settings::of(cx, &view.workspace).default_shell() {
+        return Some(shell.clone());
+    }
     let shells = settings::get(cx).shells.iter().filter(|shell| shell.is_launchable());
     let last = view.store(cx).last_shell.as_ref();
     let name = view.store(cx).last_launcher.as_ref();
@@ -175,7 +181,7 @@ fn pick(
     cx: &mut Context<WorkspaceView>,
 ) {
     let settings = settings::of(cx, &view.workspace).clone();
-    let theme = crate::ui::theme(cx);
+    let theme = view.theme(cx);
     let last = match only {
         Some(Launch::Agent) => last_agent(view, project, cx).map(|profile| profile.name),
         Some(Launch::Shell) => last_shell(view, cx).map(|shell| shell.name),
@@ -352,6 +358,20 @@ pub fn open_folder(
     PathBuf::new()
 }
 
+pub fn click_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let last = (settings::get(cx).tabs.project_click == ProjectClick::LastTab
+        && !crate::nucleus::shown(view, cx)
+        && view.current_project_path(cx).as_deref() != Some(path))
+    .then(|| view.state(cx).and_then(|state| state.project(path)))
+    .flatten()
+    .and_then(|project| project.active_tab.clone().filter(|tab| project.tabs.contains(tab)))
+    .filter(|tab| view.store(cx).session(tab).is_some());
+    match last {
+        Some(tab) => view.select_tab(&tab, window, cx),
+        None => show_project(view, path, window, cx),
+    }
+}
+
 pub fn show_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     view.select(Some(Selected::Project(path.to_path_buf())), window, cx);
     if crate::nucleus::shown(view, cx) {
@@ -436,6 +456,19 @@ fn running_agent(view: &WorkspaceView, id: &str, cx: &App) -> bool {
     })
 }
 
+fn stopped_by_closing(view: &WorkspaceView, id: &str, cx: &App) -> Option<String> {
+    let mode = settings::get(cx).tabs.confirm_close;
+    if mode != ConfirmClose::Never && running_agent(view, id, cx) {
+        return Some("The agent".into());
+    }
+    let session = view.store(cx).session(id).filter(|_| mode == ConfirmClose::Programs)?.read(cx);
+    session.program().filter(|_| session.is_running()).map(String::from)
+}
+
+pub fn asks_for_terminal(view: &WorkspaceView, id: &str, cx: &App) -> bool {
+    settings::get(cx).tabs.confirm_close == ConfirmClose::Programs && stopped_by_closing(view, id, cx).is_some()
+}
+
 pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     if crate::uplink::is_mirror(id) {
         crate::uplink::remote_actions::close_tab(view, id, window, cx);
@@ -443,16 +476,19 @@ pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &m
     }
     let skip = view.store(cx).skip_close_confirm_until > crate::terminal::now_ms();
     let id = id.to_string();
-    if !running_agent(view, &id, cx) || skip {
-        store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx));
+    let finish = |view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        store::store(cx).update(cx, |store, cx| store.close_tab(id, cx));
         view.focus_current(window, cx);
+    };
+    let Some(running) = stopped_by_closing(view, &id, cx).filter(|_| !skip) else {
+        finish(view, &id, window, cx);
         return;
-    }
+    };
     let title = view.store(cx).session(&id).map(|session| session.read(cx).display_title()).unwrap_or_default();
     let answer = window.prompt(
         PromptLevel::Warning,
         &format!("Close {title}?"),
-        Some("The agent is still running and will be stopped."),
+        Some(&format!("{running} is still running and will be stopped.")),
         &["Close", "Close and Don't Ask for 1 Hour", "Cancel"],
         cx,
     );
@@ -462,13 +498,11 @@ pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &m
             return;
         }
         let _ = this.update_in(cx, |view, window, cx| {
-            store::store(cx).update(cx, |store, cx| {
-                if choice == 1 {
-                    store.skip_close_confirm_until = crate::terminal::now_ms() + 3600 * 1000;
-                }
-                store.close_tab(&id, cx);
-            });
-            view.focus_current(window, cx);
+            if choice == 1 {
+                let until = crate::terminal::now_ms() + 3600 * 1000;
+                store::store(cx).update(cx, |store, _| store.skip_close_confirm_until = until);
+            }
+            finish(view, &id, window, cx);
         });
     })
     .detach();
@@ -496,7 +530,9 @@ pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window,
     if project.is_scratch() {
         return;
     }
-    let running = project.tabs.iter().any(|id| running_agent(view, id, cx));
+    let agents = project.tabs.iter().any(|id| running_agent(view, id, cx));
+    let tabs = || project.tabs.iter().chain(&project.terminals);
+    let running = tabs().any(|id| stopped_by_closing(view, id, cx).is_some());
     let path = path.to_path_buf();
     let finish = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
         remove_project(&view.workspace.clone(), &path, cx);
@@ -509,7 +545,7 @@ pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window,
     let answer = window.prompt(
         PromptLevel::Warning,
         &format!("Close {}?", project.display_name()),
-        Some("Its running agents will be stopped."),
+        Some(if agents { "Its running agents will be stopped." } else { "Its running programs will be stopped." }),
         &["Close Project", "Cancel"],
         cx,
     );
@@ -751,6 +787,7 @@ pub fn move_project_to_workspace(
             if let Some(destination) = store.workspace_mut(&target) {
                 destination.projects.push(project);
             }
+            store.apply_settings(cx);
             store.changed(cx);
         });
         crate::window::open(&target, cx);
@@ -1123,40 +1160,67 @@ pub fn drop_folders(
 }
 
 pub fn request_quit(cx: &mut App) {
-    leave(cx, crate::instance::quit);
+    leave(cx, false);
 }
 
 pub fn request_restart(cx: &mut App) {
-    leave(cx, crate::instance::restart);
+    leave(cx, true);
 }
 
-fn leave(cx: &mut App, finish: fn(&mut App)) {
+fn working_agents(cx: &App) -> usize {
+    let store = store::store(cx).read(cx);
+    store.sessions.values().filter(|session| session.read(cx).is_agent_at_work()).count()
+}
+
+fn will_stop(working: usize) -> String {
+    let (agents, are, their) = if working == 1 { ("agent", "is", "its") } else { ("agents", "are", "their") };
+    format!("{working} {agents} {are} working and will stop in the middle of {their} work.")
+}
+
+fn leave(cx: &mut App, restart: bool) {
+    let finish = if restart { crate::instance::restart } else { crate::instance::quit };
     if !cx.has_global::<store::StoreHandle>() {
         finish(cx);
         return;
     }
     let handles: Vec<_> = store::store(cx).read(cx).windows.values().copied().collect();
     let dirty: Vec<_> = handles
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|handle| handle.read(cx).is_ok_and(|view| crate::file_view::any_dirty(view, cx)))
         .collect();
-    let Some(first) = dirty.first().copied() else {
+    let working = working_agents(cx);
+    let asks = settings::get(cx).confirm_quit.asks(working, restart);
+    let active = cx.active_window().and_then(|window| window.downcast::<WorkspaceView>());
+    let asked = active.filter(|active| handles.contains(active)).or(handles.first().copied()).filter(|_| asks);
+    let Some(first) = dirty.first().copied().or(asked) else {
         finish(cx);
         return;
     };
+    let stops = (asks && working > 0).then(|| will_stop(working));
+    let unsaved = (!dirty.is_empty()).then(|| "Some files have unsaved changes.".to_string());
+    let detail = unsaved.into_iter().chain(stops).collect::<Vec<_>>().join(" ");
+    let verb = if restart { "Restart" } else { "Quit" };
+    let (title, buttons) = if dirty.is_empty() {
+        (format!("{verb} Nucli?"), vec![verb, "Cancel"])
+    } else {
+        ("Save changes before quitting?".to_string(), vec!["Save All", "Don't Save", "Cancel"])
+    };
+    let cancel = buttons.len() - 1;
     let answer = first.update(cx, |_, window, cx| {
+        window.activate_window();
         window.prompt(
             PromptLevel::Warning,
-            "Save changes before quitting?",
-            Some("Some files have unsaved changes."),
-            &["Save All", "Don't Save", "Cancel"],
+            &title,
+            Some(&detail).filter(|detail| !detail.is_empty()).map(String::as_str),
+            &buttons,
             cx,
         )
     });
     let Ok(answer) = answer else { return };
     cx.spawn(async move |cx| {
         let Ok(choice) = answer.await else { return };
-        if choice == 2 {
+        if choice == cancel {
             return;
         }
         cx.update(|cx| {
@@ -1191,7 +1255,8 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
             }
         });
     };
-    if !running && !dirty {
+    let quits = store.read(cx).windows.len() == 1 && settings::get(cx).confirm_quit.asks(0, false);
+    if !running && !dirty && !quits {
         finish(window, cx);
         return;
     }
@@ -1237,6 +1302,7 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
 }
 
 fn import_theme(window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let workspace = cx.entity().read(cx).workspace.clone();
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -1252,7 +1318,7 @@ fn import_theme(window: &mut Window, cx: &mut Context<WorkspaceView>) {
         let _ = cx.update(|window, cx| {
             crate::theme::reload(cx);
             if let Some(name) = results.iter().rev().find_map(|result| result.as_ref().ok()).cloned() {
-                settings::update(cx, |settings| settings.theme = name);
+                settings::pick_theme(&workspace, &name, cx);
             }
             let errors: Vec<&str> =
                 results.iter().filter_map(|result| result.as_ref().err()).map(String::as_str).collect();
@@ -1266,7 +1332,7 @@ fn import_theme(window: &mut Window, cx: &mut Context<WorkspaceView>) {
 
 pub fn end_theme_preview(cx: &mut App) {
     if let Ok(Some(saved)) = settings::Settings::read()
-        && saved.theme != settings::get(cx).theme
+        && saved != *settings::get(cx)
     {
         settings::install(saved, cx);
     }
@@ -1392,10 +1458,15 @@ fn cycle(view: &mut WorkspaceView, delta: i32, window: &mut Window, cx: &mut Con
     view.select_tab(&id, window, cx);
 }
 
-fn change_font(delta: f32, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.font_size = if delta == 0.0 { 13.0 } else { (settings.font_size + delta).clamp(6.0, 48.0) };
-    });
+fn change_font(view: &WorkspaceView, delta: f32, cx: &mut App) {
+    let path = ["font_size"];
+    let home = settings::home(&view.workspace, &path, cx);
+    if delta == 0.0 {
+        settings::reset(home, &path, cx);
+        return;
+    }
+    let size = (settings::of(cx, &view.workspace).font_size + delta).clamp(6.0, 48.0);
+    settings::set(home, &path, size.into(), cx);
 }
 
 pub fn detect(cx: &mut App, agents_only: bool) {
@@ -1458,9 +1529,9 @@ fn shared(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
         .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
         .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
-        .on_action(cx.listener(|_, _: &FontBigger, _, cx| change_font(1.0, cx)))
-        .on_action(cx.listener(|_, _: &FontSmaller, _, cx| change_font(-1.0, cx)))
-        .on_action(cx.listener(|_, _: &FontReset, _, cx| change_font(0.0, cx)))
+        .on_action(cx.listener(|view, _: &FontBigger, _, cx| change_font(view, 1.0, cx)))
+        .on_action(cx.listener(|view, _: &FontSmaller, _, cx| change_font(view, -1.0, cx)))
+        .on_action(cx.listener(|view, _: &FontReset, _, cx| change_font(view, 0.0, cx)))
         .on_action(cx.listener(|_, _: &DetectAgents, _, cx| detect(cx, true)))
         .on_action(cx.listener(|_, _: &DetectShells, _, cx| detect(cx, false)))
         .on_action(cx.listener(|view, _: &ToggleKeepAwake, _, cx| toggle_keep_awake(view, cx)))

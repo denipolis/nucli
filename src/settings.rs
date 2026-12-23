@@ -1,7 +1,8 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
-use gpui::{App, Global};
+use gpui::{App, Global, Window, WindowId};
 use nucli_core::notice::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -9,6 +10,7 @@ use serde_json::{Map, Value};
 use crate::agents::{AgentProfile, ShellProfile};
 use crate::paths;
 use crate::settings_list::{self, Reach};
+use crate::theme::{self, Accent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -17,6 +19,87 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+impl Density {
+    fn spread(self) -> f32 {
+        match self {
+            Density::Compact => -0.2,
+            Density::Normal => 0.0,
+            Density::Roomy => 0.35,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartMode {
+    #[default]
+    Last,
+    Direct,
+    Nucleus,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfirmQuit {
+    #[default]
+    Never,
+    Working,
+    Always,
+}
+
+impl ConfirmQuit {
+    pub fn asks(self, working: usize, restart: bool) -> bool {
+        match self {
+            ConfirmQuit::Never => false,
+            ConfirmQuit::Working => working > 0,
+            ConfirmQuit::Always => working > 0 || !restart,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TabPosition {
+    #[default]
+    End,
+    Next,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseOnExit {
+    #[default]
+    Success,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfirmClose {
+    #[default]
+    Agents,
+    Programs,
+    Never,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectClick {
+    #[default]
+    Overview,
+    LastTab,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
@@ -91,11 +174,47 @@ pub enum AutoUpdate {
     Install,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct TabSettings {
     pub default_agent: Option<String>,
+    pub default_shell: Option<String>,
+    pub position: TabPosition,
+    pub close_on_exit: CloseOnExit,
+    pub confirm_close: ConfirmClose,
+    pub hold_ms: u32,
+    pub project_click: ProjectClick,
 }
+
+impl Default for TabSettings {
+    fn default() -> Self {
+        TabSettings {
+            default_agent: None,
+            default_shell: None,
+            position: TabPosition::End,
+            close_on_exit: CloseOnExit::Success,
+            confirm_close: ConfirmClose::Agents,
+            hold_ms: 100,
+            project_click: ProjectClick::Overview,
+        }
+    }
+}
+
+impl TabSettings {
+    pub fn hold(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.hold_ms.clamp(50, 1000).into())
+    }
+
+    pub fn closes(&self, code: Option<u32>, ran: std::time::Duration) -> bool {
+        match self.close_on_exit {
+            CloseOnExit::Success => code == Some(0),
+            CloseOnExit::Always => code == Some(0) || ran >= FAILED_START,
+            CloseOnExit::Never => false,
+        }
+    }
+}
+
+const FAILED_START: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -315,8 +434,21 @@ impl UplinkSettings {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub start_mode: StartMode,
+    pub confirm_quit: ConfirmQuit,
+    pub awake_while_working: bool,
     pub theme: String,
+    pub theme_dark: Option<String>,
+    pub theme_light: Option<String>,
     pub appearance: Appearance,
+    pub accent: Option<Accent>,
+    pub high_contrast: bool,
+    pub titlebar_color: bool,
+    pub titlebar_hidden: Vec<String>,
+    pub density: Density,
+    pub pane_dim: u32,
+    pub reduce_motion: bool,
+    pub focus_follows_mouse: bool,
     pub font: String,
     pub font_size: f32,
     pub ui_font_size: f32,
@@ -351,8 +483,21 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            start_mode: StartMode::Last,
+            confirm_quit: ConfirmQuit::Never,
+            awake_while_working: false,
             theme: "nucli".into(),
+            theme_dark: None,
+            theme_light: None,
             appearance: Appearance::System,
+            accent: None,
+            high_contrast: false,
+            titlebar_color: false,
+            titlebar_hidden: Vec::new(),
+            density: Density::Normal,
+            pane_dim: 45,
+            reduce_motion: false,
+            focus_follows_mouse: false,
             font: FONT.into(),
             font_size: 13.0,
             ui_font_size: 13.0,
@@ -411,6 +556,7 @@ impl SettingsError {
 }
 
 pub const FONT: &str = nucli_core::fonts::FAMILY;
+pub const MAX_DIM: u32 = 80;
 pub const NATURAL_LINE_HEIGHT: f32 = 1.3;
 
 type Document = Map<String, Value>;
@@ -488,6 +634,43 @@ impl Settings {
 
     pub fn line_height(&self) -> f32 {
         self.line_height.clamp(1.0, 2.0)
+    }
+
+    pub fn ui_line(&self, height: f32) -> f32 {
+        (self.ui_font_size() * (height + self.density.spread())).round()
+    }
+
+    pub fn blinks(&self) -> bool {
+        self.cursor_blink && !self.reduce_motion
+    }
+
+    pub fn pane_opacity(&self) -> f32 {
+        1.0 - self.pane_dim.min(MAX_DIM) as f32 / 100.0
+    }
+
+    pub fn is_dark(&self, cx: &App) -> bool {
+        match self.appearance {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => {
+                matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+            }
+        }
+    }
+
+    pub fn theme_id(&self, dark: bool) -> &str {
+        let own = if dark { &self.theme_dark } else { &self.theme_light };
+        own.as_deref().unwrap_or_else(|| theme::side(&self.theme, dark))
+    }
+
+    pub fn resolve_theme(&self, dark: bool, custom: &[theme::CustomTheme]) -> theme::Theme {
+        let look = theme::Look { accent: self.accent, high_contrast: self.high_contrast };
+        theme::resolve_look(self.theme_id(dark), dark, custom, look)
+    }
+
+    pub fn default_shell(&self) -> Option<&ShellProfile> {
+        let name = self.tabs.default_shell.as_ref()?;
+        self.shells.iter().find(|shell| shell.name == *name && shell.is_launchable())
     }
 
     pub fn hides(&self, agent: &str) -> bool {
@@ -648,6 +831,38 @@ pub fn of<'a>(cx: &'a App, workspace: &str) -> &'a Settings {
         .map_or_else(|| get(cx), |(settings, _)| settings)
 }
 
+thread_local! {
+    static WINDOWS: RefCell<HashMap<WindowId, String>> = RefCell::default();
+    static DRAWN: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn assign_window(window: &Window, workspace: &str) {
+    WINDOWS.with_borrow_mut(|windows| windows.insert(window.window_handle().window_id(), workspace.to_string()));
+}
+
+pub fn begin_draw(workspace: &str, cx: &mut App) {
+    DRAWN.set(Some(workspace.to_string()));
+    cx.defer(|_| DRAWN.set(None));
+}
+
+pub fn drawn() -> Option<String> {
+    DRAWN.with_borrow(Clone::clone)
+}
+
+pub fn here(cx: &App) -> &Settings {
+    DRAWN.with_borrow(|drawn| drawn.as_deref().map_or_else(|| get(cx), |workspace| of(cx, workspace)))
+}
+
+pub fn within<'a>(window: &Window, cx: &'a App) -> &'a Settings {
+    WINDOWS.with_borrow(|windows| {
+        windows.get(&window.window_handle().window_id()).map_or_else(|| get(cx), |workspace| of(cx, workspace))
+    })
+}
+
+pub fn home<'a>(workspace: &'a str, path: &[&str], cx: &App) -> Option<&'a str> {
+    Some(workspace).filter(|workspace| is_set(Some(workspace), path, cx))
+}
+
 pub fn install(settings: Settings, cx: &mut App) {
     adopt(settings, SettingsError::default(), cx);
 }
@@ -772,19 +987,96 @@ fn set_beside(workspace: &str, path: &[&str], on: Option<bool>, cx: &mut App) ->
     true
 }
 
+fn theme_side(path: &[&str]) -> Option<bool> {
+    match path {
+        ["theme_dark"] => Some(true),
+        ["theme_light"] => Some(false),
+        _ => None,
+    }
+}
+
+fn sided(path: &[&str], own: Value, theme: impl FnOnce() -> Value) -> Value {
+    match (theme_side(path), &own) {
+        (Some(dark), Value::Null) => theme::side(theme().as_str().unwrap_or_default(), dark).into(),
+        _ => own,
+    }
+}
+
 pub fn default_value(path: &[&str]) -> Value {
-    find(&DEFAULTS, path).cloned().unwrap_or_default()
+    let own = find(&DEFAULTS, path).cloned().unwrap_or_default();
+    sided(path, own, || default_value(&["theme"]))
+}
+
+fn forget_value(layer: &mut Document, path: &[&str], shared: bool) {
+    if theme_side(path).is_some()
+        && let Some(theme) = layer.shift_remove("theme")
+    {
+        for (key, dark) in [("theme_dark", true), ("theme_light", false)] {
+            let side = Value::from(theme::side(theme.as_str().unwrap_or_default(), dark));
+            if !layer.contains_key(key) && (shared || side != default_value(&[key])) {
+                layer.insert(key.into(), side);
+            }
+        }
+    }
+    remove_path(layer, path);
+}
+
+fn place_theme(document: &mut Document, workspace: Option<(&str, Option<String>)>, id: &str, dark: bool) {
+    let slots = ["theme_dark", "theme_light"];
+    let place = |layer: &mut Document, shared: bool| {
+        if !theme::is_automatic(id) {
+            layer.insert(slots[usize::from(!dark)].into(), id.into());
+        } else if shared {
+            layer.shift_remove("theme");
+            for (key, dark) in slots.into_iter().zip([true, false]) {
+                layer.insert(key.into(), theme::side(id, dark).into());
+            }
+        } else {
+            layer.insert("theme".into(), id.into());
+            for key in slots {
+                layer.shift_remove(key);
+            }
+        }
+    };
+    match workspace {
+        Some((workspace, name)) => change_workspace(document, workspace, name, |layer| place(layer, true)),
+        None => place(document, false),
+    }
+}
+
+fn theme_home<'a>(workspace: &'a str, cx: &App) -> Option<&'a str> {
+    let slot = if of(cx, workspace).is_dark(cx) { "theme_dark" } else { "theme_light" };
+    home(workspace, &[slot], cx)
+}
+
+pub fn pick_theme(workspace: &str, id: &str, cx: &mut App) {
+    let (home, dark) = (theme_home(workspace, cx), of(cx, workspace).is_dark(cx));
+    let target = home.map(|workspace| (workspace, name_of(workspace, cx)));
+    edit(cx, |document| place_theme(document, target, id, dark));
+}
+
+pub fn preview_theme(workspace: &str, id: &str, cx: &mut App) {
+    let (home, dark) = (theme_home(workspace, cx), of(cx, workspace).is_dark(cx));
+    let mut document = plain(get(cx)).as_object().cloned().unwrap_or_default();
+    place_theme(&mut document, home.map(|workspace| (workspace, None)), id, dark);
+    install(parse(&document).0, cx);
 }
 
 pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
     let Some(resolved) = cx.try_global::<Resolved>() else { return Value::Null };
-    let general = || find(&resolved.general, path).cloned().unwrap_or_else(|| default_value(path));
+    let general = || {
+        let own = find(&resolved.general, path).cloned().unwrap_or_else(|| default_value(path));
+        sided(path, own, || value(None, &["theme"], cx))
+    };
     let Some(workspace) = workspace else { return general() };
     if let Some((_, own)) = beside(workspace, path, cx) {
         return own.map_or_else(general, Value::Bool);
     }
     match resolved.workspaces.get(workspace) {
-        Some((_, values)) => find(values, path).cloned().unwrap_or_else(|| default_value(path)),
+        Some((_, values)) => {
+            let own = find(values, path).cloned().unwrap_or_else(|| default_value(path));
+            sided(path, own, || value(Some(workspace), &["theme"], cx))
+        }
         None => general(),
     }
 }
@@ -792,7 +1084,13 @@ pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
 pub fn is_set(workspace: Option<&str>, path: &[&str], cx: &App) -> bool {
     match workspace {
         None => value(None, path, cx) != default_value(path),
-        Some(id) => beside(id, path, cx).map_or_else(|| get(cx).overrides(id, path), |(_, own)| own.is_some()),
+        Some(id) => beside(id, path, cx).map_or_else(
+            || {
+                let settings = get(cx);
+                settings.overrides(id, path) || theme_side(path).is_some() && settings.overrides(id, &["theme"])
+            },
+            |(_, own)| own.is_some(),
+        ),
     }
 }
 
@@ -824,11 +1122,11 @@ pub fn set(workspace: Option<&str>, path: &[&str], value: Value, cx: &mut App) -
 }
 
 pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
-    let Some(workspace) = workspace else { return edit(cx, |document| remove_path(document, path)) };
+    let Some(workspace) = workspace else { return edit(cx, |document| forget_value(document, path, false)) };
     if set_beside(workspace, path, None, cx) {
         return true;
     }
-    edit(cx, |document| change_workspace(document, workspace, None, |layer| remove_path(layer, path)))
+    edit(cx, |document| change_workspace(document, workspace, None, |layer| forget_value(layer, path, true)))
 }
 
 fn rename_in(list: &mut Value, from: &str, to: &str) {
@@ -872,6 +1170,29 @@ fn rename_everywhere(document: &mut Document, from: &str, to: &str) {
 
 pub fn rename_agent(from: &str, to: &str, cx: &mut App) -> bool {
     edit(cx, |document| rename_everywhere(document, from, to))
+}
+
+pub fn rename_shell(from: &str, to: &str, cx: &mut App) -> bool {
+    edit(cx, |document| rename_shell_in(document, from, to))
+}
+
+fn rename_shell_in(document: &mut Document, from: &str, to: &str) {
+    for shell in document.get_mut("shells").and_then(Value::as_array_mut).into_iter().flatten() {
+        if shell["name"] == from {
+            shell["name"] = to.into();
+        }
+    }
+    let own = document.get_mut("workspaces").and_then(Value::as_object_mut);
+    for layer in own.into_iter().flat_map(Map::values_mut).filter_map(Value::as_object_mut) {
+        rename_default_shell(layer, from, to);
+    }
+    rename_default_shell(document, from, to);
+}
+
+fn rename_default_shell(layer: &mut Document, from: &str, to: &str) {
+    if let Some(name) = find_mut(layer, &["tabs", "default_shell"]).filter(|name| **name == from) {
+        *name = to.into();
+    }
 }
 
 pub fn rename(workspace: &str, name: &str, cx: &mut App) {
@@ -935,6 +1256,69 @@ mod tests {
         for feature in Feature::ALL {
             assert_eq!(serde_json::to_value(feature).unwrap(), feature.key());
         }
+    }
+
+    #[test]
+    fn a_theme_for_each_mode_falls_back_to_the_pair() {
+        let sides = |json: Value| {
+            let settings = read(json);
+            [settings.theme_id(true).to_string(), settings.theme_id(false).to_string()]
+        };
+        assert_eq!(sides(json!({})), ["nucli-dark", "nucli-light"]);
+        assert_eq!(sides(json!({"theme": "nucli-amber"})), ["nucli-amber", "nucli-amber"]);
+        assert_eq!(sides(json!({"theme": "vitesse", "theme_dark": "nucli-amber"})), ["nucli-amber", "vitesse-light"]);
+        let mut file = document(json!({"theme": "vitesse", "font_size": 14}));
+        forget_value(&mut file, &["theme_dark"], false);
+        assert_eq!(Value::Object(file), json!({"font_size": 14, "theme_light": "vitesse-light"}));
+        let mut layer = document(json!({"theme": "nucli"}));
+        forget_value(&mut layer, &["theme_light"], true);
+        assert_eq!(Value::Object(layer), json!({"theme_dark": "nucli-dark"}));
+        assert_eq!(default_value(&["theme_dark"]), "nucli-dark");
+    }
+
+    #[test]
+    fn a_renamed_shell_stays_the_default() {
+        let own = json!({"name": "Work", "tabs": {"default_shell": "zsh"}});
+        let mut file = document(json!({
+            "shells": [{"name": "zsh", "path": "/bin/sh"}, {"name": "fish", "path": "/bin/fish"}],
+            "tabs": {"default_shell": "fish"},
+            "workspaces": {"w": own}
+        }));
+        rename_shell_in(&mut file, "zsh", "main");
+        assert_eq!(file["shells"][0]["name"], "main");
+        assert_eq!(file["tabs"]["default_shell"], "fish");
+        assert_eq!(file["workspaces"]["w"]["tabs"]["default_shell"], "main");
+    }
+
+    #[test]
+    fn asks_before_quitting_as_chosen() {
+        let asks =
+            |mode: ConfirmQuit| [mode.asks(0, false), mode.asks(2, false), mode.asks(0, true), mode.asks(2, true)];
+        assert_eq!(asks(ConfirmQuit::Never), [false; 4]);
+        assert_eq!(asks(ConfirmQuit::Working), [false, true, false, true]);
+        assert_eq!(asks(ConfirmQuit::Always), [true, true, false, true]);
+    }
+
+    #[test]
+    fn a_picked_theme_fills_the_mode_in_use() {
+        let mut file = document(json!({"theme_light": "vitesse-light"}));
+        place_theme(&mut file, None, "nucli-amber", true);
+        assert_eq!(Value::Object(file.clone()), json!({"theme_light": "vitesse-light", "theme_dark": "nucli-amber"}));
+        place_theme(&mut file, Some(("w", Some("Work".into()))), "vitesse", true);
+        let own = json!({"theme_dark": "vitesse-dark", "theme_light": "vitesse-light", "name": "Work"});
+        assert_eq!(file["workspaces"]["w"], own);
+        place_theme(&mut file, None, "nucli", true);
+        assert_eq!(Value::Object(file), json!({"theme": "nucli", "workspaces": {"w": own}}));
+    }
+
+    #[test]
+    fn a_program_that_fails_at_once_keeps_its_tab() {
+        let tabs = |mode| TabSettings { close_on_exit: mode, ..Default::default() };
+        let (short, long) = (std::time::Duration::from_secs(1), std::time::Duration::from_secs(60));
+        let closes = |mode, code, ran| tabs(mode).closes(code, ran);
+        assert!(closes(CloseOnExit::Success, Some(0), short) && !closes(CloseOnExit::Success, Some(1), long));
+        assert!(closes(CloseOnExit::Always, Some(1), long) && closes(CloseOnExit::Always, None, long));
+        assert!(!closes(CloseOnExit::Always, Some(127), short) && !closes(CloseOnExit::Never, Some(0), long));
     }
 
     #[test]

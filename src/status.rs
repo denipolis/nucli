@@ -206,12 +206,17 @@ impl Store {
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let sessions: Vec<_> = self.sessions.values().cloned().collect();
         for session in sessions {
-            session.update(cx, |session, cx| {
-                session.apply_theme(cx);
-                cx.notify();
-            });
+            self.apply_look(&session, cx);
         }
         cx.notify();
+    }
+
+    pub fn apply_look(&self, session: &gpui::Entity<crate::session::Session>, cx: &mut Context<Self>) {
+        let workspace = self.shower_of(&session.read(cx).id).map(|workspace| workspace.id.as_str());
+        session.update(cx, |session, cx| {
+            session.apply_look(workspace, cx);
+            cx.notify();
+        });
     }
 
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
@@ -238,6 +243,7 @@ impl Store {
             }
         }));
         cx.spawn(async move |this, cx| {
+            let mut still = 0;
             loop {
                 cx.background_executor().timer(Duration::from_millis(110)).await;
                 let alive = this.update(cx, |store, cx| {
@@ -246,9 +252,15 @@ impl Store {
                             let session = session.read(cx);
                             session.activity == Activity::Working || session.is_starting()
                         });
-                    if busy {
+                    if busy && !crate::settings::get(cx).reduce_motion {
                         store.tick_fast = store.tick_fast.wrapping_add(1);
                         cx.notify();
+                    } else if busy {
+                        store.tick_fast = 0;
+                        still = (still + 1) % 9;
+                        if still == 0 {
+                            cx.notify();
+                        }
                     }
                 });
                 if alive.is_err() {
@@ -320,6 +332,9 @@ impl Store {
         self.review_notices(cx);
         self.poll_subagents(cx);
         self.sync_watchers();
+        let holds = settings::get(cx).awake_while_working
+            && self.sessions.values().any(|session| session.read(cx).is_agent_at_work());
+        crate::awake::follow(holds, cx);
         if self.tick % 15 == 1 {
             let projects = self.open_projects();
             self.refresh_diffstats(projects, cx);
