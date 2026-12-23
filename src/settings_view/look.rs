@@ -7,7 +7,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use super::row::{self, Grid, Parts, Press, Row, Sheet, act, control, icon, link, segments};
+use super::row::{self, Grid, Parts, Press, Row, Sheet, act, control, icon, link, switch};
 use super::{Blank, field, frame_row, open_page};
 use crate::commands;
 use crate::font_picker::FontPicker;
@@ -198,27 +198,40 @@ pub fn accent_row(
     sheet.push(row, cx);
 }
 
-pub fn titlebar_row(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<WorkspaceView>) {
+fn show_part(id: &str, on: bool, cx: &mut App) {
+    let mut hidden = settings::get(cx).titlebar_hidden.clone();
+    hidden.retain(|hidden| hidden != id);
+    if !on {
+        hidden.push(id.into());
+    }
+    if hidden.is_empty() {
+        settings::reset(None, &["titlebar_hidden"], cx);
+    } else {
+        settings::set(None, &["titlebar_hidden"], hidden.into(), cx);
+    }
+}
+
+pub fn titlebar_rows(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<WorkspaceView>) {
     let hidden = settings::get(cx).titlebar_hidden.clone();
-    let changed = setting.changed(sheet.scope(), cx);
-    let parts = PARTS.map(|(id, label)| (SharedString::from(label), !hidden.iter().any(|hidden| hidden == id)));
-    let toggle = |index: usize, _: &mut Window, cx: &mut App| {
-        let id = PARTS[index].0;
-        let mut hidden = settings::get(cx).titlebar_hidden.clone();
-        match hidden.iter().position(|hidden| hidden == id) {
-            Some(at) => _ = hidden.remove(at),
-            None => hidden.push(id.into()),
+    for (id, label) in PARTS {
+        let on = !hidden.iter().any(|hidden| hidden == id);
+        if sheet.changed_only && on {
+            continue;
         }
-        if hidden.is_empty() {
-            settings::reset(None, &["titlebar_hidden"], cx);
-        } else {
-            settings::set(None, &["titlebar_hidden"], hidden.into(), cx);
-        }
-    };
-    let control = segments(setting.key, parts, changed, toggle, &sheet.theme);
-    let row = Row::new(setting.key, setting.name, control).help(setting.help);
-    let row = frame_row(setting, row, sheet, cx);
-    sheet.push(row, cx);
+        let key = format!("{}.{id}", setting.key);
+        let control = switch(format!("{key}-switch"), on, !on, sheet.grid, &sheet.theme)
+            .on_click(move |_, _, cx| show_part(id, !on, cx));
+        let row = Row::new(key, label, control)
+            .help(setting.help)
+            .act(act(move |press, _, _, cx| match press {
+                Press::Less => show_part(id, false, cx),
+                Press::More => show_part(id, true, cx),
+                Press::Open | Press::Toggle => show_part(id, !on, cx),
+            }))
+            .when(sheet.searching, |row| row.note("In the title bar"))
+            .when(!on, |row| row.changed("Default: On", move |_, _, cx| show_part(id, true, cx)));
+        sheet.push(row, cx);
+    }
 }
 
 pub fn terminal_rows(fonts: &Entity<FontPicker>, theme: &Theme, cx: &App) -> AnyElement {

@@ -133,7 +133,7 @@ pub fn results(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window,
     if sheet.body.is_empty() && shared == 0 {
         nothing(sheet, cx);
     }
-    shared_line(sheet, shared, cx);
+    shared_line(sheet, None, shared, cx);
 }
 
 fn nothing(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {

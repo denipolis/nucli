@@ -16,7 +16,12 @@ use crate::update::Phase;
 use crate::window::WorkspaceView;
 
 const TRAFFIC_LIGHT_CENTER: f32 = 17.0;
-pub const PARTS: [(&str, &str); 4] = [("status", "Status"), ("mode", "Mode"), ("usage", "Usage"), ("awake", "Awake")];
+pub const PARTS: [(&str, &str); 4] = [
+    ("status", "Status of agents"),
+    ("mode", "Nucleus and Direct"),
+    ("usage", "Usage limits"),
+    ("awake", "Keep awake"),
+];
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

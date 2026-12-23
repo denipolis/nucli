@@ -590,7 +590,7 @@ fn entry(
 
 pub fn offered(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
     programs::ensure(cx);
-    sheet.heading("Agents it offers", Vec::new());
+    sheet.heading("Agents in this workspace", Vec::new());
     let theme = sheet.theme.clone();
     let agents = settings::get(cx).agents.clone();
     if agents.is_empty() {
@@ -611,17 +611,14 @@ pub fn offered(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
             move |_, _, cx| set(!on, cx)
         });
         let (glyph, color) = agent.icon();
-        let row = Row::new(id, agent.name.clone(), toggle)
-            .glyph(glyph, color.color(theme.dark))
-            .dim(workspace.is_some() && !differs)
-            .act(act({
-                let set = set.clone();
-                move |press, _, _, cx| match press {
-                    Press::Less => set(false, cx),
-                    Press::More => set(true, cx),
-                    Press::Open | Press::Toggle => set(!on, cx),
-                }
-            }));
+        let row = Row::new(id, agent.name.clone(), toggle).glyph(glyph, color.color(theme.dark)).act(act({
+            let set = set.clone();
+            move |press, _, _, cx| match press {
+                Press::Less => set(false, cx),
+                Press::More => set(true, cx),
+                Press::Open | Press::Toggle => set(!on, cx),
+            }
+        }));
         let row = if programs::missing(&agent.executable, cx) {
             row.warn("Not found on this computer", theme.orange)
         } else {

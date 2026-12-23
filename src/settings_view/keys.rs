@@ -214,8 +214,6 @@ pub fn keys(view: &mut WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Worksp
             .on_click(cx.listener(|view, _, window, cx| record(view, Target::Search, window, cx)))
             .into_any_element(),
     };
-    let file = icon("keybindings-file", icons::CODE, "Open keybindings.json", &theme)
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenKeybindingsFile), cx));
     sheet.body.push(
         div()
             .flex()
@@ -226,8 +224,6 @@ pub fn keys(view: &mut WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Worksp
             .pl(px(12.0))
             .child(row::segments("key-filter", labels, false, pick, &theme))
             .child(search)
-            .child(div().flex_1())
-            .child(file)
             .into_any_element(),
     );
     let unknown = cx.try_global::<Keys>().map(|keys| keys.unknown.clone()).unwrap_or_default();

@@ -25,6 +25,7 @@ fn place(chip: Chip, shown: bool, window: &mut gpui::Window, cx: &mut App) {
 }
 
 pub fn board(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
+    sheet.text("Click a chip to hide or show it, drag it to move it", sheet.theme.faint);
     for bar in BARS {
         let order: Vec<Chip> = Chip::ordered(cx).into_iter().filter(|chip| chip.bar() == bar).collect();
         let default = Chip::ALL.into_iter().filter(|chip| chip.bar() == bar);
@@ -56,10 +57,7 @@ pub fn board(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
             .into_iter()
             .filter(|chip| chip.bar() == bar)
             .find(|chip| sheet.selected.as_ref().is_some_and(|id| id == chip.id()));
-        let text = match selected {
-            Some(chip) => format!("{}: {}", chip.title(), chip.about()),
-            None => "Click hides or shows a chip, drag moves it".into(),
-        };
+        let text = selected.map(|chip| format!("{}: {}", chip.title(), chip.about())).unwrap_or_default();
         sheet.body.push(
             div()
                 .flex()
@@ -69,7 +67,7 @@ pub fn board(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
                 .py(px(4.0))
                 .when(off, |this| this.opacity(0.6))
                 .children(boxes)
-                .child(div().text_color(theme.faint).child(text))
+                .child(div().min_h(px(sheet.grid.line)).text_color(theme.faint).child(text))
                 .into_any_element(),
         );
     }

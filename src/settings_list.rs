@@ -424,7 +424,8 @@ pub static SETTINGS: &[Setting] = &[
         "Dim unfocused panes",
         Control::Number { min: 0.0, max: settings::MAX_DIM as f64, step: 5.0 },
     )
-    .note("Percent. 0 is off")
+    .unit("%")
+    .zero("Off")
     .words("split inactive opacity fade focus"),
     Setting::new(
         Page::Appearance,
@@ -449,7 +450,7 @@ pub static SETTINGS: &[Setting] = &[
         .note("Still spinners and a steady cursor")
         .words("animation spinner blink accessibility calm"),
     Setting::new(Page::Window, "Title bar", "titlebar_hidden", "Title bar shows", Control::Custom)
-        .help("Click a part to hide or show it. Its shortcut and command keep working.")
+        .help("Its shortcut and command keep working while it is hidden.")
         .words("hide status mode switch usage keep awake cup button header"),
     Setting::new(Page::Window, "New tabs", "tabs.default_shell", "New shell starts", Control::Select(shells))
         .help("What the new shell shortcut and a new terminal open. Hold the shortcut to choose another one.")
@@ -470,7 +471,8 @@ pub static SETTINGS: &[Setting] = &[
         "Hold to choose",
         Control::Number { min: 50.0, max: 1000.0, step: 50.0 },
     )
-    .note("Milliseconds, for new tab shortcuts")
+    .unit("ms")
+    .note("For the new tab shortcuts")
     .help("How long to hold the new tab, new agent or new shell shortcut until the list to choose from shows.")
     .words("shortcut key press delay picker long"),
     Setting::new(
@@ -506,14 +508,14 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Window, "Focus", "focus_follows_mouse", "Focus follows the mouse", Control::Switch)
         .note("Pointing at a pane focuses it")
         .words("hover split pane pointer"),
-    Setting::new(Page::Notifications, "Notifications", "notifications", "Notifications", Control::Switch)
+    Setting::new(Page::Notifications, "", "notifications", "Notifications", Control::Switch)
         .note("When an agent finishes or waits")
         .help("Nucli notifies you while the agent's tab is hidden. A project's or tab's own menu can mute it.")
         .words("notify alert banner mute sound popup done ping disturb quiet")
         .scope(Scope::Beside),
     Setting::new(
         Page::Notifications,
-        "Notifications",
+        "",
         "notify.when",
         "Show when",
         Control::Choice(&[("The tab is hidden", "tab_hidden"), ("You use another app", "app_hidden")]),
@@ -521,22 +523,24 @@ pub static SETTINGS: &[Setting] = &[
     .help("A tab you look at never notifies. You use another app: nothing shows while a Nucli window is in front.")
     .words("background focus hidden visible foreground")
     .scope(Scope::Workspace),
-    Setting::new(Page::Notifications, "Notifications", "notify.text", "Show the text", Control::Switch)
+    Setting::new(Page::Notifications, "", "notify.text", "Show the text", Control::Switch)
         .note("Off: only what happened and where")
         .help("Off hides questions, names of ideas and messages of programs, for example while you share your screen.")
         .words("privacy preview message content hide screen sharing")
         .scope(Scope::Workspace),
     Setting::new(
         Page::Notifications,
-        "Notifications",
+        "",
         "notify.min_work_seconds",
-        "Shortest work, seconds",
+        "Shortest work",
         Control::Number { min: 0.0, max: 3600.0, step: 5.0 },
     )
+    .unit("sec")
+    .zero("Any")
     .note("Quicker turns finish silently")
     .help("Counts from the last time the agent started to work. The tab is still marked.")
-    .words("minimum long duration time short finish"),
-    Setting::new(Page::Notifications, "Notifications", "notify.badge", BADGE, Control::Switch)
+    .words("minimum long duration time short finish seconds"),
+    Setting::new(Page::Notifications, "", "notify.badge", BADGE, Control::Switch)
         .note("Tabs that need you")
         .words("dock badge icon count number title unread"),
     alert("notify.events.waiting", "Agent waits for you").note("Question, permission or blocker").words("input answer ask banner sound silent"),
@@ -547,7 +551,7 @@ pub static SETTINGS: &[Setting] = &[
     alert("notify.events.reply", "Nucleus replies").note("To a message you typed").words("answer chat banner sound silent"),
     alert("notify.events.bell", "Program rings the bell").words("beep terminal banner sound silent"),
     alert("notify.events.program", "Program sends its own").note("With the escape codes OSC 9 and 777").words("terminal osc script banner sound silent"),
-    Setting::new(Page::Uplink, "Uplink", "uplink.enabled", "Uplink", Control::Switch)
+    Setting::new(Page::Uplink, "", "uplink.enabled", "Uplink", Control::Switch)
         .words("remote phone pair devices network mobile iphone share computer connect"),
     Setting::new(Page::Uplink, "This computer", "uplink.name", "Name", Control::Text("This computer's name"))
         .note("How your other devices list it")
@@ -717,12 +721,12 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Nucleus, "Idea chats", "nucleus.fork_model", "Model", Control::Text("Same as the Nucleus"))
         .words("fork")
         .scope(Scope::Workspace),
-    Setting::new(Page::Limits, "Usage limits", "usage_limits", "Show usage limits", Control::Switch)
+    Setting::new(Page::Limits, "", "usage_limits", "Show usage limits", Control::Switch)
         .note("Asks each account for its numbers")
         .words("quota 5 hour week chip rate cost tokens spent"),
     Setting::new(
         Page::Limits,
-        "Usage limits",
+        "",
         "limits.warn_percent",
         "Warn from",
         Control::Number { min: 30.0, max: 100.0, step: 5.0 },
@@ -843,9 +847,11 @@ pub static SETTINGS: &[Setting] = &[
         Page::Terminal,
         "History",
         "terminal.scrollback",
-        "Scrollback lines",
+        "Scrollback",
         Control::Number { min: 0.0, max: 100000.0, step: 1000.0 },
     )
+    .unit("lines")
+    .zero("None")
     .note("For new tabs")
     .words("buffer history memory scroll back output")
     .scope(Scope::Workspace),
@@ -853,10 +859,12 @@ pub static SETTINGS: &[Setting] = &[
         Page::Terminal,
         "History",
         "terminal.restored_lines",
-        "Lines kept on quit",
+        "Kept on quit",
         Control::Number { min: 0.0, max: 100000.0, step: 1000.0 },
     )
-    .note("Shown again at the next start. 0 is none")
+    .unit("lines")
+    .zero("Nothing")
+    .note("Shown again at the next start")
     .help("Output of shell tabs and terminals saved on this computer. Agent tabs resume their own conversation.")
     .words("restore scrollback save disk privacy history"),
     Setting::new(Page::Terminal, "Environment", "env", "Variables", Control::Custom)
@@ -889,7 +897,8 @@ pub static SETTINGS: &[Setting] = &[
         "Ruler at column",
         Control::Number { min: 0.0, max: 200.0, step: 10.0 },
     )
-    .note("0 is none")
+    .zero("None")
+    .note("A line at this width")
     .words("guide line width limit margin"),
     Setting::new(
         Page::FileView,
@@ -941,7 +950,7 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Files, "Files view", "files.folders_first", "Folders first", Control::Switch)
         .words("sort order tree"),
     Setting::new(Page::Files, "Search", "search.exclude", "Never search in", Control::List("Nothing"))
-        .note("Same patterns as hidden names")
+        .note("Such as dist, vendor or *.min.js")
         .help("Left out of every search and every list of references, added to what the search's own exclude field says.")
         .words("exclude ignore find skip glob")
         .scope(Scope::Workspace),
@@ -949,9 +958,10 @@ pub static SETTINGS: &[Setting] = &[
         Page::Files,
         "Search",
         "search.max_file_mb",
-        "Largest file, MB",
+        "Largest file",
         Control::Number { min: 1.0, max: 100.0, step: 1.0 },
     )
+    .unit("MB")
     .note("Larger files are skipped")
     .words("find size limit big megabytes"),
     Setting::new(
@@ -961,7 +971,7 @@ pub static SETTINGS: &[Setting] = &[
         "Conversations listed",
         Control::Number { min: 10.0, max: 2000.0, step: 50.0 },
     )
-    .note("In History")
+    .note("In the History view")
     .words("history sessions count limit"),
     Setting::new(
         Page::Files,
@@ -970,16 +980,17 @@ pub static SETTINGS: &[Setting] = &[
         "Commits listed",
         Control::Number { min: 50.0, max: 2000.0, step: 100.0 },
     )
-    .note("In History of commits")
+    .note("In the History of commits view")
     .words("git log history count limit"),
     Setting::new(
         Page::Git,
         "Worktrees",
         "worktrees.isolate",
-        "Worktrees for",
-        Control::Choice(&[("When needed", "needed"), ("Every Nucleus agent", "every")]),
+        "One for each agent",
+        Control::Choice(&[("When needed", "needed"), ("Always", "every")]),
     )
-    .help("A worktree is a folder and branch of its own for one agent, inside the project. When needed: the Nucleus asks for one when agents work side by side. Every Nucleus agent: each agent it starts in a git project gets one.")
+    .note("For agents the Nucleus starts")
+    .help("A worktree is a folder and branch of its own for one agent, inside the project. When needed: the Nucleus asks for one when agents work side by side. Always: each agent it starts in a git project gets one.")
     .words("isolate parallel folder nucleus agents")
     .per_project(),
     Setting::new(Page::Git, "Worktrees", "worktrees.branch_prefix", "Branch prefix", Control::Text("None"))
@@ -1001,12 +1012,12 @@ pub static SETTINGS: &[Setting] = &[
         .words("delete remove after landing clean")
         .per_project(),
     Setting::new(Page::Git, "Every new worktree", "worktrees.copy", "Copy files", Control::List("None"))
-        .note("Ignored files it would miss")
+        .note("Files git ignores, such as .env")
         .help("Files and folders that git ignores, such as .env, copied from the project. Commas between, * matches a part of a name and **/ any folder. Files that git tracks are there anyway. Links that lead out of the project are left out.")
         .words("env secrets certificates gitignore untracked config")
         .per_project(),
     Setting::new(Page::Git, "Every new worktree", "worktrees.setup", "Then run", Control::Text("Nothing"))
-        .note("There, before the agent starts")
+        .note("In the new folder, before the agent starts")
         .help("A command for your shell, such as npm ci. When it fails, the agent does not start and you see the output. Set here, it runs in every project without a command of its own, also in one you just cloned. NUCLI_PROJECT holds the project's folder.")
         .words("setup command install dependencies script hook prepare")
         .per_project(),

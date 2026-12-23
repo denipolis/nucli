@@ -259,7 +259,7 @@ pub fn note(
         "worktrees.branch_prefix" => {
             let prefix = typed.trim();
             Some(if good_prefix(prefix) {
-                (format!("Like {prefix}fix-login"), None)
+                (format!("New branches look like {prefix}fix-login"), None)
             } else {
                 ("No branch can start like this".into(), Some(theme.red))
             })

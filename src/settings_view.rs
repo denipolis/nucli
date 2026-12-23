@@ -685,7 +685,6 @@ pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -
     let names = sheet.names.clone();
     let changed = setting.changed(sheet.scope(), cx);
     let mut row = row
-        .dim(workspace.is_some() && !changed)
         .act(act({
             let workspace = workspace.clone();
             move |press, view, window, cx| press_setting(setting, press, workspace.as_deref(), view, window, cx)
@@ -849,7 +848,7 @@ fn custom(
         "agents" | "shells" if sheet.searching => search::named(sheet, setting, cx),
         "theme_dark" | "theme_light" => look::theme_row(sheet, setting, cx),
         "accent" => look::accent_row(view, sheet, setting, window, cx),
-        "titlebar_hidden" => look::titlebar_row(sheet, setting, cx),
+        "titlebar_hidden" => look::titlebar_rows(sheet, setting, cx),
         "hidden_agents" => agents::offered(sheet, cx),
         "shells" => terminal::shells(view, sheet, window, cx),
         "env" => terminal::environment(view, sheet, setting, window, cx),
@@ -864,6 +863,9 @@ fn custom(
 }
 
 fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if page.differs() {
+        scope_line(sheet);
+    }
     match page {
         Page::Keybindings => return keys::keys(view, sheet, cx),
         Page::Terminal if sheet.workspace.is_none() || page.differs() => terminal::sample(sheet, window, cx),
@@ -918,15 +920,23 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     if page == Page::Git {
         git::projects(view, sheet, window, cx);
     }
-    shared_line(sheet, shared, cx);
+    shared_line(sheet, Some(page), shared, cx);
 }
 
-fn shared_line(sheet: &mut Sheet, shared: usize, cx: &Context<WorkspaceView>) {
+fn scope_line(sheet: &mut Sheet) {
+    let name = sheet.names.iter().find(|(id, _)| Some(id.as_str()) == sheet.scope()).map(|(_, name)| name.clone());
+    if let Some(name) = name {
+        sheet.text(format!("{name} follows all workspaces until you change a row here"), sheet.theme.faint);
+    }
+}
+
+fn shared_line(sheet: &mut Sheet, page: Option<Page>, shared: usize, cx: &Context<WorkspaceView>) {
     if shared == 0 {
         return;
     }
     let theme = sheet.theme.clone();
     let text = match (shared, sheet.body.is_empty()) {
+        _ if page == Some(Page::Agents) => "Agents are added and edited for all workspaces at once".to_string(),
         (1, true) => "This is the same in every workspace".to_string(),
         (_, true) => "These settings are the same in every workspace".to_string(),
         (1, false) => "1 more is the same in every workspace".to_string(),
@@ -1107,6 +1117,7 @@ fn scopes(
 
 fn header(
     page: &SettingsPage,
+    bindings: bool,
     frame: &Frame,
     names: &[(String, String)],
     scope: Option<&str>,
@@ -1161,8 +1172,12 @@ fn header(
                 .flex()
                 .flex_none()
                 .child(
-                    button("settings-file", icons::CODE, "Open settings.json")
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(commands::OpenSettingsFile), cx)),
+                    button(
+                        "settings-file",
+                        icons::CODE,
+                        if bindings { "Open keybindings.json" } else { "Open settings.json" },
+                    )
+                    .on_click(move |_, window, cx| window.dispatch_action(file_action(bindings), cx)),
                 )
                 .when(!frame.full || page.maximized, |this| {
                     let (glyph, tip) = if page.maximized {
@@ -1183,6 +1198,10 @@ fn header(
                         .on_click(cx.listener(|view, _, window, cx| close(view, window, cx))),
                 ),
         )
+}
+
+fn file_action(bindings: bool) -> Box<dyn gpui::Action> {
+    if bindings { Box::new(OpenKeybindingsFile) } else { Box::new(OpenSettingsFile) }
 }
 
 fn strip(color: gpui::Hsla, theme: &Theme) -> Div {
@@ -1290,7 +1309,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             }
         }))
         .on_key_down(cx.listener(key_down))
-        .child(header(page, &frame, &names, workspace.as_deref(), &theme, cx))
+        .child(header(page, bindings, &frame, &names, workspace.as_deref(), &theme, cx))
         .when_some(unreadable, |this, error| {
             this.child(
                 strip(theme.red, &theme)
@@ -1298,11 +1317,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                     .child(div().min_w_0().child(format!("{error}. Fix the file to change anything here")))
                     .child(
                         link("fix-file", if bindings { "Open keybindings.json" } else { "Open settings.json" }, &theme)
-                            .on_click(move |_, window, cx| {
-                                let open: Box<dyn gpui::Action> =
-                                    if bindings { Box::new(OpenKeybindingsFile) } else { Box::new(OpenSettingsFile) };
-                                window.dispatch_action(open, cx);
-                            }),
+                            .on_click(move |_, window, cx| window.dispatch_action(file_action(bindings), cx)),
                     ),
             )
         })

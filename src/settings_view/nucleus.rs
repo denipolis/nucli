@@ -205,12 +205,6 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             let (workspace, name) = (workspace.clone(), name.clone());
             move |_, _, cx| allow(workspace.as_deref(), &name, !on, cx)
         });
-        let control = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(toggle)
-            .when_some(input, |this, input| this.child(row::field(&input, sheet.grid.field, limited, &theme)));
         let (glyph, color) = profile.icon();
         let (mark, tip) = match starred {
             true => (icons::STAR, "The default. Click to let the Nucleus choose"),
@@ -222,6 +216,13 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
                 let (workspace, name) = (workspace.clone(), name.clone());
                 move |_, _, cx| star(workspace.as_deref(), &name, cx)
             });
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(toggle)
+            .child(choose.when(!on, |this| this.invisible()))
+            .when_some(input, |this, input| this.child(row::field(&input, sheet.grid.field, limited, &theme)));
         let entry = {
             let (workspace, name) = (workspace.clone(), name.clone());
             move |_: &App| {
@@ -237,7 +238,6 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             } else {
                 ""
             })
-            .dim(workspace.is_some() && !changed)
             .act(act({
                 let (workspace, name, row) = (workspace.clone(), name.clone(), row.clone());
                 move |press, view, window, cx| match press {
@@ -252,7 +252,7 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
                 line = line.icon(own(id.clone(), title, format!("{title} has its own"), sheet));
             }
         }
-        line = line.when(on, |line| line.icon(choose).menu(entry));
+        line = line.when(on, |line| line.menu(entry));
         if changed {
             let tip = if workspace.is_some() { "Same as all workspaces" } else { "Default: On, any model" };
             line = line.changed(tip, move |_, _, cx| {
