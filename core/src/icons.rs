@@ -124,7 +124,7 @@ pub fn os(name: &str) -> &'static str {
     }
 }
 
-pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPINNER: [&str; 6] = ["\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}"];
 
 pub fn agent(command: &str) -> (&'static str, ItemColor) {
     match command {

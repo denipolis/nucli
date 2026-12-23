@@ -23,7 +23,7 @@ In Direct, every panel can be collapsed; the viewport cannot. With every panel c
 - Icons are Nerd Font glyphs, colored by the theme. File types and known agents get their own glyph and color.
 - View tabs in panels are a glyph and a name. The active tab, the selected row, focused list items and mode labels are inverted: accent background, background-colored text.
 - Key hints and text buttons show a Nerd Font glyph before their word, never brackets. Keys show as their glyph: enter, esc, tab, the arrows, `⌘` and a mouse click (`ctrl` and the click glyph on Linux and Windows). Buttons show the glyph of their action (send, stop, copy, run, reply, edit, restart), never the key that triggers it; keys show only in hint lines and tooltips. A hint shows the action's glyph and word, then its key (`[open] [enter]  [close] [esc]`); moving keeps the arrows as its glyph (`[↑ ↓] move`), and the switcher reads `[open] release to open`. Checkboxes show checkbox glyphs. This spec writes glyphs in brackets: `[↑ ↓] move  [open] [enter]`, `[copy]`, `[x] Notifications`.
-- Spinners are character animations (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`).
+- Spinners are one turning arc (the Nerd Font progress spinner glyphs `U+EE06` to `U+EE0B`). With `reduce_motion` the arc stands still.
 - If the graphics system cannot start or no window can be opened, for example without a working driver, Nucli reports why (a message box on Windows, stderr elsewhere) and quits instead of running invisibly.
 - Confirmations are Nucli's own square dialogs on every platform: arrows or `tab` move, `enter` chooses, `esc` cancels. File and folder choosers stay native.
 

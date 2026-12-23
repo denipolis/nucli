@@ -372,7 +372,7 @@ fn spinner(id: &'static str, theme: &Theme, cx: &App) -> AnyElement {
     }
     div()
         .text_color(theme.accent)
-        .with_animation(id, Animation::new(Duration::from_millis(1100)).repeat(), |this, delta| {
+        .with_animation(id, Animation::new(Duration::from_millis(660)).repeat(), |this, delta| {
             this.child(icons::SPINNER[(delta * icons::SPINNER.len() as f32) as usize % icons::SPINNER.len()])
         })
         .into_any_element()
