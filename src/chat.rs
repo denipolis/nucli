@@ -260,6 +260,7 @@ pub struct Chat {
     pub attachments: Vec<PathBuf>,
     pub unsent: bool,
     cache_gate: CacheGate,
+    cache_told: bool,
     cache_focus: Option<gpui::FocusHandle>,
     dialog: bool,
     printed: bool,
@@ -833,6 +834,7 @@ impl Chat {
         self.stepped = None;
         self.dismissed = None;
         self.cache_gate = CacheGate::Closed;
+        self.cache_told = false;
         self.cache_focus = None;
         self.relist(0);
         outgoing
@@ -1093,9 +1095,14 @@ impl Session {
         let stale = self.chat_settings(cx).cache_warning
             && self.activity != Activity::Working
             && !text.starts_with(['/', '!'])
-            && self.agent_info.as_ref().and_then(|info| crate::cache::expired(info, SystemTime::now())).is_some();
+            && self
+                .agent_info
+                .as_ref()
+                .and_then(|info| crate::cache::expired(info, SystemTime::now()))
+                .is_some_and(|expired| expired.worth_asking(self.chat.cache_told));
         if stale && self.chat.cache_gate == CacheGate::Closed {
             self.chat.cache_gate = CacheGate::Asking(0);
+            self.chat.cache_told = true;
             self.chat.cache_focus = Some(cx.focus_handle());
             cx.notify();
             return;
