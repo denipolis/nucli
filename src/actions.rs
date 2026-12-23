@@ -1232,8 +1232,12 @@ fn leave(cx: &mut App, restart: bool) {
         }
         cx.update(|cx| {
             if choice == 0 {
+                let mut saved = true;
                 for handle in dirty {
-                    let _ = handle.update(cx, |view, _, cx| crate::file_view::save_all(view, cx));
+                    saved &= handle.update(cx, |view, _, cx| crate::file_view::save_all(view, cx)).unwrap_or(true);
+                }
+                if !saved {
+                    return;
                 }
             }
             finish(cx);
@@ -1287,8 +1291,9 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
             cx.update(|cx| {
                 if choice == 0
                     && let Some(view) = view
+                    && !view.update(cx, |view, cx| crate::file_view::save_all(view, cx))
                 {
-                    view.update(cx, |view, cx| crate::file_view::save_all(view, cx));
+                    return;
                 }
                 let _ = handle.update(cx, |_, window, cx| finish(window, cx));
             });

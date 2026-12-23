@@ -789,8 +789,8 @@ fn confirm_close(
             return;
         }
         let _ = this.update_in(cx, |view, window, cx| {
-            if choice == 0 {
-                editor.update(cx, |editor, cx| editor.save_file(cx));
+            if choice == 0 && !editor.update(cx, |editor, cx| editor.save_file(cx)) {
+                return;
             }
             close(view, &project, &file, window, cx);
         });
@@ -957,12 +957,14 @@ pub fn any_dirty(view: &WorkspaceView, cx: &App) -> bool {
     view.files.open.values().any(|editor| editor.read(cx).dirty)
 }
 
-pub fn save_all(view: &WorkspaceView, cx: &mut App) {
+pub fn save_all(view: &WorkspaceView, cx: &mut App) -> bool {
     let editors: Vec<Entity<Editor>> =
         view.files.open.values().filter(|editor| editor.read(cx).dirty).cloned().collect();
+    let mut saved = true;
     for editor in editors {
-        editor.update(cx, |editor, cx| editor.save_file(cx));
+        saved &= editor.update(cx, |editor, cx| editor.save_file(cx));
     }
+    saved
 }
 
 fn run_with(app: &str, file: &Path) {

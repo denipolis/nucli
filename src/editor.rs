@@ -1402,9 +1402,9 @@ impl Editor {
         self.save_file(cx);
     }
 
-    pub fn save_file(&mut self, cx: &mut Context<Self>) {
+    pub fn save_file(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.is_editable() || !self.dirty {
-            return;
+            return !self.dirty;
         }
         self.tidy(cx);
         let text = encoded(&self.rows, self.trailing_newline, self.crlf);
@@ -1422,13 +1422,14 @@ impl Editor {
                 });
             })
             .detach();
-            return;
+            return true;
         }
         match std::fs::write(&self.full, &text) {
             Ok(()) => self.saved(text, cx),
             Err(error) => self.not_saved(error.to_string(), cx),
         }
         cx.notify();
+        !self.dirty
     }
 
     pub fn autosave(&mut self, cx: &mut Context<Self>) {
