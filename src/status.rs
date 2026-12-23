@@ -10,6 +10,7 @@ use crate::agent_info::{self, AgentInfo};
 use crate::agents::{self, AgentKind, AgentProfile};
 use crate::claude::{self, ClaudeProcess, Subagent};
 use crate::notices::Banner;
+use crate::persist::Selected;
 use crate::process::{self, ProcessInfo};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
@@ -476,14 +477,23 @@ impl Store {
             });
             return;
         }
-        let Some(workspace) = self.shower_of(id).map(|workspace| workspace.id.clone()) else { return };
+        let open = self.shower_of(id).map(|workspace| (workspace.id.clone(), None));
+        let gone = || self.notices.closed.get(id).map(|(workspace, path)| (workspace.clone(), Some(path.clone())));
+        let Some((workspace, project)) = open.or_else(gone) else {
+            cx.activate(true);
+            return;
+        };
         let id = id.to_string();
         cx.defer(move |cx| {
             cx.activate(true);
             if let Some(handle) = crate::window::open(&workspace, cx) {
                 let _ = handle.update(cx, |view, window, cx| {
                     window.activate_window();
-                    view.reveal_tab(&id, window, cx);
+                    match project {
+                        Some(path) if path.as_os_str().is_empty() => {}
+                        Some(path) => view.select(Some(Selected::Project(path)), window, cx),
+                        None => view.reveal_tab(&id, window, cx),
+                    }
                 });
             }
         });

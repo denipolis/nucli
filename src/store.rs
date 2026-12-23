@@ -1057,6 +1057,10 @@ impl Store {
             self.remove_mirror(id, cx);
             return;
         };
+        if let Some(project) = self.workspace_of(id).and_then(|workspace| workspace.project_of(id)) {
+            let place = (workspace.clone(), project.path.clone());
+            self.notices.closed.insert(id.to_string(), place);
+        }
         let target = self.workspace_mut(&workspace).expect("workspace exists");
         let was_selected = target.selected == Some(Selected::Tab(id.to_string()));
         let project = target.project_of_mut(id).expect("project exists");

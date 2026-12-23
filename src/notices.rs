@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
@@ -19,6 +20,7 @@ pub struct Notices {
     sent: HashMap<String, Sent>,
     queue: Vec<(Instant, String, Notice)>,
     pub recent: Vec<(Instant, String, RemoteNotice)>,
+    pub closed: HashMap<String, (String, PathBuf)>,
 }
 
 pub struct Banner<'a> {
