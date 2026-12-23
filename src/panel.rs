@@ -55,7 +55,7 @@ pub fn terminal_panel(
     let project = terminal_project(view, cx)?.clone();
     let keys = project.terminals.iter().map(|id| SharedString::from(id.clone())).collect();
     let scope = SharedString::from(format!("terminal-tabs-{}", project.path.display()));
-    let list = motion::list(scope, keys, window, cx);
+    let list = motion::strip(scope, keys, window, cx);
     let active = project.selected_terminal().cloned();
     let session = active.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     if !nucleus && session.is_none() {

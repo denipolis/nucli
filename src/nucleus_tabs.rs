@@ -214,7 +214,7 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
         })
     };
     let keys = tabs.open.iter().map(|tab| format!("{tab:?}").into()).collect();
-    let list = motion::list("nucleus-open-tabs-list", keys, window, cx);
+    let list = motion::strip("nucleus-open-tabs-list", keys, window, cx);
     let open = tabs.open.iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab_button(tab, cx)));
     let open = open.collect::<Vec<_>>();
     ui::tab_strip("nucleus-tabs", cx)

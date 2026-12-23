@@ -24,6 +24,7 @@ pub const FAR: Pixels = px(10.0);
 
 const GLIDE: SpringConfig = SpringConfig::new(1700.0, 82.0, 1.0);
 const PULL: f32 = 41.0;
+const LEAD: f32 = 0.06;
 
 pub fn init(cx: &mut App) {
     follow(cx);
@@ -36,7 +37,7 @@ fn follow(cx: &mut App) {
 
 pub trait Appear: Styled + IntoElement + Sized + 'static {
     fn appear(self, id: impl Into<ElementId>, duration: Duration, rise: Pixels) -> AnimationElement<Self> {
-        let animation = Animation::new(duration).with_easing(ease_out_quint());
+        let animation = Animation::new(duration).with_easing(ease);
         self.with_animation(id, animation, move |this, delta| place(this, delta, rise))
     }
 }
@@ -63,7 +64,16 @@ pub fn born<E: Styled>(element: E, born: Option<Instant>, duration: Duration, ri
 }
 
 pub fn eased(born: Instant, duration: Duration) -> f32 {
-    ease_out_quint()((born.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0))
+    ease((born.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0))
+}
+
+pub fn slide(passed: Duration) -> f32 {
+    let pulled = PULL * passed.as_secs_f32();
+    if passed < SLIDE { (1.0 + pulled) * (-pulled).exp() } else { 0.0 }
+}
+
+fn ease(done: f32) -> f32 {
+    ease_out_quint()(LEAD + (1.0 - LEAD) * done)
 }
 
 fn place<E: Styled>(element: E, delta: f32, rise: Pixels) -> E {
@@ -292,6 +302,7 @@ impl Element for Veil {
 #[derive(Default)]
 struct Seen {
     born: HashMap<SharedString, Option<Instant>>,
+    order: Vec<SharedString>,
     drawn: bool,
 }
 
@@ -305,6 +316,14 @@ impl Seen {
         self.drawn = true;
         born
     }
+
+    fn rearranged(&mut self, keys: &[SharedString]) -> bool {
+        let same = self.order == keys;
+        if !same {
+            self.order = keys.to_vec();
+        }
+        !same
+    }
 }
 
 pub struct List {
@@ -314,11 +333,19 @@ pub struct List {
 }
 
 pub fn list(scope: impl Into<ElementId>, keys: Vec<SharedString>, window: &mut Window, cx: &mut App) -> List {
+    listed(scope.into(), keys, false, window, cx)
+}
+
+pub fn strip(scope: impl Into<ElementId>, keys: Vec<SharedString>, window: &mut Window, cx: &mut App) -> List {
+    listed(scope.into(), keys, true, window, cx)
+}
+
+fn listed(scope: ElementId, keys: Vec<SharedString>, strip: bool, window: &mut Window, cx: &mut App) -> List {
     let still = cx.reduce_motion();
-    let scope = scope.into();
-    let rows = lane(ElementId::NamedChild(Arc::new(scope.clone()), "lane".into()), false, window, cx);
+    let lane_id = ElementId::NamedChild(Arc::new(scope.clone()), "lane".into());
     let seen = window.use_keyed_state(scope, cx, |_, _| Seen::default());
-    let born = seen.update(cx, |seen, _| seen.arrive(&keys, still));
+    let (born, rearranged) = seen.update(cx, |seen, _| (seen.arrive(&keys, still), seen.rearranged(&keys)));
+    let rows = lane(lane_id, strip && !rearranged, window, cx);
     if !still && born.iter().flatten().any(|born| born.elapsed() < SLOW) {
         window.request_animation_frame();
     }
@@ -420,11 +447,7 @@ impl Spot {
     }
 
     fn left(&self, now: Instant) -> Point<Pixels> {
-        let Some(passed) = self.moved.map(|moved| now.duration_since(moved)).filter(|passed| *passed < SLIDE) else {
-            return Point::default();
-        };
-        let pulled = PULL * passed.as_secs_f32();
-        let left = (1.0 + pulled) * (-pulled).exp();
+        let left = self.moved.map_or(0.0, |moved| slide(now.duration_since(moved)));
         point(self.from.x * left, self.from.y * left)
     }
 }
@@ -577,6 +600,8 @@ mod tests {
         let born = seen.arrive(&keys(&["a", "c", "b"]), false);
         assert!(born[0].is_none() && born[1].is_some() && born[2].is_none());
         assert_eq!(seen.arrive(&keys(&["a", "c"]), false)[1], born[1]);
+        assert!(seen.rearranged(&keys(&["a", "c"])) && !seen.rearranged(&keys(&["a", "c"])));
+        assert!(seen.rearranged(&keys(&["c", "a"])));
     }
 
     #[test]

@@ -1188,7 +1188,7 @@ fn tab_strip(
             )
         });
     let scope = SharedString::from(format!("file-tabs-{}-{group}", project.display()));
-    let list = motion::list(scope, files.iter().map(|file| SharedString::from(file.clone())).collect(), window, cx);
+    let list = motion::strip(scope, files.iter().map(|file| SharedString::from(file.clone())).collect(), window, cx);
     strip = strip.child(list.mark());
     for (index, file) in files.iter().enumerate() {
         let (path, commit) = spec_parts(file);

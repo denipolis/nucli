@@ -356,7 +356,7 @@ fn arrange(mut chips: Chips, scope: &str, window: &mut Window, cx: &mut App) -> 
     let order = Chip::ordered(cx);
     chips.sort_by_key(|(chip, _)| order.iter().position(|other| other == chip));
     let keys = chips.iter().map(|(chip, _)| chip.title().into()).collect();
-    let list = motion::list(SharedString::from(format!("chips-{scope}")), keys, window, cx);
+    let list = motion::strip(SharedString::from(format!("chips-{scope}")), keys, window, cx);
     let wrapped = chips.into_iter().enumerate();
     let mark = (wrapped.len() > 0).then(|| list.mark().into_any_element());
     let item = |(index, (_, element))| list.item_in(div().flex().min_w_0(), index, px(0.0), element);

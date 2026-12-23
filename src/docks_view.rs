@@ -330,7 +330,7 @@ fn header(
         .collect();
     let keys = views.iter().map(|view| format!("{view:?}").into()).collect();
     let scope = SharedString::from(format!("view-tabs-{}-{stack}-{index}", dock.title()));
-    let list = motion::list(scope, keys, window, cx);
+    let list = motion::strip(scope, keys, window, cx);
     let tabs: Vec<AnyElement> =
         tabs.into_iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab)).collect();
     let toggle = if panel.collapsed { expand_chevron(dock) } else { dock.chevron() };
