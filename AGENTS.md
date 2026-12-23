@@ -49,6 +49,7 @@ The full behavior is specified in `docs/SPEC.md`. Keep it in sync with the code.
 - Platform differences live behind `cfg` in the smallest possible function, never as parallel copies of a feature.
 - Prefer GPUI and std features over custom code, and existing dependencies over new ones.
 - Conventional Commits, one logical change per commit.
+- Agents build in the shared `target/` folder. An agent that needs its own target folder deletes it when its task ends.
 - Knowledge about how the app works goes to `docs/`: what, why, and gotchas. Describe the current state only, no history.
 
 ## Legal (mandatory)
