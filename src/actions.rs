@@ -1405,10 +1405,15 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
         return;
     }
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
+    crate::file_view::autosave_all(view, cx);
+    let unsaved =
+        if crate::file_view::any_dirty(view, cx) { " Changes you did not save in the file view are lost." } else { "" };
     let answer = window.prompt(
         PromptLevel::Critical,
         &format!("Delete the workspace {name}?"),
-        Some("Its projects are removed from Nucli and its tabs are stopped. Files on disk are not touched."),
+        Some(&format!(
+            "Its projects are removed from Nucli and its tabs are stopped. Files on disk are not touched.{unsaved}"
+        )),
         &["Delete", "Cancel"],
         cx,
     );
