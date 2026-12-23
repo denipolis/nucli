@@ -4253,8 +4253,11 @@ fn composer_box(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(12.0))
+                .justify_end()
+                .gap_x(px(12.0))
+                .gap_y(px(4.0))
                 .px(px(10.0))
                 .pb(px(10.0))
                 .text_color(theme.faint)
