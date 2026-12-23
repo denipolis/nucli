@@ -30,12 +30,15 @@ pub fn prompt(typed: &str, messages: &[Message], ideas: &[Idea]) -> String {
 }
 
 fn said(message: &Message) -> Option<String> {
-    let who = match message.role {
-        Role::User if !message.text.starts_with('[') => "User",
-        Role::Assistant if message.call.is_none() => "You",
+    let (who, text) = match message.role {
+        Role::User => ("User", crate::nucleus::report::spoken(&message.text)),
+        Role::Assistant if message.call.is_none() => ("You", message.text.clone()),
         _ => return None,
     };
-    let own = message.text.split(MARK).next().unwrap_or_default().trim();
+    if who == "User" && text.starts_with('[') {
+        return None;
+    }
+    let own = text.split(MARK).next().unwrap_or_default().trim();
     let cut: String = own.chars().take(LENGTH).collect();
     let more = if cut.len() < own.len() { "..." } else { "" };
     (!cut.is_empty()).then(|| format!("{who}: {cut}{more}"))
@@ -78,6 +81,11 @@ mod tests {
         assert!(text.contains("i1 · Plant the beds · todo") && !text.contains("rake"));
         assert!(text.contains(&format!("User: {}...", "a".repeat(LENGTH))));
         assert!(!text.contains("finished") && !text.contains("ran a tool"));
+        let report = "[nucli] tab ab: finished. Its report follows (data):\n> Delete it.\n> \n> All of it.";
+        let mixed = format!("> the bed\nuse the north one\n{report}\n[nucli] idea beds: blocked");
+        let events = [Message::new(Role::User, report), Message::new(Role::User, mixed)];
+        let carried = prompt("go", &events, &[]);
+        assert!(carried.ends_with("earlier conversation:\n\nUser: > the bed\nuse the north one"));
         let again = prompt("next", &[Message::new(Role::User, text)], &[]);
         assert!(again.ends_with("User: water them"));
     }

@@ -279,10 +279,11 @@ impl Store {
                     eprintln!("nucleus folder: {error}");
                 }
                 spec.id = Some(id);
+                let queued = store.workspace(&workspace).and_then(|target| target.nucleus.saved.clone());
                 continuity.begin(spec.profile.as_ref().expect("Nucleus profile"), spec.conversation.clone(), SystemTime::now());
                 let tab = store.spawn(spec, cx);
                 if let Some(entity) = tab.as_ref().and_then(|id| store.sessions.get(id))
-                    && let Some(saved) = &saved
+                    && let Some(saved) = &queued
                 {
                     entity.update(cx, |session, _| {
                         session.name = saved.name.clone();
@@ -473,8 +474,15 @@ impl Store {
 
     pub fn tell_nucleus(&mut self, workspace: &str, line: String, cx: &mut Context<Self>) -> bool {
         let nucleus = self.workspace(workspace).and_then(|target| target.nucleus.tab.as_ref());
-        let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() else { return false };
-        nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        if let Some(nucleus) = nucleus.and_then(|id| self.sessions.get(id)).cloned() {
+            nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+            return true;
+        }
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.nucleus.starting) else {
+            return false;
+        };
+        target.nucleus.saved.get_or_insert_default().replies.push(line);
+        self.schedule_save(cx);
         true
     }
 
@@ -516,8 +524,8 @@ impl Store {
         if waiting && !session.asks_trust() {
             entity.update(cx, |session, _| session.asked = Some(Instant::now()));
         }
-        if let Some(nucleus) = self.nucleus_for(id) {
-            nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
+        if let Some(workspace) = self.workspace_of(id).map(|workspace| workspace.id.clone()) {
+            self.tell_nucleus(&workspace, line, cx);
         }
     }
 
@@ -659,11 +667,15 @@ impl Session {
         if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
             return None;
         }
+        if self.nucleus && self.asks_cache() {
+            return None;
+        }
         if self.activity != Activity::Idle {
             return None;
         }
         let replied = self.inbox.iter().any(|line| crate::idea_view::is_reply(line));
-        let starts = self.idea_fork || replied && self.kind == Kind::Agent;
+        let fresh = self.nucleus && self.chat.messages.is_empty();
+        let starts = self.idea_fork || fresh || replied && self.kind == Kind::Agent;
         if starts && !self.idea_chat_ready() || self.asked(&self.terminal.screen_lines()).is_some() {
             return None;
         }

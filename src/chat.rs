@@ -1043,6 +1043,10 @@ impl Session {
         self.send_typed(false, cx);
     }
 
+    pub(crate) fn asks_cache(&self) -> bool {
+        matches!(self.chat.cache_gate, CacheGate::Asking(_))
+    }
+
     fn cache_choices(&self, tokens: u64) -> &'static [CacheChoice] {
         if self.nucleus && self.remote.is_none() && tokens >= crate::nucleus::handoff::LARGE {
             &[CacheChoice::Send, CacheChoice::Fresh, CacheChoice::Cancel]

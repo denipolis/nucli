@@ -106,8 +106,16 @@ fn quoted(report: &str, tab: &str) -> Option<String> {
 }
 
 pub fn headlines(text: &str) -> impl Iterator<Item = &str> {
-    let reported = text.contains(MARK);
-    text.lines().filter(move |line| !(reported && line.starts_with(QUOTE)))
+    let mut quoting = false;
+    text.lines().filter(move |line| {
+        quoting = line.starts_with("[nucli]") && line.contains(MARK) || quoting && line.starts_with(QUOTE);
+        !(quoting && line.starts_with(QUOTE))
+    })
+}
+
+pub fn spoken(text: &str) -> String {
+    let lines = headlines(text).filter(|line| !line.starts_with("[nucli]"));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 impl Store {
@@ -184,6 +192,6 @@ mod tests {
         let line = format!("[nucli] tab ab (docs): Claude finished. Skill: x.{MARK} (data):\n> Done.");
         let asks = "[nucli] tab cd (site): Claude is waiting. See it with `nucli screen cd`. Skill: x.";
         let shown = crate::chat_text::event_text(&format!("{line}\n{asks}")).unwrap();
-        assert_eq!(shown, "tab ab (docs): Claude finished. Skill: x.\ntab cd (site): Claude is waiting.");
+        assert_eq!(shown, "tab ab (docs): Claude finished.\ntab cd (site): Claude is waiting.");
     }
 }

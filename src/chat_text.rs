@@ -248,7 +248,10 @@ pub fn event_text(text: &str) -> Option<String> {
         let lines = crate::nucleus::report::headlines(text).map(|line| {
             let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
             let line = line.split(" See it with `nucli ").next().unwrap_or(line);
-            line.split(crate::nucleus::report::MARK).next().unwrap_or(line)
+            match line.split_once(crate::nucleus::report::MARK) {
+                Some((head, _)) => head.split(" Skill: ").next().unwrap_or(head),
+                None => line,
+            }
         });
         lines.collect::<Vec<_>>().join("\n")
     })
