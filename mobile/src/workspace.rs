@@ -5,6 +5,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::session::Kind;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{Catalog, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response};
 use nucli_core::uplink::wire::Key;
@@ -59,7 +60,7 @@ impl Home {
         let state = if waiting > 0 {
             Some(state.text_color(theme.yellow).child(format!("{waiting} waiting")))
         } else if working > 0 {
-            Some(state.text_color(theme.accent).child(ui::spinner(self.shown.elapsed().as_millis())))
+            Some(state.text_color(theme.accent).child(spinner::spinner()))
         } else {
             None
         };

@@ -4,6 +4,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::wire::Key;
 
@@ -30,7 +31,6 @@ const SYMBOLS: [&str; 6] = ["/", "|", "~", "-", "`", "\\"];
 
 impl Home {
     pub fn tab_header(&self, key: Key, tab: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let time = self.shown.elapsed().as_millis();
         let link = self.link.read(cx);
         let device = link.device(&key).map(|device| device.name.clone()).unwrap_or_default();
         let online = link.online.get(&key);
@@ -44,7 +44,7 @@ impl Home {
         } else if !control {
             ("view only".into(), theme.faint)
         } else {
-            remote.as_ref().map_or(("".into(), theme.faint), |remote| status(remote, time, theme))
+            remote.as_ref().map_or(("".into(), theme.faint), |remote| status(remote, theme))
         };
         let (glyph, glyph_color) = remote.as_ref().map_or((icons::TERMINAL, None), glyph);
         let detail =
@@ -75,7 +75,9 @@ impl Home {
                     )
                     .child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(detail)),
             )
-            .child(div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(state))
+            .child(
+                div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(spinner::text(state)),
+            )
     }
 
     pub fn terminal(
@@ -85,7 +87,6 @@ impl Home {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
         let (key, tab, ctrl, focused) = {
             let mirror = mirror.read(cx);
             (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window))
@@ -157,7 +158,7 @@ impl Home {
             .flex_col()
             .child(header)
             .child(div().flex_1().min_h_0().child(mirror))
-            .children(remote.as_ref().filter(|_| online).and_then(|remote| crate::chips::row(remote, time, theme)))
+            .children(remote.as_ref().filter(|_| online).and_then(|remote| crate::chips::row(remote, theme)))
             .when(control && online, |this| this.child(footer))
             .into_any_element()
     }

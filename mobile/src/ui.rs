@@ -17,7 +17,8 @@ use crate::prefs::{self, Appearance};
 
 pub const SMALL: f32 = 12.0;
 pub const ROW: f32 = 48.0;
-pub const SPINNER_MS: u128 = 110;
+pub const WELCOME_TICK: Duration = Duration::from_millis(110);
+pub const TICK: Duration = Duration::from_millis(500);
 pub const SHIFT: f32 = 24.0;
 
 thread_local! {
@@ -176,8 +177,18 @@ fn status_bar(dark: bool) {
 #[cfg(not(target_os = "ios"))]
 fn status_bar(_: bool) {}
 
-pub fn spinner(time: u128) -> &'static str {
-    icons::SPINNER[(time / SPINNER_MS) as usize % icons::SPINNER.len()]
+#[cfg(target_os = "ios")]
+pub fn reduced_motion() -> bool {
+    #[link(name = "UIKit", kind = "framework")]
+    unsafe extern "C" {
+        fn UIAccessibilityIsReduceMotionEnabled() -> bool;
+    }
+    unsafe { UIAccessibilityIsReduceMotionEnabled() }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn reduced_motion() -> bool {
+    false
 }
 
 pub fn bar(theme: &Theme) -> Div {

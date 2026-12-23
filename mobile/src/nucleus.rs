@@ -11,6 +11,7 @@ use nucli_core::ideas::{Actor, Event, Status, long_content, preview};
 use nucli_core::markdown::{Block, block};
 use nucli_core::notes::{DONE, closed, count, linked, outline, status};
 use nucli_core::session::Activity;
+use nucli_core::spinner;
 use nucli_core::theme::{ItemColor, Theme};
 use nucli_core::uplink::protocol::{
     Catalog, ChatLink, NotePick, NucleusAction, RemoteIdea, RemoteNote, RemoteNucleus, RemoteTab, Request,
@@ -70,8 +71,8 @@ fn left(decides: u64, since: std::time::Instant) -> String {
     format!("decides in {}:{:02}", left / 60, left % 60)
 }
 
-fn tab_state(tab: &RemoteTab, time: u128, theme: &Theme) -> (String, Hsla) {
-    let (text, color) = board::status(tab, time, theme);
+fn tab_state(tab: &RemoteTab, theme: &Theme) -> (String, Hsla) {
+    let (text, color) = board::status(tab, theme);
     match text.as_ref() {
         "" => ("idle".into(), theme.faint),
         _ if tab.running && tab.activity == Activity::Working => (format!("{text} working"), color),
@@ -93,10 +94,9 @@ impl Home {
     pub fn nucleus_row(&self, key: Key, workspace: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let link = self.link.read(cx);
         let nucleus = nucleus_of(&link.online.get(&key)?.catalog, workspace)?;
-        let time = self.shown.elapsed().as_millis();
         let (state, color) = match &nucleus.tab {
-            Some(tab) => tab_state(tab, time, theme),
-            None if nucleus.starting => (format!("{} starting", ui::spinner(time)), theme.accent),
+            Some(tab) => tab_state(tab, theme),
+            None if nucleus.starting => (format!("{} starting", spinner::MARK), theme.accent),
             None => ("not running".into(), theme.faint),
         };
         let mut detail = vec![ui::count(nucleus.notes.len(), "note")];
@@ -112,7 +112,7 @@ impl Home {
                         div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(detail.join(" · ")),
                     ),
                 )
-                .child(div().flex_none().text_size(px(ui::SMALL)).text_color(color).child(state))
+                .child(div().flex_none().text_size(px(ui::SMALL)).text_color(color).child(spinner::text(state)))
                 .child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_RIGHT))
                 .on_click(cx.listener(move |home, _, window, cx| {
                     home.go(Screen::Nucleus { key, workspace: name.clone() }, window, cx)
@@ -209,14 +209,13 @@ impl Home {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let time = self.shown.elapsed().as_millis();
         let device = self.link.read(cx).device(&key).map(|device| device.name.clone()).unwrap_or_default();
         let (state, color) = match nucleus {
             None => ("offline".into(), theme.yellow),
             Some(_) if !control => ("view only".into(), theme.faint),
             Some(nucleus) => match &nucleus.tab {
-                Some(tab) => tab_state(tab, time, theme),
-                None if nucleus.starting => (format!("{} starting", ui::spinner(time)), theme.accent),
+                Some(tab) => tab_state(tab, theme),
+                None if nucleus.starting => (format!("{} starting", spinner::MARK), theme.accent),
                 None => ("not running".into(), theme.faint),
             },
         };
@@ -235,7 +234,9 @@ impl Home {
                         .child(format!("{device} · {workspace}")),
                 ),
             )
-            .child(div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(state))
+            .child(
+                div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(spinner::text(state)),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -249,8 +250,8 @@ impl Home {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
-        let line = |text: String, color: Hsla| div().text_size(px(ui::SMALL)).text_color(color).child(text);
+        let line =
+            |text: String, color: Hsla| div().text_size(px(ui::SMALL)).text_color(color).child(spinner::text(text));
         let mut body = div()
             .flex_1()
             .flex()
@@ -265,9 +266,7 @@ impl Home {
             .child(div().h(px(12.0)));
         let profile = nucleus.profile.clone().unwrap_or_else(|| "the nucleus".into());
         if nucleus.starting || nucleus.tab.is_some() {
-            return body
-                .child(line(format!("{} starting {profile}…", ui::spinner(time)), theme.accent))
-                .into_any_element();
+            return body.child(line(format!("{} starting {profile}…", spinner::MARK), theme.accent)).into_any_element();
         }
         if !control {
             return body.child(line("not running; this phone can only watch".into(), theme.faint)).into_any_element();
@@ -344,7 +343,6 @@ impl Home {
     }
 
     fn note_card(&self, card: &Card, note: &RemoteNote, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
         let (key, workspace) = (card.key, card.workspace.to_string());
         let tab = note.tab.as_ref().and_then(|id| card.catalog.tab(id)).cloned();
         let (glyph, tint, title): (&str, Hsla, String) = match (&tab, &note.changes) {
@@ -403,7 +401,7 @@ impl Home {
         let mut lines: Vec<AnyElement> = Vec::new();
         if !note.folded {
             if let Some(tab) = &tab {
-                lines.extend(self.task_lines(card, note, tab, time, theme, cx));
+                lines.extend(self.task_lines(card, note, tab, theme, cx));
             }
             if note.changes.is_some() {
                 lines.extend(self.change_lines(card.key, note, theme, cx));
@@ -473,11 +471,10 @@ impl Home {
         card: &Card,
         note: &RemoteNote,
         tab: &RemoteTab,
-        time: u128,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (word, color) = tab_state(tab, time, theme);
+        let (word, color) = tab_state(tab, theme);
         let waiting = tab.running && tab.activity == Activity::Waiting;
         let project = board::project_name(card.catalog, &tab.project);
         let (key, id) = (card.key, tab.id.clone());
@@ -489,7 +486,7 @@ impl Home {
             .min_h(px(32.0))
             .text_size(px(ui::SMALL))
             .active(|style| style.bg(theme.hover))
-            .child(div().flex_none().text_color(color).child(word))
+            .child(div().flex_none().text_color(color).child(spinner::text(word)))
             .children(
                 note.decides
                     .filter(|_| waiting)
@@ -971,7 +968,7 @@ impl Home {
         let badge = found.map(|found| {
             let tab = found.tab.as_ref().and_then(|id| card.catalog.tab(id));
             let (text, color) = match tab {
-                Some(tab) => board::status(tab, self.shown.elapsed().as_millis(), theme),
+                Some(tab) => board::status(tab, theme),
                 None => match progress(&found.text) {
                     (_, 0) => (icons::LINK.into(), theme.faint),
                     (done, total) => {
@@ -979,7 +976,7 @@ impl Home {
                     }
                 },
             };
-            div().flex_none().text_size(px(ui::SMALL)).text_color(color).child(text)
+            div().flex_none().text_size(px(ui::SMALL)).text_color(color).child(spinner::text(text))
         });
         let row = div()
             .flex()

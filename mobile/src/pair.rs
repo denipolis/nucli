@@ -1,6 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 
 use crate::home::Home;
@@ -25,7 +26,6 @@ impl Home {
     }
 
     fn status(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
         let link = self.link.read(cx);
         let mut status = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(16.0));
         if link.joining {
@@ -43,7 +43,7 @@ impl Home {
                             .child("If the numbers are not the same, cancel."),
                     ),
                 None => {
-                    div().flex().gap(px(8.0)).text_color(theme.accent).child(ui::spinner(time)).child("connecting…")
+                    div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("connecting…")
                 }
             };
             status = status.child(waiting).child(
@@ -58,7 +58,6 @@ impl Home {
     }
 
     pub fn pair(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
         let link = self.link.read(cx);
         let joining = link.joining;
         let pairable: Vec<_> = link
@@ -78,7 +77,7 @@ impl Home {
                     .py(px(8.0))
                     .text_size(px(ui::SMALL))
                     .text_color(theme.faint)
-                    .child(div().text_color(theme.accent).child(ui::spinner(time)))
+                    .child(div().text_color(theme.accent).child(spinner::spinner()))
                     .child(div().flex_1().min_w_0().child("Looking for computers on this network with Uplink on…")),
             );
         }

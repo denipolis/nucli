@@ -80,7 +80,7 @@ mod settings;
 mod settings_list;
 mod settings_view;
 mod sidebar;
-mod spinner;
+use nucli_core::spinner;
 mod splits;
 mod splits_view;
 mod status;

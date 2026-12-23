@@ -8,6 +8,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::session::Activity;
+use nucli_core::spinner;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{ChatLink, NucleusAction, RemoteProject, RemoteTab, Response};
@@ -143,7 +144,6 @@ impl Home {
                     })
                 }))
         });
-        let time = self.shown.elapsed().as_millis();
         let working_line = working.then(|| {
             let activity = strip::activity(&grid.lines).unwrap_or_else(|| "working".into());
             div()
@@ -154,7 +154,7 @@ impl Home {
                 .py(px(4.0))
                 .text_size(px(ui::SMALL))
                 .text_color(theme.muted)
-                .child(div().flex_none().text_color(theme.accent).child(ui::spinner(time)))
+                .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
                 .child(div().flex_1().min_w_0().truncate().child(activity))
                 .when(control, |this| {
                     this.child(ui::key("stop", icons::STOP, theme).text_color(theme.red).on_click(cx.listener(
@@ -173,7 +173,7 @@ impl Home {
                 .py(px(4.0))
                 .gap(px(8.0))
                 .text_size(px(ui::SMALL))
-                .child(div().flex_none().text_color(theme.accent).child(ui::spinner(time)))
+                .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
                 .child(div().flex_none().child(subagent.description.clone()))
                 .child(
                     div()
@@ -214,7 +214,6 @@ impl Home {
     ) -> AnyElement {
         let weak = cx.entity().downgrade();
         let link = self.link.clone();
-        let shown_at = self.shown;
         let tab = tab.to_string();
         let open: bubbles::Open = {
             let tab = tab.clone();
@@ -270,7 +269,6 @@ impl Home {
                         agent: agent.clone(),
                         expanded: &chat.expanded,
                         working,
-                        time: shown_at.elapsed().as_millis(),
                     };
                     bubbles::bubble(index, item, index + 1 == shown.len(), &look)
                 }

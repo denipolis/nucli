@@ -3500,6 +3500,7 @@ name = "nucli-core"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "core-graphics 0.24.0",
  "futures",
  "getrandom 0.3.4",
  "gpui-pre",
@@ -3507,6 +3508,8 @@ dependencies = [
  "image",
  "keyring",
  "mdns-sd",
+ "objc",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "snow",

@@ -10,6 +10,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::markdown::{Block, block, image_label, image_tags, marked, quoted};
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{ChatCall, ChatLink, ChatRole, ChatTaskKind};
 
@@ -271,10 +272,10 @@ fn command(text: &str) -> Option<&str> {
 }
 
 fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
-    let (theme, time) = (look.theme, look.time);
+    let theme = look.theme;
     let detail = look.links.get(&call.detail).map_or_else(|| call.detail.clone(), label);
     let (dot, color) = if live {
-        (ui::spinner(time), theme.accent)
+        (spinner::MARK, theme.accent)
     } else if call.failed {
         (icons::DOT, theme.red)
     } else {
@@ -286,7 +287,7 @@ fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
         .items_center()
         .gap(px(6.0))
         .min_w_0()
-        .child(div().flex_none().text_color(color).child(dot))
+        .child(div().flex_none().text_color(color).child(spinner::text(dot)))
         .child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone()))
         .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(if detail.is_empty() {
             count
@@ -318,7 +319,6 @@ pub struct Look<'a> {
     pub agent: Pick,
     pub expanded: &'a HashSet<usize>,
     pub working: bool,
-    pub time: u128,
 }
 
 pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElement {

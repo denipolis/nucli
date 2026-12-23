@@ -4,6 +4,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, relative,
 };
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{Action, Response};
 use nucli_core::uplink::wire::Key;
@@ -81,7 +82,6 @@ impl Home {
 
     pub fn notice_row(&self, theme: &Theme) -> Option<Div> {
         let notice = self.notice.as_ref()?;
-        let time = self.shown.elapsed().as_millis();
         Some(
             div()
                 .flex()
@@ -89,7 +89,7 @@ impl Home {
                 .px(px(16.0))
                 .py(px(8.0))
                 .text_color(theme.yellow)
-                .when(notice.ends_with('…'), |this| this.text_color(theme.accent).child(ui::spinner(time)))
+                .when(notice.ends_with('…'), |this| this.text_color(theme.accent).child(spinner::spinner()))
                 .child(notice.clone()),
         )
     }
@@ -410,7 +410,7 @@ impl Home {
         } else {
             panel.into_any_element()
         };
-        div().absolute().inset_0().flex().occlude().child(backdrop).child(panel)
+        div().absolute().inset_0().flex().occlude().child(spinner::cover()).child(backdrop).child(panel)
     }
 
     pub fn change_row(

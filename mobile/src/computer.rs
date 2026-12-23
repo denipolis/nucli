@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::Response;
 use nucli_core::uplink::wire::Key;
@@ -39,7 +40,7 @@ impl Home {
             .px(px(16.0))
             .py(px(24.0))
             .text_color(theme.muted)
-            .child(div().text_color(theme.accent).child(ui::spinner(self.shown.elapsed().as_millis())))
+            .child(div().text_color(theme.accent).child(spinner::spinner()))
             .child("loading…")
     }
 

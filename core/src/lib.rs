@@ -7,6 +7,7 @@ pub mod markdown;
 pub mod notes;
 pub mod notice;
 pub mod session;
+pub mod spinner;
 pub mod strip;
 pub mod terminal;
 pub mod theme;

@@ -103,6 +103,11 @@ impl Spots {
                 spot.lifted = false;
                 continue;
             }
+            if spot.lifted && spot.layer.as_ref().is_some_and(|layer| !layer.turning()) {
+                spot.layer = None;
+                spot.lifted = false;
+                soon = true;
+            }
             let covers = || self.covers.iter().filter(|(after, _)| *after > index).map(|(_, cover)| cover);
             let over = covers().any(|cover| !cover.intersect(&seen).is_empty());
             let hidden = covers().any(|cover| cover.intersect(&seen) == seen);
@@ -291,7 +296,7 @@ fn draw(place: &Place, turned: f32, window: &mut Window, cx: &App) {
     let _ = window.paint_svg(place.ring, "spinner".into(), Some(art.as_bytes()), turn, place.color, cx);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 mod layer {
     pub const WORKS: bool = false;
 
@@ -301,10 +306,14 @@ mod layer {
         pub fn new(_: &super::Place, _: &gpui::Window) -> Option<Layer> {
             None
         }
+
+        pub fn turning(&self) -> bool {
+            false
+        }
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unexpected_cfgs)]
 mod layer {
     use core_graphics::geometry::{CGPoint, CGRect, CGSize};
@@ -317,6 +326,17 @@ mod layer {
 
     pub const WORKS: bool = true;
     const RATE: f32 = 60.0;
+    const DOWN: bool = cfg!(target_os = "ios");
+
+    fn view(window: &Window) -> Option<*mut Object> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr() as *mut Object),
+            #[cfg(target_os = "ios")]
+            RawWindowHandle::UiKit(handle) => Some(handle.ui_view.as_ptr() as *mut Object),
+            _ => None,
+        }
+    }
 
     #[link(name = "QuartzCore", kind = "framework")]
     unsafe extern "C" {
@@ -345,7 +365,10 @@ mod layer {
         preferred: f32,
     }
 
-    pub struct Layer(*mut Object);
+    pub struct Layer {
+        clip: *mut Object,
+        arc: *mut Object,
+    }
 
     unsafe fn at_once(change: impl FnOnce()) {
         unsafe {
@@ -360,24 +383,30 @@ mod layer {
         fn drop(&mut self) {
             unsafe {
                 at_once(|| {
-                    let _: () = msg_send![self.0, removeFromSuperlayer];
+                    let _: () = msg_send![self.clip, removeFromSuperlayer];
                 });
-                let _: () = msg_send![self.0, release];
+                let _: () = msg_send![self.clip, release];
             }
         }
     }
 
     impl Layer {
+        pub fn turning(&self) -> bool {
+            unsafe {
+                let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"turn".as_ptr()];
+                let animation: *mut Object = msg_send![self.arc, animationForKey: key];
+                !animation.is_null()
+            }
+        }
+
         pub fn new(place: &Place, window: &Window) -> Option<Layer> {
-            let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
-                return None;
-            };
-            let view = handle.ns_view.as_ptr() as *mut Object;
+            let view = view(window)?;
             let height = f64::from(f32::from(window.viewport_size().height));
             let flat = |bounds: Bounds<Pixels>, top: f64| {
                 let [x, y, width, tall] = [bounds.left(), bounds.bottom(), bounds.size.width, bounds.size.height]
                     .map(|at| f64::from(f32::from(at)));
-                CGRect::new(&CGPoint::new(x, top - y), &CGSize::new(width, tall))
+                let y = if DOWN { y - tall } else { top - y };
+                CGRect::new(&CGPoint::new(x, y), &CGSize::new(width, tall))
             };
             let (seen, ring) = (flat(place.seen, height), flat(place.ring, height));
             let side = ring.size.width;
@@ -394,7 +423,7 @@ mod layer {
                     return None;
                 }
                 let clip: *mut Object = msg_send![class!(CALayer), new];
-                let layer = Layer(clip);
+                let mut layer = Layer { clip, arc: std::ptr::null_mut() };
                 let _: () = msg_send![clip, setFrame: seen];
                 let _: () = msg_send![clip, setMasksToBounds: YES];
                 let center = CGPoint::new(
@@ -407,9 +436,11 @@ mod layer {
                     let _: () = msg_send![shape, setBounds: CGRect::new(&CGPoint::new(0.0, 0.0), &ring.size)];
                     let _: () = msg_send![shape, setPosition: center];
                     let (middle, radius) = (side / 2.0, unit * f64::from(RING));
-                    let (from, to) = (turn / 4.0, turn / 4.0 - turn * f64::from(part));
+                    let way = if DOWN { 1.0 } else { -1.0 };
+                    let from = way * turn / 4.0;
+                    let to = from + way * turn * f64::from(part);
                     let path = CGPathCreateMutable();
-                    CGPathAddArc(path, std::ptr::null(), middle, middle, radius, from, to, true);
+                    CGPathAddArc(path, std::ptr::null(), middle, middle, radius, from, to, !DOWN);
                     let _: () = msg_send![shape, setPath: path];
                     CGPathRelease(path);
                     let stroke = CGColorCreateSRGB(red, green, blue, alpha);
@@ -431,7 +462,7 @@ mod layer {
                     msg_send![class!(CABasicAnimation), animationWithKeyPath: text(c"transform.rotation.z")];
                 let number = |value: f64| -> *mut Object { msg_send![class!(NSNumber), numberWithDouble: value] };
                 let _: () = msg_send![spin, setFromValue: number(0.0)];
-                let _: () = msg_send![spin, setToValue: number(-turn)];
+                let _: () = msg_send![spin, setToValue: number(if DOWN { turn } else { -turn })];
                 let _: () = msg_send![spin, setDuration: TURN.as_secs_f64()];
                 let _: () = msg_send![spin, setRepeatCount: f32::INFINITY];
                 let _: () = msg_send![spin, setBeginTime: CACurrentMediaTime() - START.elapsed().as_secs_f64()];
@@ -439,6 +470,7 @@ mod layer {
                 let _: () =
                     msg_send![spin, setPreferredFrameRateRange: Rates { least: RATE, most: RATE, preferred: RATE }];
                 let _: () = msg_send![arc, addAnimation: spin forKey: text(c"turn")];
+                layer.arc = arc;
                 at_once(|| {
                     let _: () = msg_send![base, addSublayer: clip];
                 });

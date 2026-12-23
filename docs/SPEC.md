@@ -645,6 +645,7 @@ Nucli Uplink is the phone app: a remote control for the computers running Nucli.
   - `[scan qr code]`: a full-screen camera view that closes as soon as it sees a Nucli pairing code; tap to cancel. The computer shows the code in Connect a device. The system Camera app works too: its link opens Nucli Uplink and pairs.
   - `[paste pairing link]`: reads the link from the clipboard.
   - **not listed**: the computer's name or address and `[connect]`.
+  - Working signs are the same drawn circle with a turning arc as on the computer, at 60 frames per second. With Reduce Motion on in iOS the arc stands still.
   - While connecting a spinner shows, then the six digits the computer shows too, with `[cancel]` (going back cancels too). The computer asks whether to allow this phone; an unreachable computer or a refusal shows why. When allowed, the new computer's screen opens.
 - After pairing, the phone connects to each computer by itself whenever both are on and reachable: addresses it finds on the network first, then the ones under "also reach it at", then the ones that worked before. Computers never dial the phone.
 - Every screen below the computers list has a back button at the top left; swiping from the left edge goes back too, and the screen follows the finger. A new screen fades in with a short slide from the right, or from the left when going back; a tab's content fades in when the tab changes.

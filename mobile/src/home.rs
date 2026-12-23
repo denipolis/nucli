@@ -9,6 +9,7 @@ use gpui::{
 };
 use nucli_core::fonts::FAMILY;
 use nucli_core::session::Activity;
+use nucli_core::spinner;
 use nucli_core::uplink::protocol::{Request, Response};
 use nucli_core::uplink::wire::Key;
 
@@ -637,7 +638,13 @@ impl Home {
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(ui::SPINNER_MS as u64)).await;
+                    let Ok(wait) = this.update(cx, |home, _| match home.screen {
+                        Screen::Welcome => ui::WELCOME_TICK,
+                        _ => ui::TICK,
+                    }) else {
+                        break;
+                    };
+                    cx.background_executor().timer(wait).await;
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }
@@ -831,6 +838,11 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        spinner::begin_draw(window, cx);
+        let still = ui::reduced_motion();
+        if cx.reduce_motion() != still {
+            cx.set_reduce_motion(still);
+        }
         let theme = ui::theme(window, cx);
         let (shift, swipe) = (self.shift, self.swipe);
         let insets = window.insets().effective();
@@ -858,7 +870,7 @@ impl Render for Home {
                 String::new()
             };
             let others = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("{} {verb} {}{share}{others}", ui::spinner(self.shown.elapsed().as_millis()), transfer.name)
+            format!("{} {verb} {}{share}{others}", spinner::MARK, transfer.name)
         });
         let toast =
             moving.or_else(|| self.toast.clone().filter(|(_, shown)| shown.elapsed() < TOAST).map(|(text, _)| text));
@@ -927,7 +939,8 @@ impl Render for Home {
                     .border_1()
                     .border_color(theme.border)
                     .text_size(px(ui::SMALL))
-                    .child(text)
+                    .child(spinner::cover())
+                    .child(spinner::text(text))
                     .with_animation(("toast", self.moves), ui::motion(), |this, delta| this.opacity(delta))
             }))
             .children(self.sheet_view(&theme, cx).map(|sheet| {

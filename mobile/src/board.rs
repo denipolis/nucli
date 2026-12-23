@@ -5,6 +5,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::session::{Activity, Kind};
+use nucli_core::spinner;
 use nucli_core::theme::{ItemColor, Theme};
 use nucli_core::uplink::protocol::{Catalog, RemoteTab};
 use nucli_core::uplink::wire::{self, Key};
@@ -48,13 +49,13 @@ pub fn glyph(tab: &RemoteTab) -> (&'static str, Option<ItemColor>) {
     }
 }
 
-pub fn status(tab: &RemoteTab, time: u128, theme: &Theme) -> (SharedString, Hsla) {
+pub fn status(tab: &RemoteTab, theme: &Theme) -> (SharedString, Hsla) {
     if !tab.running {
         (if tab.failed { "failed" } else { "exited" }.into(), if tab.failed { theme.red } else { theme.faint })
     } else {
         match group(tab) {
             Group::Waiting => ("waiting".into(), theme.yellow),
-            Group::Working => (ui::spinner(time).into(), theme.accent),
+            Group::Working => (spinner::MARK.into(), theme.accent),
             _ if tab.limited_until().is_some() => ("limited".into(), theme.orange),
             Group::Done => ("done".into(), theme.green),
             Group::Idle => ("".into(), theme.faint),
@@ -81,9 +82,8 @@ impl Home {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let time = self.shown.elapsed().as_millis();
         let (glyph, color) = glyph(tab);
-        let (state, state_color) = status(tab, time, theme);
+        let (state, state_color) = status(tab, theme);
         let tab_id = tab.id.clone();
         let link = self.link.read(cx);
         let control = link.control(&key);
@@ -109,7 +109,7 @@ impl Home {
                         },
                     ),
                 )
-                .child(div().flex_none().text_size(px(ui::SMALL)).text_color(state_color).child(state))
+                .child(div().flex_none().text_size(px(ui::SMALL)).text_color(state_color).child(spinner::text(state)))
                 .on_click(cx.listener(move |home, _, window, cx| home.open(key, tab_id.clone(), window, cx)))
                 .when(control, |this| {
                     this.child(ui::hold(cx.listener(move |home, _, _, cx| {

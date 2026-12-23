@@ -4,6 +4,7 @@ use gpui::{
 };
 use nucli_core::chips::{Entry, level, running, tokens};
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::RemoteTab;
 
@@ -29,7 +30,7 @@ fn count(glyph: &'static str, entries: &[Entry], label: &str, theme: &Theme) -> 
         .when(used > 0, |this| this.child(div().text_color(theme.accent).child(format!("{used} used"))))
 }
 
-pub fn row(tab: &RemoteTab, time: u128, theme: &Theme) -> Option<AnyElement> {
+pub fn row(tab: &RemoteTab, theme: &Theme) -> Option<AnyElement> {
     let mut chips = Vec::new();
     if let Some(cwd) = &tab.cwd {
         chips.push(chip(icons::FOLDER, theme).child(cwd.clone()));
@@ -65,8 +66,9 @@ pub fn row(tab: &RemoteTab, time: u128, theme: &Theme) -> Option<AnyElement> {
         if info.tokens.is_some() || info.compacting {
             let mut element = chip(icons::GAUGE, theme);
             if info.compacting {
-                element =
-                    element.child(div().text_color(theme.accent).child(format!("{} compacting", ui::spinner(time))));
+                element = element.child(
+                    div().text_color(theme.accent).child(spinner::text(format!("{} compacting", spinner::MARK))),
+                );
             }
             match (info.tokens, info.window.filter(|window| *window > 0)) {
                 (Some(used), Some(window)) => {

@@ -5,6 +5,7 @@ use gpui::{
     AnimationExt, AnyElement, ClipboardItem, Context, Focusable, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
+use nucli_core::spinner;
 use nucli_core::theme::{ItemColor, Theme};
 
 use crate::home::Home;
@@ -166,6 +167,7 @@ impl Home {
                 .flex()
                 .flex_col()
                 .occlude()
+                .child(spinner::cover())
                 .child(
                     div()
                         .id("sheet-backdrop")
