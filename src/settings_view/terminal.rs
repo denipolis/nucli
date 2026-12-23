@@ -200,7 +200,9 @@ fn write(index: usize, field: &'static str, value: &str, cx: &mut gpui::App) {
     }
     if field == "name" {
         let from = list(cx).get(index).and_then(|item| item["name"].as_str().map(String::from)).unwrap_or_default();
-        settings::rename_shell(&from, value, cx);
+        if from != value && settings::rename_shell(&from, value, cx) {
+            crate::store::store(cx).update(cx, |store, cx| store.rename_shell(&from, value, cx));
+        }
         return;
     }
     change(index, cx, |item| match field {
