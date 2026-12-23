@@ -387,6 +387,18 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.take().is_some()
+            || self.menu.take().is_some()
+            || std::mem::take(&mut self.status_open)
+            || std::mem::take(&mut self.usage_open)
+        {
+            cx.stop_propagation();
+            self.focus_current(window, cx);
+            cx.notify();
+        }
+    }
+
     pub fn show_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
         self.review_dialog = None;
         cx.subscribe_in(&palette, window, |view, palette, event, window, cx| {
@@ -532,17 +544,12 @@ impl Render for WorkspaceView {
             }))
             .on_modifiers_changed(cx.listener(crate::switcher::modifiers_changed))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && event.keystroke.modifiers == gpui::Modifiers::default()
-                    && (view.switcher.take().is_some()
-                        || view.menu.take().is_some()
-                        || std::mem::take(&mut view.status_open)
-                        || std::mem::take(&mut view.usage_open))
-                {
-                    cx.stop_propagation();
-                    view.focus_current(window, cx);
-                    cx.notify();
+                if event.keystroke.key == "escape" && event.keystroke.modifiers == gpui::Modifiers::default() {
+                    view.dismiss_popup(window, cx);
                 }
+            }))
+            .capture_action(cx.listener(|view, _: &crate::text_input::Cancel, window, cx| {
+                view.dismiss_popup(window, cx);
             }))
             .child(crate::titlebar::render(self, window, cx))
             .children(tabs)
