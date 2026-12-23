@@ -22,7 +22,7 @@ pub fn expired(info: &AgentInfo, now: SystemTime) -> Option<Expired> {
 pub fn warning(expired: &Expired) -> (String, String) {
     (
         format!("Cache expired {} ago", duration(expired.ago)),
-        format!("The next message resends the whole conversation ({} tokens).", tokens(expired.tokens)),
+        format!("This message will be expensive: all {} tokens are read without the cache.", tokens(expired.tokens)),
     )
 }
 
@@ -50,7 +50,7 @@ mod tests {
             warning(&late),
             (
                 "Cache expired 2h 00m ago".to_string(),
-                "The next message resends the whole conversation (100k tokens).".to_string()
+                "This message will be expensive: all 100k tokens are read without the cache.".to_string()
             )
         );
     }

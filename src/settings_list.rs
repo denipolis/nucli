@@ -606,8 +606,8 @@ pub static SETTINGS: &[Setting] = &[
         .words("height box composer tall"),
     chat("Writing", "chat.cache_warning", "Warn of costly messages", Control::Switch)
         .note("A long conversation after a long pause")
-        .help("After a pause the provider forgets the conversation, so the next message pays for all of it again. Nucli then offers to compact it or start fresh first.")
-        .words("cache expired tokens price compact clear"),
+        .help("After a pause the provider forgets the conversation, so the next message pays for all of it again. Nucli then asks whether to send it.")
+        .words("cache expired uncached tokens price expensive"),
     chat(
         "Look",
         "chat.width",

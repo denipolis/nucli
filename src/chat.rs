@@ -222,11 +222,9 @@ enum CacheGate {
     #[default]
     Closed,
     Asking(usize),
-    Confirmed,
 }
 
-const CACHE_CHOICES: [(&str, &str); 3] =
-    [(icons::SEND, "Send"), (icons::GAUGE, "Compact and send"), (icons::CLOSE, "Cancel")];
+const CACHE_CHOICES: [(&str, &str); 2] = [(icons::SEND, "Send"), (icons::CLOSE, "Don't send")];
 
 #[derive(Default)]
 pub struct Chat {
@@ -1142,18 +1140,8 @@ impl Session {
             window.focus(&composer.read(cx).focus_handle(cx), cx);
         }
         self.chat.cache_focus = None;
-        let compact = self.agent().and_then(|agent| agent.compact);
-        match (choice, compact) {
-            (0, _) | (1, None) => self.send_chat(cx),
-            (1, Some(compact)) => {
-                self.chat.cache_gate = CacheGate::Confirmed;
-                self.say(compact, cx);
-                cx.spawn(async move |session, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-                    let _ = session.update(cx, |session, cx| session.send_chat(cx));
-                })
-                .detach();
-            }
+        match choice {
+            0 => self.send_chat(cx),
             _ => self.chat.cache_gate = CacheGate::Closed,
         }
         cx.notify();
@@ -3897,7 +3885,7 @@ fn cache_dialog(
         .child(div().h(px(6.0)))
         .children(options)
         .child(div().pt(px(6.0)).text_color(theme.faint).child(format!(
-            "{} move  {check} choose {enter}  {close} cancel {esc}  or click an option",
+            "{} move  {check} choose {enter}  {close} don't send {esc}  or click an option",
             icons::KEY_UP_DOWN
         )))
         .into_any_element()
