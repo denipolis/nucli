@@ -432,7 +432,7 @@ impl WorkspaceView {
 
     pub fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
-            crate::actions::end_theme_preview(cx);
+            crate::settings::end_preview(cx);
             self.focus_current(window, cx);
             cx.notify();
         }

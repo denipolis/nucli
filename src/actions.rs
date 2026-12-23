@@ -1295,7 +1295,6 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
                 } else {
                     crate::file_view::tell_unsaved(&unsaved, window, cx);
                 }
-                let _ = handle.update(cx, |_, window, cx| finish(window, cx));
             });
         })
         .detach();
@@ -1343,14 +1342,6 @@ fn import_theme(window: &mut Window, cx: &mut Context<WorkspaceView>) {
         });
     })
     .detach();
-}
-
-pub fn end_theme_preview(cx: &mut App) {
-    if let Ok(Some(saved)) = settings::Settings::read()
-        && saved != *settings::get(cx)
-    {
-        settings::install(saved, cx);
-    }
 }
 
 fn new_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {

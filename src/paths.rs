@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -95,6 +96,29 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, contents)?;
+    let mut file = std::fs::File::create(&temp)?;
+    if let Ok(known) = std::fs::metadata(path) {
+        file.set_permissions(known.permissions())?;
+    }
+    file.write_all(contents)?;
+    drop(file);
     std::fs::rename(&temp, path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn keeps_who_may_read_a_file() {
+        let file = std::env::temp_dir().join(format!("nucli-private-{}.json", std::process::id()));
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&file, b"{\"a\": 1}").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\": 1}");
+        std::fs::remove_file(file).unwrap();
+    }
 }

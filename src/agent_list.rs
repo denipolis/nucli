@@ -7,7 +7,8 @@ use crate::store;
 
 const KEY: &str = "agents";
 
-fn entries(cx: &App) -> Vec<Value> {
+fn entries(cx: &mut App) -> Vec<Value> {
+    settings::refresh(cx);
     settings::value(None, &[KEY], cx).as_array().cloned().unwrap_or_default()
 }
 
@@ -122,6 +123,7 @@ pub fn shift(name: &str, target: &str, after: bool, cx: &mut App) -> bool {
 }
 
 pub fn set_hidden(workspace: Option<&str>, name: &str, hidden: bool, cx: &mut App) {
+    settings::refresh(cx);
     let settings = workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, workspace));
     let mut names = settings.hidden_agents.clone();
     names.retain(|known| known != name && settings.agents.iter().any(|agent| agent.name == *known));

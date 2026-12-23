@@ -134,6 +134,7 @@ pub fn all_names(cx: &App) -> Vec<String> {
 }
 
 pub fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
+    settings::refresh(cx);
     let all = all_names(cx);
     let allowed = names(&settings::value(workspace, &AGENTS, cx), &all);
     let next: Vec<String> =

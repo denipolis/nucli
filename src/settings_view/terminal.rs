@@ -185,9 +185,18 @@ fn store(items: Vec<Value>, cx: &mut gpui::App) -> bool {
     settings::set(None, &["shells"], Value::Array(items), cx)
 }
 
+fn latest(index: usize, cx: &mut gpui::App) -> Option<(Vec<Value>, usize)> {
+    let name = list(cx).get(index)?["name"].clone();
+    settings::refresh(cx);
+    let items = list(cx);
+    let named = |index: &usize| items.get(*index).is_some_and(|item| item["name"] == name);
+    let index = std::iter::once(index).chain(0..items.len()).find(named)?;
+    Some((items, index))
+}
+
 fn change(index: usize, cx: &mut gpui::App, edit: impl FnOnce(&mut Map<String, Value>)) {
-    let mut items = list(cx);
-    let Some(item) = items.get_mut(index).and_then(Value::as_object_mut) else { return };
+    let Some((mut items, index)) = latest(index, cx) else { return };
+    let Some(item) = items[index].as_object_mut() else { return };
     edit(item);
     store(items, cx);
 }
@@ -220,14 +229,12 @@ fn write(index: usize, field: &'static str, value: &str, cx: &mut gpui::App) {
 }
 
 fn remove(view: &mut WorkspaceView, index: usize, cx: &mut Context<WorkspaceView>) {
-    let mut items = list(cx);
-    if index >= items.len() {
-        return;
-    }
+    let Some((mut items, index)) = latest(index, cx) else { return };
     let item = items.remove(index);
     let name = item["name"].as_str().unwrap_or_default().to_string();
     if store(items, cx) {
         let undo = move |cx: &mut gpui::App| {
+            settings::refresh(cx);
             let mut items = list(cx);
             items.insert(index.min(items.len()), item.clone());
             store(items, cx);
@@ -237,6 +244,7 @@ fn remove(view: &mut WorkspaceView, index: usize, cx: &mut Context<WorkspaceView
 }
 
 fn add(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    settings::refresh(cx);
     let mut items = list(cx);
     let taken = |name: &str| items.iter().any(|item| item["name"] == name);
     let name = std::iter::once("shell".to_string())
@@ -251,8 +259,8 @@ fn add(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
 }
 
 fn duplicate(view: &mut WorkspaceView, index: usize, cx: &mut Context<WorkspaceView>) {
-    let mut items = list(cx);
-    let Some(mut copy) = items.get(index).cloned() else { return };
+    let Some((mut items, index)) = latest(index, cx) else { return };
+    let mut copy = items[index].clone();
     let base = copy["name"].as_str().unwrap_or_default().to_string();
     let taken = |name: &str| items.iter().any(|item| item["name"] == name);
     let name = (2..).map(|number| format!("{base}-{number}")).find(|name| !taken(name)).unwrap_or_default();

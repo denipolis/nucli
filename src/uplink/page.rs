@@ -295,6 +295,7 @@ pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<W
         let toggle: Toggle = Rc::new({
             let name = name.clone();
             move |on, cx| {
+                settings::refresh(cx);
                 let mut excluded = settings::get(cx).uplink.excluded_networks.clone();
                 excluded.retain(|item| *item != name);
                 if !on {

@@ -1161,7 +1161,11 @@ fn overwrites(fault: &Fault, before: &Document, after: &Document) -> bool {
     broken.is_some_and(Value::is_array) && find_in(after, &path).is_some_and(|value| Some(value) != broken)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
+struct Preview(Settings, SettingsError);
+
+impl Global for Preview {}
+
 struct Resolved {
     general: Value,
     workspaces: HashMap<String, (Settings, Value)>,
@@ -1235,6 +1239,9 @@ pub fn install(settings: Settings, cx: &mut App) {
 }
 
 fn adopt(settings: Settings, mut error: SettingsError, cx: &mut App) {
+    if cx.has_global::<Preview>() {
+        cx.remove_global::<Preview>();
+    }
     let mut resolved = Resolved { general: plain(&settings), workspaces: HashMap::new() };
     for workspace in settings.workspaces.keys() {
         let (own, faults) = settings.resolve(workspace);
@@ -1275,6 +1282,12 @@ pub fn reload(cx: &mut App) {
         }
         Ok(None) => cx.set_global(SettingsError::default()),
         Err(error) => cx.set_global(SettingsError { unreadable: Some(error), faults: Vec::new() }),
+    }
+}
+
+pub fn refresh(cx: &mut App) {
+    if !cx.has_global::<crate::onboarding::Active>() {
+        reload(cx);
     }
 }
 
@@ -1432,9 +1445,23 @@ pub fn pick_theme(workspace: &str, id: &str, cx: &mut App) {
 
 pub fn preview_theme(workspace: &str, id: &str, cx: &mut App) {
     let (home, dark) = (theme_home(workspace, cx), of(cx, workspace).is_dark(cx));
-    let mut document = plain(get(cx)).as_object().cloned().unwrap_or_default();
+    let before = cx
+        .try_global::<Preview>()
+        .cloned()
+        .unwrap_or_else(|| Preview(get(cx).clone(), cx.try_global::<SettingsError>().cloned().unwrap_or_default()));
+    let mut document = plain(&before.0).as_object().cloned().unwrap_or_default();
     place_theme(&mut document, home.map(|workspace| (workspace, None)), id, dark);
     install(parse(&document).0, cx);
+    cx.set_global(before.1.clone());
+    cx.set_global(before);
+}
+
+pub fn end_preview(cx: &mut App) {
+    if cx.has_global::<Preview>() {
+        let Preview(settings, error) = cx.remove_global::<Preview>();
+        install(settings, cx);
+        cx.set_global(error);
+    }
 }
 
 pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
