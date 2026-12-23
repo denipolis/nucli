@@ -16,6 +16,7 @@ use gpui::{
 use crate::idea_view::Reply;
 use crate::ideas::{Event, Idea};
 use crate::menu::{self, Item};
+use crate::motion::{self, Appear};
 use crate::nucleus_menu::{NucleusMenu, sections};
 use crate::session::Activity;
 use crate::store::Workspace;
@@ -655,13 +656,18 @@ fn locate<'a>(cards: &'a [Card], selected: Option<&str>) -> Option<(&'a Card, us
 pub fn render(
     view: &mut WorkspaceView,
     state: &Workspace,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let cards = live_cards(view, state, cx);
+    let shown = view.board.detail.as_ref().and(view.board.selected.as_deref());
+    let shown = shown.filter(|key| locate(&cards, Some(key)).is_some()).unwrap_or_default().to_owned();
+    let page = motion::changed("board-page", shown, window, cx);
     if view.board.detail.is_some() {
         if let Some((card, row)) = locate(&cards, view.board.selected.as_deref()) {
-            return detail::Detail::render(view, state, card, row, window, cx);
+            let detail = detail::Detail::render(view, state, card, row, window, cx);
+            let shown = motion::born(div(), page, motion::SLOW, motion::FAR);
+            return shown.flex().flex_col().flex_1().min_h_0().w_full().child(detail).into_any_element();
         }
         view.board.detail = None;
     }
@@ -669,10 +675,11 @@ pub fn render(
         view.board.dragging = None;
     }
     let input = composer::render(view, None, window, cx);
-    let board = &view.board;
-    let padding = board.composer.padding();
+    let board_expanded = view.board.expanded;
+    let padding = view.board.composer.padding();
     let theme = ui::theme(cx);
-    let (grid, count) = grid(cards, board.expanded);
+    let (grid, count) = grid(cards, board_expanded);
+    let board = &view.board;
     let selected = grid
         .iter()
         .enumerate()
@@ -681,6 +688,12 @@ pub fn render(
             Some((col, row))
         })
         .unwrap_or_else(|| (grid.iter().position(|cards| !cards.is_empty()).unwrap(), 0));
+    let lists = COLUMNS.map(|column| {
+        let keys = grid[column as usize].iter().flatten().map(|card| SharedString::from(card.key.clone())).collect();
+        motion::list(("board-cards", column as usize), keys, window, cx)
+    });
+    let unfolded = motion::changed("board-done", if board_expanded { "open" } else { "folded" }, window, cx);
+    let board = &view.board;
     let columns = COLUMNS.into_iter().map(|column| {
         let col = column as usize;
         let entries = &grid[col];
@@ -704,10 +717,13 @@ pub fn render(
                 .into_any_element()
         };
         let width = px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into()));
+        let skipped = entries.iter().take_while(|card| card.is_none()).count();
+        let list = &lists[col];
         let tiles = entries.iter().enumerate().filter_map(|(row, card)| {
             let card = card.as_ref()?;
             let tile = tile(view, state, card, (col, row) == selected, &theme, cx);
-            Some(drag::tile(tile, view, state, card, width, cx))
+            let tile = drag::tile(tile, view, state, card, width, cx);
+            Some(list.item(row - skipped, motion::FAR, tile))
         });
         let drop_tint = theme.accent.opacity(0.13);
         let accepts = board.dragging.as_ref().is_some_and(|card| card.accepts(column));
@@ -751,7 +767,7 @@ pub fn render(
             )
             .when(!folded, |column| {
                 column.child(
-                    div()
+                    motion::born(div(), unfolded.filter(|_| col == Column::Done as usize), motion::BASE, px(0.0))
                         .id(("board-column", col))
                         .track_scroll(&board.down[col])
                         .overflow_y_scroll()
@@ -764,6 +780,7 @@ pub fn render(
                         .when(entries.iter().all(Option::is_none), |list| {
                             list.child(div().text_color(theme.faint).child(empty))
                         })
+                        .child(lists[col].mark())
                         .children(tiles)
                         .child(div().flex_none().h(padding)),
                 )
@@ -834,7 +851,7 @@ pub fn render(
                     let board = &mut view.board;
                     board.selected = Some(key(&grid[col][row]).to_owned());
                     board.across.scroll_to_item(col);
-                    board.down[col].scroll_to_item(card_index(col, row));
+                    board.down[col].scroll_to_item(card_index(col, row) + 1);
                     cx.notify();
                 }
                 _ => return,
@@ -842,17 +859,9 @@ pub fn render(
             cx.stop_propagation();
         }))
         .when_some(hint, |board, hint| {
-            board.child(
-                div()
-                    .absolute()
-                    .bottom(px(8.0))
-                    .left(px(10.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .bg(theme.surface)
-                    .text_color(theme.muted)
-                    .child(hint),
-            )
+            let shown = div().px(px(8.0)).py(px(4.0)).bg(theme.surface).text_color(theme.muted).child(hint);
+            let shown = shown.appear("board-hint", motion::FAST, px(0.0));
+            board.child(div().absolute().bottom(px(8.0)).left(px(10.0)).child(shown))
         })
         .into_any_element()
 }

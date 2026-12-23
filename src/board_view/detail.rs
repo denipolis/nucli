@@ -58,7 +58,7 @@ pub(super) fn back(
     board.detail = None;
     board.expanded |= column == Column::Done;
     board.across.scroll_to_item(column as usize);
-    board.down[column as usize].scroll_to_item(row);
+    board.down[column as usize].scroll_to_item(row + 1);
     window.focus(&board.focus, cx);
     cx.notify();
 }

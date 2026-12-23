@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::history::relative_age;
 use crate::icons;
+use crate::motion::{self, Appear};
 use crate::nucleus_menu::NucleusMenu;
 use crate::persist::{Selected, View};
 use crate::session::{Activity, Kind, Session};
@@ -34,7 +35,13 @@ pub struct DragPreview(pub String);
 impl gpui::Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        div().px(px(6.0)).bg(theme.accent).text_color(theme.on_accent).font_family(settings::FONT).child(self.0.clone())
+        div()
+            .px(px(6.0))
+            .bg(theme.accent)
+            .text_color(theme.on_accent)
+            .font_family(settings::FONT)
+            .child(self.0.clone())
+            .appear("drag-appear", motion::FAST, px(0.0))
     }
 }
 
@@ -174,11 +181,24 @@ fn hidden_status(view: &WorkspaceView, project: &Project, cx: &App) -> Option<(S
     status_glyph(session, &ui::theme(cx), store.tick_fast)
 }
 
+fn faded(
+    key: &SharedString,
+    (glyph, color): (SharedString, Hsla),
+    selected: bool,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let scope = SharedString::from(format!("status-{key}"));
+    let born = motion::changed(scope, format!("{color:?}"), window, cx);
+    let shown = if selected { ui::theme(cx).on_accent } else { color };
+    motion::born(div().text_color(shown).child(glyph), born, motion::BASE, px(0.0)).into_any_element()
+}
+
 fn project_row(
     view: &WorkspaceView,
     project: &Project,
     selected: bool,
-    status: Option<(SharedString, Hsla)>,
+    status: Option<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
@@ -226,9 +246,7 @@ fn project_row(
         )
         .child(div().text_color(if selected { theme.on_accent } else { tint }).child(icons::FOLDER))
         .child(renaming.unwrap_or_else(|| div().flex_1().min_w_0().truncate().child(name.clone()).into_any_element()))
-        .children(status.map(|(glyph, color)| {
-            div().flex_none().text_color(if selected { theme.on_accent } else { color }).child(glyph)
-        }))
+        .children(status.map(|status| div().flex_none().child(status)))
         .children(stat.filter(|stat| stat.added + stat.removed > 0).map(|stat| {
             div()
                 .flex()
@@ -326,6 +344,7 @@ fn tab_row(
     info: TabInfo,
     selected: bool,
     link: Option<Link>,
+    status: Option<AnyElement>,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
@@ -424,11 +443,7 @@ fn tab_row(
                     cx.stop_propagation();
                 }))
         }))
-        .children(
-            info.status
-                .clone()
-                .map(|(glyph, color)| div().text_color(if selected { theme.on_accent } else { color }).child(glyph)),
-        )
+        .children(status)
         .when(action.is_none(), |this| this.child(div().flex_none().invisible().child(icons::SPLIT)))
         .children(action.map(|action| {
             let (glyph, tip) = match action {
@@ -499,7 +514,9 @@ fn tab_row(
     row.into_any_element()
 }
 
-fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+type Rows = Vec<(SharedString, AnyElement)>;
+
+fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Rows {
     let Some(state) = view.state(cx).cloned() else { return Vec::new() };
     let store = view.store(cx);
     let tick = store.tick_fast;
@@ -530,7 +547,9 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
         if !loose {
             let selected = state.selected == Some(Selected::Project(project.path.clone()));
             let status = if collapsed { hidden_status(view, project, cx) } else { None };
-            rows.push(project_row(view, project, selected, status, cx));
+            let key = SharedString::from(format!("project-{}", project.path.display()));
+            let status = status.map(|status| faded(&key, status, selected, window, cx));
+            rows.push((key, project_row(view, project, selected, status, cx)));
         }
         if collapsed {
             continue;
@@ -560,7 +579,9 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
             info.indent = indent + NEST * (*depth).min(MAX_NEST) as f32;
             info.watched = crate::uplink::sidebar::watched(id, cx);
             info.parent = parent_of(view, id, cx).filter(|_| *depth == 0);
-            rows.push(tab_row(view, project, info, selected, link, cx));
+            let key = SharedString::from(format!("tab-{id}"));
+            let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));
+            rows.push((key, tab_row(view, project, info, selected, link, status, cx)));
         }
     }
     rows
@@ -568,7 +589,7 @@ fn projects(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
 
 type BoardGroup = Vec<(String, gpui::Entity<Session>, PathBuf)>;
 
-fn board(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Rows {
     let Some(state) = view.state(cx).cloned() else { return Vec::new() };
     let theme = ui::theme(cx);
     let store = view.store(cx);
@@ -611,14 +632,15 @@ fn board(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> 
         if items.is_empty() && others.is_empty() {
             continue;
         }
-        rows.push(
+        rows.push((
+            SharedString::from(format!("group-{title}")),
             div()
                 .px(px(8.0))
                 .pt(px(6.0))
                 .text_color(theme.faint)
                 .child(format!("{title} {}", items.len() + others.len()))
                 .into_any_element(),
-        );
+        ));
         let ids: Vec<String> = items.iter().map(|(id, ..)| id.clone()).collect();
         let order = crate::subagents::nest(&ids, &crate::subagents::parents(view.store(cx), &ids, cx));
         for (id, depth) in order {
@@ -627,28 +649,39 @@ fn board(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> 
             let selected = state.selected_tab() == Some(id.as_str());
             let mut info = TabInfo::new(session.read(cx), &theme, tick);
             info.indent += NEST * depth.min(MAX_NEST) as f32;
-            rows.push(tab_row(view, &project, info, selected, None, cx));
+            let key = SharedString::from(format!("tab-{id}"));
+            let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));
+            rows.push((key, tab_row(view, &project, info, selected, None, status, cx)));
         }
         for (_, key, tab) in others {
             let id = crate::uplink::mirror_id(key, &tab.id);
             let selected = state.selected_tab() == Some(id.as_str());
             let opened = opened.contains(&id);
-            rows.push(crate::uplink::sidebar::tab_row(*key, tab, 38.0, selected, opened, None, cx));
+            let row = crate::uplink::sidebar::tab_row(*key, tab, 38.0, selected, opened, None, cx);
+            rows.push((SharedString::from(format!("tab-{id}")), row));
         }
     }
     if rows.is_empty() {
-        rows.push(div().p(px(10.0)).text_color(theme.faint).child("no running agents").into_any_element());
+        let empty = div().p(px(10.0)).text_color(theme.faint).child("no running agents").into_any_element();
+        rows.push(("empty".into(), empty));
     }
     rows
 }
 
-fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Rows {
+    let note = |text: &str, color: Hsla| {
+        (
+            SharedString::from(text.to_string()),
+            div().p(px(10.0)).text_color(color).child(text.to_string()).into_any_element(),
+        )
+    };
     if view.state(cx).is_some_and(|state| state.host.is_some()) {
-        return crate::uplink::remote_actions::history_rows(view, query, cx);
+        let rows = crate::uplink::remote_actions::history_rows(view, query, cx);
+        return rows.into_iter().enumerate().map(|(index, row)| (index.to_string().into(), row)).collect();
     }
     let theme = ui::theme(cx);
     let Some(list) = view.store(cx).history.clone() else {
-        return vec![div().p(px(10.0)).text_color(theme.faint).child("loading…").into_any_element()];
+        return vec![note("loading…", theme.faint)];
     };
     let mut rows = Vec::new();
     for (index, conversation) in list.into_iter().enumerate() {
@@ -659,7 +692,9 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
         let age = relative_age(conversation.modified);
         let (item, menu_item) = (conversation.clone(), conversation.clone());
         let (glyph, color) = icons::agent(conversation.kind.command());
-        rows.push(
+        let key = SharedString::from(format!("{}-{}", conversation.profile, conversation.id));
+        rows.push((
+            key,
             div()
                 .id(("history", index))
                 .flex()
@@ -691,10 +726,10 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
                     }),
                 )
                 .into_any_element(),
-        );
+        ));
     }
     if rows.is_empty() {
-        rows.push(div().p(px(10.0)).text_color(theme.faint).child("no conversations").into_any_element());
+        rows.push(note("no conversations", theme.faint));
     }
     rows
 }
@@ -728,15 +763,23 @@ fn filter_row(kind: View, filter: Entity<TextInput>, cx: &mut Context<WorkspaceV
         })
 }
 
-pub fn render(view: &mut WorkspaceView, kind: View, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(
+    view: &mut WorkspaceView,
+    kind: View,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(filter) = view.filters.get(&kind).cloned() else { return div().into_any_element() };
     let query = filter.read(cx).text.clone();
     let rows = match kind {
-        View::Projects => projects(view, &query, cx),
-        View::Agents => board(view, &query, cx),
+        View::Projects => projects(view, &query, window, cx),
+        View::Agents => board(view, &query, window, cx),
         _ => history(view, &query, cx),
     };
+    let (keys, rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let list = motion::list(SharedString::from(format!("sidebar-{kind:?}-{query}")), keys, window, cx);
+    let rows = rows.into_iter().enumerate().map(|(index, row)| list.item(index, px(0.0), row));
     let empty_click = cx.listener(|view, _: &gpui::MouseDownEvent, window, cx| {
         view.select(None, window, cx);
     });
@@ -758,7 +801,7 @@ pub fn render(view: &mut WorkspaceView, kind: View, cx: &mut Context<WorkspaceVi
                 .min_h_0()
                 .overflow_y_scroll()
                 .py(px(4.0))
-                .child(div().flex_none().children(rows))
+                .child(div().flex_none().child(list.mark()).children(rows))
                 .child(
                     div()
                         .id("sidebar-empty")

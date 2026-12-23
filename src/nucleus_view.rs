@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::commands::*;
+use crate::motion;
 use crate::nucleus_menu::NucleusMenu;
 use crate::nucleus_tabs::Tab;
 use crate::persist::{Hosted, Note, Side, View};
@@ -455,7 +456,13 @@ fn change_lines(
     ]
 }
 
-fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn note_card(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match &note.changes {
@@ -536,8 +543,8 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
         crate::idea_view::rows_top(view, state, note, &mut lines, cx);
-        lines.extend(crate::note_text::rows(view, state, note, cx));
-        crate::idea_view::work_rows(view, state, note, &mut lines, cx);
+        lines.extend(crate::note_text::rows(view, state, note, window, cx));
+        crate::idea_view::work_rows(view, state, note, &mut lines, window, cx);
         crate::idea_view::rows_bottom(view, state, note, &mut lines, cx);
     }
     let mut items = note_menu(note, idea.is_some());
@@ -555,6 +562,8 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         own.push(menu::Item::Separator);
         items.splice(0..0, own);
     }
+    let scope = SharedString::from(format!("note-fold-{}", note.name));
+    let unfolded = motion::changed(scope, if note.folded { "folded" } else { "open" }, window, cx);
     frame(id.clone(), tint, watched, &theme)
         .relative()
         .when(questions > 0, |this| this.border_color(theme.orange))
@@ -566,7 +575,8 @@ fn note_card(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Cont
         .child(bar)
         .children(idea.and_then(|idea| idea_view::progress_bar(&idea_view::family(state, idea), tint, &theme)))
         .when(!lines.is_empty(), |this| {
-            this.child(div().flex().flex_col().gap(px(note_ui::ROW_GAP)).p(px(note_ui::PAD)).children(lines))
+            let body = div().flex().flex_col().gap(px(note_ui::ROW_GAP)).p(px(note_ui::PAD)).children(lines);
+            this.child(motion::born(body, unfolded, motion::BASE, px(0.0)))
         })
         .child(
             canvas(move |area, _, _| _ = bounds.borrow_mut().insert(key.clone(), area), |_, _, _, _| {})
@@ -641,7 +651,20 @@ struct Notes {
     placed: Vec<AnyElement>,
 }
 
-fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Context<WorkspaceView>) -> Notes {
+fn column(
+    side: &str,
+    cards: Vec<(SharedString, AnyElement)>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
+    let (keys, cards): (Vec<_>, Vec<_>) = cards.into_iter().unzip();
+    let list = motion::list(SharedString::from(format!("notes-{side}")), keys, window, cx);
+    let mark = (!cards.is_empty()).then(|| list.mark().into_any_element());
+    let item = |(index, card)| list.item(index, motion::FAR, card);
+    mark.into_iter().chain(cards.into_iter().enumerate().map(item)).collect()
+}
+
+fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Notes {
     let width = notes_width(window);
     let viewport = window.viewport_size();
     let area = view.pane_bounds.borrow().get(NOTES_AREA).map_or(viewport, |bounds| bounds.size);
@@ -687,31 +710,37 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
             })
         });
     }
+    let trail = window.use_keyed_state("notes-trail", cx, |_, _| motion::Trail::<Note>::default());
+    let now: Vec<Note> = shown.iter().map(|note| (*note).clone()).collect();
+    let trailed = trail.update(cx, |trail, cx| trail.follow(&now, |a, b| a.name == b.name, window, cx));
     let mut sides = sides.into_iter();
     let mut left = Vec::new();
     let mut right = crate::review::cards(view, cx);
     let mut placed = Vec::new();
+    let mut placed_keys = Vec::new();
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
     let [left_scroll, right_scroll] = &view.flash.columns;
+    let float = |note: &Note, at: gpui::Point<gpui::Pixels>, card: AnyElement| {
+        let x = at.x.min(area.width - width).max(px(0.0));
+        let y = at.y.min(area.height - px(40.0)).max(px(0.0));
+        div()
+            .id(SharedString::from(format!("note-placed-{}", note.name)))
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(width)
+            .max_h(area.height - y)
+            .overflow_y_scroll()
+            .occlude()
+            .child(card)
+    };
     for note in shown {
-        let card = note_card(view, state, note, cx);
+        let card = note_card(view, state, note, window, cx);
+        let key = SharedString::from(note.name.clone());
         match position(note) {
             Some(at) => {
-                let x = at.x.min(area.width - width).max(px(0.0));
-                let y = at.y.min(area.height - px(40.0)).max(px(0.0));
-                placed.push(
-                    div()
-                        .id(SharedString::from(format!("note-placed-{}", note.name)))
-                        .absolute()
-                        .left(x)
-                        .top(y)
-                        .w(width)
-                        .max_h(area.height - y)
-                        .overflow_y_scroll()
-                        .occlude()
-                        .child(card)
-                        .into_any_element(),
-                );
+                placed.push(float(note, at, card).into_any_element());
+                placed_keys.push(key);
             }
             None => {
                 let (column, scroll) = match sides.next() {
@@ -719,20 +748,59 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &Window, cx: &mut Cont
                     _ => (&mut right, right_scroll),
                 };
                 if wanted.as_ref() == Some(&note.name) {
-                    scroll.scroll_to_item(column.len());
+                    scroll.scroll_to_item(column.len() + 1);
                 }
-                column.push(card);
+                column.push((key, card));
             }
         }
     }
+    let (left_scroll, right_scroll) = (left_scroll.clone(), right_scroll.clone());
+    let reviews = right.len() - right.iter().filter(|(key, _)| now.iter().any(|note| *key == note.name)).count();
+    let mut left = column("left", left, window, cx);
+    let mut right = column("right", right, window, cx);
+    let mut leaving = Vec::new();
+    let mut above = [1, 1 + reviews];
+    for (note, pose) in trailed {
+        let to_left = note.side == Side::Left && !merged;
+        let side = usize::from(!to_left);
+        match pose {
+            None if position(&note).is_none() => above[side] += 1,
+            None => {}
+            Some(pose) => {
+                let card = note_card(view, state, &note, window, cx);
+                match position(&note) {
+                    Some(at) => leaving.push(pose.show(float(&note, at, card), px(0.0)).into_any_element()),
+                    None => {
+                        let column = if to_left { &mut left } else { &mut right };
+                        column.insert(above[side].min(column.len()), pose.over(card).into_any_element());
+                    }
+                }
+            }
+        }
+    }
+    let arrived = motion::list("notes-placed", placed_keys, window, cx);
+    let placed = placed
+        .into_iter()
+        .enumerate()
+        .map(|(index, note)| match arrived.born(index) {
+            Some(born) => motion::born(div(), Some(born), motion::BASE, px(0.0)).child(note).into_any_element(),
+            None => note,
+        })
+        .chain(leaving)
+        .collect();
     Notes {
-        left: gutter("nucleus-notes-left", width, left, left_scroll),
-        right: gutter("nucleus-notes-right", width, right, right_scroll),
+        left: gutter("nucleus-notes-left", width, left, &left_scroll),
+        right: gutter("nucleus-notes-right", width, right, &right_scroll),
         placed,
     }
 }
 
-fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn header(
+    view: &WorkspaceView,
+    session: &Entity<Session>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let data = session.read(cx);
     let tick = view.store(cx).tick_fast;
@@ -751,6 +819,10 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
             },
         );
     let id = data.id.clone();
+    let scope = SharedString::from(format!("header-status-{id}"));
+    let born = motion::changed(scope, format!("{color:?}"), window, cx);
+    let status = motion::born(div().flex_none().text_color(color).child(status), born, motion::BASE, px(0.0));
+    let data = session.read(cx);
     let actions = crate::nucleus_actions::session_menu(view, &id, false, cx);
     let items = actions.clone();
     div()
@@ -764,7 +836,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
-        .child(div().flex_none().text_color(color).child(status))
+        .child(status)
         .child(div().flex_none().text_color(kind_color).child(kind))
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
         .children(project)
@@ -886,7 +958,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             .size_full()
             .flex()
             .flex_col()
-            .child(header(view, &session, cx))
+            .child(header(view, &session, window, cx))
             .child(div().flex_1().min_h_0().child(session))
             .into_any_element(),
         Tab::Chat | Tab::Session(_) => state
@@ -907,7 +979,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 .into_any_element()
         }
         Tab::Project(path) => crate::overview::project(view, path, cx),
-        Tab::View(kind, _) if kind.list() => crate::sidebar::render(view, *kind, cx),
+        Tab::View(kind, _) if kind.list() => crate::sidebar::render(view, *kind, window, cx),
         Tab::View(kind, _) => crate::panel::render(view, *kind, window, cx),
     };
     let terminal = crate::panel::terminal_panel(view, window, cx);

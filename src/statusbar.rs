@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use gpui::SharedString;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -13,6 +14,7 @@ use crate::agent_info::AgentInfo;
 use crate::editor::Editor;
 use crate::icons::{self, CLOCK, INSTRUCTIONS, LIMITS, MCP, MODEL, SKILLS};
 use crate::menu;
+use crate::motion;
 use crate::palette::{Item, Palette};
 use crate::paths;
 use crate::session::Session;
@@ -350,10 +352,15 @@ fn clickable(element: Stateful<Div>, kind: Chip, theme: &Theme, cx: &Context<Wor
         .on_drop(move |drag: &DraggedChip, _, cx| drag.0.move_to(kind, cx))
 }
 
-fn arrange(mut chips: Chips, cx: &App) -> Vec<AnyElement> {
+fn arrange(mut chips: Chips, scope: &str, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let order = Chip::ordered(cx);
     chips.sort_by_key(|(chip, _)| order.iter().position(|other| other == chip));
-    chips.into_iter().map(|(_, element)| element).collect()
+    let keys = chips.iter().map(|(chip, _)| chip.title().into()).collect();
+    let list = motion::list(SharedString::from(format!("chips-{scope}")), keys, window, cx);
+    let wrapped = chips.into_iter().enumerate();
+    let mark = (wrapped.len() > 0).then(|| list.mark().into_any_element());
+    let item = |(index, (_, element))| list.item_in(div().flex().min_w_0(), index, px(0.0), element);
+    mark.into_iter().chain(wrapped.map(item)).collect()
 }
 
 pub fn chip_menu(chip: Option<Chip>, cx: &App) -> Vec<menu::Item> {
@@ -916,20 +923,27 @@ fn fill(row: Div, chips: Vec<AnyElement>, chat: Option<settings::ChatWidth>) -> 
     )
 }
 
-pub fn session_row(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn session_row(
+    view: &WorkspaceView,
+    session: &Entity<Session>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = session_theme(session, cx);
-    let chips = arrange(session_chips(view, session, &theme, cx), cx);
+    let chips = session_chips(view, session, &theme, cx);
+    let chips = arrange(chips, &session.read(cx).id.clone(), window, cx);
     let chat = session.read(cx).chat.shown.then(|| settings::here(cx).chat.width);
     fill(row(&theme, cx), chips, chat).into_any_element()
 }
 
-pub fn file_row(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+pub fn file_row(editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let theme = ui::theme(cx);
-    let chips = arrange(file_chips(editor, &theme, cx), cx);
+    let chips = file_chips(editor, &theme, cx);
+    let chips = arrange(chips, &format!("file-{}", editor.entity_id()), window, cx);
     (!chips.is_empty()).then(|| row(&theme, cx).children(chips).into_any_element())
 }
 
-pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let error = cx
         .try_global::<SettingsError>()
         .and_then(SettingsError::text)
@@ -950,7 +964,8 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
         }
         _ => Vec::new(),
     };
-    let mut chips = arrange(chips, cx);
+    let scope = session.as_ref().map_or_else(|| "file".to_string(), |session| session.read(cx).id.clone());
+    let mut chips = arrange(chips, &scope, window, cx);
     if let Some(error) = error {
         chips.push(div().min_w_0().truncate().text_color(theme.red).child(error).into_any_element());
     }

@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -13,6 +14,7 @@ use crate::actions::in_window;
 use crate::backend::{Backend, Query};
 use crate::file_ops::DraggedPath;
 use crate::icons;
+use crate::motion;
 use crate::settings::{self, FileSettings};
 use crate::store;
 use crate::ui;
@@ -146,6 +148,7 @@ pub struct FilesPanel {
     listing: u64,
     decorating: bool,
     stale: bool,
+    unfolded: Option<(String, Instant)>,
 }
 
 impl FilesPanel {
@@ -181,6 +184,7 @@ impl FilesPanel {
             listing: 0,
             decorating: false,
             stale: false,
+            unfolded: None,
         };
         panel.reload(cx);
         panel
@@ -280,11 +284,14 @@ impl FilesPanel {
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
         let (workspace, root, path) = (self.workspace.clone(), self.root.clone(), path.to_string());
+        let opened = (!cx.reduce_motion()).then(|| (format!("{path}/"), Instant::now()));
+        self.unfolded = None;
         store::store(cx).update(cx, |store, _| {
             if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&root))
                 && !project.expanded.remove(&path)
             {
                 project.expanded.insert(path);
+                self.unfolded = opened;
             }
         });
         self.rebuild(cx);
@@ -305,7 +312,10 @@ fn parent(path: &str) -> String {
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.unfolded.as_ref().is_some_and(|(_, born)| born.elapsed() < motion::BASE) {
+            window.request_animation_frame();
+        }
         let count = self.rows.len();
         let line = px(settings::here(cx).ui_line(1.7));
         uniform_list(
@@ -342,7 +352,8 @@ impl Render for FilesPanel {
                         let selection = theme.selection;
                         let local = !panel.remote;
                         let target = row.is_dir;
-                        div()
+                        let born = panel.unfolded.as_ref().filter(|(folder, _)| row.path.starts_with(folder.as_str()));
+                        motion::born(div(), born.map(|(_, born)| *born), motion::BASE, px(0.0))
                             .id(("file-row", index))
                             .h(line)
                             .w_full()

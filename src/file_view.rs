@@ -11,6 +11,7 @@ use gpui::{
 use crate::editor::{Content, Editor, EditorEvent};
 use crate::icons;
 use crate::menu::{self, Item};
+use crate::motion;
 use crate::navigate::{self, Outcome};
 use crate::nucleus_tabs::Tab;
 use crate::palette::{self, Palette};
@@ -1142,13 +1143,14 @@ fn tab_strip(
     files: &[String],
     active: Option<&str>,
     (focused, home): (bool, bool),
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
     let (handle, revealed) = view.files.strips.entry(group.to_string()).or_default();
     if revealed.as_deref() != active {
         if let Some(index) = active.and_then(|active| files.iter().position(|file| file == active)) {
-            handle.scroll_to_item(index + usize::from(home));
+            handle.scroll_to_item(index + 1 + usize::from(home));
         }
         *revealed = active.map(String::from);
     }
@@ -1185,6 +1187,9 @@ fn tab_strip(
                     })),
             )
         });
+    let scope = SharedString::from(format!("file-tabs-{}-{group}", project.display()));
+    let list = motion::list(scope, files.iter().map(|file| SharedString::from(file.clone())).collect(), window, cx);
+    strip = strip.child(list.mark());
     for (index, file) in files.iter().enumerate() {
         let (path, commit) = spec_parts(file);
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
@@ -1203,44 +1208,48 @@ fn tab_strip(
         let dragged = DraggedFile { file: file.clone(), title: label.clone() };
         let accent = theme.accent;
         strip = strip.child(
-            ui::tab(
-                ("file-tab", index),
-                (glyph, color.color(theme.dark)),
-                SharedString::from(label),
-                selected,
-                focused,
-                &theme,
-            )
-            .child(ui::tab_close(("file-close", index), selected && focused, dirty, &theme).on_click(cx.listener(
-                move |view, _, window, cx| {
-                    close_tab(view, &close_project, &close_file, window, cx);
-                    cx.stop_propagation();
-                },
-            )))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                open_file(view, &select_project, &select_file, None, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |view, _, window, cx| {
-                    close_tab(view, &middle_project, &middle_file, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                    let items = tab_menu(view, &menu_project, &menu_files, index, cx);
-                    view.open_menu(event.position, items, cx);
-                }),
-            )
-            .on_drag(dragged, |drag: &DraggedFile, _, _, cx| {
-                cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
-            })
-            .drag_over::<DraggedFile>(move |style, _, _, _| style.border_l_2().border_color(accent))
-            .on_drop(cx.listener(move |view, drag: &DraggedFile, window, cx| {
-                let place = FilePlace::Before(drop_file.clone());
-                move_file(view, &drop_project, &drag.file, &tab_group, place, window, cx);
-            })),
+            list.item(
+                index,
+                px(0.0),
+                ui::tab(
+                    ("file-tab", index),
+                    (glyph, color.color(theme.dark)),
+                    SharedString::from(label),
+                    selected,
+                    focused,
+                    &theme,
+                )
+                .child(ui::tab_close(("file-close", index), selected && focused, dirty, &theme).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        close_tab(view, &close_project, &close_file, window, cx);
+                        cx.stop_propagation();
+                    },
+                )))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    open_file(view, &select_project, &select_file, None, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |view, _, window, cx| {
+                        close_tab(view, &middle_project, &middle_file, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                        let items = tab_menu(view, &menu_project, &menu_files, index, cx);
+                        view.open_menu(event.position, items, cx);
+                    }),
+                )
+                .on_drag(dragged, |drag: &DraggedFile, _, _, cx| {
+                    cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
+                })
+                .drag_over::<DraggedFile>(move |style, _, _, _| style.border_l_2().border_color(accent))
+                .on_drop(cx.listener(move |view, drag: &DraggedFile, window, cx| {
+                    let place = FilePlace::Before(drop_file.clone());
+                    move_file(view, &drop_project, &drag.file, &tab_group, place, window, cx);
+                })),
+            ),
         );
     }
     strip.into_any_element()
@@ -1608,6 +1617,7 @@ fn group_view(
     project: &crate::store::Project,
     id: &str,
     home: bool,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let Some(group) = project.groups.iter().find(|group| group.id == id) else { return div().into_any_element() };
@@ -1618,12 +1628,12 @@ fn group_view(
     let editor = editor_for(view, &project.path, &active, cx);
     let is_text = editor.read(cx).content == Content::Text;
     let focus = editor.read(cx).focus.clone();
-    let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::file_row(&editor, cx)).flatten();
+    let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::file_row(&editor, window, cx)).flatten();
     let (drop_project, drop_group, move_group, focus_id) =
         (project.path.clone(), id.to_string(), id.to_string(), id.to_string());
     let (open_project, open_group, external_project, external_group) =
         (project.path.clone(), id.to_string(), project.path.clone(), id.to_string());
-    let strip = tab_strip(view, &project.path, id, &group.files, Some(&active), (focused, home), cx);
+    let strip = tab_strip(view, &project.path, id, &group.files, Some(&active), (focused, home), window, cx);
     div()
         .id(SharedString::from(format!("file-group-{id}")))
         .flex()
@@ -1729,7 +1739,7 @@ fn files_preview(project: &crate::store::Project, target: &DropTarget, cx: &App)
     Some(crate::splits_view::ghosts(items, cx))
 }
 
-pub fn render(view: &mut WorkspaceView, _window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else {
         return div().into_any_element();
@@ -1738,9 +1748,9 @@ pub fn render(view: &mut WorkspaceView, _window: &mut Window, cx: &mut Context<W
     let first = order.first().cloned().unwrap_or_default();
     let content = match &project.file_layout {
         Some(layout) => crate::splits_view::layout_tree(layout, theme.border, &mut |id| {
-            group_view(view, &project, id, id == first, cx)
+            group_view(view, &project, id, id == first, window, cx)
         }),
-        None => group_view(view, &project, &first, true, cx),
+        None => group_view(view, &project, &first, true, window, cx),
     };
     let preview = view.drop_target.as_ref().and_then(|target| files_preview(&project, target, cx));
     div()

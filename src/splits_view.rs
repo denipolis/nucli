@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -6,6 +7,7 @@ use gpui::{
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 
+use crate::motion::{self, Appear};
 use crate::persist::Layout;
 use crate::sidebar::{DragPreview, DraggedTab, TabInfo};
 use crate::splits::{self, Direction, Rect, Zone};
@@ -90,7 +92,13 @@ pub fn can_join(view: &WorkspaceView, id: &str, cx: &App) -> bool {
         && !matches!(fit(view, current, id, cx), Fit::Blocked)
 }
 
-fn header(view: &WorkspaceView, id: &str, focused: bool, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn header(
+    view: &WorkspaceView,
+    id: &str,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(session) = view.store(cx).session(id) else { return div().into_any_element() };
     let info = TabInfo::new(session.read(cx), &theme, view.store(cx).tick_fast);
@@ -124,10 +132,12 @@ fn header(view: &WorkspaceView, id: &str, focused: bool, cx: &mut Context<Worksp
         .text_color(text)
         .child(div().flex_none().text_color(glyph).child(info.glyph.0))
         .child(div().flex_1().min_w_0().truncate().child(info.title.clone()))
-        .children(
-            info.status
-                .map(|(status, color)| div().flex_none().text_color(if focused { text } else { color }).child(status)),
-        )
+        .children(info.status.map(|(status, color)| {
+            let born =
+                motion::changed(SharedString::from(format!("pane-status-{id}")), format!("{color:?}"), window, cx);
+            let shown = div().flex_none().text_color(if focused { text } else { color }).child(status);
+            motion::born(shown, born, motion::BASE, px(0.0))
+        }))
         .child(
             div()
                 .id(SharedString::from(format!("pane-detach-{id}")))
@@ -177,12 +187,20 @@ fn point_at(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Co
     }
 }
 
-fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn pane(
+    view: &WorkspaceView,
+    id: &str,
+    focused: &str,
+    split: bool,
+    born: Option<Instant>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let Some(session) = view.store(cx).session(id).cloned() else { return div().into_any_element() };
     let (target, menu_target) = (id.to_string(), id.to_string());
     let (drop_target, move_target) = (id.to_string(), id.to_string());
     let (bounds_map, bounds_id) = (view.pane_bounds.clone(), id.to_string());
-    let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::session_row(view, &session, cx));
+    let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::session_row(view, &session, window, cx));
     div()
         .id(SharedString::from(format!("pane-{id}")))
         .flex()
@@ -244,7 +262,7 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
             };
             arrange(view, &drop_target, &drag.id, zone, window, cx);
         }))
-        .when(split, |this| this.child(header(view, id, id == focused, cx)))
+        .when(split, |this| this.child(header(view, id, id == focused, window, cx)))
         .child(
             div()
                 .relative()
@@ -269,7 +287,8 @@ fn pane(view: &WorkspaceView, id: &str, focused: &str, split: bool, cx: &mut Con
                 .when(id != focused, |this| {
                     let veil = ui::theme(cx).background.opacity(crate::settings::here(cx).pane_veil());
                     this.child(div().absolute().top_0().left_0().size_full().bg(veil))
-                }),
+                })
+                .children(motion::veil(born, ui::theme(cx).background)),
         )
         .into_any_element()
 }
@@ -335,50 +354,51 @@ pub struct Ghost {
 
 pub fn ghosts(items: Vec<Ghost>, cx: &App) -> AnyElement {
     let theme = ui::theme(cx);
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .children(items.into_iter().map(|ghost| {
-            placed(ghost.rect)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .p(px(8.0))
-                .when(ghost.strong, |this| {
-                    this.border_2()
-                        .border_color(theme.accent)
-                        .when(ghost.filled, |this| this.bg(theme.accent.opacity(0.18)))
-                })
-                .when(!ghost.strong, |this| {
-                    this.bg(theme.background.opacity(0.6)).border_1().border_color(theme.accent.opacity(0.5))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .px(px(6.0))
-                        .max_w_full()
-                        .when(ghost.strong, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                        .when(!ghost.strong, |this| this.bg(theme.elevated).text_color(theme.muted))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(if ghost.strong { theme.on_accent } else { ghost.glyph.1 })
-                                .child(ghost.glyph.0),
-                        )
-                        .child(div().min_w_0().truncate().child(ghost.title)),
-                )
-                .children(
-                    ghost
-                        .hint
-                        .filter(|hint| !hint.is_empty())
-                        .map(|hint| div().px(px(6.0)).bg(theme.surface).text_color(theme.muted).child(hint)),
-                )
-        }))
-        .into_any_element()
+    let shape = items
+        .iter()
+        .map(|item| format!("{:.2},{:.2},{:.2},{:.2}", item.rect.x, item.rect.y, item.rect.w, item.rect.h))
+        .collect::<Vec<_>>()
+        .join(";");
+    let shown = div().size_full().children(items.into_iter().map(|ghost| {
+        placed(ghost.rect)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(8.0))
+            .when(ghost.strong, |this| {
+                this.border_2()
+                    .border_color(theme.accent)
+                    .when(ghost.filled, |this| this.bg(theme.accent.opacity(0.18)))
+            })
+            .when(!ghost.strong, |this| {
+                this.bg(theme.background.opacity(0.6)).border_1().border_color(theme.accent.opacity(0.5))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .max_w_full()
+                    .when(ghost.strong, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!ghost.strong, |this| this.bg(theme.elevated).text_color(theme.muted))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(if ghost.strong { theme.on_accent } else { ghost.glyph.1 })
+                            .child(ghost.glyph.0),
+                    )
+                    .child(div().min_w_0().truncate().child(ghost.title)),
+            )
+            .children(
+                ghost
+                    .hint
+                    .filter(|hint| !hint.is_empty())
+                    .map(|hint| div().px(px(6.0)).bg(theme.surface).text_color(theme.muted).child(hint)),
+            )
+    }));
+    let shown = shown.appear(SharedString::from(shape), motion::FAST, px(0.0));
+    div().absolute().top_0().left_0().size_full().child(shown).into_any_element()
 }
 
 fn placed(rect: Rect) -> gpui::Div {
@@ -466,20 +486,34 @@ fn preview(view: &WorkspaceView, shown: &Layout, cx: &App) -> Option<AnyElement>
     Some(ghosts(items, cx))
 }
 
+fn joined(shown: &Layout, window: &mut Window, cx: &mut App) -> Vec<(String, Instant)> {
+    let tabs = splits::tabs(shown);
+    let keys = tabs.iter().map(|tab| SharedString::from(tab.clone())).collect();
+    let list = motion::list("panes", keys, window, cx);
+    let born: Vec<_> = (0..tabs.len()).map(|index| list.born(index)).collect();
+    if born.iter().all(Option::is_some) {
+        return Vec::new();
+    }
+    tabs.into_iter().zip(born).filter_map(|(tab, born)| Some((tab, born?))).collect()
+}
+
 pub fn render(
     view: &WorkspaceView,
     layout: Option<&Layout>,
     focused: &str,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let single = Layout::Pane { tab: focused.to_string() };
     let shown = layout.unwrap_or(&single);
+    let joined = joined(shown, window, cx);
+    let born = |tab: &str| joined.iter().find(|(id, _)| id == tab).map(|(_, born)| *born);
     let content = match layout {
         Some(layout) => {
             let border = ui::theme(cx).border;
-            layout_tree(layout, border, &mut |tab| pane(view, tab, focused, true, cx))
+            layout_tree(layout, border, &mut |tab| pane(view, tab, focused, true, born(tab), window, cx))
         }
-        None => pane(view, focused, focused, false, cx),
+        None => pane(view, focused, focused, false, born(focused), window, cx),
     };
     div()
         .relative()

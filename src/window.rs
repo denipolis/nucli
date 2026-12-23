@@ -316,7 +316,7 @@ impl WorkspaceView {
         }
         if crate::nucleus::shown(self, cx) {
             if let Some(index) = self.state(cx).and_then(|state| state.nucleus.tabs.active_index()) {
-                self.nucleus_strip.scroll_to_item(index);
+                self.nucleus_strip.scroll_to_item(index + 1);
             }
             let tab = self.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
             self.shown_tab = tab.clone();
@@ -480,8 +480,8 @@ impl WorkspaceView {
         }
         match &state.selected {
             Some(Selected::Tab(id)) => match crate::splits::group(&state.layouts, id) {
-                Some(index) => crate::splits_view::render(self, Some(&state.layouts[index]), id, cx),
-                None if self.store(cx).session(id).is_some() => crate::splits_view::render(self, None, id, cx),
+                Some(index) => crate::splits_view::render(self, Some(&state.layouts[index]), id, window, cx),
+                None if self.store(cx).session(id).is_some() => crate::splits_view::render(self, None, id, window, cx),
                 None => crate::overview::empty(self, cx),
             },
             Some(Selected::Project(path)) => crate::overview::project(self, path, cx),
@@ -514,13 +514,13 @@ impl Render for WorkspaceView {
         self.status_fade.follow(self.status_open, window, cx);
         self.usage_fade.follow(self.usage_open, window, cx);
         let nucleus = crate::nucleus::shown(self, cx);
-        let tabs = nucleus.then(|| crate::nucleus_tabs::render(self, cx));
+        let tabs = nucleus.then(|| crate::nucleus_tabs::render(self, window, cx));
         let body = if nucleus {
             crate::nucleus_view::render(self, window, cx)
         } else {
             let terminal = crate::panel::terminal_panel(self, window, cx);
             let content = self.viewport(window, cx);
-            let status = crate::statusbar::render(self, cx);
+            let status = crate::statusbar::render(self, window, cx);
             let viewport = div()
                 .flex()
                 .flex_col()

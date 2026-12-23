@@ -1,11 +1,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, ContentMask, Element, ElementId,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString,
+    Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, ContentMask, Div, Element, ElementId,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString,
     SpringAnimation, SpringConfig, Styled, Window, black, canvas, div, ease_out_quint, point, px,
 };
 
@@ -289,6 +290,110 @@ impl Element for Veil {
 }
 
 #[derive(Default)]
+struct Seen {
+    born: HashMap<SharedString, Option<Instant>>,
+    drawn: bool,
+}
+
+impl Seen {
+    fn arrive(&mut self, keys: &[SharedString], still: bool) -> Vec<Option<Instant>> {
+        let new = keys.iter().filter(|key| !self.born.contains_key(*key)).count();
+        let bulk = !self.drawn || (new > 1 && new == keys.len());
+        let now = (!still && !bulk).then(Instant::now);
+        let born: Vec<_> = keys.iter().map(|key| self.born.get(key).copied().unwrap_or(now)).collect();
+        self.born = keys.iter().cloned().zip(born.iter().copied()).collect();
+        self.drawn = true;
+        born
+    }
+}
+
+pub struct List {
+    keys: Vec<SharedString>,
+    born: Vec<Option<Instant>>,
+    lane: Lane,
+}
+
+pub fn list(scope: impl Into<ElementId>, keys: Vec<SharedString>, window: &mut Window, cx: &mut App) -> List {
+    let still = cx.reduce_motion();
+    let scope = scope.into();
+    let rows = lane(ElementId::NamedChild(Arc::new(scope.clone()), "lane".into()), false, window, cx);
+    let seen = window.use_keyed_state(scope, cx, |_, _| Seen::default());
+    let born = seen.update(cx, |seen, _| seen.arrive(&keys, still));
+    if !still && born.iter().flatten().any(|born| born.elapsed() < SLOW) {
+        window.request_animation_frame();
+    }
+    List { keys, born, lane: rows }
+}
+
+impl List {
+    pub fn mark(&self) -> impl IntoElement + use<> {
+        self.lane.mark()
+    }
+
+    pub fn born(&self, index: usize) -> Option<Instant> {
+        self.born.get(index).copied().flatten()
+    }
+
+    pub fn item(&self, index: usize, rise: Pixels, child: impl IntoElement) -> AnyElement {
+        self.item_in(div().flex_none(), index, rise, child)
+    }
+
+    pub fn item_in(&self, wrapper: Div, index: usize, rise: Pixels, child: impl IntoElement) -> AnyElement {
+        let Some(key) = self.keys.get(index) else { return child.into_any_element() };
+        let shown = born(wrapper, self.born(index), BASE, rise).child(child);
+        self.lane.slide(key.clone(), shown).into_any_element()
+    }
+}
+
+pub fn changed(
+    scope: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Instant> {
+    list(scope, vec![value.into()], window, cx).born(0)
+}
+
+pub fn blocks(
+    scope: impl Into<ElementId>,
+    rows: &mut Vec<AnyElement>,
+    marks: Vec<(usize, String)>,
+    gap: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(&(first, _)) = marks.first() else {
+        list(scope, Vec::new(), window, cx);
+        return;
+    };
+    let mut times = HashMap::new();
+    let keys = marks
+        .iter()
+        .map(|(_, key)| {
+            let time = times.entry(key).or_insert(0);
+            *time += 1;
+            SharedString::from(format!("{time}:{key}"))
+        })
+        .collect();
+    let list = list(scope, keys, window, cx);
+    let mut rest = rows.split_off(first.min(rows.len())).into_iter();
+    rows.insert(0, list.mark().into_any_element());
+    let ends = marks.iter().skip(1).map(|(start, _)| *start).chain([usize::MAX]);
+    for (index, ((start, _), end)) in marks.iter().zip(ends).enumerate() {
+        let block: Vec<_> = rest.by_ref().take(end - start).collect();
+        if !block.is_empty() {
+            rows.push(list.item(index, px(0.0), div().flex().flex_col().gap(gap).children(block)));
+        }
+    }
+}
+
+pub fn veil(born: Option<Instant>, color: Hsla) -> Option<Div> {
+    let born = born.filter(|born| born.elapsed() < SLOW)?;
+    let color = color.opacity(1.0 - eased(born, SLOW));
+    Some(div().absolute().top_0().left_0().size_full().bg(color))
+}
+
+#[derive(Default)]
 struct Spot {
     seen: u64,
     at: Option<Point<Pixels>>,
@@ -356,8 +461,17 @@ impl Lane {
     }
 
     pub fn item(&self, key: impl Into<SharedString>, element: impl IntoElement) -> Moving {
+        self.moving(key.into(), |arrived| {
+            (born(div(), arrived, BASE, px(0.0)).child(element).into_any_element(), arrived.is_some())
+        })
+    }
+
+    pub fn slide(&self, key: impl Into<SharedString>, element: impl IntoElement) -> Moving {
+        self.moving(key.into(), |_| (element.into_any_element(), false))
+    }
+
+    fn moving(&self, mut key: SharedString, wrap: impl FnOnce(Option<Instant>) -> (AnyElement, bool)) -> Moving {
         let (drawn, still) = (self.0.drawn.get(), self.0.still.get());
-        let mut key: SharedString = key.into();
         let mut known = self.0.known.borrow_mut();
         while known.get(&key).is_some_and(|spot| spot.seen == drawn) {
             key = format!("{key}'").into();
@@ -367,8 +481,7 @@ impl Lane {
             .or_insert_with(|| Spot { born: (drawn > 1 && !still).then(Instant::now), ..Default::default() });
         spot.seen = drawn;
         spot.born = spot.born.filter(|born| born.elapsed() < BASE);
-        let fading = spot.born.is_some();
-        let child = born(div(), spot.born, BASE, px(0.0)).child(element).into_any_element();
+        let (child, fading) = wrap(spot.born);
         Moving { lane: self.clone(), key, child, fading }
     }
 }
@@ -452,6 +565,27 @@ impl Element for Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys(names: &[&'static str]) -> Vec<SharedString> {
+        names.iter().map(|name| SharedString::from(*name)).collect()
+    }
+
+    #[test]
+    fn only_what_is_added_to_a_drawn_list_arrives() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.arrive(&keys(&["a", "b"]), false), [None, None]);
+        let born = seen.arrive(&keys(&["a", "c", "b"]), false);
+        assert!(born[0].is_none() && born[1].is_some() && born[2].is_none());
+        assert_eq!(seen.arrive(&keys(&["a", "c"]), false)[1], born[1]);
+    }
+
+    #[test]
+    fn a_list_filled_at_once_stays_still() {
+        let mut seen = Seen::default();
+        seen.arrive(&[], false);
+        assert_eq!(seen.arrive(&keys(&["a", "b"]), false), [None, None]);
+        assert_eq!(seen.arrive(&keys(&["a", "b", "c"]), true), [None, None, None]);
+    }
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)

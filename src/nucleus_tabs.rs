@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px,
+    Styled, Window, div, px,
 };
 
 use crate::menu::{self, Item};
+use crate::motion;
 use crate::nucleus_menu::{self, NucleusMenu};
 use crate::persist::View;
 use crate::window::WorkspaceView;
@@ -151,7 +152,7 @@ fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
     items
 }
 
-pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(tabs) = view.state(cx).map(|state| state.nucleus.tabs.clone()) else { return div().into_any_element() };
     let theme = ui::theme(cx);
     let tab_button = |tab: &Tab, cx: &mut Context<WorkspaceView>| {
@@ -212,7 +213,10 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
             )))
         })
     };
-    let open = tabs.open.iter().map(|tab| tab_button(tab, cx)).collect::<Vec<_>>();
+    let keys = tabs.open.iter().map(|tab| format!("{tab:?}").into()).collect();
+    let list = motion::list("nucleus-open-tabs-list", keys, window, cx);
+    let open = tabs.open.iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab_button(tab, cx)));
+    let open = open.collect::<Vec<_>>();
     ui::tab_strip("nucleus-tabs", cx)
         .children(PINNED.iter().map(|tab| tab_button(tab, cx)))
         .child(
@@ -222,6 +226,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                 .min_w_0()
                 .track_scroll(&view.nucleus_strip)
                 .overflow_x_scroll()
+                .child(list.mark())
                 .children(open),
         )
         .into_any_element()

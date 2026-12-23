@@ -1,10 +1,11 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, px,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::chat_text::Block;
+use crate::motion;
 use crate::persist::Note;
 use crate::store::Workspace;
 use crate::uplink::protocol::{NotePick, NucleusAction};
@@ -182,22 +183,35 @@ pub fn folded(note: &Note, title: &str) -> bool {
     note.groups.get(title).copied().unwrap_or(title == DONE)
 }
 
-pub fn rows(view: &WorkspaceView, state: &Workspace, note: &Note, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+pub fn rows(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let mut rows = Vec::new();
     let mut index = 0;
+    let mut marks = Vec::new();
     for group in outline(&note.text) {
         let folded = group.title.is_some_and(|title| folded(note, title));
         let color = group.title.and_then(|title| status(title, &theme));
         if let Some(title) = group.title {
+            marks.push((rows.len(), format!("## {title}")));
             rows.push(heading(note, title, count(&group.lines), None, folded, color, cx).into_any_element());
         }
         if folded {
             index += group.lines.len();
         } else {
-            rows.extend(lines(view, state, note, &group.lines, color, &mut index, cx));
+            let from = rows.len();
+            let mut own = Vec::new();
+            rows.extend(lines(view, state, note, &group.lines, color, &mut index, &mut own, cx));
+            marks.extend(own.into_iter().map(|(at, key)| (from + at, key)));
         }
     }
+    let scope = SharedString::from(format!("note-lines-{}", note.name));
+    motion::blocks(scope, &mut rows, marks, px(note_ui::ROW_GAP), window, cx);
     rows
 }
 
@@ -237,6 +251,7 @@ fn mention(note: &Note, key: String, text: &str, cx: &Context<WorkspaceView>) ->
         }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lines(
     view: &WorkspaceView,
     state: &Workspace,
@@ -244,6 +259,7 @@ fn lines(
     lines: &[&str],
     color: Option<Hsla>,
     index: &mut usize,
+    marks: &mut Vec<(usize, String)>,
     cx: &mut Context<WorkspaceView>,
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
@@ -252,6 +268,7 @@ fn lines(
     let mut open = Vec::new();
     for line in lines {
         *index += 1;
+        marks.push((rows.len(), line.to_string()));
         if line.trim_start().starts_with("```") {
             code = !code;
             continue;

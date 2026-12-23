@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -55,6 +55,7 @@ pub struct CommitsPanel {
     stale: bool,
     expanded: Option<usize>,
     files: Option<Vec<Change>>,
+    unfolded: Option<Instant>,
 }
 
 impl CommitsPanel {
@@ -83,6 +84,7 @@ impl CommitsPanel {
             stale: false,
             expanded: None,
             files: None,
+            unfolded: None,
         };
         panel.reload(cx);
         panel
@@ -175,6 +177,7 @@ impl CommitsPanel {
                 store::finish_progress(progress, cx);
                 if panel.expanded == Some(index) {
                     panel.files = Some(files.unwrap_or_default());
+                    panel.unfolded = (!cx.reduce_motion()).then(Instant::now);
                     cx.notify();
                 }
             });
@@ -615,7 +618,10 @@ impl Render for CommitTooltip {
 }
 
 impl Render for CommitsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.unfolded.is_some_and(|born| born.elapsed() < motion::BASE) {
+            window.request_animation_frame();
+        }
         let theme = ui::theme(cx);
         if !self.loaded {
             return div().p(px(10.0)).text_color(theme.faint).child("loading…").into_any_element();
@@ -660,7 +666,7 @@ impl Render for CommitsPanel {
                             let path = change.path.clone();
                             let (menu_hash, menu_change) = (hash.clone(), change.clone());
                             let through = panel.graph.get(commit).cloned();
-                            div()
+                            motion::born(div(), panel.unfolded, motion::BASE, px(0.0))
                                 .id(("commit-row", index))
                                 .h(line)
                                 .w_full()

@@ -6,6 +6,7 @@ use gpui::{
 
 use crate::docks::Target;
 use crate::menu;
+use crate::motion;
 use crate::persist::{Dock, Docks, Panel, Stack, View};
 use crate::resize::{Drag, handle_horizontal, handle_vertical};
 use crate::settings;
@@ -137,8 +138,17 @@ fn stack_element(
         Dock::Top => base.border_b_1(),
         Dock::Bottom => base.border_t_1(),
     };
+    let folds: Vec<Option<std::time::Instant>> = panels
+        .iter()
+        .map(|(position, panel, _)| {
+            let scope = SharedString::from(format!("panel-fold-{}-{index}-{position}", dock.title()));
+            motion::changed(scope, if panel.collapsed { "folded" } else { "open" }, window, cx)
+        })
+        .collect();
     if panels.iter().all(|(_, panel, _)| panel.collapsed) {
-        return Some((strip(dock, index, &panels, base, cx).into_any_element(), true));
+        let folded = folds.iter().flatten().max().copied();
+        let strip = strip(dock, index, &panels, base, cx);
+        return Some((motion::born(strip, folded, motion::BASE, px(0.0)).into_any_element(), true));
     }
     let mut element = if dock.side() {
         base.flex_col().h_full().w(px(stack.size))
@@ -160,7 +170,7 @@ fn stack_element(
         }
         let item = panel_element(view, dock, index, *position, panel, views, window, cx);
         element = element.child(
-            div()
+            motion::born(div(), folds[count], motion::BASE, px(0.0))
                 .flex()
                 .min_w_0()
                 .min_h_0()
@@ -209,12 +219,12 @@ fn panel_element(
     if panel.collapsed && !dock.side() {
         return base.child(glyphs(dock, stack, index, views, active, cx)).into_any_element();
     }
-    let header = header(view, dock, stack, index, panel, views, active, cx).into_any_element();
+    let header = header(view, dock, stack, index, panel, views, active, window, cx).into_any_element();
     if panel.collapsed {
         return base.child(header).into_any_element();
     }
     let content = if active.list() {
-        crate::sidebar::render(view, active, cx)
+        crate::sidebar::render(view, active, window, cx)
     } else {
         crate::panel::render(view, active, window, cx)
     };
@@ -300,6 +310,7 @@ fn header(
     panel: &Panel,
     views: &[View],
     active: View,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = ui::theme(cx);
@@ -317,6 +328,11 @@ fn header(
             tab(dock, stack, index, *item, shown, shown || !compact, cx).into_any_element()
         })
         .collect();
+    let keys = views.iter().map(|view| format!("{view:?}").into()).collect();
+    let scope = SharedString::from(format!("view-tabs-{}-{stack}-{index}", dock.title()));
+    let list = motion::list(scope, keys, window, cx);
+    let tabs: Vec<AnyElement> =
+        tabs.into_iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab)).collect();
     let toggle = if panel.collapsed { expand_chevron(dock) } else { dock.chevron() };
     div()
         .id(SharedString::from(format!("panel-header-{}-{stack}-{index}", dock.title())))
@@ -332,6 +348,7 @@ fn header(
         .on_drop(move |drag: &DraggedView, _, cx| {
             update(cx, |docks| docks.move_view(drag.0, Target::Join { dock, stack, panel: index, before: None }))
         })
+        .child(list.mark())
         .children(tabs)
         .child(div().flex_1())
         .child(

@@ -476,7 +476,7 @@ fn card_menu(view: &WorkspaceView, project: &Path, id: u64, cx: &App) -> Vec<Ite
     items
 }
 
-pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<(SharedString, AnyElement)> {
     let Some(state) = view.state(cx) else { return Vec::new() };
     let shown = shown(view, cx);
     let theme = ui::theme(cx);
@@ -533,7 +533,7 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                 None => "Changed files".into(),
             };
             let frame = SharedString::from(format!("review-{id}"));
-            crate::nucleus_view::frame(frame, theme.orange, false, &theme)
+            let card = crate::nucleus_view::frame(frame.clone(), theme.orange, false, &theme)
                 .nucleus_menu(move |view, cx| card_menu(view, &root, id, cx))
                 .child(crate::nucleus_view::title_bar(
                     crate::note_ui::mark(icons::REVIEW, theme.orange),
@@ -602,7 +602,8 @@ pub fn cards(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
                                 ),
                         ),
                 )
-                .into_any_element()
+                .into_any_element();
+            (frame, card)
         })
         .collect()
 }

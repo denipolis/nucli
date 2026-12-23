@@ -1067,12 +1067,14 @@ pub fn work_rows(
     state: &Workspace,
     note: &Note,
     rows: &mut Vec<AnyElement>,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
     let Some(card) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
     rows.extend(text_rows(view, state, card, 0, cx));
     let items = crate::ideas::shown(&state.nucleus.ideas, &card.id);
+    let mut marks = Vec::new();
     for status in crate::ideas::Status::GROUPS {
         let members: Vec<&Idea> = items.iter().copied().filter(|item| item.status.group() == status).collect();
         let open = status != crate::ideas::Status::Done;
@@ -1084,13 +1086,17 @@ pub fn work_rows(
         let color = crate::note_text::status(title, &theme);
         let add = (state.host.is_none() && open).then(|| add_action(note, &card.id, status, cx));
         let count = members.len();
+        marks.push((rows.len(), title.to_string()));
         rows.push(crate::note_text::heading(note, title, count, add, folded, color, cx).into_any_element());
         if !folded {
             for member in members {
+                marks.push((rows.len(), format!("{title} {}", member.id)));
                 idea_rows(view, state, note, member, color, 0, rows, cx);
             }
         }
     }
+    let scope = SharedString::from(format!("note-work-{}", note.name));
+    crate::motion::blocks(scope, rows, marks, px(crate::note_ui::ROW_GAP), window, cx);
 }
 
 pub fn detail_rows(

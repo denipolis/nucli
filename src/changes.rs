@@ -10,6 +10,7 @@ use gpui::{
 use crate::backend::{Backend, Query};
 use crate::git::{self, Change, Status};
 use crate::icons;
+use crate::motion;
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
@@ -231,7 +232,14 @@ impl ChangesPanel {
         });
     }
 
-    fn section(&self, title: &'static str, staged: bool, changes: Vec<Change>, cx: &mut Context<Self>) -> AnyElement {
+    fn section(
+        &self,
+        title: &'static str,
+        staged: bool,
+        changes: Vec<Change>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = ui::theme(cx);
         let collapsed = if staged { self.staged_collapsed } else { self.changes_collapsed };
         let id = if staged { "staged" } else { "unstaged" };
@@ -288,12 +296,20 @@ impl ChangesPanel {
                     cx.notify();
                 })),
         );
+        let folded = if collapsed { "folded" } else { "open" };
+        let unfolded = motion::changed(SharedString::from(format!("{id}-fold")), folded, window, cx);
+        let shown = if collapsed { 0 } else { ROW_LIMIT };
+        let keys = changes.iter().take(shown).map(|change| SharedString::from(change.path.clone())).collect();
+        let list = motion::list(SharedString::from(format!("{id}-files")), keys, window, cx);
         if collapsed {
             return section.into_any_element();
         }
+        let mut rows = motion::born(div(), unfolded, motion::BASE, px(0.0)).flex().flex_col();
+        rows = rows.child(list.mark());
         for (index, change) in changes.iter().take(ROW_LIMIT).enumerate() {
-            section = section.child(self.row(index, change.clone(), cx));
+            rows = rows.child(list.item(index, px(0.0), self.row(index, change.clone(), cx)));
         }
+        section = section.child(rows);
         if changes.len() > ROW_LIMIT {
             section = section.child(
                 div()
@@ -465,7 +481,7 @@ fn action_button(id: String, glyph: &'static str, color: gpui::Hsla) -> gpui::St
 }
 
 impl Render for ChangesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let Some(status) = self.status.clone() else {
             let text = if self.loaded { "not a git repository" } else { "loading…" };
@@ -529,11 +545,15 @@ impl Render for ChangesPanel {
         if status.changes.is_empty() {
             body = body.child(div().px(px(10.0)).py(px(6.0)).text_color(theme.faint).child("working tree clean"));
         }
-        if !staged.is_empty() {
-            body = body.child(self.section("Staged", true, staged, cx));
+        let has_staged = !staged.is_empty();
+        let staged_section = self.section("Staged", true, staged, window, cx);
+        if has_staged {
+            body = body.child(staged_section);
         }
-        if !unstaged.is_empty() {
-            body = body.child(self.section("Changes", false, unstaged, cx));
+        let has_unstaged = !unstaged.is_empty();
+        let unstaged_section = self.section("Changes", false, unstaged, window, cx);
+        if has_unstaged {
+            body = body.child(unstaged_section);
         }
         body.into_any_element()
     }

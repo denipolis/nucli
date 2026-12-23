@@ -7,6 +7,7 @@ use gpui::{
 use std::path::{Path, PathBuf};
 
 use crate::icons;
+use crate::motion;
 use crate::persist::View;
 use crate::store::{self, Project};
 use crate::ui;
@@ -52,6 +53,9 @@ pub fn terminal_panel(
     let theme = ui::theme(cx);
     let nucleus = crate::nucleus::shown(view, cx);
     let project = terminal_project(view, cx)?.clone();
+    let keys = project.terminals.iter().map(|id| SharedString::from(id.clone())).collect();
+    let scope = SharedString::from(format!("terminal-tabs-{}", project.path.display()));
+    let list = motion::list(scope, keys, window, cx);
     let active = project.selected_terminal().cloned();
     let session = active.as_ref().and_then(|id| view.store(cx).session(id)).cloned();
     if !nucleus && session.is_none() {
@@ -59,11 +63,13 @@ pub fn terminal_panel(
     }
     let shown =
         session.is_some() && if nucleus { !view.state(cx)?.nucleus.terminal_collapsed } else { project.terminal_shown };
+    let scope = SharedString::from(format!("terminal-shown-{}", project.path.display()));
+    let opened = motion::changed(scope, if shown { "shown" } else { "hidden" }, window, cx);
     let height = view.state(cx)?.window.terminal_height;
     let height = if nucleus { crate::resize::terminal_height(height, window) } else { height };
     if view.panel.revealed_terminal != active {
         if let Some(index) = project.terminals.iter().position(|id| Some(id) == active.as_ref()) {
-            view.panel.terminal_tabs.scroll_to_item(index);
+            view.panel.terminal_tabs.scroll_to_item(index + 1);
         }
         view.panel.revealed_terminal = active.clone();
     }
@@ -76,7 +82,8 @@ pub fn terminal_panel(
         .gap(px(2.0))
         .track_scroll(&view.panel.terminal_tabs)
         .overflow_x_scroll();
-    for id in &project.terminals {
+    tabs = tabs.child(list.mark());
+    for (index, id) in project.terminals.iter().enumerate() {
         let Some(entity) = view.store(cx).session(id) else { continue };
         let data = entity.read(cx);
         let current = active.as_ref() == Some(id);
@@ -102,51 +109,55 @@ pub fn terminal_panel(
         let path = project.path.clone();
         let group = SharedString::from(format!("terminal-tab-{id}"));
         tabs = tabs.child(
-            div()
-                .id(SharedString::from(format!("terminal-tab-{id}")))
-                .group(group.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(6.0))
-                .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                .when(!selected, |this| {
-                    this.text_color(tint.unwrap_or(text_color)).hover(|style| style.bg(theme.hover))
-                })
-                .child(div().flex_none().when(!selected, |this| this.text_color(glyph_color)).child(glyph))
-                .child(title)
-                .child(
-                    div()
-                        .id(SharedString::from(format!("terminal-close-{id}")))
-                        .flex_none()
-                        .text_color(if selected { theme.on_accent } else { theme.faint })
-                        .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
-                        .child(icons::CLOSE)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            cx.stop_propagation();
-                            if crate::actions::asks_for_terminal(view, &close_id, cx) {
-                                crate::actions::close_tab(view, &close_id, window, cx);
-                                return;
-                            }
-                            store::store(cx).update(cx, |store, cx| store.close_tab(&close_id, cx));
-                            view.focus_current(window, cx);
-                        })),
-                )
-                .on_drag(dragged, |drag: &crate::sidebar::DraggedTab, _, _, cx| {
-                    cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
-                })
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    select_terminal(view, &path, &select_id, window, cx)
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                        let items = crate::actions::tab_menu(view, &menu_id, cx);
-                        view.open_menu(event.position, items, cx);
-                    }),
-                ),
+            list.item(
+                index,
+                px(0.0),
+                div()
+                    .id(SharedString::from(format!("terminal-tab-{id}")))
+                    .group(group.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!selected, |this| {
+                        this.text_color(tint.unwrap_or(text_color)).hover(|style| style.bg(theme.hover))
+                    })
+                    .child(div().flex_none().when(!selected, |this| this.text_color(glyph_color)).child(glyph))
+                    .child(title)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("terminal-close-{id}")))
+                            .flex_none()
+                            .text_color(if selected { theme.on_accent } else { theme.faint })
+                            .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
+                            .child(icons::CLOSE)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                if crate::actions::asks_for_terminal(view, &close_id, cx) {
+                                    crate::actions::close_tab(view, &close_id, window, cx);
+                                    return;
+                                }
+                                store::store(cx).update(cx, |store, cx| store.close_tab(&close_id, cx));
+                                view.focus_current(window, cx);
+                            })),
+                    )
+                    .on_drag(dragged, |drag: &crate::sidebar::DraggedTab, _, _, cx| {
+                        cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        select_terminal(view, &path, &select_id, window, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                            let items = crate::actions::tab_menu(view, &menu_id, cx);
+                            view.open_menu(event.position, items, cx);
+                        }),
+                    ),
+            ),
         );
     }
     let button = |id: &'static str, glyph: &'static str| {
@@ -192,7 +203,7 @@ pub fn terminal_panel(
             .h(px(height))
             .child(crate::resize::handle_vertical(crate::resize::Drag::Terminal, cx))
             .child(strip)
-            .child(div().flex_1().min_h_0().child(session)),
+            .child(motion::born(div(), opened, motion::BASE, px(0.0)).flex_1().min_h_0().child(session)),
         None => panel.child(strip),
     };
     Some(panel.into_any_element())
