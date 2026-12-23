@@ -324,17 +324,18 @@ impl Store {
         if fresh {
             target.nucleus.earlier = Continuity::default();
             target.nucleus.continuity = Continuity::default();
-            target.nucleus.saved = None;
         }
-        if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)) {
-            let mut saved = Some(session.read(cx).saved_tab());
-            if fresh {
-                let replies = saved.take().map(|tab| tab.replies).filter(|replies| !replies.is_empty());
-                saved = replies.map(|replies| SavedTab { replies, ..Default::default() });
-            }
+        if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)).cloned() {
+            let (tab, queued) =
+                session.update(cx, |session, _| (session.saved_tab(), std::mem::take(&mut session.inbox)));
             if let Some(target) = self.workspace_mut(workspace) {
-                target.nucleus.saved = saved;
+                target.nucleus.saved = match fresh {
+                    true => only_queued(queued),
+                    false => Some(SavedTab { replies: queued, ..tab }),
+                };
             }
+        } else if fresh && let Some(target) = self.workspace_mut(workspace) {
+            target.nucleus.saved = target.nucleus.saved.take().and_then(|saved| only_queued(saved.replies));
         }
         if let Some(id) = current {
             self.close_tab(&id, cx);
@@ -674,7 +675,8 @@ impl Session {
             return None;
         }
         let replied = self.inbox.iter().any(|line| crate::idea_view::is_reply(line));
-        let fresh = self.nucleus && self.chat.messages.is_empty();
+        let young = self.started.elapsed().is_ok_and(|age| age < Duration::from_secs(60));
+        let fresh = self.nucleus && (young || self.chat.messages.is_empty());
         let starts = self.idea_fork || fresh || replied && self.kind == Kind::Agent;
         if starts && !self.idea_chat_ready() || self.asked(&self.terminal.screen_lines()).is_some() {
             return None;
@@ -687,6 +689,10 @@ impl Session {
         }
         Some(typed)
     }
+}
+
+fn only_queued(replies: Vec<String>) -> Option<SavedTab> {
+    Some(replies).filter(|replies| !replies.is_empty()).map(|replies| SavedTab { replies, ..Default::default() })
 }
 
 fn idea_prompt_ready(kind: Option<crate::agents::AgentKind>, lines: &[String]) -> bool {
