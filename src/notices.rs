@@ -140,7 +140,7 @@ impl Store {
                 continue;
             }
             let live = self.live_of(workspace, cx);
-            let (name, notifies) = (workspace.name.clone(), enabled && workspace.notifications.unwrap_or(true));
+            let notifies = enabled && workspace.notifications.unwrap_or(true);
             let workspace = workspace.clone();
             let looking = self.looking_of(&workspace, &live, cx);
             if settling || !self.notices.sent.contains_key(&id) {
@@ -151,7 +151,7 @@ impl Store {
             let found = notice::decide(&live, &looking, sent);
             if notifies {
                 let now = Instant::now();
-                self.notices.queue.extend(found.into_iter().map(|found| (now, name.clone(), found)));
+                self.notices.queue.extend(found.into_iter().map(|found| (now, id.clone(), found)));
             }
         }
         self.flush_notices(cx);
@@ -169,11 +169,11 @@ impl Store {
             return;
         }
         let mut grouped: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
-        for (_, workspace, found) in std::mem::take(&mut self.notices.queue) {
-            grouped.entry(workspace).or_default().push(found);
+        for (_, id, found) in std::mem::take(&mut self.notices.queue) {
+            grouped.entry(id).or_default().push(found);
         }
-        for (workspace, notices) in grouped {
-            let Some(id) = self.workspaces.iter().find(|known| known.name == workspace).map(|known| known.id.clone())
+        for (id, notices) in grouped {
+            let Some(workspace) = self.workspaces.iter().find(|known| known.id == id).map(|known| known.name.clone())
             else {
                 continue;
             };
