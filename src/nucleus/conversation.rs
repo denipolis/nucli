@@ -57,6 +57,10 @@ impl Continuity {
         self.native.is_empty() && self.run.is_none()
     }
 
+    pub(super) fn parked(self) -> Self {
+        Self { run: None, ..self }
+    }
+
     pub(super) fn begin(&mut self, profile: &AgentProfile, id: Option<String>, since: SystemTime) {
         self.run = Scope::of(profile).map(|scope| Run { scope, id, since });
     }

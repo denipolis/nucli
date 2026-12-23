@@ -1198,6 +1198,7 @@ impl Store {
                             None => workspace.nucleus.saved.clone(),
                         },
                         continuity: workspace.nucleus.continuity.clone(),
+                        earlier: workspace.nucleus.earlier.clone(),
                         notes: workspace.nucleus.notes.clone(),
                         ideas: workspace.nucleus.ideas.clone(),
                         version: match workspace.nucleus.notes.is_empty() && workspace.nucleus.ideas.is_empty() {

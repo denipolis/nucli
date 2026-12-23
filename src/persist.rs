@@ -226,6 +226,8 @@ pub struct NucleusFile {
     pub terminal_collapsed: bool,
     #[serde(skip_serializing_if = "crate::nucleus::Continuity::is_empty")]
     pub continuity: crate::nucleus::Continuity,
+    #[serde(skip_serializing_if = "crate::nucleus::Continuity::is_empty")]
+    pub earlier: crate::nucleus::Continuity,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

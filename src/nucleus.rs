@@ -1,4 +1,5 @@
 mod conversation;
+pub mod handoff;
 pub mod skills;
 pub mod visualization;
 
@@ -33,6 +34,7 @@ pub struct Nucleus {
     pub starting: bool,
     launch: Option<String>,
     pub continuity: Continuity,
+    pub earlier: Continuity,
     pub notes: Vec<Note>,
     pub ideas: Vec<crate::ideas::Idea>,
     pub hosted: bool,
@@ -49,6 +51,7 @@ impl Nucleus {
             notes: file.notes,
             ideas: file.ideas,
             continuity: file.continuity,
+            earlier: file.earlier,
             ..Default::default()
         }
     }
@@ -283,6 +286,7 @@ impl Store {
                     entity.update(cx, |session, _| {
                         session.name = saved.name.clone();
                         session.inbox.extend_from_slice(&saved.replies);
+                        session.chat.draft = saved.draft.clone().unwrap_or_default();
                     });
                 }
                 if let Some(target) = store.workspace_mut(&workspace) {
@@ -316,6 +320,7 @@ impl Store {
         }
         let current = target.nucleus.tab.clone();
         if fresh {
+            target.nucleus.earlier = Continuity::default();
             target.nucleus.continuity = Continuity::default();
             target.nucleus.saved = None;
         }
@@ -349,6 +354,47 @@ impl Store {
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
         }
+    }
+
+    pub fn start_fresh_nucleus(
+        &mut self,
+        tab: &str,
+        typed: &str,
+        messages: &[crate::messages::Message],
+        draft: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.nucleus_of(tab) else { return };
+        let (id, ideas) = (workspace.id.clone(), workspace.nucleus.ideas.clone());
+        let name = workspace.nucleus.profile.clone();
+        let Some(profile) = settings::get(cx).agents.iter().find(|item| Some(&item.name) == name.as_ref()).cloned()
+        else {
+            return;
+        };
+        let Some(session) = self.sessions.get(tab).cloned() else { return };
+        let saved = session.update(cx, |session, _| SavedTab {
+            name: session.name.clone(),
+            replies: std::mem::take(&mut session.inbox),
+            draft: Some(draft).filter(|draft| !draft.is_empty()),
+            ..Default::default()
+        });
+        let prompt = handoff::prompt(typed, messages, &ideas);
+        self.close_tab(tab, cx);
+        if let Some(target) = self.workspace_mut(&id) {
+            target.nucleus.earlier = std::mem::take(&mut target.nucleus.continuity).parked();
+            target.nucleus.saved = Some(saved);
+        }
+        self.start_nucleus(&id, profile, Some(prompt), cx);
+    }
+
+    pub fn previous_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
+        if target.nucleus.starting || target.nucleus.earlier.is_empty() {
+            return;
+        }
+        let earlier = std::mem::take(&mut target.nucleus.earlier);
+        target.nucleus.earlier = std::mem::replace(&mut target.nucleus.continuity, earlier).parked();
+        self.restart_nucleus(workspace, false, None, cx);
     }
 
     pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
@@ -935,6 +981,12 @@ fn choose_there(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<
         palette
     });
     view.show_palette(palette, window, cx);
+}
+
+pub fn previous(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let id = view.workspace.clone();
+    store::store(cx).update(cx, |store, cx| store.previous_nucleus(&id, cx));
+    set_shown(view, true, window, cx);
 }
 
 pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {

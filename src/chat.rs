@@ -225,7 +225,22 @@ enum CacheGate {
     Asking(usize),
 }
 
-const CACHE_CHOICES: [(&str, &str); 2] = [(icons::SEND, "Send"), (icons::CLOSE, "Don't send")];
+#[derive(Clone, Copy, PartialEq)]
+enum CacheChoice {
+    Send,
+    Fresh,
+    Cancel,
+}
+
+impl CacheChoice {
+    fn face(self) -> (&'static str, &'static str) {
+        match self {
+            CacheChoice::Send => (icons::SEND, "Send"),
+            CacheChoice::Fresh => (icons::ADD, "Start fresh"),
+            CacheChoice::Cancel => (icons::CLOSE, "Don't send"),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Chat {
@@ -1025,6 +1040,18 @@ impl Session {
     }
 
     fn send_chat(&mut self, cx: &mut Context<Self>) {
+        self.send_typed(false, cx);
+    }
+
+    fn cache_choices(&self, tokens: u64) -> &'static [CacheChoice] {
+        if self.nucleus && self.remote.is_none() && tokens >= crate::nucleus::handoff::LARGE {
+            &[CacheChoice::Send, CacheChoice::Fresh, CacheChoice::Cancel]
+        } else {
+            &[CacheChoice::Send, CacheChoice::Cancel]
+        }
+    }
+
+    fn send_typed(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
         if self.remote.as_ref().is_some_and(|remote| !remote.control) {
             return;
@@ -1093,6 +1120,14 @@ impl Session {
             composer.insert(&draft, cx);
         });
         let sent = Sent { text, images, ..Sent::new("") };
+        if fresh {
+            let (tab, typed, messages) = (self.id.clone(), sent.typed(), self.chat.messages.clone());
+            let store = crate::store::store(cx);
+            cx.defer(move |cx| {
+                store.update(cx, |store, cx| store.start_fresh_nucleus(&tab, &typed, &messages, draft, cx));
+            });
+            return;
+        }
         if sent.images.is_empty() && uploads.is_empty() && self.reset_nucleus(&sent.text, cx) {
             return;
         }
@@ -1167,14 +1202,15 @@ impl Session {
         self.take_back(queued, cx);
     }
 
-    fn choose_cache(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_cache(&mut self, choice: CacheChoice, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(composer) = &self.chat.composer {
             window.focus(&composer.read(cx).focus_handle(cx), cx);
         }
         self.chat.cache_focus = None;
         match choice {
-            0 => self.send_chat(cx),
-            _ => self.chat.cache_gate = CacheGate::Closed,
+            CacheChoice::Send => self.send_chat(cx),
+            CacheChoice::Fresh => self.send_typed(true, cx),
+            CacheChoice::Cancel => self.chat.cache_gate = CacheGate::Closed,
         }
         cx.notify();
     }
@@ -1184,7 +1220,9 @@ impl Session {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let count = CACHE_CHOICES.len();
+        let used = self.agent_info.as_ref().and_then(|info| info.tokens).unwrap_or_default();
+        let choices = self.cache_choices(used);
+        let count = choices.len();
         let choice = match event.keystroke.key.as_str() {
             "up" => {
                 self.chat.cache_gate = CacheGate::Asking((selected + count - 1) % count);
@@ -1203,7 +1241,7 @@ impl Session {
         };
         cx.stop_propagation();
         match choice {
-            Some(choice) => self.choose_cache(choice, window, cx),
+            Some(choice) => self.choose_cache(choices[choice.min(count - 1)], window, cx),
             None => cx.notify(),
         }
     }
@@ -3902,7 +3940,10 @@ fn cache_dialog(
         _ => 0,
     };
     let id = session.id.clone();
-    let options = CACHE_CHOICES.iter().enumerate().map(|(index, (glyph, label))| {
+    let choices = session.cache_choices(expired.tokens);
+    let fresh = choices.contains(&CacheChoice::Fresh);
+    let options = choices.iter().enumerate().map(|(index, &choice)| {
+        let (glyph, label) = choice.face();
         div()
             .id(SharedString::from(format!("chat-cache-{id}-{index}")))
             .px(px(6.0))
@@ -3910,7 +3951,7 @@ fn cache_dialog(
             .when(index != selected, |this| this.hover(|style| style.bg(theme.hover)))
             .child(format!("{} {glyph} {label}", index + 1))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |session, _, window, cx| session.choose_cache(index, window, cx)))
+            .on_click(cx.listener(move |session, _, window, cx| session.choose_cache(choice, window, cx)))
     });
     let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
     div()
@@ -3937,6 +3978,12 @@ fn cache_dialog(
                 .child(div().text_color(theme.text).child(title)),
         )
         .child(div().text_color(theme.muted).child(detail))
+        .when(fresh, |this| {
+            this.child(div().text_color(theme.muted).child(
+                "Start fresh sends it in a new chat that knows your open ideas and the last few messages, \
+                 and nothing else said here. Nucleus: Previous Conversation brings this chat back.",
+            ))
+        })
         .child(div().h(px(6.0)))
         .children(options)
         .child(div().pt(px(6.0)).text_color(theme.faint).child(format!(
