@@ -10,7 +10,7 @@ use crate::nucleus_menu::NucleusMenu;
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{answer, icons, idea_view, note_ui, nucleus, nucleus_actions, ui};
+use crate::{answer, icons, idea_view, note_ui, nucleus, nucleus_actions, spinner, ui};
 
 pub(super) fn render(
     view: &WorkspaceView,
@@ -40,7 +40,7 @@ pub(super) fn render(
         if asked { (icons::QUESTION.into(), theme.orange) } else { (shown.status.0.clone(), shown.status.1) };
     let target = tab.to_owned();
     let mut tools = div().flex_none().flex().gap(px(note_ui::ACTION_GAP));
-    tools = tools.child(note_ui::mark(status, color).text_center()).child(
+    tools = tools.child(note_ui::mark(spinner::text(status), color).text_center()).child(
         icon("watch", icons::EYE, "Watch agent").on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
             nucleus::watch(view, Some(target.clone()), window, cx);
