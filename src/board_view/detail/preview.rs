@@ -33,9 +33,14 @@ pub(super) fn render(
         .and_then(|action| Reply::new(state, owner, format!("{PREVIEW}{action}"), cx))
         .map(|reply| reply.on_tab(tab));
     let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
-    let icon = |id, glyph, tip| note_ui::icon_action(id, glyph, tip, &theme).cursor_pointer();
+    let icon = |id, glyph, tip| {
+        note_ui::icon_action(id, glyph, tip, &theme).w(px(note_ui::MARK)).text_center().cursor_pointer()
+    };
+    let (status, color) =
+        if asked { (icons::QUESTION.into(), theme.orange) } else { (shown.status.0.clone(), shown.status.1) };
     let target = tab.to_owned();
-    let mut tools = div().flex_none().flex().gap(px(note_ui::ACTION_GAP)).child(
+    let mut tools = div().flex_none().flex().gap(px(note_ui::ACTION_GAP));
+    tools = tools.child(note_ui::mark(status, color).text_center()).child(
         icon("watch", icons::EYE, "Watch agent").on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
             nucleus::watch(view, Some(target.clone()), window, cx);
@@ -74,12 +79,7 @@ pub(super) fn render(
         )));
     }
     let title = member.map_or_else(|| shown.title.as_str(), Idea::title);
-    let color = if asked { theme.orange } else { shown.status.1 };
-    let target = tab.to_owned();
-    let heading = note_ui::agent_head(icons::DOT, color, title.to_owned(), tools)
-        .id("agent-heading")
-        .cursor_pointer()
-        .on_click(cx.listener(move |view, _, window, cx| nucleus::watch(view, Some(target.clone()), window, cx)));
+    let heading = note_ui::agent_head(shown.glyph, shown.color, title.to_owned(), tools);
     let activity = if asked { Some("Question in Needs you".to_owned()) } else { latest };
     let small = crate::settings::here(cx).ui_line(0.85);
     let second = div()
@@ -101,7 +101,7 @@ pub(super) fn render(
                     .child(format!("· {text}")),
             )
         });
-    let target = tab.to_owned();
+    let (target, watched) = (tab.to_owned(), tab.to_owned());
     Some(
         div()
             .id(format!("agent-preview-{tab}"))
@@ -119,6 +119,9 @@ pub(super) fn render(
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |view, _, window, cx| nucleus::watch(view, Some(watched.clone()), window, cx)))
             .tooltip(ui::tooltip(shown.tooltip))
             .child(heading)
             .child(second)
