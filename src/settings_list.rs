@@ -869,6 +869,9 @@ pub static SETTINGS: &[Setting] = &[
         .words("family typeface letters monospace editor"),
     Setting::new(Page::FileView, "Text", "editor.font_size", "Font size", Control::Select(sizes))
         .words("zoom text bigger smaller larger editor"),
+    Setting::new(Page::FileView, "Text", "editor.wrap", "Wrap long lines", Control::Switch)
+        .note("Instead of scrolling sideways")
+        .words("wrap soft long line width"),
     Setting::new(Page::FileView, "Text", "editor.line_numbers", "Line numbers", Control::Switch)
         .words("gutter numbers"),
     Setting::new(Page::FileView, "Text", "editor.current_line", "Mark the current line", Control::Switch)

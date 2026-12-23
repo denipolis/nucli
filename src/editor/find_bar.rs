@@ -375,7 +375,7 @@ impl Editor {
         if let Some(hit) = self.find.as_ref().and_then(|find| find.hits.get(find.current)).copied() {
             self.anchor = Some(hit.start);
             self.cursor = hit.end;
-            self.scroll.scroll_to_item(hit.start.row, ScrollStrategy::Center);
+            self.reveal(hit.start, ScrollStrategy::Center);
         }
         cx.notify();
     }

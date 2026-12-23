@@ -39,6 +39,7 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `file_ops.rs` | File operations of the Files tree: create, rename, move, duplicate, cut, copy, paste, delete, drag and drop, and its context menu. |
 | `file_view.rs` | File tabs, path bar with breadcrumbs and their folder and symbol lists, navigation results, back and forward history, images, Open With, close and save prompts. |
 | `editor.rs` | Text view: diff rows, highlighting, outline, editing, undo, IME, `⌘`-hover links and go to definition. |
+| `editor/wrap.rs` | Line wrapping: the screen lines of each row and the column under a point. |
 | `editor/find_bar.rs` | Find and replace bar of the text view: fields, toggles, hits and edits. |
 | `find.rs` | Find and replace: query building, matching across rows or plain lines, replacement templates, case preservation. |
 | `search.rs` | Search in files: include and exclude globs, the parallel scan of the project's files with a result cap and cancellation, previews, and replacing chosen matches in a file on disk. |

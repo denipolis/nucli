@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui;
 
 pub(crate) mod find_bar;
+mod wrap;
 
 actions!(
     editor,
@@ -516,6 +517,10 @@ pub struct Editor {
     redo: Vec<Snapshot>,
     last_edit: Option<Instant>,
     pub scroll: UniformListScrollHandle,
+    lines: Vec<wrap::Visual>,
+    wrapped: (usize, u32),
+    width: Pixels,
+    reveal: Option<(Pos, ScrollStrategy)>,
     selecting: bool,
     scroll_drag: Option<(Axis, Pixels, Pixels)>,
     code_origin: Point<Pixels>,
@@ -581,6 +586,10 @@ impl Editor {
             redo: Vec::new(),
             last_edit: None,
             scroll: UniformListScrollHandle::new(),
+            lines: Vec::new(),
+            wrapped: (0, 0),
+            width: px(0.0),
+            reveal: None,
             selecting: false,
             scroll_drag: None,
             code_origin: point(px(0.0), px(0.0)),
@@ -887,12 +896,13 @@ impl Editor {
         }
     }
 
-    fn hover_link(&mut self, row: usize, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+    fn hover_link(&mut self, line: usize, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         if x < self.code_origin.x - self.scroll.0.borrow().base_handle.offset().x {
             self.clear_link(cx);
             return;
         }
-        let pos = self.pos_at(row, x, window, cx);
+        let pos = self.pos_at(line, x, window, cx);
+        let row = pos.row;
         let Some(cols) = self.link_range(pos) else {
             self.clear_link(cx);
             return;
@@ -1012,7 +1022,7 @@ impl Editor {
         let (start, end) = (self.clamp_col(row, cols.start), self.clamp_col(row, cols.end));
         self.cursor = Pos { row, col: end };
         self.anchor = (start != end).then_some(Pos { row, col: start });
-        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.reveal(self.cursor, ScrollStrategy::Center);
     }
 
     pub fn move_column(&mut self, column: usize) {
@@ -1025,7 +1035,7 @@ impl Editor {
         let row = at.row.min(self.rows.len().saturating_sub(1));
         self.anchor = Some(Pos { row, col: self.clamp_col(row, at.col) });
         self.cursor = Pos { row, col: self.clamp_col(row, at.col + length) };
-        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.reveal(self.cursor, ScrollStrategy::Center);
     }
 
     pub fn spot(&self) -> (usize, usize) {
@@ -1086,6 +1096,7 @@ impl Editor {
         self.added = self.rows.iter().filter(|row| row.kind == LineKind::Added).count();
         self.removed = self.rows.iter().filter(|row| row.kind == LineKind::Removed).count();
         self.edits += 1;
+        self.rewrap();
         cx.notify();
     }
 
@@ -1189,6 +1200,7 @@ impl Editor {
         }
         self.content = loaded.content;
         self.rows = loaded.rows;
+        self.rewrap();
         self.tokens = tokens;
         self.outline = outline;
         self.link = None;
@@ -1212,7 +1224,7 @@ impl Editor {
         } else if self.first_load && !self.plain {
             if let Some(first) = self.rows.iter().position(|row| row.kind != LineKind::Context) {
                 self.cursor = Pos { row: first, col: 0 };
-                self.scroll.scroll_to_item(first, ScrollStrategy::Center);
+                self.reveal(self.cursor, ScrollStrategy::Center);
             }
         } else if let Some((line, col)) = line {
             let row =
@@ -1247,7 +1259,7 @@ impl Editor {
         let (start, end) = (self.clamp_col(row, cols.start), self.clamp_col(row, cols.end));
         self.cursor = Pos { row, col: end };
         self.anchor = (start != end).then_some(Pos { row, col: start });
-        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.reveal(self.cursor, ScrollStrategy::Center);
     }
 
     pub fn position_label(&self) -> String {
@@ -1311,7 +1323,8 @@ impl Editor {
         }
         self.dirty = encoded(&self.rows, self.trailing_newline, self.crlf) != self.original;
         self.tokens.resize(self.rows.len(), Vec::new());
-        self.scroll.scroll_to_item(self.cursor.row, ScrollStrategy::Top);
+        self.rewrap();
+        self.reveal(self.cursor, ScrollStrategy::Top);
         cx.notify();
         self.refresh_tokens(cx);
         if self.find.is_some() {
@@ -1454,6 +1467,7 @@ impl Editor {
         self.cursor.col = self.clamp_col(self.cursor.row, self.cursor.col);
         self.anchor = None;
         self.edits += 1;
+        self.rewrap();
         self.tokens.resize(self.rows.len(), Vec::new());
         self.refresh_tokens(cx);
     }
@@ -1467,7 +1481,7 @@ impl Editor {
             self.anchor = None;
         }
         self.cursor = pos;
-        self.scroll.scroll_to_item(pos.row, ScrollStrategy::Top);
+        self.reveal(pos, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -1521,6 +1535,15 @@ impl Editor {
         if self.rows.is_empty() {
             return pos;
         }
+        if !self.lines.is_empty() {
+            let index = self.line_at(pos);
+            let from = self.line(index);
+            let text = &self.rows[from.row].text;
+            let offset = text_width(&text[..pos.col.min(text.len())]) - text_width(&text[..from.start]);
+            let last = self.lines.len() as i32 - 1;
+            let to = self.line((index as i32 + delta).clamp(0, last) as usize);
+            return Pos { row: to.row, col: wrap::column_at(&self.rows[to.row].text, to, offset, false) };
+        }
         let row = (pos.row as i32 + delta).clamp(0, self.rows.len() as i32 - 1) as usize;
         let chars = self.rows[pos.row].text[..pos.col.min(self.rows[pos.row].text.len())].chars().count();
         let col =
@@ -1545,24 +1568,50 @@ impl Editor {
         if let Some(target) = target.copied() {
             self.cursor = Pos { row: target, col: 0 };
             self.anchor = None;
-            self.scroll.scroll_to_item(target, ScrollStrategy::Center);
+            self.reveal(self.cursor, ScrollStrategy::Center);
             cx.notify();
         }
     }
 
-    fn pos_at(&self, row: usize, x: Pixels, window: &Window, cx: &App) -> Pos {
+    fn line(&self, index: usize) -> wrap::Visual {
+        let found = self.lines.get(index).copied();
+        found.unwrap_or_else(|| {
+            let row = index.min(self.rows.len().saturating_sub(1));
+            wrap::Visual { row, start: 0, end: self.rows.get(row).map_or(0, |row| row.text.len()) }
+        })
+    }
+
+    fn line_at(&self, pos: Pos) -> usize {
+        if self.lines.is_empty() {
+            return pos.row;
+        }
+        self.lines.partition_point(|line| (line.row, line.start) <= (pos.row, pos.col)).saturating_sub(1)
+    }
+
+    fn line_base(&self, pos: Pos) -> f32 {
+        let line = self.line(self.line_at(pos));
+        self.rows.get(line.row).map_or(0.0, |row| text_width(&row.text[..line.start]))
+    }
+
+    fn rewrap(&mut self) {
+        self.lines = match self.wrapped.0 {
+            0 => Vec::new(),
+            columns => wrap::lines(&self.rows, columns),
+        };
+    }
+
+    fn reveal(&mut self, pos: Pos, strategy: ScrollStrategy) {
+        self.reveal = Some((pos, strategy));
+    }
+
+    fn pos_at(&self, index: usize, x: Pixels, window: &Window, cx: &App) -> Pos {
         let (_, cell) = cell(settings::within(window, cx), window);
         let target = (f32::from(x - self.code_origin.x) / f32::from(cell.width)).max(0.0);
-        let Some(line) = self.rows.get(row) else { return Pos { row: self.rows.len().saturating_sub(1), col: 0 } };
-        let mut width = 0.0;
-        for (index, character) in line.text.char_indices() {
-            let step = advance(width, character);
-            if width + step / 2.0 > target {
-                return Pos { row, col: index };
-            }
-            width += step;
+        if self.rows.is_empty() {
+            return Pos::default();
         }
-        Pos { row, col: line.text.len() }
+        let line = self.line(index);
+        Pos { row: line.row, col: wrap::column_at(&self.rows[line.row].text, line, target, true) }
     }
 
     fn row_runs(&self, index: usize, theme: &Theme, family: &str, ligatures: bool) -> Vec<TextRun> {
@@ -1641,8 +1690,25 @@ fn advance(width: f32, character: char) -> f32 {
 }
 
 pub(crate) fn expand_tabs(text: &str, runs: Vec<TextRun>) -> (String, Vec<TextRun>) {
+    expand_tabs_from(text, runs, 0.0)
+}
+
+fn slice_runs(runs: Vec<TextRun>, range: Range<usize>) -> Vec<TextRun> {
+    let mut position = 0;
+    let mut kept = Vec::new();
+    for run in runs {
+        let (start, end) = (position.max(range.start), (position + run.len).min(range.end));
+        position += run.len;
+        if end > start {
+            kept.push(TextRun { len: end - start, ..run });
+        }
+    }
+    kept
+}
+
+fn expand_tabs_from(text: &str, runs: Vec<TextRun>, start: f32) -> (String, Vec<TextRun>) {
     let mut out = String::with_capacity(text.len());
-    let mut width = 0.0;
+    let mut width = start;
     let mut at = 0;
     let mut expanded = Vec::with_capacity(runs.len());
     for run in runs {
@@ -1698,7 +1764,6 @@ impl Render for Editor {
                 }),
             ];
         }
-        let count = self.rows.len();
         let (font_size, cell) = cell(settings::here(cx), window);
         calibrate(window, cx, cell.width);
         let options = settings::here(cx).editor.clone();
@@ -1707,7 +1772,6 @@ impl Render for Editor {
         let digits = self.rows.iter().filter_map(|row| row.new.or(row.old)).max().unwrap_or(1).to_string().len().max(3);
         let selection = self.selection();
         let cursor = self.cursor;
-        let widest = widest_row(&self.rows);
         let occurrence = self.occurrence().filter(|_| options.highlight_same);
         let pair = if focused { self.bracket_pair() } else { None };
         let columns = match (options.line_numbers, two_columns) {
@@ -1716,6 +1780,26 @@ impl Render for Editor {
             (true, false) => 1.0,
         };
         let gutter = cell.width * (columns * (digits as f32 + 1.0) + 3.0);
+        let measured = self.width > px(0.0);
+        let room = f32::from(self.width - px(SCROLLBAR) - gutter - cell.width) / f32::from(cell.width);
+        let wanted = match options.wrap && measured {
+            true => (room.floor().max(8.0) as usize, options.tab_size()),
+            false => (0, 0),
+        };
+        if wanted != self.wrapped {
+            self.wrapped = wanted;
+            self.rewrap();
+        }
+        if (measured || !options.wrap)
+            && let Some((pos, strategy)) = self.reveal.take()
+        {
+            self.scroll.scroll_to_item(self.line_at(pos), strategy);
+        }
+        let count = if self.lines.is_empty() { self.rows.len() } else { self.lines.len() };
+        let widest = match self.lines.is_empty() {
+            true => widest_row(&self.rows),
+            false => (0..count).max_by_key(|index| self.lines[*index].end - self.lines[*index].start).unwrap_or(0),
+        };
         if self.cursor != self.revealed {
             self.reveal_column(gutter, cell.width);
         }
@@ -1727,8 +1811,18 @@ impl Render for Editor {
                 let theme = ui::theme(cx);
                 let scroll_x = -editor.scroll.0.borrow().base_handle.offset().x;
                 range
-                    .map(|index| {
+                    .map(|line_index| {
+                        let line = editor.line(line_index);
+                        let index = line.row;
                         let row = &editor.rows[index];
+                        let first = line.start == 0;
+                        let last = line.end == row.text.len();
+                        let base = text_width(&row.text[..line.start]);
+                        let limit = text_width(&row.text[..line.end]) + if last { 1.0 } else { 0.0 };
+                        let clip = move |from: f32, to: f32| {
+                            let (from, to) = (from.max(base), to.min(limit));
+                            (to > from).then_some((from - base, to - base))
+                        };
                         let shown = if plain && row.kind == LineKind::Added { LineKind::Context } else { row.kind };
                         let background = match shown {
                             LineKind::Added => Some(theme.added),
@@ -1743,7 +1837,9 @@ impl Render for Editor {
                             LineKind::Removed => "-",
                             LineKind::Context => " ",
                         };
-                        let number = |value: Option<usize>| value.map(|value| value.to_string()).unwrap_or_default();
+                        let number = |value: Option<usize>| {
+                            value.filter(|_| first).map(|value| value.to_string()).unwrap_or_default()
+                        };
                         let selected = selection.and_then(|(start, end)| {
                             if index < start.row || index > end.row {
                                 return None;
@@ -1754,7 +1850,7 @@ impl Render for Editor {
                             } else {
                                 text_width(&row.text) + 1.0
                             };
-                            Some((from, to))
+                            clip(from, to)
                         });
                         let hits: Vec<(f32, f32, bool)> = editor
                             .find
@@ -1763,12 +1859,10 @@ impl Render for Editor {
                                 find.by_row.get(&index).map(|found| {
                                     found
                                         .iter()
-                                        .map(|(position, range)| {
-                                            (
-                                                text_width(&row.text[..range.start]),
-                                                text_width(&row.text[..range.end]),
-                                                *position == find.current,
-                                            )
+                                        .filter_map(|(position, range)| {
+                                            let from = text_width(&row.text[..range.start]);
+                                            let to = text_width(&row.text[..range.end]).max(from + 0.25);
+                                            clip(from, to).map(|(from, to)| (from, to, *position == find.current))
                                         })
                                         .collect()
                                 })
@@ -1780,8 +1874,8 @@ impl Render for Editor {
                             .map(|(wanted, word)| {
                                 occurrences(&row.text, wanted, *word)
                                     .into_iter()
-                                    .map(|range| {
-                                        (text_width(&row.text[..range.start]), text_width(&row.text[..range.end]))
+                                    .filter_map(|range| {
+                                        clip(text_width(&row.text[..range.start]), text_width(&row.text[..range.end]))
                                     })
                                     .collect()
                             })
@@ -1789,33 +1883,42 @@ impl Render for Editor {
                         let braces: Vec<(f32, f32)> = pair
                             .into_iter()
                             .flat_map(|(first, second)| [first, second])
-                            .filter(|pos| pos.row == index)
+                            .filter(|pos| pos.row == index && (line.start..line.end).contains(&pos.col))
                             .map(|pos| {
                                 let from = text_width(&row.text[..pos.col]);
                                 let width = row.text[pos.col..].chars().next().map_or(1.0, |c| advance(from, c));
-                                (from, width)
+                                (from - base, width)
                             })
                             .collect();
-                        let caret = (index == cursor.row && focused)
-                            .then(|| text_width(&row.text[..cursor.col.min(row.text.len())]));
-                        let spaces = if options.whitespace { edge_marks(&row.text) } else { Vec::new() };
+                        let at_cursor = index == cursor.row && editor.line_at(cursor) == line_index;
+                        let cursor_x = text_width(&row.text[..cursor.col.min(row.text.len())]) - base;
+                        let caret = (at_cursor && focused).then_some(cursor_x);
+                        let mut spaces = if options.whitespace { edge_marks(&row.text) } else { Vec::new() };
+                        spaces.retain(|(from, _)| *from >= base && *from < limit);
                         let text = SharedString::from(row.text.clone());
                         let mut runs = editor.row_runs(index, &theme, &family, ligatures);
                         let link = editor.link.as_ref().filter(|link| link.row == index && link.ready());
                         if let Some(link) = link {
                             runs = underline(runs, link.cols.clone(), theme.accent);
                         }
-                        let (text, runs) = if row.text.contains('\t') {
-                            let (expanded, runs) = expand_tabs(&row.text, runs);
+                        let (text, runs) = match first && last {
+                            true => (text, runs),
+                            false => {
+                                let part = SharedString::from(row.text[line.start..line.end].to_string());
+                                (part, slice_runs(runs, line.start..line.end))
+                            }
+                        };
+                        let (text, runs) = if text.contains('\t') {
+                            let (expanded, runs) = expand_tabs_from(&text, runs, base);
                             (SharedString::from(expanded), runs)
                         } else {
                             (text, runs)
                         };
                         let pointer = link.is_some();
                         let this = cx.entity();
-                        let marked = if index == cursor.row { editor.marked.clone() } else { None };
+                        let marked = if at_cursor { editor.marked.clone() } else { None };
                         div()
-                            .id(("editor-row", index))
+                            .id(("editor-row", line_index))
                             .relative()
                             .h(cell.height)
                             .flex()
@@ -1828,7 +1931,7 @@ impl Render for Editor {
                                 cx.listener(move |editor, event: &gpui::MouseDownEvent, window, cx| {
                                     window.focus(&editor.focus, cx);
                                     editor.notice = None;
-                                    let pos = editor.pos_at(index, event.position.x, window, cx);
+                                    let pos = editor.pos_at(line_index, event.position.x, window, cx);
                                     let offset = editor.scroll.0.borrow().base_handle.offset();
                                     if event.position.x < editor.code_origin.x - offset.x {
                                         let line_end = Pos { row: index, col: editor.rows[index].text.len() };
@@ -1879,7 +1982,7 @@ impl Render for Editor {
                                 MouseButton::Right,
                                 cx.listener(move |editor, event: &gpui::MouseDownEvent, window, cx| {
                                     window.focus(&editor.focus, cx);
-                                    let pos = editor.pos_at(index, event.position.x, window, cx);
+                                    let pos = editor.pos_at(line_index, event.position.x, window, cx);
                                     if !editor.selection().is_some_and(|(start, end)| start <= pos && pos <= end) {
                                         editor.cursor = pos;
                                         editor.anchor = None;
@@ -1889,12 +1992,12 @@ impl Render for Editor {
                                 }),
                             )
                             .on_mouse_move(cx.listener(move |editor, event: &gpui::MouseMoveEvent, window, cx| {
-                                editor.hovered = Some((index, event.position));
+                                editor.hovered = Some((line_index, event.position));
                                 if editor.selecting && event.pressed_button == Some(MouseButton::Left) {
-                                    editor.cursor = editor.pos_at(index, event.position.x, window, cx);
+                                    editor.cursor = editor.pos_at(line_index, event.position.x, window, cx);
                                     cx.notify();
                                 } else if link_modifier(&event.modifiers) && event.pressed_button.is_none() {
-                                    editor.hover_link(index, event.position.x, window, cx);
+                                    editor.hover_link(line_index, event.position.x, window, cx);
                                 } else {
                                     editor.clear_link(cx);
                                 }
@@ -1967,7 +2070,7 @@ impl Render for Editor {
                                         div()
                                             .absolute()
                                             .top_0()
-                                            .left(cell.width * from)
+                                            .left(cell.width * (from - base))
                                             .whitespace_nowrap()
                                             .text_color(theme.faint)
                                             .child(marks)
@@ -1985,14 +2088,11 @@ impl Render for Editor {
                                         )
                                     })
                                     .when_some(marked, |this, text| {
-                                        let x = text_width(
-                                            &editor.rows[index].text[..cursor.col.min(editor.rows[index].text.len())],
-                                        );
                                         this.child(
                                             div()
                                                 .absolute()
                                                 .top_0()
-                                                .left(cell.width * x)
+                                                .left(cell.width * cursor_x)
                                                 .bg(theme.elevated)
                                                 .underline()
                                                 .child(text),
@@ -2030,7 +2130,7 @@ impl Render for Editor {
                                                 .child(number(row.new)),
                                         )
                                     })
-                                    .child(div().w(cell.width).child(marker)),
+                                    .child(div().w(cell.width).child(if first { marker } else { " " })),
                             )
                             .into_any_element()
                     })
@@ -2220,6 +2320,25 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &commands::Undo, _, cx| editor.history(true, cx)))
             .on_action(cx.listener(|editor, _: &commands::Redo, _, cx| editor.history(false, cx)))
             .child(list)
+            .child(
+                canvas(
+                    {
+                        let entity = cx.entity();
+                        move |bounds, window, cx| {
+                            entity.update(cx, |editor, _| {
+                                if editor.width != bounds.size.width {
+                                    editor.width = bounds.size.width;
+                                    let entity = entity.clone();
+                                    window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+                                }
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .children(self.scrollbar(Axis::Vertical, &theme, cx))
             .children(self.scrollbar(Axis::Horizontal, &theme, cx))
             .children(self.find_bar(cx))
@@ -2363,8 +2482,9 @@ impl Editor {
     fn floating(&self, pos: Pos, gutter: Pixels, cell: gpui::Size<Pixels>, theme: &Theme) -> gpui::Div {
         let text = self.rows.get(pos.row).map_or("", |row| row.text.as_str());
         let offset = self.scroll.0.borrow().base_handle.offset();
-        let x = gutter + cell.width * text_width(&text[..self.clamp_col(pos.row, pos.col)]) + offset.x;
-        let y = cell.height * (pos.row as f32 + 1.0) + offset.y;
+        let column = text_width(&text[..self.clamp_col(pos.row, pos.col)]) - self.line_base(pos);
+        let x = gutter + cell.width * column + offset.x;
+        let y = cell.height * (self.line_at(pos) as f32 + 1.0) + offset.y;
         div()
             .absolute()
             .top(y)
@@ -2384,9 +2504,10 @@ impl Editor {
     }
 
     fn reveal_column(&mut self, gutter: Pixels, cell: Pixels) {
+        let base = self.line_base(self.cursor);
         let state = self.scroll.0.borrow();
         let (Some(size), Some(row)) = (state.last_item_size, self.rows.get(self.cursor.row)) else { return };
-        let caret = gutter + cell * text_width(&row.text[..self.cursor.col.min(row.text.len())]);
+        let caret = gutter + cell * (text_width(&row.text[..self.cursor.col.min(row.text.len())]) - base);
         let offset = state.base_handle.offset();
         let left = -offset.x;
         let left = if caret < left + gutter {
