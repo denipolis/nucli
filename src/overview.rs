@@ -91,7 +91,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .filter_map(|id| store.session(id))
         .filter_map(|session| session.read(cx).conversation.clone())
         .collect();
-    let settings = settings::of(cx, &view.workspace).clone();
+    let settings = settings::of_project(cx, &view.workspace, &project.path).into_owned();
     let tint = project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.accent);
     let branch = (!remote)
         .then(|| crate::git::current_branch(&project.path))

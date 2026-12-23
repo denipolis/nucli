@@ -349,7 +349,7 @@ impl Details<'_> {
             .child(div().flex_1().min_w_0().truncate().when(!set, |this| this.text_color(theme.faint)).child(shown))
             .child(div().flex_none().text_color(theme.muted).child(icons::CHEVRON_DOWN))
             .child(
-                canvas(move |bounds, _, _| _ = spots.borrow_mut().insert(row, bounds), |_, _, _, _| {})
+                canvas(move |bounds, _, _| _ = spots.borrow_mut().insert(row.into(), bounds), |_, _, _, _| {})
                     .absolute()
                     .top_0()
                     .left_0()

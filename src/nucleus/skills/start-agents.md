@@ -36,7 +36,7 @@
 - Then put it under its piece of work: `nucli idea parent <tab id> <idea>`.
 {{/}}
 {{worktrees}}
-- Agents that change files in one repository at the same time each need `--worktree`: a folder and branch of their own. Tell them to commit on that branch when done. A lone agent, or one that only answers a question, needs none.
+- Agents that change files in one repository at the same time each need `--worktree`: a folder and branch of their own. Tell them to commit on that branch when done. A lone agent, or one that only answers a question, needs none. The reply says when the settings gave the agent a worktree anyway: then it commits there too.
 {{/}}
 
 ## Brief

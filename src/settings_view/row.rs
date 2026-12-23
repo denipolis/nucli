@@ -288,7 +288,7 @@ impl Row {
                     .when(!tip.is_empty(), |this| this.tooltip(ui::tooltip(tip))),
             )
             .child(div().flex().flex_none().max_w_full().items_center().child(self.control))
-            .child(div().when(grid.notes, |this| this.w(px(16.0)).flex_none()))
+            .child(div().when(grid.notes || warned, |this| this.w(px(16.0)).flex_none()))
             .child(
                 div()
                     .flex_1()
@@ -577,7 +577,7 @@ pub fn control(
             };
             stepper(setting.key, center, changed, step, theme).into_any_element()
         }
-        Control::Text(_) => match parts.input {
+        Control::Text(_) | Control::List(_) => match parts.input {
             Some(input) => {
                 let width = if setting.key == "limits.message" { grid.field * 1.8 } else { grid.field };
                 field(input, width, changed, theme).flex_shrink(1.0).into_any_element()
@@ -612,6 +612,7 @@ pub fn control(
 pub fn typed(setting: &Setting, text: &str) -> Option<Value> {
     let text = text.trim();
     match setting.control {
+        Control::List(_) => Some(Value::from(crate::search::patterns(text))),
         Control::Number { min, max, .. } => text
             .replace(',', ".")
             .parse::<f64>()
@@ -626,6 +627,7 @@ pub fn typed(setting: &Setting, text: &str) -> Option<Value> {
 pub fn text_of(setting: &Setting, value: &Value) -> String {
     match value {
         Value::Number(value) => number_text(value.as_f64().unwrap_or_default()),
+        Value::Array(items) if matches!(setting.control, Control::List(_)) => crate::settings_list::list_text(items),
         _ if matches!(setting.control, Control::Text(_)) => value.as_str().unwrap_or_default().into(),
         _ => String::new(),
     }

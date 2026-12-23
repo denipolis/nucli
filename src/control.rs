@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
+use futures::future::Either;
 use gpui::{App, AsyncApp, Global, Keystroke};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,10 @@ use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
 use crate::session::{Activity, Kind, Session};
-use crate::settings::{Feature, NucleusSettings};
+use crate::settings::{Feature, Isolate, LandWith, NucleusSettings, WorktreeSettings};
 use crate::store::{self, Launcher, Store};
 use crate::terminal::keys;
+use crate::worktree::Made;
 use crate::{paths, settings};
 
 mod ideas;
@@ -337,11 +339,11 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           new git worktree in <project>/.worktrees, on a new branch
                                           named after the title (or the tab id); --model picks the
                                           agent's model where its CLI takes one
-  nucli land <tab>                        rebase the branch of a --worktree tab onto the project's
-                                          current branch, fast-forward that branch to it, then
-                                          close the tab and remove its worktree and branch;
-                                          refused on conflicts and uncommitted changes, never
-                                          pushes (the Nucleus only)
+  nucli land <tab>                        put the commits of a --worktree tab on the project's
+                                          current branch (rebased, as a merge or squashed, as the
+                                          user chose in Settings), then close the tab and remove
+                                          its worktree and branch; refused on conflicts and
+                                          uncommitted changes, never pushes (the Nucleus only)
   nucli read <tab> [count]                the agent's last turn, or its last <count> messages;
                                           the last message comes in full, earlier long ones are cut
   nucli screen <tab>                      what the tab shows right now
@@ -1030,7 +1032,14 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if settings::of(cx, &workspace).hides(&profile.name) {
         return Err(turned_off(&profile.name));
     }
+    let own = settings::of_project(cx, &workspace, &path);
+    let (options, env) = (own.worktrees.clone(), own.env.clone());
     let limits = switches.filter(|_| supervised);
+    let every = !worktree
+        && options.isolate == Isolate::Every
+        && !path.as_os_str().is_empty()
+        && limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Worktrees));
+    let lands = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Land));
     if let Some(nucleus) = &limits {
         let starting = store::store(cx).read(cx).starting_agents.get(&workspace).copied().unwrap_or_default();
         check_room(nucleus, &reporting(&workspace, cx), starting)?;
@@ -1105,7 +1114,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         let model = model.as_ref().map(|model| format!(", model {model}")).unwrap_or_default();
         Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.", short(&id), profile.name))
     };
-    if !worktree {
+    if !worktree && !every {
         return Ok(done(start(None, cx)));
     }
     if project.as_os_str().is_empty() {
@@ -1116,23 +1125,117 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if let Some(place) = &place {
         store::store(cx).update(cx, |store, _| *store.starting_agents.entry(place.clone()).or_default() += 1);
     }
+    let tab = fallback.clone();
+    let work = async move |cx: &mut AsyncApp| {
+        let unsuited = if every {
+            let project = project.clone();
+            cx.background_executor().spawn(async move { crate::worktree::suits(&project).err() }).await
+        } else {
+            None
+        };
+        let made = match &unsuited {
+            Some(_) => Ok(None),
+            None => prepare(project, name, fallback, options, env).await.map(Some),
+        };
+        cx.update(|cx| {
+            if let Some(place) = &place {
+                store::store(cx).update(cx, |store, _| {
+                    if let Some(count) = store.starting_agents.get_mut(place) {
+                        *count = count.saturating_sub(1);
+                    }
+                });
+            }
+            let made = made?;
+            let notes = made.as_ref().map(made_notes).unwrap_or_default();
+            let reply = start(made.map(|made| made.worktree), cx)?;
+            Ok(match unsuited {
+                Some(reason) => format!("{reply} It works in the project's folder: {reason}"),
+                None if every => format!(
+                    "{reply}{notes} The user wants every agent in a worktree of its own, so have it commit there{}.",
+                    if lands { format!("; `nucli land {tab}` brings that to the project") } else { String::new() }
+                ),
+                None => format!("{reply}{notes}"),
+            })
+        })
+    };
+    let caller = caller.map(String::from);
     Ok(later(
         async move |cx| {
-            let made =
-                cx.background_executor().spawn(async move { crate::worktree::add(&project, &name, &fallback) }).await;
-            cx.update(|cx| {
-                if let Some(place) = &place {
-                    store::store(cx).update(cx, |store, _| {
-                        if let Some(count) = store.starting_agents.get_mut(place) {
-                            *count = count.saturating_sub(1);
-                        }
-                    });
+            let work = cx.spawn(async move |cx| work(cx).await);
+            let Some(caller) = caller else { return work.await };
+            let timer = cx.background_executor().timer(SETUP_PATIENCE);
+            match futures::future::select(work, timer).await {
+                Either::Left((result, _)) => result,
+                Either::Right((_, work)) => {
+                    cx.spawn(async move |cx| {
+                        let text = work.await.unwrap_or_else(|error| error);
+                        cx.update(|cx| {
+                            if let Some(session) = store::store(cx).read(cx).session(&caller).cloned() {
+                                session.update(cx, |session, _| session.inbox.push(format!("[nucli] {text}")));
+                            }
+                        });
+                    })
+                    .detach();
+                    Ok("The new worktree is still being set up. The agent starts after that and a [nucli] line tells you. Do not start it again.".into())
                 }
-                start(Some(made?), cx)
-            })
+            }
         },
         cx,
     ))
+}
+
+const SETUP_PATIENCE: Duration = Duration::from_secs(45);
+
+async fn prepare(
+    project: PathBuf,
+    name: String,
+    fallback: String,
+    options: WorktreeSettings,
+    env: std::collections::BTreeMap<String, String>,
+) -> Result<Made, String> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(set_up(&project, &name, &fallback, &options, &env));
+    });
+    receiver.await.unwrap_or_else(|_| Err("Nucli could not make the worktree.".into()))
+}
+
+fn set_up(
+    project: &Path,
+    name: &str,
+    fallback: &str,
+    options: &WorktreeSettings,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<Made, String> {
+    let made = crate::worktree::add(project, name, fallback, options)?;
+    let folder = &made.worktree.path;
+    let command = options.setup.trim();
+    let ran = if command.is_empty() {
+        Ok(())
+    } else {
+        let launch = crate::session::setup_launch(command, env, project, folder);
+        crate::worktree::setup(folder, &launch, None)
+            .map_err(|error| format!("The setup command `{command}` (Settings › Git and worktrees) {error}\n"))
+    };
+    match ran.and_then(|_| crate::worktree::remember(&made.worktree, &options.copy)) {
+        Ok(()) => Ok(made),
+        Err(error) => {
+            Err(format!("{error}The agent did not start. {}", crate::worktree::undo(project, &made.worktree)))
+        }
+    }
+}
+
+fn made_notes(made: &Made) -> String {
+    let copied = match made.copied {
+        0 => String::new(),
+        1 => " Copied 1 ignored file there.".into(),
+        count => format!(" Copied {count} ignored files there."),
+    };
+    let skipped = match made.skipped.as_slice() {
+        [] => String::new(),
+        skipped => format!(" Not copied: {}.", crate::worktree::listed(skipped)),
+    };
+    format!("{copied}{skipped}")
 }
 
 fn land(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
@@ -1152,32 +1255,44 @@ fn land(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     if session.activity == Activity::Working {
         return Err(format!("Tab {} is still working: land it once it finished.", short(&id)));
     }
-    let project = store
+    let (workspace, project) = store
         .read(cx)
         .workspace_of(&id)
-        .and_then(|workspace| workspace.project_of(&id))
-        .map(|project| project.path.clone())
-        .filter(|path| !path.as_os_str().is_empty())
+        .and_then(|workspace| Some((workspace.id.clone(), workspace.project_of(&id)?.path.clone())))
+        .filter(|(_, path)| !path.as_os_str().is_empty())
         .ok_or("The tab is not in a project.")?;
+    let options = &settings::of_project(cx, &workspace, &project).worktrees;
+    let (method, keep) = (options.land, options.keep_branch);
     Ok(later(
         async move |cx| {
             let (from, branch) = (project.clone(), worktree.clone());
-            let landed = cx.background_executor().spawn(async move { crate::worktree::land(&from, &branch) }).await?;
+            let landed =
+                cx.background_executor().spawn(async move { crate::worktree::land(&from, &branch, method) }).await?;
             cx.update(|cx| store::store(cx).update(cx, |store, cx| store.close_tab(&id, cx)));
             let (folder, branch) = (paths::display(&worktree.path), worktree.branch.clone());
-            let removed =
-                cx.background_executor().spawn(async move { crate::worktree::remove(&project, &worktree) }).await;
+            let target = landed.target.clone();
             let commits = match landed.commits {
                 1 => "1 commit".to_string(),
                 count => format!("{count} commits"),
             };
+            let how = match method {
+                LandWith::Rebase => format!("{commits}, fast-forward"),
+                _ if landed.commits == 0 => "nothing new".into(),
+                LandWith::Merge => format!("{commits}, merge commit"),
+                LandWith::Squash => format!("{commits}, squashed"),
+            };
+            let removed = cx
+                .background_executor()
+                .spawn(async move { crate::worktree::remove(&project, &worktree, &landed, keep) })
+                .await;
             let cleanup = match removed {
+                Ok(()) if keep => "closed its tab and removed its worktree, its branch stays".to_string(),
                 Ok(()) => "closed its tab and removed its worktree and branch".to_string(),
                 Err(error) => {
                     format!("closed its tab, but the worktree {folder} or the branch {branch} stays: {error}")
                 }
             };
-            Ok(format!("Landed {branch} on {} ({commits}, fast-forward); {cleanup}.", landed.target))
+            Ok(format!("Landed {branch} on {target} ({how}); {cleanup}."))
         },
         cx,
     ))
@@ -1598,7 +1713,7 @@ mod tests {
         assert!(switched_off("new", &nucleus).is_none());
         let text = reference(Some(&nucleus));
         assert!(!text.contains("nucli land") && !text.contains("nucli open") && !text.contains("nucli review"));
-        assert!(!text.contains("rebase the branch of a --worktree tab"));
+        assert!(!text.contains("put the commits of a --worktree tab"));
         assert!(text.contains("  nucli close") && text.contains("  nucli note"));
     }
 

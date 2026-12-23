@@ -37,6 +37,7 @@ pub struct Link {
 
 pub struct Spec {
     pub workspace: String,
+    pub project: Option<PathBuf>,
     pub shell_name: Option<String>,
     pub id: Option<String>,
     pub kind: Kind,
@@ -188,7 +189,9 @@ impl Session {
             Some(shell) => (shell.start_arguments(), Some(&shell.env)),
             None => (args, None),
         };
-        profile_env = variables(&settings.env).chain(own.into_iter().flat_map(variables)).chain(profile_env).collect();
+        let project = spec.project.as_deref().unwrap_or(Path::new(""));
+        let env = &settings::of_project(cx, &spec.workspace, project).env;
+        profile_env = variables(env).chain(own.into_iter().flat_map(variables)).chain(profile_env).collect();
         let options = settings.terminal.clone();
         profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
@@ -806,6 +809,21 @@ fn blocked(key: &str) -> bool {
         || key.starts_with("NUCLI_")
 }
 
+pub fn setup_launch(
+    command: &str,
+    env: &std::collections::BTreeMap<String, String>,
+    project: &Path,
+    folder: &Path,
+) -> Launch {
+    let (program, args) = if cfg!(windows) {
+        ("cmd.exe".to_string(), vec!["/C".to_string(), command.to_string()])
+    } else {
+        (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command.to_string()])
+    };
+    let project = ("NUCLI_PROJECT".to_string(), project.to_string_lossy().into_owned());
+    environment(program, args, variables(env).chain([project]).collect(), folder.to_path_buf())
+}
+
 fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>, cwd: PathBuf) -> Launch {
     let mut env: Vec<(String, String)> = Vec::new();
     let clear_env = cfg!(target_os = "macos");
@@ -856,6 +874,7 @@ mod tests {
         let profile = AgentProfile { name: "c".into(), executable: "claude".into(), ..Default::default() };
         let spec = Spec {
             workspace: String::new(),
+            project: None,
             shell_name: None,
             id: None,
             kind: Kind::Agent,
@@ -895,6 +914,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut spec = Spec {
             workspace: String::new(),
+            project: None,
             shell_name: None,
             id: None,
             kind: Kind::Agent,

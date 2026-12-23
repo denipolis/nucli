@@ -75,6 +75,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Hide the file view | `hide_file_view` | `escape` | `escape` |
 | Settings (opens and closes) | `open_settings` | `cmd-,` | `ctrl-,` |
 | Settings file | `open_settings_file` | | |
+| Settings of the current project | `project_settings` | | |
 | Keybindings in settings | `open_keybindings` | | |
 | Keybindings file | `open_keybindings_file` | | |
 | Select theme | `select_theme` | | |

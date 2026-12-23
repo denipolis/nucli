@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use gpui::{App, Global, Window, WindowId};
@@ -432,6 +434,34 @@ impl LimitSettings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolate {
+    #[default]
+    Needed,
+    Every,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LandWith {
+    #[default]
+    Rebase,
+    Merge,
+    Squash,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct WorktreeSettings {
+    pub branch_prefix: String,
+    pub isolate: Isolate,
+    pub land: LandWith,
+    pub keep_branch: bool,
+    pub copy: Vec<String>,
+    pub setup: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct UplinkSettings {
@@ -610,6 +640,9 @@ pub struct Settings {
     pub env: BTreeMap<String, String>,
     pub uplink: UplinkSettings,
     pub nucleus: NucleusSettings,
+    pub worktrees: WorktreeSettings,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, Map<String, Value>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, Map<String, Value>>,
 }
@@ -661,6 +694,8 @@ impl Default for Settings {
             env: BTreeMap::new(),
             uplink: UplinkSettings::default(),
             nucleus: NucleusSettings::default(),
+            worktrees: WorktreeSettings::default(),
+            projects: BTreeMap::new(),
             workspaces: BTreeMap::new(),
         }
     }
@@ -695,7 +730,7 @@ pub const FONT: &str = nucli_core::fonts::FAMILY;
 pub const MAX_DIM: u32 = 80;
 pub const NATURAL_LINE_HEIGHT: f32 = 1.3;
 
-type Document = Map<String, Value>;
+pub type Document = Map<String, Value>;
 
 static DEFAULTS: LazyLock<Value> = LazyLock::new(|| plain(&Settings::default()));
 
@@ -823,31 +858,77 @@ impl Settings {
     }
 
     fn resolve(&self, workspace: &str) -> (Settings, Vec<Fault>) {
+        self.layered(self.workspaces.get(workspace), Layer::Workspace, workspace)
+    }
+
+    fn layered(&self, layer: Option<&Document>, kind: Layer, id: &str) -> (Settings, Vec<Fault>) {
         let mut base = plain(self);
         if let Some(base) = base.as_object_mut() {
             base.shift_remove("workspaces");
+            base.shift_remove("projects");
         }
-        let own = self.workspaces.get(workspace).map(|layer| allowed(layer, "")).unwrap_or_default();
+        let own = layer.map(|layer| allowed(layer, "", kind)).unwrap_or_default();
         let (settings, mut faults) = lenient(base, &own);
         for fault in &mut faults {
-            fault.path.splice(0..0, ["workspaces".to_string(), workspace.to_string()]);
+            fault.path.splice(0..0, [kind.key().to_string(), id.to_string()]);
         }
         (settings, faults)
     }
 
-    fn overrides(&self, workspace: &str, path: &[&str]) -> bool {
-        self.workspaces.get(workspace).is_some_and(|layer| find_in(layer, path).is_some())
+    fn layer(&self, scope: &str) -> Option<&Document> {
+        match place(scope) {
+            (Layer::Workspace, id) => self.workspaces.get(id),
+            (Layer::Project, path) => self.projects.get(path),
+        }
+    }
+
+    fn overrides(&self, scope: &str, path: &[&str]) -> bool {
+        self.layer(scope).is_some_and(|layer| find_in(layer, path).is_some())
     }
 }
 
-fn allowed(layer: &Document, parent: &str) -> Document {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    Workspace,
+    Project,
+}
+
+impl Layer {
+    fn key(self) -> &'static str {
+        match self {
+            Layer::Workspace => "workspaces",
+            Layer::Project => "projects",
+        }
+    }
+}
+
+const PROJECT: &str = "project:";
+
+pub fn project_scope(path: &Path) -> String {
+    format!("{PROJECT}{}", path.to_string_lossy())
+}
+
+pub fn place(scope: &str) -> (Layer, &str) {
+    scope.strip_prefix(PROJECT).map_or((Layer::Workspace, scope), |path| (Layer::Project, path))
+}
+
+pub fn keys_of(scope: &str) -> [&str; 2] {
+    let (layer, id) = place(scope);
+    [layer.key(), id]
+}
+
+pub fn is_project(scope: Option<&str>) -> bool {
+    scope.is_some_and(|scope| place(scope).0 == Layer::Project)
+}
+
+fn allowed(layer: &Document, parent: &str, kind: Layer) -> Document {
     let mut kept = Document::new();
     for (key, value) in layer {
         let path = if parent.is_empty() { key.clone() } else { format!("{parent}.{key}") };
-        match (settings_list::reach(&path), value) {
+        match (settings_list::reach(&path, kind), value) {
             (Reach::Whole, _) => _ = kept.insert(key.clone(), value.clone()),
             (Reach::Part, Value::Object(inner)) => {
-                let inner = allowed(inner, &path);
+                let inner = allowed(inner, &path, kind);
                 if !inner.is_empty() {
                     kept.insert(key.clone(), Value::Object(inner));
                 }
@@ -933,16 +1014,12 @@ fn remove_path(map: &mut Document, path: &[&str]) {
     }
 }
 
-fn change_workspace(
-    document: &mut Document,
-    workspace: &str,
-    name: Option<String>,
-    change: impl FnOnce(&mut Document),
-) {
-    let Some(layer) = descend(document, &["workspaces", workspace]) else { return };
+fn change_layer(document: &mut Document, scope: &str, name: Option<String>, change: impl FnOnce(&mut Document)) {
+    let keys = keys_of(scope);
+    let Some(layer) = descend(document, &keys) else { return };
     change(layer);
     if layer.keys().all(|key| key == "name") {
-        remove_path(document, &["workspaces", workspace]);
+        remove_path(document, &keys);
     } else if let Some(name) = name {
         layer.insert("name".into(), Value::String(name));
     }
@@ -970,6 +1047,25 @@ pub fn of<'a>(cx: &'a App, workspace: &str) -> &'a Settings {
     cx.try_global::<Resolved>()
         .and_then(|resolved| resolved.workspaces.get(workspace))
         .map_or_else(|| get(cx), |(settings, _)| settings)
+}
+
+pub fn of_project<'a>(cx: &'a App, workspace: &str, project: &Path) -> Cow<'a, Settings> {
+    let own = of(cx, workspace);
+    let path = project.to_string_lossy();
+    match get(cx).projects.get(path.as_ref()) {
+        Some(layer) => Cow::Owned(own.layered(Some(layer), Layer::Project, &path).0),
+        None => Cow::Borrowed(own),
+    }
+}
+
+pub fn own_value(scope: &str, path: &[&str], cx: &App) -> Option<Value> {
+    find_in(get(cx).layer(scope)?, path).cloned()
+}
+
+pub fn parent(scope: &str, cx: &App) -> Option<String> {
+    let (Layer::Project, path) = place(scope) else { return None };
+    let store = crate::store::store(cx).read(cx);
+    store.workspace_of_project(Path::new(path)).map(|workspace| workspace.id.clone())
 }
 
 thread_local! {
@@ -1015,6 +1111,9 @@ fn adopt(settings: Settings, mut error: SettingsError, cx: &mut App) {
         error.faults.extend(faults);
         let values = plain(&own);
         resolved.workspaces.insert(workspace.clone(), (own, values));
+    }
+    for (path, layer) in &settings.projects {
+        error.faults.extend(settings.layered(Some(layer), Layer::Project, path).1);
     }
     if cx.try_global::<SettingsError>() != Some(&error) {
         cx.set_global(error);
@@ -1185,7 +1284,7 @@ fn place_theme(document: &mut Document, workspace: Option<(&str, Option<String>)
         }
     };
     match workspace {
-        Some((workspace, name)) => change_workspace(document, workspace, name, |layer| place(layer, true)),
+        Some((workspace, name)) => change_layer(document, workspace, name, |layer| place(layer, true)),
         None => place(document, false),
     }
 }
@@ -1215,6 +1314,19 @@ pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
         sided(path, own, || value(None, &["theme"], cx))
     };
     let Some(workspace) = workspace else { return general() };
+    if is_project(Some(workspace)) {
+        let base = value(parent(workspace, cx).as_deref(), path, cx);
+        let own = own_value(workspace, path, cx).filter(|_| fault(Some(workspace), path, cx).is_none());
+        return match (own, base) {
+            (Some(Value::Object(own)), Value::Object(mut base)) => {
+                own.iter().for_each(|(key, value)| merge(&mut base, key, value));
+                Value::Object(base)
+            }
+            (Some(Value::Null), _) => default_value(path),
+            (Some(own), _) => own,
+            (None, base) => base,
+        };
+    }
     if let Some(own) = beside(workspace, path, cx) {
         return own.unwrap_or_else(general);
     }
@@ -1241,7 +1353,7 @@ pub fn is_set(workspace: Option<&str>, path: &[&str], cx: &App) -> bool {
 }
 
 pub fn fault(workspace: Option<&str>, path: &[&str], cx: &App) -> Option<String> {
-    let prefix: Vec<&str> = workspace.map(|id| vec!["workspaces", id]).unwrap_or_default();
+    let prefix: Vec<&str> = workspace.map(|scope| keys_of(scope).to_vec()).unwrap_or_default();
     let faults = &cx.try_global::<SettingsError>()?.faults;
     let found = faults.iter().find(|fault| fault.path.iter().eq(prefix.iter().chain(path)))?;
     Some(found.message.clone())
@@ -1264,7 +1376,7 @@ pub fn set(workspace: Option<&str>, path: &[&str], value: Value, cx: &mut App) -
         return true;
     }
     let name = name_of(workspace, cx);
-    edit(cx, |document| change_workspace(document, workspace, name, |layer| put(layer, path, value)))
+    edit(cx, |document| change_layer(document, workspace, name, |layer| put(layer, path, value)))
 }
 
 pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
@@ -1272,7 +1384,7 @@ pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
     if set_beside(workspace, path, &Value::Null, cx) {
         return true;
     }
-    edit(cx, |document| change_workspace(document, workspace, None, |layer| forget_value(layer, path, true)))
+    edit(cx, |document| change_layer(document, workspace, None, |layer| forget_value(layer, path, true)))
 }
 
 fn rename_in(list: &mut Value, from: &str, to: &str) {
@@ -1309,8 +1421,9 @@ fn rename_everywhere(document: &mut Document, from: &str, to: &str) {
         }
     }
     rename_references(document, from, to);
-    for layer in document.get_mut("workspaces").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
-        if let Some(layer) = layer.as_object_mut() {
+    for kind in [Layer::Workspace, Layer::Project] {
+        let layers = document.get_mut(kind.key()).and_then(Value::as_object_mut);
+        for layer in layers.into_iter().flat_map(Map::values_mut).filter_map(Value::as_object_mut) {
             rename_references(layer, from, to);
         }
     }
@@ -1347,6 +1460,15 @@ pub fn rename(workspace: &str, name: &str, cx: &mut App) {
     if get(cx).workspaces.contains_key(workspace) {
         edit(cx, |document| put(document, &["workspaces", workspace, "name"], Value::String(name.into())));
     }
+}
+
+pub fn forget_project(path: &str, cx: &mut App) -> Option<Document> {
+    let layer = get(cx).projects.get(path).cloned()?;
+    edit(cx, |document| remove_path(document, &[Layer::Project.key(), path])).then_some(layer)
+}
+
+pub fn restore_project(path: &str, layer: Document, cx: &mut App) {
+    edit(cx, |document| put(document, &[Layer::Project.key(), path], Value::Object(layer)));
 }
 
 pub fn forget(workspace: &str, cx: &mut App) {
@@ -1456,6 +1578,41 @@ mod tests {
     }
 
     #[test]
+    fn a_project_adds_its_own_layer() {
+        let settings = read(json!({
+            "env": {"PORT": "3000", "MODE": "dev"},
+            "worktrees": {"copy": [".env"], "land": "merge"},
+            "projects": {
+                "/work/shop": {
+                    "env": {"PORT": "4000"},
+                    "tabs": {"default_agent": "codex", "position": "next"},
+                    "worktrees": {"copy": [".env", "certs"], "setup": "npm ci"},
+                    "font_size": 20,
+                },
+                "/work/api": {"worktrees": {"land": "sideways", "keep_branch": true}},
+            },
+        }));
+        let project = |path: &str| settings.layered(settings.projects.get(path), Layer::Project, path);
+        let (shop, faults) = project("/work/shop");
+        assert!(faults.is_empty() && shop.projects.is_empty());
+        assert_eq!((shop.env["PORT"].as_str(), shop.env["MODE"].as_str()), ("4000", "dev"));
+        assert_eq!((shop.worktrees.copy.len(), shop.worktrees.setup.as_str()), (2, "npm ci"));
+        assert_eq!((shop.worktrees.land, shop.tabs.default_agent.as_deref()), (LandWith::Merge, Some("codex")));
+        assert_eq!((shop.tabs.position, shop.font_size), (TabPosition::End, 13.0));
+        let (api, faults) = project("/work/api");
+        assert_eq!(faults[0].path, ["projects", "/work/api", "worktrees", "land"]);
+        assert!(api.worktrees.land == LandWith::Merge && api.worktrees.keep_branch);
+        assert_eq!(project("/work/other").0.worktrees.copy, [".env"]);
+        assert_eq!(settings.resolve("w").0.worktrees.setup, "");
+        let mut file = Document::new();
+        let scope = project_scope(Path::new("/work/shop"));
+        change_layer(&mut file, &scope, None, |layer| put(layer, &["worktrees", "setup"], json!("make")));
+        assert_eq!(Value::Object(file.clone()), json!({"projects": {"/work/shop": {"worktrees": {"setup": "make"}}}}));
+        change_layer(&mut file, &scope, None, |layer| remove_path(layer, &["worktrees", "setup"]));
+        assert!(file.is_empty());
+    }
+
+    #[test]
     fn a_renamed_shell_stays_the_default() {
         let own = json!({"name": "Work", "tabs": {"default_shell": "zsh"}});
         let mut file = document(json!({
@@ -1559,6 +1716,7 @@ mod tests {
                 "fork_profile": "spare",
                 "models": {"gone": ["old"], "work": ["opus"]},
             },
+            "projects": {"/p": {"tabs": {"default_agent": "work"}}},
             "workspaces": {"w": {
                 "hidden_agents": ["work"],
                 "tabs": {"default_agent": "spare"},
@@ -1581,6 +1739,7 @@ mod tests {
                     "fork_profile": "spare",
                     "models": {"gone": ["opus"]},
                 },
+                "projects": {"/p": {"tabs": {"default_agent": "gone"}}},
                 "workspaces": {"w": {
                     "hidden_agents": ["gone"],
                     "tabs": {"default_agent": "spare"},
@@ -1605,7 +1764,7 @@ mod tests {
     #[test]
     fn sets_and_inherits_by_path() {
         let mut file = Document::new();
-        change_workspace(&mut file, "w", Some("Work".into()), |layer| {
+        change_layer(&mut file, "w", Some("Work".into()), |layer| {
             put(layer, &["nucleus", "features", "land"], json!(false));
             put(layer, &["auto_ping"], json!(false));
         });
@@ -1615,9 +1774,9 @@ mod tests {
                 "nucleus": {"features": {"land": false}}, "auto_ping": false, "name": "Work"
             }}})
         );
-        change_workspace(&mut file, "w", None, |layer| remove_path(layer, &["nucleus", "features", "land"]));
+        change_layer(&mut file, "w", None, |layer| remove_path(layer, &["nucleus", "features", "land"]));
         assert_eq!(Value::Object(file.clone()), json!({"workspaces": {"w": {"auto_ping": false, "name": "Work"}}}));
-        change_workspace(&mut file, "w", None, |layer| remove_path(layer, &["auto_ping"]));
+        change_layer(&mut file, "w", None, |layer| remove_path(layer, &["auto_ping"]));
         assert!(file.is_empty());
     }
 }

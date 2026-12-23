@@ -1,6 +1,7 @@
 mod agents;
 mod chat;
 mod chips;
+pub mod git;
 mod keys;
 pub mod look;
 mod notifications;
@@ -70,7 +71,7 @@ pub struct SettingsPage {
     order: Vec<SharedString>,
     fresh: Option<SharedString>,
     opened: HashSet<SharedString>,
-    spots: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    spots: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     keys: keys::State,
     font_picker: Entity<FontPicker>,
     removed: Option<Removed>,
@@ -450,6 +451,24 @@ pub fn offer_undo(
     cx.notify();
 }
 
+fn row_id(setting: &Setting, scope: Option<&str>) -> SharedString {
+    match scope.filter(|scope| settings::is_project(Some(scope))) {
+        Some(project) => format!("{project}/{}", setting.key).into(),
+        None => setting.key.into(),
+    }
+}
+
+fn fallback(setting: &Setting, scope: Option<&str>, cx: &App) -> (&'static str, Value) {
+    let path = setting.path();
+    match scope {
+        Some(project) if settings::is_project(scope) => {
+            ("Same as its workspace", settings::value(settings::parent(project, cx).as_deref(), &path, cx))
+        }
+        Some(_) => ("Same as all workspaces", settings::value(None, &path, cx)),
+        None => ("Reset to the default", settings::default_value(&path)),
+    }
+}
+
 fn reset(
     view: &mut WorkspaceView,
     setting: &'static Setting,
@@ -496,12 +515,12 @@ fn open_select(
             .glyph(if index == initial { icons::CHECK } else { "" }, None)
         })
         .collect();
-    let spot =
-        view.settings.as_ref().and_then(|page| page.spots.borrow().get(setting.key).copied()).unwrap_or_default();
+    let row = row_id(setting, workspace.as_deref());
+    let spot = view.settings.as_ref().and_then(|page| page.spots.borrow().get(&row).copied()).unwrap_or_default();
     let below = point(spot.left(), spot.bottom() + px(2.0));
     let width = f32::from(spot.size.width).max(settings::within(window, cx).ui_font_size() * 26.0);
     if let Some(page) = &mut view.settings {
-        page.selected = Some(setting.key.into());
+        page.selected = Some(row);
     }
     let palette = cx.new(|cx| Palette::new(setting.name, "type to filter", items, initial, cx).dropdown(below, width));
     view.show_palette(palette, window, cx);
@@ -533,7 +552,7 @@ fn press_setting(
         (Control::Choice(choices), press) => next_choice(choices, &value, press),
         (Control::Number { .. }, Press::Less) => row::stepped(setting, &value, -1.0),
         (Control::Number { .. }, Press::More) => row::stepped(setting, &value, 1.0),
-        (Control::Number { .. } | Control::Text(_) | Control::Custom, Press::Open) => {
+        (Control::Number { .. } | Control::Text(_) | Control::List(_) | Control::Custom, Press::Open) => {
             edit_field(view, workspace, setting.key, window, cx);
             None
         }
@@ -598,7 +617,7 @@ fn show_in_file(
 ) {
     let file = crate::paths::settings_file();
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let own = workspace.and_then(|id| line_of(&text, &[&["workspaces", id], path].concat()));
+    let own = workspace.and_then(|id| line_of(&text, &[&settings::keys_of(id), path].concat()));
     crate::file_view::open_config(view, file, own.or_else(|| line_of(&text, path)), window, cx);
 }
 
@@ -608,21 +627,17 @@ fn items(setting: &'static Setting, workspace: Option<&str>, names: &[(String, S
         key: setting.show(&value, cx),
         run,
     };
-    let path = setting.path();
     let own = workspace.map(String::from);
     let mut items = Vec::new();
     if setting.changed(workspace, cx) {
-        let (label, value) = match workspace {
-            Some(_) => ("Same as all workspaces", settings::value(None, &path, cx)),
-            None => ("Reset to the default", settings::default_value(&path)),
-        };
+        let (label, value) = fallback(setting, workspace, cx);
         let scope = own.clone();
         items.push(valued(
             format!("{} {label}", icons::DISCARD),
             value,
             Rc::new(move |view, _, cx| reset(view, setting, scope.as_deref(), cx)),
         ));
-        if let Some(scope) = own.clone() {
+        if let Some(scope) = own.clone().filter(|_| !settings::is_project(workspace)) {
             items.push(menu::action(format!("{} Use for all workspaces", icons::CHECK), move |_, _, cx| {
                 let value = setting.value(Some(&scope), cx);
                 if settings::set(None, &setting.path(), value, cx) {
@@ -632,7 +647,7 @@ fn items(setting: &'static Setting, workspace: Option<&str>, names: &[(String, S
         }
         items.push(menu::Item::Separator);
     }
-    if setting.per_workspace() && !names.is_empty() {
+    if setting.per_workspace() && !names.is_empty() && !settings::is_project(workspace) {
         let general = workspace.map(|_| (None, "All workspaces".to_string(), icons::SETTINGS));
         let others = names.iter().filter(|(id, _)| Some(id.as_str()) != workspace);
         for (scope, name, glyph) in
@@ -685,10 +700,8 @@ pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -
         row = row.warn("Off for all workspaces", theme.orange);
     }
     if changed || wrong {
-        let (label, value) = match workspace {
-            Some(_) => ("Same as all workspaces", settings::value(None, &path, cx)),
-            None => ("Default", settings::default_value(&path)),
-        };
+        let (label, value) = fallback(setting, sheet.scope(), cx);
+        let label = if workspace.is_none() { "Default" } else { label };
         let value = setting.show(&value, cx);
         let tip = if value.is_empty() { label.to_string() } else { format!("{label}: {value}") };
         row = row.changed(tip, {
@@ -701,6 +714,9 @@ pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -
             let tip = format!("{name} has its own: {}", setting.show(&setting.value(Some(&id), cx), cx));
             row = row.icon(own(id, &name, tip, sheet));
         }
+    }
+    if let Some(mark) = git::mark(setting, sheet, cx) {
+        row = row.icon(mark);
     }
     row
 }
@@ -736,15 +752,18 @@ fn setting_row(
     cx: &mut Context<WorkspaceView>,
 ) {
     let theme = sheet.theme.clone();
-    let row = SharedString::from(setting.key);
+    let row = row_id(setting, sheet.scope());
     let workspace = sheet.workspace.clone();
     let input = match setting.control {
-        Control::Number { .. } | Control::Text(_) => {
+        Control::Number { .. } | Control::Text(_) | Control::List(_) => {
             let value = setting.value(sheet.scope(), cx);
-            let placeholder = if let Control::Text(placeholder) = setting.control { placeholder } else { "" };
+            let placeholder = match setting.control {
+                Control::Text(placeholder) | Control::List(placeholder) => placeholder,
+                _ => "",
+            };
             let blank = Blank {
                 row: &row,
-                id: row.clone(),
+                id: setting.key.into(),
                 text: row::text_of(setting, &value),
                 placeholder,
                 multiline: false,
@@ -782,13 +801,13 @@ fn setting_row(
     let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);
     if matches!(setting.control, Control::Select(_)) {
         let spots = page.spots.clone();
-        let workspace = sheet.workspace.clone();
+        let (workspace, spot) = (sheet.workspace.clone(), row.clone());
         control = div()
             .id(SharedString::from(format!("{}-select", setting.key)))
             .relative()
             .child(control)
             .child(
-                canvas(move |bounds, _, _| _ = spots.borrow_mut().insert(setting.key, bounds), |_, _, _, _| {})
+                canvas(move |bounds, _, _| _ = spots.borrow_mut().insert(spot.clone(), bounds), |_, _, _, _| {})
                     .absolute()
                     .top_0()
                     .left_0()
@@ -799,7 +818,13 @@ fn setting_row(
             }))
             .into_any_element();
     }
-    let row = Row::new(setting.key, setting.name, control).note(setting.note).help(setting.help);
+    let typed = input.map(|input| input.read(cx).text.clone()).unwrap_or_default();
+    let mut row = Row::new(row, setting.name, control).note(setting.note).help(setting.help);
+    row = match git::note(setting, sheet.scope(), &typed, sheet, cx) {
+        Some((note, Some(color))) => row.warn(note, color),
+        Some((note, None)) => row.note(note),
+        None => row,
+    };
     let row = frame_row(setting, row, sheet, cx);
     sheet.push(row, cx);
 }
@@ -879,6 +904,9 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     }
     if page == Page::Notifications {
         notifications::quiet(sheet, cx);
+    }
+    if page == Page::Git {
+        git::projects(view, sheet, window, cx);
     }
     shared_line(sheet, shared, cx);
 }
@@ -972,6 +1000,7 @@ fn nav(
             };
             let changes = match page {
                 Page::Keybindings if scope.is_none() => keys::changes(cx),
+                Page::Git => page.changes(scope, cx) + git::count(scope, cx),
                 _ => page.changes(scope, cx),
             };
             list = list.child(

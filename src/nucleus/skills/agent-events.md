@@ -31,7 +31,7 @@ Run `nucli read <tab>` and compare the result with what the user asked. When som
 
 `nucli close` leaves a worktree and its branch. `nucli land <tab>` puts the branch on the project's current branch, closes the tab and removes the worktree; it never pushes. Run it once the work is checked and the user asks or agrees.
 
-- Refused for conflicts: send the agent the rebase instruction from the reply, then land again.
+- Refused for conflicts: send the agent the instruction from the reply, then land again.
 - Refused for uncommitted changes: the agent commits its own; ask the user about the project's.
 {{/}}
 

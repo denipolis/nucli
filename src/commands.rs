@@ -41,6 +41,7 @@ actions!(
         ShowCommands,
         Close,
         CloseProject,
+        ProjectSettings,
         RenameTab,
         SplitRight,
         SplitDown,
@@ -250,6 +251,7 @@ pub const COMMANDS: &[Command] = &[
     command!("go_forward", "Go Forward", GoForward, "ctrl-shift--", "FileView"),
     command!("hide_file_view", "Hide File View", HideFileView, "escape", "FileView"),
     command!("open_settings", "Settings…", OpenSettings, "cmd-,"),
+    command!("project_settings", "Project Settings…", ProjectSettings, ""),
     command!("open_settings_file", "Open Settings File", OpenSettingsFile, ""),
     command!("open_keybindings", "Open Keybindings", OpenKeybindings, ""),
     command!("open_keybindings_file", "Open Keybindings File", OpenKeybindingsFile, ""),
@@ -295,7 +297,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Splits", &["split_right", "split_down", "close_split", "focus_left", "focus_right", "focus_up", "focus_down"]),
     (
         "Projects and workspaces",
-        &["open_project", "close_project", "new_workspace", "rename_workspace", "delete_workspace"],
+        &["open_project", "project_settings", "close_project", "new_workspace", "rename_workspace", "delete_workspace"],
     ),
     (
         "Panels",
@@ -439,6 +441,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("next_change", "hunk diff"),
     ("previous_change", "hunk diff"),
     ("open_settings", "preferences"),
+    ("project_settings", "worktree setup copy files environment"),
     ("toggle_keep_awake", "caffeinate sleep coffee"),
     ("pair_device", "qr pair"),
     ("configure_status_chips", "statusbar status bar"),
@@ -1016,6 +1019,7 @@ const FILE_MENU: &[&str] = &[
     "rename_tab",
     "save",
     "close",
+    "project_settings",
     "close_project",
 ];
 

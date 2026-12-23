@@ -52,7 +52,7 @@ pub struct Outcome {
     pub capped: bool,
 }
 
-fn patterns(text: &str) -> Vec<&str> {
+pub fn patterns(text: &str) -> Vec<&str> {
     let (mut parts, mut depth, mut start) = (Vec::new(), 0usize, 0);
     for (index, c) in text.char_indices() {
         match c {

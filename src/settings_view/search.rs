@@ -59,8 +59,10 @@ fn has_keys(query: &str, changed_only: bool, cx: &gpui::App) -> bool {
 }
 
 pub fn pages(query: &str, changed_only: bool, workspace: Option<&str>, cx: &gpui::App) -> Vec<Page> {
+    let projects = |page: &Page| *page == Page::Git && super::git::found(query, changed_only, workspace, cx);
     Page::all()
         .filter(|page| match page {
+            _ if projects(page) => true,
             Page::Keybindings => workspace.is_none() && has_keys(query, changed_only, cx),
             _ => hits(*page, query, changed_only, workspace, cx)
                 .iter()
@@ -102,7 +104,8 @@ pub fn results(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window,
         let all = hits.len();
         hits.retain(|setting| workspace.is_none() || setting.per_workspace());
         shared += all - hits.len();
-        if hits.is_empty() {
+        let projects = page == Page::Git && super::git::found(&query, sheet.changed_only, workspace.as_deref(), cx);
+        if hits.is_empty() && !projects {
             continue;
         }
         head(sheet, page, cx);
@@ -114,6 +117,9 @@ pub fn results(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window,
                 super::setting_row(view, sheet, setting, window, cx)
             }
             sheet.query.clone_from(&query);
+        }
+        if projects {
+            super::git::projects(view, sheet, window, cx);
         }
     }
     if has_keys(&query, sheet.changed_only, cx) {

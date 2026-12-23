@@ -258,7 +258,8 @@ pub fn hand_off(folders: &[std::path::PathBuf]) -> crate::instance::Handoff {
 pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> {
     let address = address.parse().map_err(|_| NOT_RUNNING)?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| NOT_RUNNING)?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let patience = if request.args.first().is_some_and(|command| command == "new") { 2400 } else { 60 };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(patience)));
     let json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(stream, "{json}").map_err(|error| error.to_string())?;
     let mut answer = String::new();

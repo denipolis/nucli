@@ -140,14 +140,14 @@ pub fn environment(
     cx: &mut Context<WorkspaceView>,
 ) {
     let workspace = sheet.workspace.clone();
-    let own = workspace.as_deref().map_or_else(
-        || Some(setting.value(None, cx)),
-        |id| settings::get(cx).workspaces.get(id).and_then(|layer| layer.get("env")).cloned(),
-    );
+    let own = workspace
+        .as_deref()
+        .map_or_else(|| Some(setting.value(None, cx)), |scope| settings::own_value(scope, &["env"], cx));
     let text = env_text(own.as_ref());
     let count = env_values(&text).len();
-    let row = SharedString::from(setting.key);
-    let blank = Blank { row: &row, id: row.clone(), text, placeholder: "NAME=value, one per line", multiline: true };
+    let row = super::row_id(setting, sheet.scope());
+    let blank =
+        Blank { row: &row, id: setting.key.into(), text, placeholder: "NAME=value, one per line", multiline: true };
     let save = {
         let workspace = workspace.clone();
         move |text: String, cx: &mut gpui::App| {
@@ -166,8 +166,12 @@ pub fn environment(
         count => format!("{count} variables"),
     };
     let control = div().text_color(sheet.theme.muted).child(summary);
-    let note = if workspace.is_some() { "Added to the shared ones" } else { "For new shells and agents" };
-    let line = Row::new(setting.key, setting.name, control).note(note);
+    let note = match workspace.as_deref() {
+        Some(scope) if settings::is_project(Some(scope)) => "Added to those of its workspace",
+        Some(_) => "Added to the shared ones",
+        None => "For new shells and agents",
+    };
+    let line = Row::new(row, setting.name, control).note(note);
     let line = frame_row(setting, line, sheet, cx);
     let block = env_box(input, 2.0, sheet);
     sheet.push(line.block(block), cx);

@@ -96,7 +96,7 @@ pub fn last_launcher(view: &WorkspaceView, project: &Path, cx: &App) -> Option<L
 }
 
 fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::AgentProfile> {
-    let settings = settings::of(cx, &view.workspace);
+    let settings = settings::of_project(cx, &view.workspace, project);
     let store = view.store(cx);
     let own = view.state(cx).and_then(|state| state.project(project));
     [
@@ -993,6 +993,10 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
             });
         }));
     }
+    items.push(menu::action("Project Settings…", {
+        let target = target.clone();
+        move |view, window, cx| crate::settings_view::git::show_project(view, &target, window, cx)
+    }));
     items.push(menu::action("Close Project", move |view, window, cx| close_project(view, &target, window, cx)));
     items
 }
@@ -1661,6 +1665,11 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
     .on_action(cx.listener(|view, _: &CloseProject, window, cx| {
         if let Some(path) = view.current_project_path(cx) {
             close_project(view, &path, window, cx);
+        }
+    }))
+    .on_action(cx.listener(|view, _: &ProjectSettings, window, cx| {
+        if let Some(path) = view.current_project_path(cx).filter(|_| !remote(view, cx)) {
+            crate::settings_view::git::show_project(view, &path, window, cx);
         }
     }))
     .on_action(cx.listener(|view, _: &RenameTab, window, cx| {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::icons;
-use crate::settings::{self, Feature};
+use crate::settings::{self, Feature, Layer};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +102,7 @@ pub enum Control {
     Text(&'static str),
     Select(fn(&App) -> Vec<(String, Value)>),
     Font,
+    List(&'static str),
     Custom,
 }
 
@@ -131,6 +132,7 @@ pub struct Setting {
     pub zero: &'static str,
     pub control: Control,
     pub scope: Scope,
+    pub per_project: bool,
     pub shown: bool,
 }
 
@@ -148,6 +150,7 @@ impl Setting {
             zero: "",
             control,
             scope: Scope::General,
+            per_project: false,
             shown: true,
         }
     }
@@ -174,6 +177,10 @@ impl Setting {
 
     const fn scope(self, scope: Scope) -> Setting {
         Setting { scope, ..self }
+    }
+
+    const fn per_project(self) -> Setting {
+        Setting { per_project: true, ..self.scope(Scope::Workspace) }
     }
 
     const fn only(self, shown: bool) -> Setting {
@@ -213,6 +220,7 @@ impl Setting {
                 .find(|(_, known)| known == value)
                 .map(|(label, _)| label)
                 .unwrap_or_else(|| value.as_str().unwrap_or_default().into()),
+            (Control::List(_), Value::Array(items)) => list_text(items),
             (Control::Text(placeholder), Value::Null) => placeholder.into(),
             (Control::Text(placeholder), Value::String(value)) if value.trim().is_empty() => placeholder.into(),
             (_, Value::String(value)) => value.clone(),
@@ -266,12 +274,20 @@ pub fn number_text(number: f64) -> String {
     format!("{}", (number * 1000.0).round() / 1000.0)
 }
 
+pub fn list_text(items: &[Value]) -> String {
+    items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+}
+
 pub fn find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|setting| setting.key == key)
 }
 
-pub fn reach(path: &str) -> Reach {
-    let mut keys = SETTINGS.iter().filter(|setting| setting.scope == Scope::Workspace).map(|setting| setting.key);
+pub fn reach(path: &str, layer: Layer) -> Reach {
+    let own = |setting: &&Setting| match layer {
+        Layer::Workspace => setting.scope == Scope::Workspace,
+        Layer::Project => setting.per_project,
+    };
+    let mut keys = SETTINGS.iter().filter(own).map(|setting| setting.key);
     if keys.clone().any(|key| key == path) {
         Reach::Whole
     } else if keys.any(|key| key.strip_prefix(path).is_some_and(|rest| rest.starts_with('.'))) {
@@ -551,7 +567,7 @@ pub static SETTINGS: &[Setting] = &[
     )
     .note("What New agent starts")
     .words("tab favorite star")
-    .scope(Scope::Workspace),
+    .per_project(),
     Setting::new(Page::Agents, "Agents", "hidden_agents", "Offered agents", Control::Custom)
         .words("off hide pickers")
         .scope(Scope::Workspace),
@@ -672,8 +688,8 @@ pub static SETTINGS: &[Setting] = &[
         .note("For agents in the same repository")
         .words("git"),
     feature("Decides alone", Feature::Land, "Land branches")
-        .note("Rebase and fast-forward, never push")
-        .words("git merge"),
+        .note("Onto the project's branch, never push")
+        .words("git merge rebase"),
     feature("Decides alone", Feature::CloseFinished, "Close finished agents")
         .note("Once their work is reported"),
     feature("Decides alone", Feature::VerifyChecks, "Verify your checks")
@@ -838,7 +854,7 @@ pub static SETTINGS: &[Setting] = &[
     .words("restore scrollback save disk privacy history"),
     Setting::new(Page::Terminal, "Environment", "env", "Variables", Control::Custom)
         .words("env environment variable export proxy editor path shell agent")
-        .scope(Scope::Workspace),
+        .per_project(),
     Setting::new(Page::Terminal, "Shells", "shells", "Shells", Control::Custom)
         .words("zsh bash fish path detect powershell prompt command line arguments login environment"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
@@ -847,6 +863,44 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_symbols", "Symbol at the cursor", Control::Switch)
         .note("The function or class you are in")
         .words("breadcrumbs"),
+    Setting::new(
+        Page::Git,
+        "Worktrees",
+        "worktrees.isolate",
+        "Worktrees for",
+        Control::Choice(&[("When needed", "needed"), ("Every Nucleus agent", "every")]),
+    )
+    .help("A worktree is a folder and branch of its own for one agent, inside the project. When needed: the Nucleus asks for one when agents work side by side. Every Nucleus agent: each agent it starts in a git project gets one.")
+    .words("isolate parallel folder nucleus agents")
+    .per_project(),
+    Setting::new(Page::Git, "Worktrees", "worktrees.branch_prefix", "Branch prefix", Control::Text("None"))
+        .help("Put in front of the names of new branches. Branches that exist keep their names.")
+        .words("name new branches")
+        .per_project(),
+    Setting::new(
+        Page::Git,
+        "Worktrees",
+        "worktrees.land",
+        "Land with",
+        Control::Choice(&[("Rebase", "rebase"), ("Merge commit", "merge"), ("Squash", "squash")]),
+    )
+    .help("How the commits of a worktree reach the project's branch. Rebase puts them on top one by one, Merge commit joins the two lines, Squash makes one commit of them. A conflict changes nothing.")
+    .words("nucli merge fast-forward one commit finish")
+    .per_project(),
+    Setting::new(Page::Git, "Worktrees", "worktrees.keep_branch", "Keep landed branches", Control::Switch)
+        .note("The worktree goes, its branch stays")
+        .words("delete remove after landing clean")
+        .per_project(),
+    Setting::new(Page::Git, "Every new worktree", "worktrees.copy", "Copy files", Control::List("None"))
+        .note("Ignored files it would miss")
+        .help("Files and folders that git ignores, such as .env, copied from the project. Commas between, * matches a part of a name and **/ any folder. Files that git tracks are there anyway. Links that lead out of the project are left out.")
+        .words("env secrets certificates gitignore untracked config")
+        .per_project(),
+    Setting::new(Page::Git, "Every new worktree", "worktrees.setup", "Then run", Control::Text("Nothing"))
+        .note("There, before the agent starts")
+        .help("A command for your shell, such as npm ci. When it fails, the agent does not start and you see the output. Set here, it runs in every project without a command of its own, also in one you just cloned. NUCLI_PROJECT holds the project's folder.")
+        .words("setup command install dependencies script hook prepare")
+        .per_project(),
     Setting::new(
         Page::Chips,
         "Bar",
@@ -897,6 +951,7 @@ mod tests {
                 Control::Choice(choices) => choices.iter().map(|(_, value)| json!(value)).collect(),
                 Control::Number { min, max, .. } => vec![json!(min.ceil() as u64), json!(max as u64)],
                 Control::Text(_) | Control::Select(_) | Control::Font => vec![json!("text")],
+                Control::List(_) => vec![json!(["text"])],
                 Control::Custom => Vec::new(),
             };
             for value in values {
@@ -912,14 +967,18 @@ mod tests {
 
     #[test]
     fn knows_what_a_workspace_may_set() {
-        assert_eq!(reach("restore_tabs"), Reach::Whole);
-        assert_eq!(reach("nucleus"), Reach::Part);
-        assert_eq!(reach("nucleus.features"), Reach::Part);
-        assert_eq!(reach("nucleus.models"), Reach::Whole);
-        assert_eq!(reach("auto"), Reach::None);
-        assert_eq!(reach("uplink.share"), Reach::None);
-        assert_eq!(reach("nucleus.profile"), Reach::None);
-        assert_eq!(reach("chat"), Reach::Part);
+        assert_eq!(reach("restore_tabs", Layer::Workspace), Reach::Whole);
+        assert_eq!(reach("nucleus", Layer::Workspace), Reach::Part);
+        assert_eq!(reach("nucleus.features", Layer::Workspace), Reach::Part);
+        assert_eq!(reach("nucleus.models", Layer::Workspace), Reach::Whole);
+        assert_eq!(reach("auto", Layer::Workspace), Reach::None);
+        assert_eq!(reach("uplink.share", Layer::Workspace), Reach::None);
+        assert_eq!(reach("nucleus.profile", Layer::Workspace), Reach::None);
+        assert_eq!(reach("chat", Layer::Workspace), Reach::Part);
+        assert_eq!(reach("worktrees.setup", Layer::Project), Reach::Whole);
+        assert_eq!(reach("tabs", Layer::Project), Reach::Part);
+        assert_eq!(reach("tabs.position", Layer::Project), Reach::None);
+        assert!(SETTINGS.iter().all(|setting| !setting.per_project || setting.scope == Scope::Workspace));
         assert!(find("font_size").unwrap().matches("font"));
         assert!(!find("auto_ping").unwrap().matches("font"));
         assert!(find("appearance").unwrap().matches("how do I make it dark"));

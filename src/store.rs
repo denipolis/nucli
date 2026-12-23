@@ -781,6 +781,7 @@ impl Store {
             }
         };
         spec.workspace = workspace.to_string();
+        spec.project = Some(project.to_path_buf());
         let id = self.spawn(spec, cx)?;
         if let Some(session) = self.sessions.get(&id).filter(|_| worktree.is_some()) {
             session.update(cx, |session, _| session.worktree = worktree);
@@ -1287,6 +1288,7 @@ impl Store {
             };
             spec.id = Some(tab.id.clone());
             spec.workspace = workspace.to_string();
+            spec.project = Some(path.clone());
             let Some(id) = self.spawn(spec, cx) else { continue };
             if let Some(entity) = self.sessions.get(&id) {
                 entity.update(cx, |session, _| {
@@ -1453,6 +1455,7 @@ pub fn spec(
 ) -> Spec {
     Spec {
         workspace: String::new(),
+        project: None,
         shell_name: None,
         id: None,
         kind,
