@@ -1,9 +1,6 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{
     AnyElement, Context, Entity, EntityId, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    ParentElement, Pixels, Styled, Subscription, Window, canvas, div, px,
+    ParentElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::text_input::TextInput;
@@ -12,22 +9,15 @@ use crate::{chat, nucleus};
 
 gpui::actions!(board, [LeaveInput]);
 
-const LIFT: f32 = 18.0;
-
 #[derive(Default)]
 pub(super) struct Composer {
     input: Option<Entity<TextInput>>,
     observed: Option<(EntityId, Subscription)>,
-    height: Rc<Cell<Pixels>>,
 }
 
 impl Composer {
     pub(super) fn holding(input: Entity<TextInput>) -> Self {
         Self { input: Some(input), ..Self::default() }
-    }
-
-    pub(super) fn padding(&self) -> Pixels {
-        if self.input.is_some() { self.height.get() + px(LIFT) } else { px(0.0) }
     }
 }
 
@@ -48,33 +38,16 @@ pub(super) fn render(
     }
     let (input, body) = session.update(cx, |session, cx| chat::board_composer(session, mention, window, cx));
     composer.input = Some(input);
-    let height = composer.height.clone();
     Some(
         div()
             .key_context("BoardComposer")
-            .absolute()
-            .bottom(px(LIFT))
-            .left_0()
+            .flex_none()
             .w_full()
             .flex()
             .justify_center()
+            .pt(px(8.0))
             .on_action(cx.listener(|view, _: &LeaveInput, window, cx| window.focus(&view.board.focus, cx)))
-            .child(
-                chat::column(false, crate::settings::here(cx).chat.width).relative().child(body).child(
-                    canvas(
-                        move |bounds, window, _| {
-                            if height.replace(bounds.size.height) != bounds.size.height {
-                                window.request_animation_frame();
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                ),
-            )
+            .child(chat::column(false, crate::settings::here(cx).chat.width).child(body))
             .into_any_element(),
     )
 }

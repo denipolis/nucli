@@ -186,7 +186,6 @@ impl Detail {
         let context = family.first().map(|idea| idea_view::mention(idea));
         let scroll = view.board.detail.as_ref().expect("board detail").scroll.clone();
         let (log, input) = idea_chat::render(view, state, card, context, &scroll, window, cx);
-        let padding = view.board.composer.padding();
         let detail = view.board.detail.as_ref().expect("board detail");
         let theme = ui::theme(cx);
         let column = card.column;
@@ -356,8 +355,7 @@ impl Detail {
                     .items_center()
                     .child(body)
                     .children(activity)
-                    .children(log)
-                    .child(div().flex_none().h(padding)),
+                    .children(log),
             )
             .children(input)
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {

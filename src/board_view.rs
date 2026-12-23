@@ -518,18 +518,32 @@ fn tile(
                         .into_any_element(),
                 );
             }
-            let action_width =
-                actions.len() as f32 * note_ui::MARK + actions.len().saturating_sub(1) as f32 * note_ui::ACTION_GAP;
+            let overlay = div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .flex()
+                .gap(px(note_ui::ACTION_GAP))
+                .pl(px(note_ui::GAP))
+                .bg(theme.hover)
+                .invisible()
+                .group_hover(group.clone(), |style| style.visible());
             line()
+                .items_start()
+                .relative()
                 .children(mark)
-                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .font_weight(FontWeight::BOLD)
+                        .child(card.title.clone()),
+                )
                 .children(chat)
-                .when(progress || !actions.is_empty(), |row| {
-                    row.child(
-                        note_ui::trail_with(group.clone(), progress.then(|| meter().into_any_element()), actions)
-                            .min_w(px(action_width.max(note_ui::TRAIL))),
-                    )
-                })
+                .when(progress, |row| row.child(meter()))
+                .when(!actions.is_empty(), |row| row.child(overlay.children(actions)))
                 .into_any_element()
         }
         CardRow::Project { name, progress } => line()
@@ -716,7 +730,6 @@ pub fn render(
         cards.into_iter().partition(|card| view.board.filter.keeps(state, card, &query));
     let tally = filter::tally(&cards, &hidden);
     let board_expanded = if filtering { !view.board.filter.folded } else { view.board.expanded };
-    let padding = view.board.composer.padding();
     let theme = ui::theme(cx);
     let mut totals = [0; COLUMNS.len()];
     for card in cards.iter().chain(&hidden) {
@@ -841,8 +854,7 @@ pub fn render(
                             list.child(div().text_color(theme.faint).child(text))
                         })
                         .child(lists[col].mark())
-                        .children(tiles)
-                        .child(div().flex_none().h(padding)),
+                        .children(tiles),
                 )
             })
             .when(accepts, |column| {
@@ -888,15 +900,35 @@ pub fn render(
         .on_action(cx.listener(|view, _: &crate::commands::Find, window, cx| filter::focus(view, window, cx)))
         .child(filter_row)
         .child(
-            motion::born(div(), page, motion::BASE, px(0.0))
-                .id("board-columns")
-                .track_scroll(&board.across)
-                .overflow_x_scroll()
-                .w_full()
+            div()
+                .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .children(columns),
+                .child(
+                    motion::born(div(), page, motion::BASE, px(0.0))
+                        .id("board-columns")
+                        .track_scroll(&board.across)
+                        .overflow_x_scroll()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .children(columns),
+                )
+                .when_some(hint, |area, hint| {
+                    let shown = div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .bg(theme.elevated)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .child(hint);
+                    let shown = shown.appear("board-hint", motion::FAST, px(0.0));
+                    area.child(div().absolute().bottom(px(8.0)).left(px(10.0)).right(px(10.0)).flex().child(shown))
+                }),
         )
         .children(input)
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -925,11 +957,6 @@ pub fn render(
             }
             cx.stop_propagation();
         }))
-        .when_some(hint, |board, hint| {
-            let shown = div().px(px(8.0)).py(px(4.0)).bg(theme.surface).text_color(theme.muted).child(hint);
-            let shown = shown.appear("board-hint", motion::FAST, px(0.0));
-            board.child(div().absolute().bottom(px(8.0)).left(px(10.0)).child(shown))
-        })
         .into_any_element()
 }
 

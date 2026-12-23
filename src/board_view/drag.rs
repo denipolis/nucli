@@ -13,7 +13,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
-use crate::{icons, note_ui, nucleus, nucleus_actions, palette, review, ui};
+use crate::{icons, note_ui, nucleus, nucleus_actions, palette, review, settings, ui};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct State {
@@ -92,6 +92,37 @@ fn decision(state: State, source: Column, target: Column) -> Decision {
         (Todo | Working, NeedsYou) => Now(Block),
         (Working, Todo) if !state.working => Now(Queue),
         _ => Refuse,
+    }
+}
+
+fn refusal(state: State, source: Column, target: Column) -> &'static str {
+    use Column::*;
+    if !state.editable {
+        "This Board is read only."
+    } else if source == target {
+        "The card is already there."
+    } else if source == Done && target != Todo {
+        "A done card can only reopen to To Do."
+    } else if state.answer && matches!(source, NeedsYou | Todo) {
+        "Answer its question first."
+    } else if state.blocker && matches!(source, NeedsYou | Todo) {
+        "Clear its blocker first."
+    } else if state.working && matches!(target, Todo | Done) {
+        "Its agent is still working."
+    } else if state.review && matches!(target, Todo | Done) {
+        "Decide its review first."
+    } else if state.branch && matches!(target, Todo | Working | Done) {
+        "Its branch has not landed."
+    } else if target == Working {
+        "It has no agent, and none can start."
+    } else if target == Review && !state.agent {
+        "It has no agent."
+    } else if target == Review {
+        "Only work in progress goes to review."
+    } else if target == NeedsYou {
+        "Only planned or running work can be blocked."
+    } else {
+        "Only planned work moves to To Do."
     }
 }
 
@@ -179,16 +210,27 @@ struct Preview {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (done, total) = self.progress;
+        let settings = settings::here(cx);
         div()
             .w(self.width)
+            .font_family(settings::FONT)
+            .text_size(px(settings.ui_font_size()))
+            .line_height(px(settings.ui_line(1.5)))
             .bg(self.theme.selection)
             .border_1()
             .border_color(self.tint)
             .px(px(note_ui::PAD))
             .py(px(8.0))
-            .child(div().truncate().font_weight(FontWeight::BOLD).text_color(self.theme.text).child(self.title.clone()))
+            .child(
+                div()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(self.theme.text)
+                    .child(self.title.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -294,7 +336,7 @@ pub(super) fn transition(
         return;
     };
     match decision(actions.state, source, target) {
-        Decision::Refuse => hint(view, "This card cannot move there.", cx),
+        Decision::Refuse => hint(view, refusal(actions.state, source, target), cx),
         Decision::Now(action) => apply(view, &card, action, cx),
         Decision::Ask(action) => ask(view, card, actions, action, target, window, cx),
     }
@@ -564,6 +606,17 @@ mod tests {
                 assert_eq!(decision(readonly, source, target), Refuse);
             }
         }
+    }
+
+    #[test]
+    fn says_why_a_card_cannot_move() {
+        use Column::*;
+        let plan = State { editable: true, ..Default::default() };
+        assert_eq!(refusal(plan, Todo, Review), "It has no agent.");
+        assert_eq!(refusal(plan, Todo, Working), "It has no agent, and none can start.");
+        assert_eq!(refusal(State { working: true, agent: true, ..plan }, Working, Todo), "Its agent is still working.");
+        assert_eq!(refusal(State { answer: true, ..plan }, NeedsYou, Done), "Answer its question first.");
+        assert_eq!(refusal(plan, Done, Working), "A done card can only reopen to To Do.");
     }
 
     #[test]
