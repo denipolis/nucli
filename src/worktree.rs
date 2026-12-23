@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -38,15 +40,19 @@ fn folder(project: &Path, branch: &str) -> PathBuf {
 
 fn exclude(project: &Path) -> Result<(), String> {
     let file = project.join(git::run_checked(project, &["rev-parse", "--git-path", "info/exclude"])?.trim());
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let failed = |error: std::io::Error| format!("Could not hide {FOLDER} from git in {}: {error}", file.display());
+    let text = match std::fs::read(&file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
+        read => read.unwrap_or_default(),
+    };
     let line = format!("/{FOLDER}/");
-    if text.lines().any(|known| known.trim() == line) {
+    if text.split(|byte| *byte == b'\n').any(|known| known.trim_ascii() == line.as_bytes()) {
         return Ok(());
     }
-    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-    file.parent().map(std::fs::create_dir_all).transpose().map_err(|error| error.to_string())?;
-    std::fs::write(&file, format!("{text}{separator}{line}\n"))
-        .map_err(|error| format!("Could not hide {FOLDER} from git in {}: {error}", file.display()))
+    let separator = if text.is_empty() || text.ends_with(b"\n") { "" } else { "\n" };
+    file.parent().map(std::fs::create_dir_all).transpose().map_err(failed)?;
+    let mut exclude = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(failed)?;
+    writeln!(exclude, "{separator}{line}").map_err(failed)
 }
 
 fn has_branch(project: &Path, branch: &str) -> bool {
@@ -230,6 +236,31 @@ fn unlike_the_project(project: &Path, folder: &Path) -> Result<Vec<String>, Stri
         .collect())
 }
 
+static MAKING: AtomicUsize = AtomicUsize::new(0);
+const CLEANUP: Duration = Duration::from_secs(5);
+
+pub struct Making;
+
+impl Making {
+    pub fn start() -> Making {
+        MAKING.fetch_add(1, Ordering::SeqCst);
+        Making
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        MAKING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn wait_for_cleanup() {
+    let start = Instant::now();
+    while MAKING.load(Ordering::SeqCst) > 0 && start.elapsed() < CLEANUP {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 const SETUP_LIMIT: Duration = Duration::from_secs(1800);
 const SETUP_LINES: usize = 30;
 
@@ -270,6 +301,10 @@ pub fn setup(folder: &Path, launch: &Launch, limit: Option<Duration>) -> Result<
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 break status.code().map_or("was stopped".into(), |code| format!("failed with code {code}"));
+            }
+            Ok(None) if crate::instance::is_leaving() => {
+                stop(&mut child);
+                break "was stopped because Nucli quit".into();
             }
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {

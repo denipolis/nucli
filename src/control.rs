@@ -1194,7 +1194,9 @@ async fn prepare(
     env: std::collections::BTreeMap<String, String>,
 ) -> Result<Made, String> {
     let (sender, receiver) = futures::channel::oneshot::channel();
+    let making = crate::worktree::Making::start();
     std::thread::spawn(move || {
+        let _making = making;
         let _ = sender.send(set_up(&project, &name, &fallback, &options, &env));
     });
     receiver.await.unwrap_or_else(|_| Err("Nucli could not make the worktree.".into()))
@@ -1217,7 +1219,8 @@ fn set_up(
         crate::worktree::setup(folder, &launch, None)
             .map_err(|error| format!("The setup command `{command}` (Settings › Git and worktrees) {error}\n"))
     };
-    match ran.and_then(|_| crate::worktree::remember(&made.worktree, &options.copy)) {
+    let quits = || if crate::instance::is_leaving() { Err(format!("{} ", crate::instance::QUITTING)) } else { Ok(()) };
+    match ran.and_then(|_| crate::worktree::remember(&made.worktree, &options.copy)).and_then(|_| quits()) {
         Ok(()) => Ok(made),
         Err(error) => {
             Err(format!("{error}The agent did not start. {}", crate::worktree::undo(project, &made.worktree)))

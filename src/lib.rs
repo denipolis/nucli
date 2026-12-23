@@ -270,6 +270,7 @@ pub fn launch(cx: &mut App) {
         for session in sessions {
             session.update(cx, |session, _| session.kill());
         }
+        worktree::wait_for_cleanup();
         async {}
     })
     .detach();
