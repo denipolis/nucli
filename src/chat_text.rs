@@ -4,8 +4,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Entity, FontWeight, HighlightStyle, Hsla, InteractiveText, IntoElement, ParentElement, Pixels, Point,
-    Rgba, SharedString, StyledText, TextLayout, UnderlineStyle, WeakEntity, div, px,
+    AnyElement, App, Entity, FontFeatures, FontWeight, HighlightStyle, Hsla, InteractiveText, IntoElement,
+    ParentElement, Pixels, Point, RenderOnce, Rgba, SharedString, StyledText, TextLayout, TextRun, TextStyle,
+    UnderlineStyle, WeakEntity, Window, div, px,
 };
 
 use crate::highlight::Token;
@@ -428,7 +429,73 @@ pub fn ansi(text: &str, theme: &Theme) -> AnyElement {
                 .then(|| (range, HighlightStyle { color: fg, background_color: bg, ..Default::default() }))
         })
         .collect();
-    StyledText::new(shown).with_highlights(highlights).into_any_element()
+    let plain = urls(&shown);
+    deferred(move |window| {
+        styled(StyledText::new(shown.clone()), shown.into(), highlights, &plain, window).into_any_element()
+    })
+}
+
+#[derive(IntoElement)]
+struct Deferred(Box<dyn FnOnce(&mut Window) -> AnyElement>);
+
+impl RenderOnce for Deferred {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        (self.0)(window)
+    }
+}
+
+fn deferred(build: impl FnOnce(&mut Window) -> AnyElement + 'static) -> AnyElement {
+    Deferred(Box::new(build)).into_any_element()
+}
+
+pub fn urls(text: &str) -> Vec<Range<usize>> {
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace)
+        .filter_map(|word| {
+            let start = at;
+            at += word.len();
+            word.contains("://").then(|| start..start + word.trim_end().len())
+        })
+        .collect()
+}
+
+fn styled(
+    element: StyledText,
+    text: SharedString,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    plain: &[Range<usize>],
+    window: &Window,
+) -> StyledText {
+    if plain.is_empty() {
+        return element.with_highlights(highlights);
+    }
+    let runs = unjoined(&window.text_style(), text.len(), &highlights, plain);
+    element.with_runs(runs)
+}
+
+fn unjoined(
+    base: &TextStyle,
+    len: usize,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    plain: &[Range<usize>],
+) -> Vec<TextRun> {
+    let mut points = vec![0, len];
+    points.extend(highlights.iter().flat_map(|(range, _)| [range.start, range.end]));
+    points.extend(plain.iter().flat_map(|range| [range.start, range.end]));
+    points.sort();
+    points.dedup();
+    points
+        .windows(2)
+        .map(|pair| {
+            let style = highlights.iter().find(|(range, _)| range.contains(&pair[0]));
+            let style = style.map(|(_, style)| *style).unwrap_or_default();
+            let mut run = base.clone().highlight(style).to_run(pair[1] - pair[0]);
+            if plain.iter().any(|range| range.contains(&pair[0])) {
+                run.font.features = FontFeatures::disable_ligatures();
+            }
+            run
+        })
+        .collect()
 }
 
 type AnsiSpan = (Range<usize>, Option<Hsla>, Option<Hsla>);
@@ -648,48 +715,53 @@ fn draw(
         })
         .collect();
     let id = SharedString::from(format!("chat-run-{key:?}-{shown}"));
-    let styled = StyledText::new(shown).with_highlights(highlights);
-    let layout = styled.layout().clone();
+    let mut plain = urls(&shown);
+    plain.extend(targets.iter().filter(|(_, hit)| matches!(hit, Hit::Link(_))).map(|(range, _)| range.clone()));
+    let text = SharedString::from(shown);
+    let styled_text = StyledText::new(text.clone());
+    let layout = styled_text.layout().clone();
     let element = if targets.is_empty() {
-        styled.into_any_element()
+        deferred(move |window| styled(styled_text, text, highlights, &plain, window).into_any_element())
     } else {
         let session = paint.session.clone();
         let (ranges, targets): (Vec<Range<usize>>, Vec<Hit>) = targets.into_iter().unzip();
         let targets = Rc::new(targets);
         let tips = targets.clone();
         let spans = ranges.clone();
-        InteractiveText::new(id, styled)
-            .on_click(ranges, move |index, window, cx| {
-                let _ = session.update(cx, |session, cx| {
-                    if !session.chat.selection.clicked(window.mouse_position()) {
-                        return;
-                    }
-                    session.chat.selection.clear();
-                    cx.stop_propagation();
-                    match targets.get(index) {
-                        Some(Hit::Link(Target::Url(url))) => match url.strip_prefix("conversation://") {
-                            Some(id) => session.open_conversation(id, window, cx),
-                            None => cx.open_url(url),
-                        },
-                        Some(Hit::Link(Target::File(path, line))) => {
-                            cx.emit(SessionEvent::OpenPath(path.clone(), *line))
+        deferred(move |window| {
+            InteractiveText::new(id, styled(styled_text, text, highlights, &plain, window))
+                .on_click(ranges, move |index, window, cx| {
+                    let _ = session.update(cx, |session, cx| {
+                        if !session.chat.selection.clicked(window.mouse_position()) {
+                            return;
                         }
-                        Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
-                        Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
-                        _ => {}
+                        session.chat.selection.clear();
+                        cx.stop_propagation();
+                        match targets.get(index) {
+                            Some(Hit::Link(Target::Url(url))) => match url.strip_prefix("conversation://") {
+                                Some(id) => session.open_conversation(id, window, cx),
+                                None => cx.open_url(url),
+                            },
+                            Some(Hit::Link(Target::File(path, line))) => {
+                                cx.emit(SessionEvent::OpenPath(path.clone(), *line))
+                            }
+                            Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
+                            Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
+                            _ => {}
+                        }
+                    });
+                })
+                .tooltip(move |at, _, cx| {
+                    let index = spans.iter().position(|range| range.contains(&at))?;
+                    match &tips[index] {
+                        Hit::Link(Target::File(path, line)) => Some(crate::chat_preview::file(path.clone(), *line, cx)),
+                        Hit::Image(Some(picture)) => Some(crate::chat_preview::picture(picture.clone(), cx)),
+                        Hit::Tab(_, tab) => Some(crate::chat::preview(tab, cx)),
+                        _ => None,
                     }
-                });
-            })
-            .tooltip(move |at, _, cx| {
-                let index = spans.iter().position(|range| range.contains(&at))?;
-                match &tips[index] {
-                    Hit::Link(Target::File(path, line)) => Some(crate::chat_preview::file(path.clone(), *line, cx)),
-                    Hit::Image(Some(picture)) => Some(crate::chat_preview::picture(picture.clone(), cx)),
-                    Hit::Tab(_, tab) => Some(crate::chat::preview(tab, cx)),
-                    _ => None,
-                }
-            })
-            .into_any_element()
+                })
+                .into_any_element()
+        })
     };
     let Some(key) = key else { return element };
     let runs = paint.runs.clone();
@@ -714,6 +786,18 @@ mod tests {
             vec!["Before", "```viz", "bar", "1 Example", "```", "Between", "table", "|A|B|", "||a\\|b|", "After"]
         );
         assert_eq!(crate::chat::message_markdown(&message), text);
+    }
+
+    #[test]
+    fn draws_only_links_and_urls_without_ligatures() {
+        let text = "a -> b https://x.invalid/c != d";
+        assert_eq!(urls(text), vec![7..26]);
+        let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let runs = unjoined(&TextStyle::default(), text.len(), &[(0..15, bold)], &urls(text));
+        let plain = FontFeatures::disable_ligatures();
+        let seen: Vec<_> =
+            runs.iter().map(|run| (run.len, run.font.weight == FontWeight::BOLD, run.font.features == plain)).collect();
+        assert_eq!(seen, vec![(7, true, false), (8, true, true), (11, false, true), (5, false, false)]);
     }
 
     #[test]

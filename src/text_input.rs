@@ -3,10 +3,10 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
-    InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, px, relative, size,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Style, Styled,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, px, relative, size,
 };
 
 use gpui::prelude::FluentBuilder;
@@ -875,6 +875,8 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
     let mut points = vec![0, shown.len()];
     points.extend(chips.iter().flat_map(|chip| [chip.start, chip.end]));
     points.extend(marked.iter().flat_map(|marked| [marked.start, marked.end]));
+    let urls = crate::chat_text::urls(&shown);
+    points.extend(urls.iter().flat_map(|url| [url.start, url.end]));
     points.sort();
     points.dedup();
     let runs = points
@@ -887,8 +889,13 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
                 (false, true) => Some(theme.text),
                 _ => None,
             };
+            let mut font = base.font.clone();
+            if urls.iter().any(within) {
+                font.features = FontFeatures::disable_ligatures();
+            }
             TextRun {
                 len: pair[1] - pair[0],
+                font,
                 color: if atom { theme.accent } else { theme.text },
                 underline: underline.map(|color| UnderlineStyle {
                     color: Some(color),
