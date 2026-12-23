@@ -1083,7 +1083,8 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     };
     let prompt = match tracked {
         Some(tracked) => {
-            let note = ideas::assigned_line(&tracked);
+            let read = crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some();
+            let note = ideas::assigned_line(&tracked, read);
             Some(prompt.map(|prompt| format!("{prompt}\n\n{note}")).unwrap_or(note))
         }
         None => prompt,

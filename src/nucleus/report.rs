@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 
+use crate::ideas::{Actor, Event, Idea};
 use crate::messages::{Message, Role};
 use crate::session::Activity;
 use crate::store::Store;
@@ -26,11 +27,12 @@ pub struct Owed {
     background: bool,
     earlier: Vec<String>,
     latest: Option<String>,
+    pub kept: Option<String>,
 }
 
 impl Owed {
     pub fn new(text: String, now: Instant) -> Self {
-        Owed { text, since: now, background: false, earlier: Vec::new(), latest: None }
+        Owed { text, since: now, background: false, earlier: Vec::new(), latest: None, kept: None }
     }
 
     pub fn renew(&mut self, text: String, now: Instant) {
@@ -89,6 +91,20 @@ fn final_report(messages: &[Message]) -> Option<String> {
     Some(texts.join("\n\n")).filter(|text| !text.is_empty())
 }
 
+fn recorded_itself(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role != Role::User)
+        .any(|message| message.role == Role::Tool && message.text.contains("nucli idea result"))
+}
+
+fn takes_result(ideas: &[Idea], tab: &str) -> Option<String> {
+    let mut own = ideas.iter().filter(|idea| idea.tab.as_deref() == Some(tab) && idea.status.open());
+    let idea = own.next().filter(|_| own.next().is_none())?;
+    (idea.pending().is_empty() && idea.blockers().is_empty()).then(|| idea.id.clone())
+}
+
 fn quoted(report: &str, tab: &str) -> Option<String> {
     let clean: Vec<char> =
         report.replace('\t', "    ").chars().filter(|&letter| letter == '\n' || !letter.is_control()).collect();
@@ -135,7 +151,11 @@ impl Store {
                     return;
                 }
                 match owed.rest(now, background, queued, latest) {
-                    Rest::Due => due.push((session.id.clone(), owed.news())),
+                    Rest::Due => {
+                        let result =
+                            owed.latest.clone().filter(|_| !background && !recorded_itself(&session.chat.messages));
+                        due.push((session.id.clone(), owed.news(), result));
+                    }
                     Rest::Soon => soon = true,
                     Rest::Held => {}
                 }
@@ -144,9 +164,24 @@ impl Store {
         if soon {
             return;
         }
-        for (id, text) in due {
+        for (id, text, result) in due {
+            let kept = result.and_then(|result| self.keep_result(&id, result, cx));
+            if let Some(session) = self.sessions.get(&id) {
+                session.update(cx, |session, _| session.owed.iter_mut().for_each(|owed| owed.kept = kept.clone()));
+            }
             self.report(&id, &text, cx);
         }
+    }
+
+    fn keep_result(&mut self, tab: &str, text: String, cx: &mut Context<Self>) -> Option<String> {
+        let workspace = self.workspace_of(tab)?.id.clone();
+        let nucleus = &mut self.workspace_mut(&workspace)?.nucleus;
+        let idea = takes_result(&nucleus.ideas, tab)?;
+        let event = Event::Result { text, summary: String::new() };
+        crate::ideas::record(&mut nucleus.ideas, &idea, Actor::Tab(tab.into()), event).ok()?;
+        crate::ideas::sync_notes(&mut nucleus.notes, &mut nucleus.ideas);
+        self.changed(cx);
+        Some(idea)
     }
 }
 
@@ -185,6 +220,24 @@ mod tests {
         assert_eq!(final_report(&messages[..1]), None);
         let long = quoted(&"a".repeat(5000), "ab").unwrap();
         assert!(long.contains("`nucli read ab`") && long.len() < 3200);
+    }
+
+    #[test]
+    fn records_a_report_on_the_one_open_idea_of_the_tab() {
+        let idea = |id: &str| Idea { id: id.into(), tab: Some("ab".into()), ..Default::default() };
+        let mut ideas = vec![idea("one"), Idea { tab: Some("cd".into()), ..idea("other") }];
+        assert_eq!(takes_result(&ideas, "ab").as_deref(), Some("one"));
+        assert_eq!(takes_result(&ideas, "ef"), None);
+        let blocker = Event::Blocker { id: "access".into(), text: "No access".into(), summary: String::new() };
+        crate::ideas::record(&mut ideas, "one", Actor::Tab("ab".into()), blocker).unwrap();
+        assert_eq!(takes_result(&ideas, "ab"), None);
+        ideas[0] = Idea { status: crate::ideas::Status::Done, ..idea("one") };
+        assert_eq!(takes_result(&ideas, "ab"), None);
+        assert_eq!(takes_result(&[idea("one"), idea("two")], "ab"), None);
+        let say = |role, text: &str| Message::new(role, text);
+        let own = [say(Role::User, "fix"), say(Role::Tool, "Bash nucli idea result one 'Fixed.'")];
+        assert!(recorded_itself(&own));
+        assert!(!recorded_itself(&[own[1].clone(), own[0].clone(), say(Role::Assistant, "Done.")]));
     }
 
     #[test]

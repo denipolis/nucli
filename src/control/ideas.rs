@@ -481,13 +481,17 @@ fn add(
 
 pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
     if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
-        session.update(cx, |session, _| session.inbox.push(assigned_line(idea)));
+        session.update(cx, |session, _| session.inbox.push(assigned_line(idea, session.chat.capable)));
     }
 }
 
-pub(super) fn assigned_line(idea: &str) -> String {
+pub(super) fn assigned_line(idea: &str, read: bool) -> String {
+    let result = match read {
+        true => "Your last message of a turn is recorded as its result: start it with one sentence of at most 120 characters that says the outcome.".to_string(),
+        false => format!("Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<one sentence, at most 120 characters>'`."),
+    };
     format!(
-        "[nucli] idea {idea} is assigned to you. Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<one sentence, at most 120 characters>'`. A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
+        "[nucli] idea {idea} is assigned to you. {result} A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
     )
 }
 
