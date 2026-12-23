@@ -29,7 +29,7 @@ use crate::commands::{self, Find, OpenKeybindingsFile, OpenSettingsFile};
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Appear, Kept, Pose};
 use crate::palette::{Item, Palette};
 use crate::settings::{self, SettingsError};
 use crate::settings_list::{Control, PAGES, Page, Setting};
@@ -79,6 +79,7 @@ pub struct SettingsPage {
     font_picker: Entity<FontPicker>,
     file_font_picker: Entity<FontPicker>,
     removed: Option<Removed>,
+    strip: Kept<(SharedString, Undo)>,
     pub device: Option<String>,
     agents: agents::State,
     _filter_subscription: Subscription,
@@ -103,6 +104,10 @@ fn remember(page: &SettingsPage, cx: &mut App) {
 }
 
 pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let left = view.settings_left.take().filter(|_| view.settings_fade.pose().is_some());
+    if let Some(left) = left {
+        view.settings = Some(left);
+    }
     if view.settings.is_none() {
         let filter = cx.new(|cx| TextInput::new("Search settings", cx));
         let subscription = cx.subscribe_in(&filter, window, |view, filter, event, window, cx| match event {
@@ -141,6 +146,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             font_picker: cx.new(|cx| FontPicker::new(false, window, cx)),
             file_font_picker: cx.new(|cx| FontPicker::new(true, window, cx)),
             removed: None,
+            strip: Kept::new(motion::BASE),
             device: None,
             agents: Default::default(),
             _filter_subscription: subscription,
@@ -180,7 +186,12 @@ pub fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
 
 pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     commit_all(view, cx);
-    view.settings = None;
+    let Some(mut page) = view.settings.take() else { return };
+    page.fresh = None;
+    for picker in [&page.font_picker, &page.file_font_picker] {
+        picker.update(cx, |picker, _| picker.hide());
+    }
+    view.settings_left = Some(page);
 }
 
 pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -950,7 +961,8 @@ fn shared_line(sheet: &mut Sheet, page: Option<Page>, shared: usize, cx: &Contex
         (1, false) => "1 more is the same in every workspace".to_string(),
         (count, false) => format!("{count} more are the same in every workspace"),
     };
-    sheet.body.push(
+    sheet.place(
+        "all-workspaces",
         div()
             .flex()
             .flex_wrap()
@@ -1226,7 +1238,19 @@ fn strip(color: gpui::Hsla, theme: &Theme) -> Div {
         .text_color(color)
 }
 
-pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn layer(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let pose = view.settings_fade.follow(view.settings.is_some(), window, cx);
+    let Some(pose) = pose.filter(|pose| !pose.open) else {
+        view.settings_left = None;
+        return pose.map(|pose| render(view, pose, window, cx));
+    };
+    std::mem::swap(&mut view.settings, &mut view.settings_left);
+    let page = render(view, pose, window, cx);
+    std::mem::swap(&mut view.settings, &mut view.settings_left);
+    Some(page)
+}
+
+fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(page) = &view.settings else { return div().into_any_element() };
     let theme = ui::theme(cx);
     let names: Vec<(String, String)> =
@@ -1248,7 +1272,14 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let margin = if frame.wide_nav { 22.0 } else { 14.0 };
     let content = (frame.width - frame.nav() - margin * 2.0).min(frame.size * 0.6 * 130.0);
     let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
+    let (key, travel, duration) = match current {
+        Some(current) => (current.title(), motion::NEAR, motion::SLOW),
+        None => ("search", px(0.0), motion::BASE),
+    };
+    let body_id = SharedString::from(format!("settings-body-{key}-{}", workspace.as_deref().unwrap_or_default()));
+    let lane = motion::lane(SharedString::from(format!("{body_id}-rows")), searching || bindings, window, cx);
     let mut sheet = Sheet {
+        lane: lane.clone(),
         theme: theme.clone(),
         grid: Grid::new(settings::here(cx), content),
         workspace: workspace.clone(),
@@ -1278,12 +1309,9 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let Sheet { lines, fields, body, locked, heads, .. } = sheet;
     let Some(page) = &mut view.settings else { return div().into_any_element() };
     (page.lines, page.order, page.heads) = (lines, fields, heads);
+    let removed = page.removed.as_ref().map(|removed| (removed.text.clone(), removed.undo.clone()));
+    let removed = page.strip.follow(removed.as_ref(), |old, new| old.0 == new.0, window, cx);
     let Some(page) = &view.settings else { return div().into_any_element() };
-    let (key, travel, duration) = match current {
-        Some(current) => (current.title(), motion::NEAR, motion::SLOW),
-        None => ("search", px(0.0), motion::BASE),
-    };
-    let body_id = SharedString::from(format!("settings-body-{key}-{}", workspace.as_deref().unwrap_or_default()));
     let content = div()
         .relative()
         .flex()
@@ -1293,6 +1321,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .pt(px(8.0))
         .pb(px(28.0))
         .when(locked, |this| this.opacity(0.5))
+        .child(lane.mark())
         .children(body)
         .when(locked, |this| this.child(div().absolute().top_0().left_0().size_full().block_mouse_except_scroll()));
     let panel: Stateful<Div> = div()
@@ -1365,33 +1394,29 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                         .into_any_element(),
                 }),
         )
-        .when_some(page.removed.as_ref(), |this, removed| {
-            let undo = removed.undo.clone();
-            let id = SharedString::from(format!("undo-{}", removed.text));
-            this.child(
-                strip(theme.text, &theme)
-                    .border_t_1()
-                    .child(div().min_w_0().truncate().child(removed.text.clone()))
-                    .child(
-                        div()
-                            .id("undo")
-                            .flex_none()
-                            .px(px(8.0))
-                            .text_color(theme.accent)
-                            .hover(|style| style.bg(theme.hover))
-                            .child(format!("{} Undo", icons::DISCARD))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                undo(cx);
-                                if let Some(page) = &mut view.settings {
-                                    page.removed = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .appear(id, motion::BASE, motion::NEAR),
-            )
+        .when_some(removed, |this, ((text, undo), pose)| {
+            let id = SharedString::from(format!("undo-{text}"));
+            let text = div().min_w_0().truncate().child(text).appear(id, motion::BASE, px(0.0));
+            let strip = strip(theme.text, &theme).border_t_1().child(text).child(
+                div()
+                    .id("undo")
+                    .flex_none()
+                    .px(px(8.0))
+                    .text_color(theme.accent)
+                    .hover(|style| style.bg(theme.hover))
+                    .child(format!("{} Undo", icons::DISCARD))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        undo(cx);
+                        if let Some(page) = &mut view.settings {
+                            page.removed = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+            let place = div().flex_none().when(!pose.open, |this| this.absolute().bottom_0().left_0().w_full());
+            this.child(place.child(pose.show(strip, motion::NEAR)))
         });
-    div()
+    let shade = div()
         .id("settings-backdrop")
         .absolute()
         .top_0()
@@ -1402,9 +1427,8 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         .justify_center()
         .occlude()
         .on_click(cx.listener(|view, _, window, cx| close(view, window, cx)))
-        .child(panel.appear("settings-appear", motion::BASE, -motion::NEAR))
-        .dim("settings-dim", 0.3)
-        .into_any_element()
+        .child(pose.place(panel, -motion::NEAR));
+    pose.veil(pose.dim(shade, 0.3)).into_any_element()
 }
 
 #[cfg(test)]

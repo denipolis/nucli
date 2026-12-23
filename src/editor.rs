@@ -509,6 +509,8 @@ fn outline(language: Option<&str>, rows: &[Row]) -> Vec<OutlineItem> {
 
 pub struct Editor {
     pub find: Option<FindState>,
+    find_left: Option<FindState>,
+    find_fade: crate::motion::Fade,
     pub project: PathBuf,
     pub path: String,
     pub commit: Option<String>,
@@ -579,6 +581,8 @@ impl Editor {
         let writable = backend.writable(cx);
         let mut editor = Editor {
             find: None,
+            find_left: None,
+            find_fade: Default::default(),
             plain,
             stash: Vec::new(),
             generation: 0,
@@ -2393,7 +2397,7 @@ impl Render for Editor {
             )
             .children(self.scrollbar(Axis::Vertical, &theme, cx))
             .children(self.scrollbar(Axis::Horizontal, &theme, cx))
-            .children(self.find_bar(cx))
+            .children(self.find_bar(window, cx))
             .children(self.notice_box(gutter, cell, &theme))
             .children(self.link_box(gutter, cell, &theme))
             .child(

@@ -7,7 +7,6 @@ use gpui::{
 use super::row::{Line, Press, Row, Sheet, act, icon, revealer, switch};
 use super::{frame_row, offer_undo};
 use crate::icons;
-use crate::motion::{self, Appear};
 use crate::settings::{self, StatusChips};
 use crate::settings_list::Setting;
 use crate::sidebar::DragPreview;
@@ -59,7 +58,8 @@ pub fn board(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
             .filter(|chip| chip.bar() == bar)
             .find(|chip| sheet.selected.as_ref().is_some_and(|id| id == chip.id()));
         let text = selected.map(|chip| format!("{}: {}", chip.title(), chip.about())).unwrap_or_default();
-        sheet.body.push(
+        sheet.place(
+            format!("chips-{bar}"),
             div()
                 .flex()
                 .flex_col()
@@ -87,10 +87,9 @@ fn tray(
     let empty = chips.is_empty();
     let chips: Vec<_> = chips
         .into_iter()
-        .enumerate()
-        .map(|(at, chip)| {
-            let id = SharedString::from(format!("chip-tile-{}-{on}-{at}", chip.id()));
-            div().child(tile(sheet, chip, on, cx)).appear(id, motion::BASE, px(0.0))
+        .map(|chip| {
+            let tile = tile(sheet, chip, on, cx);
+            sheet.lane.item(format!("chip-tile-{}", chip.id()), tile)
         })
         .collect();
     div()

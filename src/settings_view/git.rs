@@ -244,7 +244,7 @@ fn project(
     (sheet.workspace, sheet.grid, sheet.query) = (scope, grid, query);
     let rows: Vec<_> = sheet.body.drain(from..).collect();
     let block = div().ml(px(indent)).mb(px(6.0)).border_l_1().border_color(theme.border).children(rows);
-    sheet.body.push(block.into_any_element());
+    sheet.place(format!("{id}-settings"), block.into_any_element());
 }
 
 pub fn note(

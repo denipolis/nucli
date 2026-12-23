@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::icons;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Fade};
 use crate::settings::{self, FONT};
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
@@ -21,6 +21,7 @@ pub struct FontPicker {
     fonts: Vec<String>,
     matches: Vec<usize>,
     open: bool,
+    fade: Fade,
     previous: Option<gpui::FocusHandle>,
     highlighted: usize,
     scroll: UniformListScrollHandle,
@@ -55,6 +56,7 @@ impl FontPicker {
             matches: (0..fonts.len()).collect(),
             fonts,
             open: false,
+            fade: Fade::new(motion::FAST),
             previous: None,
             highlighted: 0,
             scroll: UniformListScrollHandle::new(),
@@ -101,6 +103,11 @@ impl FontPicker {
         cx.notify();
     }
 
+    pub fn hide(&mut self) {
+        self.open = false;
+        self.previous = None;
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         match self.previous.take() {
@@ -119,7 +126,7 @@ impl FontPicker {
 }
 
 impl Render for FontPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let current = self.current(cx);
         let line = px(settings::here(cx).ui_line(1.5) + 4.0);
@@ -185,20 +192,21 @@ impl Render for FontPicker {
         )
         .track_scroll(&self.scroll)
         .h(line * count.clamp(1, VISIBLE_ROWS) as f32);
+        let root = div().relative().w_full().child(field);
+        let Some(pose) = self.fade.follow(self.open, window, cx) else { return root };
         let dropdown = div()
             .id("font-dropdown")
             .occlude()
             .bg(theme.elevated)
             .border_1()
             .border_color(theme.border)
-            .on_mouse_down_out(cx.listener(|picker, _, window, cx| picker.close(window, cx)))
+            .when(pose.open, |this| {
+                this.on_mouse_down_out(cx.listener(|picker, _, window, cx| picker.close(window, cx)))
+            })
             .when(count == 0, |this| this.child(div().px(px(8.0)).text_color(theme.faint).child("no fonts match")))
             .when(count > 0, |this| this.child(list));
-        let dropdown = div().absolute().top(relative(1.0)).left_0().w_full().mt(px(2.0)).child(dropdown.appear(
-            "font-appear",
-            motion::FAST,
-            -motion::NEAR,
-        ));
-        div().relative().w_full().child(field).when(self.open, |this| this.child(deferred(dropdown).with_priority(2)))
+        let dropdown =
+            div().absolute().top(relative(1.0)).left_0().w_full().mt(px(2.0)).child(pose.show(dropdown, -motion::NEAR));
+        root.child(deferred(dropdown).with_priority(2))
     }
 }

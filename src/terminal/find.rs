@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::icons;
+use crate::motion;
 use crate::session::Session;
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
@@ -62,7 +63,8 @@ impl Session {
     }
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view.find = None;
+        let count = self.found_count();
+        self.view.find_left = self.view.find.take().map(|find| (find, count));
         self.chat.found.clear();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -137,9 +139,14 @@ impl Session {
         }
     }
 
-    pub fn find_bar(&self, find: &Find, cx: &mut Context<Self>) -> AnyElement {
+    pub fn find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pose = self.view.find_fade.follow(self.view.find.is_some(), window, cx);
+        if pose.is_none_or(|pose| pose.open) {
+            self.view.find_left = None;
+        }
+        let left = self.view.find_left.as_ref().map(|(find, count)| (find, *count));
+        let (find, count) = self.view.find.as_ref().map(|find| (find, self.found_count())).or(left)?;
         let theme = ui::theme(cx);
-        let count = self.found_count();
         let label = if count == 0 {
             "0/0".to_string()
         } else {
@@ -148,11 +155,9 @@ impl Session {
         let button = |id: &'static str, glyph: &'static str| {
             div().id(id).px(px(4.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
         };
-        div()
-            .absolute()
-            .top(px(4.0))
-            .right(px(12.0))
-            .w(px(320.0))
+        let place = div().absolute().top(px(4.0)).right(px(12.0)).w(px(320.0));
+        let bar = div()
+            .w_full()
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -175,8 +180,8 @@ impl Session {
             .child(
                 button("find-close", icons::CLOSE)
                     .on_click(cx.listener(|session, _, window, cx| session.close_find(window, cx))),
-            )
-            .into_any_element()
+            );
+        Some(place.child(pose?.show(bar, -motion::NEAR)).into_any_element())
     }
 }
 

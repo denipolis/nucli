@@ -26,6 +26,7 @@ pub struct Dialog {
     pub workspace: String,
     pub step: Step,
     pub error: Option<String>,
+    code: Option<String>,
     opened: bool,
     input: Entity<TextInput>,
     focus: FocusHandle,
@@ -125,6 +126,7 @@ impl Uplink {
                     workspace: workspace.to_string(),
                     step: Step::Connect,
                     error: None,
+                    code: None,
                     opened,
                     input,
                     focus: cx.focus_handle(),
@@ -139,8 +141,9 @@ impl Uplink {
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.take() else { return };
-        match dialog.step {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        dialog.code = self.pairing().map(|(code, ..)| code);
+        match &dialog.step {
             Step::Asked { answer, .. } => {
                 let _ = answer.send(None);
             }
@@ -153,6 +156,7 @@ impl Uplink {
                 let _ = handle.update(cx, |view, window, cx| view.focus_current(window, cx));
             });
         }
+        self.dialog_left = Some(dialog);
         cx.notify();
     }
 
@@ -405,7 +409,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
         )
         .into_any_element(),
     ];
-    if let Some((code, ..)) = uplink.pairing() {
+    if let Some(code) = uplink.pairing().map(|(code, ..)| code).or_else(|| dialog.code.clone()) {
         let excluded = &settings::get(cx).uplink.excluded_networks;
         let addresses = uplink.port().map(|port| invite::local_addresses(port, excluded)).unwrap_or_default();
         let link = invite::link(&code, uplink.identity(), &addresses);
@@ -638,10 +642,14 @@ fn actions(step: &Step, theme: &Theme) -> Div {
     }
 }
 
-pub fn render(view: &WorkspaceView, cx: &App) -> Option<AnyElement> {
+pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<AnyElement> {
     let entity = super::uplink(cx)?;
     let uplink = entity.read(cx);
-    let dialog = uplink.dialog.as_ref().filter(|dialog| dialog.workspace == view.workspace)?;
+    let here = |dialog: &&Dialog| dialog.workspace == view.workspace;
+    let dialog = uplink.dialog.as_ref().filter(here);
+    let left = uplink.dialog_left.as_ref().filter(here);
+    let pose = view.pairing_fade.follow(dialog.is_some(), window, cx)?;
+    let dialog = dialog.or(left)?;
     let theme = ui::theme(cx);
     let mut body = match &dialog.step {
         Step::Connect => connect(dialog, uplink, cx, &theme),
@@ -661,8 +669,10 @@ pub fn render(view: &WorkspaceView, cx: &App) -> Option<AnyElement> {
         .flex()
         .flex_col()
         .bg(theme.background)
-        .track_focus(&dialog.focus)
-        .on_key_down(move |event, _, cx| keys.update(cx, |uplink, cx| uplink.key_down(event, cx)))
+        .when(pose.open, |this| {
+            this.track_focus(&dialog.focus)
+                .on_key_down(move |event, _, cx| keys.update(cx, |uplink, cx| uplink.key_down(event, cx)))
+        })
         .when(cfg!(target_os = "macos"), |this| {
             this.child(
                 div()
@@ -705,5 +715,5 @@ pub fn render(view: &WorkspaceView, cx: &App) -> Option<AnyElement> {
                 .child(actions(&dialog.step, &theme)),
         );
     let place = div().absolute().top_0().left_0().size_full();
-    Some(place.child(page.appear("pairing-appear", motion::BASE, px(0.0))).into_any_element())
+    Some(place.child(pose.show(page, px(0.0))).into_any_element())
 }

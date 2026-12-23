@@ -87,7 +87,8 @@ pub fn sample(sheet: &mut Sheet, window: &Window, cx: &gpui::App) {
                     .child(div().whitespace_nowrap().child(StyledText::new(SharedString::from(text)).with_runs(runs))),
             )
     });
-    sheet.body.push(
+    sheet.place(
+        "sample",
         div()
             .my(px(8.0))
             .py(px(4.0))

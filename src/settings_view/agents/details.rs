@@ -61,15 +61,9 @@ pub fn details(
         .min_w_0()
         .h_full()
         .child(div().flex_none().px(px(margin)).pt(px(8.0)).child(header))
-        .child(
-            div()
-                .id("agent-details")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&sheet.scroll)
-                .child(div().flex().flex_col().w(px(inner)).mx(px(margin)).pb(px(20.0)).children(body)),
-        )
+        .child(div().id("agent-details").flex_1().min_h_0().overflow_y_scroll().track_scroll(&sheet.scroll).child(
+            div().flex().flex_col().w(px(inner)).mx(px(margin)).pb(px(20.0)).child(sheet.lane.mark()).children(body),
+        ))
         .child(footer(sheet, agent, margin))
         .into_any_element()
 }

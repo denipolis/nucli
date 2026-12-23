@@ -10,7 +10,7 @@ use gpui::{
 use crate::icons;
 use crate::limit;
 use crate::menu;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Pose};
 use crate::settings;
 use crate::theme::Theme;
 use crate::ui;
@@ -113,14 +113,14 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 view.open_menu(event.position, items, cx);
             }),
         );
-    if open {
+    if let Some(pose) = view.usage_fade.pose() {
         let width = (f32::from(window.viewport_size().width) - PANEL_MARGIN).min(PANEL_WIDTH);
-        element = element.child(div().absolute().right_0().bottom_0().child(panel(&rows, width, now, cx)));
+        element = element.child(div().absolute().right_0().bottom_0().child(panel(&rows, pose, width, now, cx)));
     }
     Some(element.into_any_element())
 }
 
-fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn panel(rows: &[Row], pose: Pose, width: f32, now: SystemTime, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let high = settings::get(cx).limits.high();
     let label_width = rows
@@ -138,10 +138,12 @@ fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceVi
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
-        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-            view.usage_open = false;
-            cx.notify();
-        }))
+        .when(pose.open, |this| {
+            this.on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.usage_open = false;
+                cx.notify();
+            }))
+        })
         .child(
             div()
                 .flex()
@@ -162,7 +164,7 @@ fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceVi
             .anchor(Anchor::TopRight)
             .offset(point(px(0.0), px(1.0)))
             .snap_to_window_with_margin(px(8.0))
-            .child(div().child(list.appear("usage-appear", motion::FAST, -motion::NEAR))),
+            .child(div().child(pose.show(list, -motion::NEAR))),
     )
     .with_priority(2)
     .into_any_element()

@@ -38,6 +38,8 @@ pub struct ViewState {
     pub theme: Option<Rc<Theme>>,
     pub mouse_button: Option<u8>,
     pub find: Option<Find>,
+    pub(super) find_left: Option<(Find, usize)>,
+    pub(super) find_fade: motion::Fade,
     pub hover: Option<Link>,
     pub preview: Option<Size<Pixels>>,
     pub cursor_hidden: bool,
@@ -745,7 +747,7 @@ impl Render for Session {
             return crate::chat::render(self, window, cx);
         }
         let theme = self.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
-        let bar = self.view.find.as_ref().map(|find| self.find_bar(find, cx));
+        let bar = self.find_bar(window, cx);
         let preview = self.image_preview(window, &theme);
         div()
             .relative()

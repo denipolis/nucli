@@ -214,7 +214,8 @@ pub fn keys(view: &mut WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Worksp
             .on_click(cx.listener(|view, _, window, cx| record(view, Target::Search, window, cx)))
             .into_any_element(),
     };
-    sheet.body.push(
+    sheet.place(
+        "key-filter",
         div()
             .flex()
             .flex_wrap()

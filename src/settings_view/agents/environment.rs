@@ -190,7 +190,8 @@ fn variable(
             let (owner, slot) = (owner.clone(), slot.clone());
             move |view, _, _, cx| remove(view, &owner, &slot, cx)
         })));
-    sheet.body.push(
+    sheet.place(
+        row.clone(),
         div()
             .child(line)
             .children(error.map(|error| div().pl(px(12.0)).pb(px(4.0)).text_color(theme.red).child(error)))

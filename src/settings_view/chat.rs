@@ -63,7 +63,8 @@ pub fn sample(sheet: &mut Sheet, cx: &App) {
     let theme = crate::ui::theme_of(sheet.scope(), cx);
     let (size, line) = own.chat_text();
     let rows = crate::chat::sample(&messages(), own.chat, size, &theme);
-    sheet.body.push(
+    sheet.place(
+        "sample",
         div()
             .my(px(8.0))
             .flex()

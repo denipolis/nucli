@@ -4628,7 +4628,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .min_h_0();
     let status = status(session, &lines, &theme, cx);
     let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
-    let latest_born = session.chat.entering.show(enter::Part::Latest, behind);
+    let latest = behind.then_some(unseen);
+    let latest = session.chat.entering.latest.follow(latest.as_ref(), |_, _| true, window, cx);
     let agent = crate::chat_agent::body(session, &theme, cx);
     let agent_born = session.chat.entering.show(enter::Part::Agent, agent.is_some());
     let fresh = session.chat.fresh();
@@ -4676,7 +4677,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         cx.notify();
                     }))
             }))
-            .when(behind, |this| {
+            .when_some(latest, |this, (unseen, pose)| {
                 let button = div()
                     .id(SharedString::from(format!("chat-latest-{}", session.id)))
                     .px(px(8.0))
@@ -4694,8 +4695,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         session.chat.unseen = 0;
                         cx.notify();
                     }));
-                let shown = crate::motion::born(div(), latest_born, crate::motion::FAST, px(0.0)).child(button);
-                this.child(div().absolute().bottom(px(12.0)).right(px(14.0)).child(shown))
+                this.child(div().absolute().bottom(px(12.0)).right(px(14.0)).child(pose.show(button, px(0.0))))
             })
             .into_any_element()
     };
@@ -4764,8 +4764,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     session.chat.entering.show(enter::Part::Reply, replying);
     session.chat.entering.show(enter::Part::Attachments, attached);
     session.chat.entering.show(enter::Part::Completion, session.chat.completion.is_some());
-    let selecting = session.chat.selection.menu.is_some() && session.chat.selection.ordered().is_some();
-    session.chat.entering.show(enter::Part::Selection, selecting);
+    let selecting = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some());
+    let selecting = session.chat.entering.selection.follow(selecting.as_ref(), |old, new| old == new, window, cx);
     let input = match card {
         Some(card) => card,
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
@@ -4888,9 +4888,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .on_action(cx.listener(|session, _: &crate::text_input::Copy, _, cx| session.copy_selection(cx)))
                 .on_action(cx.listener(|session, _: &crate::commands::Copy, _, cx| session.copy_selection(cx)))
                 .child(column)
-                .children(selection_menu(session, &theme, cx)),
+                .children(selecting.map(|(position, pose)| selection_menu(position, pose, &theme, cx))),
         )
-        .children(session.view.find.as_ref().map(|find| session.find_bar(find, cx)))
+        .children(session.find_bar(window, cx))
         .key_context("Chat")
         .on_action(cx.listener(|session, _: &PageUp, _, cx| page(session, false, cx)))
         .on_action(cx.listener(|session, _: &PageDown, _, cx| page(session, true, cx)))
@@ -4902,8 +4902,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .into_any_element()
 }
 
-fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
-    let position = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some())?;
+fn selection_menu(
+    position: gpui::Point<gpui::Pixels>,
+    pose: crate::motion::Pose,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Session>,
+) -> AnyElement {
     let button = |glyph: &str, name: &'static str| {
         div()
             .id(name)
@@ -4926,19 +4930,11 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
                 .on_click(cx.listener(|session, _, window, cx| session.reply_selection(window, cx))),
         )
         .child(button(icons::COPY, "copy").on_click(cx.listener(|session, _, _, cx| session.copy_selection(cx))));
-    let anchored =
-        gpui::anchored().position(position + gpui::point(px(0.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(
-            div().child(
-                crate::motion::born(
-                    div(),
-                    session.chat.entering.born(enter::Part::Selection),
-                    crate::motion::FAST,
-                    crate::motion::NEAR,
-                )
-                .child(menu),
-            ),
-        );
-    Some(gpui::deferred(anchored).with_priority(1).into_any_element())
+    let anchored = gpui::anchored()
+        .position(position + gpui::point(px(0.0), px(14.0)))
+        .snap_to_window_with_margin(px(8.0))
+        .child(div().child(pose.show(menu, -crate::motion::NEAR)));
+    gpui::deferred(anchored).with_priority(1).into_any_element()
 }
 
 const FRESH_COLUMN: f32 = 720.0;

@@ -11,7 +11,7 @@ use super::{Editor, FindState, Pos, Row};
 use crate::find::{self, Hit, Query};
 use crate::git::LineKind;
 use crate::icons;
-use crate::motion::{self, Appear};
+use crate::motion;
 use crate::settings;
 use crate::store;
 use crate::text_input::{InputEvent, TextInput};
@@ -77,8 +77,12 @@ pub(crate) fn find_button(id: &'static str, glyph: &'static str, hint: &'static 
 }
 
 impl Editor {
-    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let find = self.find.as_ref()?;
+    pub(super) fn find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pose = self.find_fade.follow(self.find.is_some(), window, cx);
+        if pose.is_none_or(|pose| pose.open) {
+            self.find_left = None;
+        }
+        let (find, pose) = self.find.as_ref().or(self.find_left.as_ref()).zip(pose)?;
         let theme = ui::theme(cx);
         let options = find_options(cx);
         let size = settings::here(cx).ui_font_size();
@@ -196,7 +200,7 @@ impl Editor {
             .child(fields)
             .child(column().flex_none().child(top).children(bottom));
         let place = div().absolute().top(px(4.0)).right(px(12.0)).w(px(540.0)).max_w(gpui::relative(0.95));
-        Some(place.child(bar.appear("find-appear", motion::FAST, -motion::NEAR)).into_any_element())
+        Some(place.child(pose.show(bar, -motion::NEAR)).into_any_element())
     }
 
     fn find_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -234,7 +238,8 @@ impl Editor {
             });
         let replace = replace && self.is_editable();
         if self.find.is_none() {
-            self.find = Some(self.new_find(window, cx));
+            let left = self.find_left.take().filter(|_| self.find_fade.pose().is_some());
+            self.find = Some(left.unwrap_or_else(|| self.new_find(window, cx)));
         }
         let Some(find) = self.find.as_mut() else { return };
         find.show_replace |= replace;
@@ -305,7 +310,7 @@ impl Editor {
     }
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find = None;
+        self.find_left = self.find.take();
         window.focus(&self.focus, cx);
         cx.notify();
     }

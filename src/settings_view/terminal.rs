@@ -95,7 +95,8 @@ pub fn sample(sheet: &mut Sheet, window: &Window, cx: &App) {
     let current = sheet.scope().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
     let (_, cell) = crate::terminal::view::cell_of(current, window);
     let height = cell.height * SAMPLE_ROWS as f32 + px(current.terminal.padding.points().1 * 2.0);
-    sheet.body.push(
+    sheet.place(
+        "sample",
         div()
             .my(px(8.0))
             .border_1()
@@ -387,7 +388,8 @@ fn shell_row(
             .pb(px(6.0))
             .child(div().flex_1().min_w_0().child(env_box(input, 2.0, sheet)))
     });
-    sheet.body.push(div().flex().flex_col().child(line).children(block).into_any_element());
+    sheet
+        .place(format!("shell-{}", shell.name), div().flex().flex_col().child(line).children(block).into_any_element());
     let first = format!("{row}.name");
     sheet.lines.push(Line {
         id: row,

@@ -18,7 +18,7 @@ use super::{commit_all, focus, offer_undo};
 use crate::agent_kind::AGENTS;
 use crate::agents::{AgentKind, AgentProfile};
 use crate::menu;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Appear, Pose};
 use crate::palette::{Item, Palette};
 use crate::sidebar::DragPreview;
 use crate::store::{self, Launcher};
@@ -57,6 +57,14 @@ pub struct State {
     revealed: HashSet<usize>,
     list: ScrollHandle,
     details: ScrollHandle,
+    trail: motion::Trail<Entry>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    agent: AgentProfile,
+    index: usize,
+    off: bool,
 }
 
 impl State {
@@ -324,12 +332,19 @@ pub fn page(
     let in_details = selected.starts_with("agents.");
     state.open |= in_details;
     let details_open = state.open && chosen.is_some();
+    let entry = |(index, agent): (usize, &AgentProfile)| {
+        let off = settings::get(cx).hides(&agent.name);
+        Entry { agent: agent.clone(), index, off }
+    };
+    let (off, mut entries): (Vec<_>, Vec<_>) = agents.iter().enumerate().map(entry).partition(|entry| entry.off);
+    entries.extend(off);
+    let entries = state.trail.follow(&entries, |a, b| a.agent.name == b.agent.name, window, cx);
     let (list_scroll, details_scroll) = (state.list.clone(), state.details.clone());
     let mut panes = div().flex().size_full();
     if !narrow || !details_open {
         sheet.scroll = list_scroll;
         let shown = chosen.as_ref().map(|agent| agent.name.as_str());
-        let list = list(sheet, &agents, shown.filter(|_| !narrow), cx);
+        let list = list(sheet, &agents, entries, shown.filter(|_| !narrow), cx);
         panes = panes.child(
             list.map(|this| if narrow { this.flex_1() } else { this.flex_none().w(px(char * LIST)).border_r_1() }),
         );
@@ -347,6 +362,7 @@ pub fn page(
         panes = panes.child(match chosen.zip(slot) {
             Some((agent, slot)) => {
                 let id = SharedString::from(format!("agent-details-{}", agent.name));
+                sheet.lane = motion::lane(SharedString::from(format!("{id}-rows")), false, window, cx);
                 let details = details::details(view, sheet, (&agent, &slot), width, narrow, window, cx);
                 div().flex().flex_1().min_w_0().child(details).appear(id, motion::BASE, motion::NEAR).into_any_element()
             }
@@ -366,6 +382,7 @@ pub fn page(
 fn list(
     sheet: &mut Sheet,
     agents: &[AgentProfile],
+    entries: Vec<(Entry, Option<Pose>)>,
     chosen: Option<&str>,
     cx: &mut Context<WorkspaceView>,
 ) -> gpui::Div {
@@ -403,8 +420,14 @@ fn list(
         .child(icon("agents-add", icons::ADD, "Add an agent", &theme).on_click(
             cx.listener(|view, event: &gpui::ClickEvent, window, cx| add_menu(view, event.position(), window, cx)),
         ));
-    let mut body =
-        div().id("agents-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&sheet.scroll).pb(px(14.0));
+    let mut body = div()
+        .id("agents-list")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&sheet.scroll)
+        .pb(px(14.0))
+        .child(sheet.lane.mark());
     if let Some(fault) = settings::fault(None, &["agents"], cx) {
         body = body.child(
             div()
@@ -417,8 +440,6 @@ fn list(
                 .child(div().text_color(theme.muted).child(fault)),
         );
     }
-    let settings = settings::get(cx).clone();
-    let (off, on): (Vec<_>, Vec<_>) = agents.iter().enumerate().partition(|(_, agent)| settings.hides(&agent.name));
     let title = |title: &'static str| {
         div()
             .flex()
@@ -430,19 +451,24 @@ fn list(
             .child(div().flex_none().text_color(theme.faint).child(title))
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
     };
-    for (index, agent) in on {
-        let line = entry(sheet, agent, index, chosen == Some(&agent.name), false, cx);
-        body = body.child(arrive(agent, index, line));
-    }
-    if !off.is_empty() {
-        body = body.child(title("Off"));
-        for (index, agent) in off {
-            let line = entry(sheet, agent, index, chosen == Some(&agent.name), true, cx);
-            body = body.child(arrive(agent, index, line));
+    let mut headed = false;
+    for (known, leaving) in entries {
+        let name = &known.agent.name;
+        if known.off && leaving.is_none() && !std::mem::replace(&mut headed, true) {
+            body = body.child(sheet.lane.item("off", title("Off")));
         }
+        let lines = sheet.lines.len();
+        let line = entry(sheet, &known.agent, known.index, chosen == Some(name), known.off, cx);
+        body = match leaving {
+            Some(pose) => {
+                sheet.lines.truncate(lines);
+                body.child(pose.over(line))
+            }
+            None => body.child(sheet.lane.item(row(name), line)),
+        };
     }
     if !found.is_empty() {
-        body = body.child(title("Found on this computer"));
+        body = body.child(sheet.lane.item("found", title("Found on this computer")));
         for (index, profile) in found.into_iter().enumerate() {
             let id = SharedString::from(format!("found:{index}"));
             let selected = sheet.selected.as_ref() == Some(&id);
@@ -454,6 +480,7 @@ fn list(
                 .hover(|style| style.bg(theme.hover).text_color(theme.text))
                 .child(div().flex_none().text_color(theme.accent).child(icons::ADD))
                 .tooltip(ui::tooltip("Add this agent"));
+            let key = format!("found-{} {}", profile.name, account(&profile));
             let add = Rc::new(move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
                 add_found(view, &profile, window, cx)
             });
@@ -469,15 +496,11 @@ fn list(
                 }),
                 reset: None,
             });
-            body = body.child(line.on_click(cx.listener(move |view, _, window, cx| add(view, window, cx))));
+            let line = line.on_click(cx.listener(move |view, _, window, cx| add(view, window, cx)));
+            body = body.child(sheet.lane.item(key, line));
         }
     }
     div().flex().flex_col().h_full().min_w_0().border_color(theme.border).child(head).child(body)
-}
-
-fn arrive(agent: &AgentProfile, index: usize, line: AnyElement) -> impl IntoElement {
-    let id = SharedString::from(format!("agent-row-{}-{index}", agent.name));
-    div().child(line).appear(id, motion::BASE, px(0.0))
 }
 
 fn cells(sheet: &Sheet, glyph: &'static str, color: gpui::Hsla, name: &str, detail: String) -> gpui::Div {

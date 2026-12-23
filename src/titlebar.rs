@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::commands;
 use crate::icons;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Appear, Pose};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
 use crate::store::PROGRESS_DELAY;
@@ -149,6 +149,7 @@ fn messages(view: &WorkspaceView, cx: &App) -> Vec<String> {
 
 fn dropdown(
     view: &WorkspaceView,
+    pose: Pose,
     messages: &[String],
     agents: &[AgentRow],
     cx: &mut Context<WorkspaceView>,
@@ -165,10 +166,12 @@ fn dropdown(
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
-        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-            view.status_open = false;
-            cx.notify();
-        }));
+        .when(pose.open, |this| {
+            this.on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.status_open = false;
+                cx.notify();
+            }))
+        });
     for message in messages {
         list = list.child(
             div()
@@ -246,7 +249,7 @@ fn dropdown(
             .anchor(Anchor::TopRight)
             .offset(point(px(0.0), px(1.0)))
             .snap_to_window_with_margin(px(8.0))
-            .child(div().child(list.appear("status-appear", motion::FAST, -motion::NEAR))),
+            .child(div().child(pose.show(list, -motion::NEAR))),
     )
     .with_priority(2)
     .into_any_element()
@@ -257,7 +260,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let line = div().flex().flex_1().w_0().h_full().justify_end().min_w_0();
     let messages = messages(view, cx);
     let agents = agents(view, cx);
-    if messages.is_empty() && agents.is_empty() && !view.status_open {
+    if messages.is_empty() && agents.is_empty() && view.status_fade.pose().is_none() {
         return line;
     }
     let spinner = icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()];
@@ -316,8 +319,8 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
                 chip.children(count(Status::Idle, icons::DOT, theme.muted, "idle"))
             });
     }
-    if view.status_open {
-        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(view, &messages, &agents, cx)));
+    if let Some(pose) = view.status_fade.pose() {
+        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(view, pose, &messages, &agents, cx)));
     }
     line.child(chip)
 }

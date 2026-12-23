@@ -6,11 +6,12 @@ use gpui::{
 };
 
 use crate::icons;
-use crate::motion::{self, Appear};
+use crate::motion::{self, Fade};
 use crate::settings;
 use crate::ui;
+use crate::window::WorkspaceView;
 
-struct Prompt {
+pub struct Prompt {
     level: PromptLevel,
     message: SharedString,
     detail: Option<SharedString>,
@@ -18,6 +19,8 @@ struct Prompt {
     selected: usize,
     cancel: usize,
     focus: FocusHandle,
+    answered: bool,
+    fade: Fade,
 }
 
 impl EventEmitter<PromptResponse> for Prompt {}
@@ -29,6 +32,10 @@ impl Focusable for Prompt {
 }
 
 impl Prompt {
+    pub fn gone(&self) -> bool {
+        self.answered && self.fade.pose().is_none()
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let count = self.actions.len().max(1);
         match event.keystroke.key.as_str() {
@@ -46,7 +53,8 @@ impl Prompt {
 }
 
 impl Render for Prompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(pose) = self.fade.follow(!self.answered, window, cx) else { return div().into_any_element() };
         let theme = ui::theme(cx);
         let size = settings::here(cx).ui_font_size();
         let (label, color) = match self.level {
@@ -70,7 +78,28 @@ impl Render for Prompt {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(index)))),
             );
         }
-        div()
+        let page = div()
+            .w(px(440.0))
+            .bg(theme.elevated)
+            .border_1()
+            .border_color(color)
+            .child(div().px(px(10.0)).bg(color).text_color(theme.on_accent).child(label))
+            .child(
+                div()
+                    .p(px(10.0))
+                    .child(self.message.clone())
+                    .children(self.detail.clone().map(|detail| div().mt(px(6.0)).text_color(theme.muted).child(detail)))
+                    .child(buttons)
+                    .child(div().mt(px(8.0)).text_color(theme.faint).child(format!(
+                        "{} move  {} choose {}  {} cancel {}",
+                        icons::KEY_UP_DOWN,
+                        icons::CHECK,
+                        icons::KEY_ENTER,
+                        icons::CLOSE,
+                        icons::KEY_ESC
+                    ))),
+            );
+        let shade = div()
             .id("prompt")
             .size_full()
             .flex()
@@ -81,37 +110,9 @@ impl Render for Prompt {
             .text_size(px(size))
             .line_height(px(settings::here(cx).ui_line(1.5)))
             .text_color(theme.text)
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .child(
-                div()
-                    .w(px(440.0))
-                    .bg(theme.elevated)
-                    .border_1()
-                    .border_color(color)
-                    .child(div().px(px(10.0)).bg(color).text_color(theme.on_accent).child(label))
-                    .child(
-                        div()
-                            .p(px(10.0))
-                            .child(self.message.clone())
-                            .children(
-                                self.detail
-                                    .clone()
-                                    .map(|detail| div().mt(px(6.0)).text_color(theme.muted).child(detail)),
-                            )
-                            .child(buttons)
-                            .child(div().mt(px(8.0)).text_color(theme.faint).child(format!(
-                                "{} move  {} choose {}  {} cancel {}",
-                                icons::KEY_UP_DOWN,
-                                icons::CHECK,
-                                icons::KEY_ENTER,
-                                icons::CLOSE,
-                                icons::KEY_ESC
-                            ))),
-                    )
-                    .appear("prompt-appear", motion::BASE, -motion::NEAR),
-            )
-            .dim("prompt-dim", 0.45)
+            .when(pose.open, |this| this.track_focus(&self.focus).on_key_down(cx.listener(Self::key_down)))
+            .child(pose.place(page, -motion::NEAR));
+        pose.veil(pose.dim(shade, 0.45)).into_any_element()
     }
 }
 
@@ -134,6 +135,21 @@ pub fn build(
         selected: 0,
         cancel,
         focus: cx.focus_handle(),
+        answered: false,
+        fade: Fade::new(motion::BASE),
     });
+    let place = window.window_handle();
+    cx.subscribe(&prompt, move |prompt, _: &PromptResponse, cx| {
+        prompt.update(cx, |prompt, _| prompt.answered = true);
+        let _ = place.update(cx, |_, window, cx| {
+            if let Some(view) = window.root::<WorkspaceView>().flatten() {
+                view.update(cx, |view, cx| {
+                    view.prompt_left = Some(prompt);
+                    cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
     handle.with_view(prompt, window, cx)
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu::{self, Run};
-use crate::motion::{self, Appear};
+use crate::motion::{self, Appear, Lane};
 use crate::settings;
 use crate::settings_list::{Control, Page, Setting, found, number_text, spot, terms};
 use crate::text_input::TextInput;
@@ -85,6 +85,7 @@ pub struct Sheet {
     pub fields: Vec<SharedString>,
     pub opened: std::collections::HashSet<SharedString>,
     pub body: Vec<AnyElement>,
+    pub lane: Lane,
 }
 
 impl Sheet {
@@ -107,35 +108,35 @@ impl Sheet {
     pub fn heading(&mut self, title: impl Into<SharedString>, icons: Vec<AnyElement>) {
         let first = self.body.is_empty();
         let theme = &self.theme;
-        self.body.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .h(px(self.grid.row()))
-                .when(!first, |this| this.mt(px(self.grid.line * 0.7)))
-                .child(div().flex_none().text_color(theme.faint).child(title.into()))
-                .child(div().flex_1().h(px(1.0)).bg(theme.border))
-                .children(icons)
-                .into_any_element(),
-        );
+        let title = title.into();
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(self.grid.row()))
+            .when(!first, |this| this.mt(px(self.grid.line * 0.7)))
+            .child(div().flex_none().text_color(theme.faint).child(title.clone()))
+            .child(div().flex_1().h(px(1.0)).bg(theme.border))
+            .children(icons);
+        self.place(format!("heading-{title}"), line);
     }
 
     pub fn text(&mut self, text: impl Into<SharedString>, color: Hsla) {
-        self.body.push(
-            div()
-                .pl(px(12.0))
-                .py(px(4.0))
-                .max_w(px(self.grid.char * 90.0))
-                .text_color(color)
-                .child(text.into())
-                .into_any_element(),
-        );
+        let text = text.into();
+        let line =
+            div().pl(px(12.0)).py(px(4.0)).max_w(px(self.grid.char * 90.0)).text_color(color).child(text.clone());
+        self.place(text, line);
+    }
+
+    pub fn place(&mut self, key: impl Into<SharedString>, element: impl IntoElement) {
+        let element = self.lane.item(key, element);
+        self.body.push(element.into_any_element());
     }
 
     pub fn push(&mut self, row: Row, cx: &Context<WorkspaceView>) {
+        let key = SharedString::from(format!("row-{}", row.id));
         let element = row.render(self, cx);
-        self.body.push(element);
+        self.place(key, element);
     }
 }
 
@@ -243,7 +244,7 @@ impl Row {
         self
     }
 
-    fn render(self, sheet: &mut Sheet, cx: &Context<WorkspaceView>) -> AnyElement {
+    fn render(self, sheet: &mut Sheet, cx: &Context<WorkspaceView>) -> Div {
         let (theme, grid) = (sheet.theme.clone(), sheet.grid);
         let selected = sheet.selected.as_ref() == Some(&self.id);
         let locked = sheet.locked;
@@ -334,18 +335,14 @@ impl Row {
             reset: self.reset.filter(|_| !locked).map(|(_, reset)| reset),
         });
         let block_id = SharedString::from(format!("{group}-block"));
-        let row = div()
+        div()
             .flex()
             .flex_col()
             .when(self.dim && !selected, |this| this.opacity(0.6).hover(|style| style.opacity(1.0)))
             .child(line)
             .children(self.block.map(|block| {
                 div().pl(px(12.0)).pt(px(4.0)).pb(px(8.0)).child(block).appear(block_id, motion::BASE, px(0.0))
-            }));
-        if sheet.searching {
-            return row.into_any_element();
-        }
-        div().child(row).appear(group, motion::BASE, px(0.0)).into_any_element()
+            }))
     }
 }
 

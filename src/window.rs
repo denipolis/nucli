@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::menu::{self, Menu};
-use crate::motion::{self, Appear};
+use crate::motion::{self, Fade, Kept};
 use crate::palette::{Palette, PaletteEvent};
 use crate::persist::{Selected, View};
 use crate::session::Session;
@@ -29,15 +29,20 @@ pub struct WorkspaceView {
     pub focus: FocusHandle,
     pub filters: HashMap<View, Entity<TextInput>>,
     pub rename: Option<(Rename, Entity<TextInput>)>,
-    pub menu: Option<Menu>,
+    pub menu: Option<Rc<Menu>>,
+    menu_kept: Kept<Rc<Menu>>,
     pub palette: Option<Entity<Palette>>,
+    palette_kept: Kept<Entity<Palette>>,
+    pub prompt_left: Option<Entity<crate::prompt::Prompt>>,
     pub review_dialog: Option<crate::review::Dialog>,
     pub pointed: Option<String>,
     pub press: Option<(crate::hold::Launch, std::time::Instant)>,
     pub title_menu: Option<usize>,
     pub title_menu_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     pub status_open: bool,
+    pub status_fade: Fade,
     pub usage_open: bool,
+    pub usage_fade: Fade,
     pub prompt_text: String,
     pub switcher: Option<crate::switcher::Switcher>,
     pub panel: crate::panel::PanelState,
@@ -52,6 +57,9 @@ pub struct WorkspaceView {
     pub dragging_titlebar: bool,
     pub shown_tab: Option<String>,
     pub settings: Option<crate::settings_view::SettingsPage>,
+    pub settings_left: Option<crate::settings_view::SettingsPage>,
+    pub settings_fade: Fade,
+    pub pairing_fade: Fade,
     pub nucleus_strip: gpui::ScrollHandle,
     pub board: crate::board_view::Board,
     pub idea_details: std::collections::HashSet<String>,
@@ -224,14 +232,19 @@ impl WorkspaceView {
             filters,
             rename: None,
             menu: None,
+            menu_kept: Kept::new(motion::FAST),
             palette: None,
+            palette_kept: Kept::new(motion::BASE),
+            prompt_left: None,
             review_dialog: None,
             pointed: None,
             press: None,
             title_menu: None,
             title_menu_bounds: Default::default(),
             status_open: false,
+            status_fade: Fade::new(motion::FAST),
             usage_open: false,
+            usage_fade: Fade::new(motion::FAST),
             prompt_text: String::new(),
             switcher: None,
             panel: Default::default(),
@@ -246,6 +259,9 @@ impl WorkspaceView {
             dragging_titlebar: false,
             shown_tab: None,
             settings: None,
+            settings_left: None,
+            settings_fade: Fade::new(motion::BASE),
+            pairing_fade: Fade::new(motion::BASE),
             nucleus_strip: Default::default(),
             board: crate::board_view::Board::new(cx),
             idea_details: Default::default(),
@@ -384,7 +400,7 @@ impl WorkspaceView {
     }
 
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<menu::Item>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { position, items });
+        self.menu = Some(Rc::new(Menu { position, items }));
         cx.notify();
     }
 
@@ -495,6 +511,8 @@ impl Render for WorkspaceView {
         if self.state(cx).is_none() {
             return div().into_any_element();
         }
+        self.status_fade.follow(self.status_open, window, cx);
+        self.usage_fade.follow(self.usage_open, window, cx);
         let nucleus = crate::nucleus::shown(self, cx);
         let tabs = nucleus.then(|| crate::nucleus_tabs::render(self, cx));
         let body = if nucleus {
@@ -513,7 +531,7 @@ impl Render for WorkspaceView {
                 .into_any_element();
             crate::docks_view::render(self, viewport, window, cx)
         };
-        let settings = self.settings.is_some().then(|| crate::settings_view::render(self, window, cx));
+        let settings = crate::settings_view::layer(self, window, cx);
         let mut root = div()
             .id("workspace")
             .key_context("Workspace")
@@ -565,14 +583,16 @@ impl Render for WorkspaceView {
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {
             root = root.children(resize_edges());
         }
-        if let Some(menu) = &self.menu {
-            root = root.child(menu::render(menu, cx));
+        let menu = self.menu_kept.follow(self.menu.as_ref(), |old, new| old.position == new.position, window, cx);
+        if let Some((menu, pose)) = menu {
+            root = root.child(menu::render(&menu, pose, cx));
         }
-        if let Some(palette) = &self.palette {
-            let content = div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(palette.clone())
-                .appear("palette-appear", motion::BASE, -motion::NEAR);
+        let place = |palette: &Entity<Palette>| palette.read(cx).anchor;
+        let palette = self.palette_kept.follow(self.palette.as_ref(), |old, new| place(old) == place(new), window, cx);
+        if let Some((palette, pose)) = palette {
+            let content =
+                div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette.clone());
+            let content = pose.place(content, -motion::NEAR);
             let content = div().child(content);
             let backdrop =
                 div().id("palette-backdrop").absolute().top_0().left_0().size_full().occlude().on_mouse_down(
@@ -590,13 +610,17 @@ impl Render for WorkspaceView {
                 ),
                 None => backdrop.flex().justify_center().pt(px(60.0)).child(content),
             };
-            root = root.child(deferred(backdrop).with_priority(1));
+            root = root.child(deferred(pose.veil(backdrop)).with_priority(1));
         }
         if let Some(switcher) = &self.switcher {
             root = root.child(crate::switcher::render(self, switcher, cx));
         }
-        if let Some(pairing) = crate::uplink::pairing::render(self, cx) {
+        if let Some(pairing) = crate::uplink::pairing::render(self, window, cx) {
             root = root.child(deferred(pairing).with_priority(2));
+        }
+        self.prompt_left.take_if(|prompt| prompt.read(cx).gone());
+        if let Some(prompt) = self.prompt_left.clone() {
+            root = root.child(deferred(div().absolute().top_0().left_0().size_full().child(prompt)).with_priority(3));
         }
         root.into_any_element()
     }

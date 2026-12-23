@@ -113,7 +113,8 @@ pub fn events_heading(sheet: &mut Sheet) {
         crate::notify::post(&banner, true);
     });
     let column = |label: &'static str| div().flex_none().w(px(grid.char * 9.0)).child(label);
-    sheet.body.push(
+    sheet.place(
+        "events",
         div()
             .flex()
             .items_center()

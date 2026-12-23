@@ -75,7 +75,8 @@ fn head(sheet: &mut Sheet, page: Page, cx: &Context<WorkspaceView>) {
     let theme = sheet.theme.clone();
     let first = sheet.body.is_empty();
     sheet.heads.push((sheet.lines.len(), page));
-    sheet.body.push(
+    sheet.place(
+        page.title(),
         div()
             .id(SharedString::from(format!("group-{}", page.title())))
             .flex()
@@ -150,7 +151,7 @@ fn nothing(sheet: &mut Sheet, cx: &Context<WorkspaceView>) {
         leave(view, cx);
         view.focus_current(window, cx);
     }));
-    sheet.body.push(div().flex().pl(px(12.0)).child(control).into_any_element());
+    sheet.place(id, div().flex().pl(px(12.0)).child(control));
 }
 
 pub fn named(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<WorkspaceView>) {

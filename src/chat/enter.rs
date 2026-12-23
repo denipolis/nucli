@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, IntoElement, ListState, ParentElement, Pixels, Styled, Window, div, px};
+use gpui::{AnyElement, App, IntoElement, ListState, ParentElement, Pixels, Point, Styled, Window, div, px};
 
 use crate::motion;
 
@@ -17,11 +17,9 @@ pub enum Part {
     TaskList,
     Edits,
     EditList,
-    Latest,
     Completion,
     Reply,
     Attachments,
-    Selection,
     Run(usize),
     Call(usize),
     Message(usize),
@@ -34,6 +32,8 @@ pub struct Entering {
     primed: bool,
     still: bool,
     glide: Option<(Instant, Pixels)>,
+    pub latest: motion::Kept<usize>,
+    pub selection: motion::Kept<Point<Pixels>>,
 }
 
 impl Entering {

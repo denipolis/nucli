@@ -1,8 +1,12 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, Pixels, SpringAnimation, SpringConfig,
-    Styled, Window, black, ease_out_quint, px,
+    Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, ContentMask, Element, ElementId,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString,
+    SpringAnimation, SpringConfig, Styled, Window, black, canvas, div, ease_out_quint, point, px,
 };
 
 use crate::settings::Settings;
@@ -11,10 +15,14 @@ pub const FAST: Duration = Duration::from_millis(90);
 pub const BASE: Duration = Duration::from_millis(140);
 pub const SLOW: Duration = Duration::from_millis(200);
 
+const LEAVE: Duration = Duration::from_millis(110);
+const SLIDE: Duration = Duration::from_millis(190);
+
 pub const NEAR: Pixels = px(4.0);
 pub const FAR: Pixels = px(10.0);
 
 const GLIDE: SpringConfig = SpringConfig::new(1700.0, 82.0, 1.0);
+const PULL: f32 = 41.0;
 
 pub fn init(cx: &mut App) {
     follow(cx);
@@ -29,11 +37,6 @@ pub trait Appear: Styled + IntoElement + Sized + 'static {
     fn appear(self, id: impl Into<ElementId>, duration: Duration, rise: Pixels) -> AnimationElement<Self> {
         let animation = Animation::new(duration).with_easing(ease_out_quint());
         self.with_animation(id, animation, move |this, delta| place(this, delta, rise))
-    }
-
-    fn dim(self, id: impl Into<ElementId>, alpha: f32) -> AnimationElement<Self> {
-        let animation = Animation::new(BASE).with_easing(ease_out_quint());
-        self.with_animation(id, animation, move |this, delta| this.bg(black().opacity(alpha * delta)))
     }
 }
 
@@ -64,4 +67,455 @@ pub fn eased(born: Instant, duration: Duration) -> f32 {
 
 fn place<E: Styled>(element: E, delta: f32, rise: Pixels) -> E {
     element.opacity(delta).relative().top(rise * (1.0 - delta))
+}
+
+#[derive(Clone)]
+pub struct Fade {
+    open: bool,
+    from: f32,
+    turned: Option<Instant>,
+    enter: Duration,
+}
+
+impl Default for Fade {
+    fn default() -> Fade {
+        Fade::new(FAST)
+    }
+}
+
+impl Fade {
+    pub fn new(enter: Duration) -> Fade {
+        Fade { open: false, from: 0.0, turned: None, enter }
+    }
+
+    pub fn follow(&mut self, open: bool, window: &Window, cx: &App) -> Option<Pose> {
+        self.turn(open, cx.reduce_motion(), Instant::now());
+        if self.turned.is_some() {
+            window.request_animation_frame();
+        }
+        self.pose()
+    }
+
+    pub fn pose(&self) -> Option<Pose> {
+        let level = self.level(Instant::now());
+        (self.open || self.turned.is_some()).then_some(Pose { level, open: self.open })
+    }
+
+    pub fn restart(&mut self) {
+        (self.open, self.from, self.turned) = (false, 0.0, None);
+    }
+
+    fn turn(&mut self, open: bool, still: bool, now: Instant) {
+        if self.open != open {
+            (self.from, self.open, self.turned) = (self.level(now), open, Some(now));
+        }
+        if still || self.turned.is_some_and(|turned| now.duration_since(turned) >= self.length()) {
+            self.turned = None;
+        }
+    }
+
+    fn length(&self) -> Duration {
+        if self.open { self.enter } else { LEAVE }
+    }
+
+    fn level(&self, now: Instant) -> f32 {
+        let target = if self.open { 1.0 } else { 0.0 };
+        let Some(turned) = self.turned else { return target };
+        let done = (now.duration_since(turned).as_secs_f32() / self.length().as_secs_f32()).min(1.0);
+        let done = if self.open { ease_out_quint()(done) } else { 1.0 - (1.0 - done).powi(2) };
+        self.from + (target - self.from) * done
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Kept<T> {
+    fade: Fade,
+    value: Option<T>,
+}
+
+impl<T: Clone> Kept<T> {
+    pub fn new(enter: Duration) -> Kept<T> {
+        Kept { fade: Fade::new(enter), value: None }
+    }
+
+    pub fn follow(
+        &mut self,
+        value: Option<&T>,
+        same: impl Fn(&T, &T) -> bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(T, Pose)> {
+        if let Some(value) = value {
+            if !self.fade.open && self.value.as_ref().is_some_and(|old| !same(old, value)) {
+                self.fade.restart();
+            }
+            self.value = Some(value.clone());
+        }
+        let pose = self.fade.follow(value.is_some(), window, cx);
+        if pose.is_none() {
+            self.value = None;
+        }
+        self.value.clone().zip(pose)
+    }
+}
+
+pub struct Trail<T> {
+    last: Vec<T>,
+    gone: Vec<(usize, T, Fade)>,
+}
+
+impl<T> Default for Trail<T> {
+    fn default() -> Trail<T> {
+        Trail { last: Vec::new(), gone: Vec::new() }
+    }
+}
+
+impl<T: Clone> Trail<T> {
+    pub fn follow(
+        &mut self,
+        now: &[T],
+        same: impl Fn(&T, &T) -> bool,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(T, Option<Pose>)> {
+        self.sort_out(now, same);
+        self.gone.retain_mut(|(_, _, fade)| fade.follow(false, window, cx).is_some());
+        let mut rows: Vec<_> = now.iter().map(|item| (item.clone(), None)).collect();
+        for (at, item, fade) in &self.gone {
+            rows.insert((*at).min(rows.len()), (item.clone(), fade.pose()));
+        }
+        rows
+    }
+
+    fn sort_out(&mut self, now: &[T], same: impl Fn(&T, &T) -> bool) {
+        let left = |item: &T| !now.iter().any(|known| same(known, item));
+        self.gone.retain(|(_, item, _)| left(item));
+        let last = std::mem::replace(&mut self.last, now.to_vec());
+        self.gone.extend(last.into_iter().enumerate().filter(|(_, item)| left(item)).map(|(at, item)| {
+            let fade = Fade { open: true, ..Default::default() };
+            (at, item, fade)
+        }));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Pose {
+    level: f32,
+    pub open: bool,
+}
+
+impl Pose {
+    pub fn place<E: Styled>(self, element: E, rise: Pixels) -> E {
+        place(element, self.level, rise)
+    }
+
+    pub fn dim<E: Styled>(self, element: E, alpha: f32) -> E {
+        element.bg(black().opacity(alpha * self.level))
+    }
+
+    pub fn veil(self, element: impl IntoElement) -> Veil {
+        Veil { child: element.into_any_element(), open: self.open }
+    }
+
+    pub fn over(self, element: impl IntoElement) -> impl IntoElement {
+        div().flex_none().h(px(0.0)).child(self.show(div().child(element), px(0.0)))
+    }
+
+    pub fn show(self, element: impl Styled + IntoElement, rise: Pixels) -> Veil {
+        self.veil(self.place(element, rise))
+    }
+}
+
+pub struct Veil {
+    child: AnyElement,
+    open: bool,
+}
+
+impl IntoElement for Veil {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Veil {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let nowhere = (!self.open).then(|| ContentMask { bounds: Bounds::default() });
+        window.with_content_mask(nowhere, |window| self.child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+#[derive(Default)]
+struct Spot {
+    seen: u64,
+    at: Option<Point<Pixels>>,
+    width: Pixels,
+    from: Point<Pixels>,
+    moved: Option<Instant>,
+    born: Option<Instant>,
+}
+
+impl Spot {
+    fn settle(&mut self, at: Point<Pixels>, width: Pixels, still: bool, now: Instant) -> Point<Pixels> {
+        if let Some(old) = self.at.replace(at)
+            && (old - at).magnitude() > 0.5
+        {
+            self.from = old + self.left(now) - at;
+            self.moved = (!still && self.width == width).then_some(now);
+        }
+        self.width = width;
+        let left = self.left(now);
+        if left == Point::default() {
+            self.moved = None;
+        }
+        left
+    }
+
+    fn left(&self, now: Instant) -> Point<Pixels> {
+        let Some(passed) = self.moved.map(|moved| now.duration_since(moved)).filter(|passed| *passed < SLIDE) else {
+            return Point::default();
+        };
+        let pulled = PULL * passed.as_secs_f32();
+        let left = (1.0 + pulled) * (-pulled).exp();
+        point(self.from.x * left, self.from.y * left)
+    }
+}
+
+#[derive(Default)]
+struct Spots {
+    frame: Cell<Option<Bounds<Pixels>>>,
+    drawn: Cell<u64>,
+    still: Cell<bool>,
+    known: RefCell<HashMap<SharedString, Spot>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Lane(Rc<Spots>);
+
+pub fn lane(id: impl Into<ElementId>, still: bool, window: &mut Window, cx: &mut App) -> Lane {
+    let lane = window.use_keyed_state(id, cx, |_, _| Lane::default()).read(cx).clone();
+    let drawn = lane.0.drawn.get() + 1;
+    lane.0.drawn.set(drawn);
+    lane.0.still.set(still || cx.reduce_motion());
+    lane.0.known.borrow_mut().retain(|_, spot| spot.seen + 1 == drawn);
+    lane
+}
+
+impl Lane {
+    pub fn mark(&self) -> impl IntoElement + use<> {
+        let spots = self.0.clone();
+        canvas(move |bounds, _, _| spots.frame.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(0.0))
+    }
+
+    pub fn item(&self, key: impl Into<SharedString>, element: impl IntoElement) -> Moving {
+        let (drawn, still) = (self.0.drawn.get(), self.0.still.get());
+        let mut key: SharedString = key.into();
+        let mut known = self.0.known.borrow_mut();
+        while known.get(&key).is_some_and(|spot| spot.seen == drawn) {
+            key = format!("{key}'").into();
+        }
+        let spot = known
+            .entry(key.clone())
+            .or_insert_with(|| Spot { born: (drawn > 1 && !still).then(Instant::now), ..Default::default() });
+        spot.seen = drawn;
+        spot.born = spot.born.filter(|born| born.elapsed() < BASE);
+        let fading = spot.born.is_some();
+        let child = born(div(), spot.born, BASE, px(0.0)).child(element).into_any_element();
+        Moving { lane: self.clone(), key, child, fading }
+    }
+}
+
+pub struct Moving {
+    lane: Lane,
+    key: SharedString,
+    child: AnyElement,
+    fading: bool,
+}
+
+impl IntoElement for Moving {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Moving {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let spots = &self.lane.0;
+        let outer = spots.frame.get();
+        let left = match (outer, spots.known.borrow_mut().get_mut(&self.key)) {
+            (Some(outer), Some(spot)) => {
+                spot.settle(bounds.origin - outer.origin, outer.size.width, spots.still.get(), Instant::now())
+            }
+            _ => Point::default(),
+        };
+        if self.fading || left != Point::default() {
+            window.request_animation_frame();
+        }
+        spots.frame.set(outer.map(|_| Bounds::new(bounds.origin + left, bounds.size)));
+        window.with_element_offset(left, |window| self.child.prepaint(window, cx));
+        spots.frame.set(outer);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_popup_that_opens_again_goes_on_from_where_it_was() {
+        let start = Instant::now();
+        let mut fade = Fade::new(BASE);
+        fade.turn(true, false, start);
+        assert_eq!(fade.level(start), 0.0);
+        fade.turn(true, false, after(start, 200));
+        assert_eq!((fade.level(after(start, 200)), fade.turned), (1.0, None));
+        fade.turn(false, false, after(start, 300));
+        let half = fade.level(after(start, 340));
+        assert!(half > 0.1 && half < 0.9);
+        fade.turn(true, false, after(start, 340));
+        assert_eq!(fade.level(after(start, 340)), half);
+        assert!(fade.level(after(start, 360)) > half);
+    }
+
+    #[test]
+    fn a_closed_popup_ends_and_reduced_motion_ends_it_at_once() {
+        let start = Instant::now();
+        let mut fade = Fade::new(FAST);
+        fade.turn(true, true, start);
+        assert_eq!((fade.level(start), fade.turned), (1.0, None));
+        fade.turn(false, false, start);
+        assert!(fade.pose().is_some_and(|pose| !pose.open));
+        fade.turn(false, false, after(start, 200));
+        assert!(fade.pose().is_none());
+        fade.turn(true, true, start);
+        fade.turn(false, true, start);
+        assert!(fade.pose().is_none());
+    }
+
+    #[test]
+    fn a_removed_row_leaves_from_its_place_and_can_come_back() {
+        let mut trail = Trail::default();
+        let same = |a: &&str, b: &&str| a == b;
+        trail.sort_out(&["mint", "sage", "thyme"], same);
+        assert!(trail.gone.is_empty());
+        trail.sort_out(&["mint", "thyme"], same);
+        assert_eq!(trail.gone.iter().map(|(at, item, _)| (*at, *item)).collect::<Vec<_>>(), [(1, "sage")]);
+        trail.sort_out(&["mint", "thyme"], same);
+        assert_eq!(trail.gone.len(), 1);
+        trail.sort_out(&["mint", "sage", "thyme"], same);
+        assert!(trail.gone.is_empty());
+    }
+
+    #[test]
+    fn a_moved_row_starts_at_its_old_place_and_turns_midway() {
+        let start = Instant::now();
+        let at = |y: f32| point(px(0.0), px(y));
+        let mut spot = Spot::default();
+        assert_eq!(spot.settle(at(10.0), px(100.0), false, start), at(0.0));
+        assert_eq!(spot.settle(at(50.0), px(100.0), false, start), at(-40.0));
+        let left = spot.settle(at(50.0), px(100.0), false, after(start, 50)).y;
+        assert!(left > px(-40.0) && left < px(0.0));
+        let back = spot.settle(at(10.0), px(100.0), false, after(start, 50)).y;
+        assert!((back - (px(40.0) + left)).abs() < px(0.01));
+        assert_eq!(spot.settle(at(10.0), px(100.0), false, after(start, 400)), at(0.0));
+        assert!(spot.moved.is_none());
+        assert_eq!(spot.settle(at(90.0), px(120.0), false, after(start, 400)), at(0.0));
+        assert_eq!(spot.settle(at(10.0), px(120.0), true, after(start, 400)), at(0.0));
+    }
 }
