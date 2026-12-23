@@ -1597,7 +1597,7 @@ fn pi_images(content: &Value) -> Vec<Picture> {
         .collect()
 }
 
-fn marker(text: &str) -> bool {
+pub(crate) fn marker(text: &str) -> bool {
     text.starts_with("[Request interrupted")
 }
 

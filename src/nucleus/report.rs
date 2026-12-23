@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 
-use crate::ideas::{Actor, Event, Idea};
+use crate::ideas::{Actor, Entry, Event, Idea, Recorded};
 use crate::messages::{Message, Role};
 use crate::session::Activity;
 use crate::store::Store;
@@ -91,18 +91,58 @@ fn final_report(messages: &[Message]) -> Option<String> {
     Some(texts.join("\n\n")).filter(|text| !text.is_empty())
 }
 
-fn recorded_itself(messages: &[Message]) -> bool {
-    messages
-        .iter()
-        .rev()
-        .take_while(|message| message.role != Role::User)
-        .any(|message| message.role == Role::Tool && message.text.contains("nucli idea result"))
+struct Turn {
+    text: String,
+    summary: String,
+    start: u64,
+    tools: Vec<u64>,
 }
 
-fn takes_result(ideas: &[Idea], tab: &str) -> Option<String> {
+fn seconds(message: &Message) -> u64 {
+    let since = message.at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    since.map_or(0, |since| since.as_secs())
+}
+
+fn finished_turn(messages: &[Message], waited: Option<&str>) -> Option<Turn> {
+    let start = messages.iter().rposition(|message| message.role == Role::User);
+    let turn = &messages[start.map_or(0, |index| index + 1)..];
+    let last = turn.last().filter(|last| last.role == Role::Assistant && !last.error)?;
+    if crate::messages::marker(&last.text) {
+        return None;
+    }
+    let whole = final_report(messages)?;
+    let news = waited.and_then(|waited| whole.strip_prefix(waited).filter(|news| news.len() * 3 >= waited.len()));
+    let text = news.map(str::trim).filter(|news| !news.is_empty()).unwrap_or(&whole);
+    Some(Turn {
+        summary: headline(text),
+        text: text.to_string(),
+        start: start.map_or(0, |index| seconds(&messages[index])),
+        tools: turn.iter().filter(|message| message.role == Role::Tool).map(seconds).collect(),
+    })
+}
+
+fn headline(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let line = lines.clone().find(|line| !line.starts_with(['#', '`', '|'])).or_else(|| lines.next());
+    let line = line.unwrap_or_default().trim_start_matches(['#', '-', '*', '>', ' ']);
+    crate::ideas::preview(&line.replace("**", ""), "")
+}
+
+fn takes_result(ideas: &[Idea], tab: &str, turn: &Turn, kept: Option<u64>) -> Option<String> {
     let mut own = ideas.iter().filter(|idea| idea.tab.as_deref() == Some(tab) && idea.status.open());
     let idea = own.next().filter(|_| own.next().is_none())?;
-    (idea.pending().is_empty() && idea.blockers().is_empty()).then(|| idea.id.clone())
+    if !idea.pending().is_empty() || !idea.blockers().is_empty() {
+        return None;
+    }
+    let by_agent =
+        |entry: &&Entry| matches!((&entry.by, &entry.event), (Actor::Tab(by), Event::Result { .. }) if by == tab);
+    let last = idea.log.iter().rfind(by_agent);
+    let news = match last {
+        Some(last) if last.time < turn.start => !turn.tools.is_empty(),
+        Some(last) => Some(last.at) == kept && turn.tools.iter().any(|&time| time > last.time),
+        None => true,
+    };
+    news.then(|| idea.id.clone())
 }
 
 fn quoted(report: &str, tab: &str) -> Option<String> {
@@ -145,6 +185,9 @@ impl Store {
                 let latest = final_report(&session.chat.messages);
                 let (activity, background) = (session.activity, session.background);
                 let queued = !session.inbox.is_empty() || session.pending.is_some();
+                if background && latest.is_some() {
+                    session.waited = latest.clone();
+                }
                 let Some(owed) = session.owed.as_mut() else { return };
                 if activity != Activity::Idle {
                     owed.resume(now);
@@ -152,9 +195,9 @@ impl Store {
                 }
                 match owed.rest(now, background, queued, latest) {
                     Rest::Due => {
-                        let result =
-                            owed.latest.clone().filter(|_| !background && !recorded_itself(&session.chat.messages));
-                        due.push((session.id.clone(), owed.news(), result));
+                        let turn =
+                            finished_turn(&session.chat.messages, session.waited.as_deref()).filter(|_| !background);
+                        due.push((session.id.clone(), owed.news(), turn));
                     }
                     Rest::Soon => soon = true,
                     Rest::Held => {}
@@ -164,24 +207,32 @@ impl Store {
         if soon {
             return;
         }
-        for (id, text, result) in due {
-            let kept = result.and_then(|result| self.keep_result(&id, result, cx));
-            if let Some(session) = self.sessions.get(&id) {
-                session.update(cx, |session, _| session.owed.iter_mut().for_each(|owed| owed.kept = kept.clone()));
+        for (id, text, turn) in due {
+            if let Some(turn) = turn {
+                self.keep_result(&id, turn, cx);
             }
             self.report(&id, &text, cx);
         }
     }
 
-    fn keep_result(&mut self, tab: &str, text: String, cx: &mut Context<Self>) -> Option<String> {
+    fn keep_result(&mut self, tab: &str, turn: Turn, cx: &mut Context<Self>) -> Option<()> {
+        let session = self.sessions.get(tab)?.clone();
         let workspace = self.workspace_of(tab)?.id.clone();
         let nucleus = &mut self.workspace_mut(&workspace)?.nucleus;
-        let idea = takes_result(&nucleus.ideas, tab)?;
-        let event = Event::Result { text, summary: String::new() };
-        crate::ideas::record(&mut nucleus.ideas, &idea, Actor::Tab(tab.into()), event).ok()?;
+        let idea = takes_result(&nucleus.ideas, tab, &turn, session.read(cx).kept)?;
+        let event = Event::Result { text: turn.text, summary: turn.summary };
+        let recorded = crate::ideas::record(&mut nucleus.ideas, &idea, Actor::Tab(tab.into()), event).ok()?;
         crate::ideas::sync_notes(&mut nucleus.notes, &mut nucleus.ideas);
+        session.update(cx, |session, _| {
+            if let Recorded::New(entry) = recorded {
+                session.kept = Some(entry.at);
+            }
+            if let Some(owed) = &mut session.owed {
+                owed.kept = Some(idea);
+            }
+        });
         self.changed(cx);
-        Some(idea)
+        Some(())
     }
 }
 
@@ -222,22 +273,74 @@ mod tests {
         assert!(long.contains("`nucli read ab`") && long.len() < 3200);
     }
 
+    fn at(role: Role, seconds: u64, text: &str) -> Message {
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        Message { at: Some(time), ..Message::new(role, text) }
+    }
+
+    fn result(at: u64, time: u64) -> Entry {
+        let event = Event::Result { text: "Parser fixed.".into(), summary: String::new() };
+        Entry { at, time, by: Actor::Tab("ab".into()), event }
+    }
+
     #[test]
     fn records_a_report_on_the_one_open_idea_of_the_tab() {
         let idea = |id: &str| Idea { id: id.into(), tab: Some("ab".into()), ..Default::default() };
+        let turn = finished_turn(&[at(Role::User, 5, "fix"), at(Role::Assistant, 6, "Done.")], None).unwrap();
+        let takes = |ideas: &[Idea], tab: &str| takes_result(ideas, tab, &turn, None);
         let mut ideas = vec![idea("one"), Idea { tab: Some("cd".into()), ..idea("other") }];
-        assert_eq!(takes_result(&ideas, "ab").as_deref(), Some("one"));
-        assert_eq!(takes_result(&ideas, "ef"), None);
+        assert_eq!(takes(&ideas, "ab").as_deref(), Some("one"));
+        assert_eq!(takes(&ideas, "ef"), None);
         let blocker = Event::Blocker { id: "access".into(), text: "No access".into(), summary: String::new() };
         crate::ideas::record(&mut ideas, "one", Actor::Tab("ab".into()), blocker).unwrap();
-        assert_eq!(takes_result(&ideas, "ab"), None);
+        assert_eq!(takes(&ideas, "ab"), None);
         ideas[0] = Idea { status: crate::ideas::Status::Done, ..idea("one") };
-        assert_eq!(takes_result(&ideas, "ab"), None);
-        assert_eq!(takes_result(&[idea("one"), idea("two")], "ab"), None);
-        let say = |role, text: &str| Message::new(role, text);
-        let own = [say(Role::User, "fix"), say(Role::Tool, "Bash nucli idea result one 'Fixed.'")];
-        assert!(recorded_itself(&own));
-        assert!(!recorded_itself(&[own[1].clone(), own[0].clone(), say(Role::Assistant, "Done.")]));
+        assert_eq!(takes(&ideas, "ab"), None);
+        assert_eq!(takes(&[idea("one"), idea("two")], "ab"), None);
+    }
+
+    #[test]
+    fn keeps_a_good_result_when_nothing_new_was_done() {
+        let takes = |messages: &[Message], log: Vec<Entry>, kept| {
+            let idea = Idea { id: "one".into(), tab: Some("ab".into()), log, ..Default::default() };
+            takes_result(&[idea], "ab", &finished_turn(messages, None).unwrap(), kept).is_some()
+        };
+        let mut messages = vec![
+            at(Role::User, 10, "fix the parser"),
+            at(Role::Tool, 11, "Edit parser.rs"),
+            at(Role::Assistant, 12, "Parser fixed."),
+        ];
+        assert!(takes(&messages, Vec::new(), None));
+        assert!(!takes(&messages, vec![result(1, 11)], None));
+        messages.push(at(Role::Assistant, 30, "Nothing new."));
+        assert!(!takes(&messages, vec![result(1, 15)], Some(1)));
+        messages.extend([at(Role::Tool, 40, "Edit lint.rs"), at(Role::Assistant, 41, "Lint fixed too.")]);
+        assert!(takes(&messages, vec![result(1, 15)], Some(1)));
+        assert!(!takes(&messages, vec![result(1, 15)], None));
+        messages.extend([at(Role::User, 50, "status?"), at(Role::Assistant, 51, "All done, nothing new.")]);
+        assert!(!takes(&messages, vec![result(1, 15)], Some(1)));
+        messages.extend([at(Role::User, 60, "add docs"), at(Role::Tool, 61, "Edit README.md")]);
+        assert!(finished_turn(&messages, None).is_none());
+        messages.push(at(Role::Assistant, 62, "Docs added."));
+        assert!(takes(&messages, vec![result(1, 15)], Some(1)));
+        messages.push(at(Role::Assistant, 63, "[Request interrupted by user]"));
+        assert!(finished_turn(&messages, None).is_none());
+    }
+
+    #[test]
+    fn sums_up_what_came_after_the_wait() {
+        let turn = |text: &str, waited: Option<&str>| {
+            let turn = finished_turn(&[at(Role::User, 5, "fix"), at(Role::Assistant, 6, text)], waited).unwrap();
+            (turn.summary, turn.text)
+        };
+        let report = "## Result\n\n**Parser fixed**, all 12 tests pass. The lexer stays.\n\n- `parser.rs`: one branch";
+        assert_eq!(turn(report, None), ("Parser fixed, all 12 tests pass…".into(), report.into()));
+        let wait = "The tests run in the background.";
+        let both = format!("{wait}\n{report}");
+        assert_eq!(turn(&both, Some(wait)), ("Parser fixed, all 12 tests pass…".into(), report.into()));
+        let ended = format!("{report}\nNothing new.");
+        assert_eq!(turn(&ended, Some(report)), ("Parser fixed, all 12 tests pass…".into(), ended.clone()));
+        assert_eq!(turn(report, Some(report)).1, report);
     }
 
     #[test]
