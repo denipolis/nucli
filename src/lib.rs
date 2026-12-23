@@ -47,6 +47,7 @@ mod limit;
 mod menu;
 mod messages;
 mod models;
+mod motion;
 mod navigate;
 mod note_text;
 pub mod note_ui;
@@ -349,6 +350,7 @@ pub fn run() {
         update::init(cx);
         theme::reload(cx);
         ui::init(cx);
+        motion::init(cx);
         cx.set_prompt_builder(prompt::build);
         apply_keys(cx);
         if cfg!(target_os = "macos") {

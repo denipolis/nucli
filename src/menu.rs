@@ -5,6 +5,7 @@ use gpui::{
     Point, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
+use crate::motion::{self, Appear};
 use crate::theme::ItemColor;
 use crate::ui;
 use crate::window::WorkspaceView;
@@ -165,6 +166,7 @@ pub fn render(menu: &Menu, cx: &mut Context<WorkspaceView>) -> AnyElement {
         };
         list = list.child(element);
     }
+    let list = div().child(list.appear("menu-appear", motion::FAST, -motion::NEAR));
     deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.0)).child(list))
         .with_priority(2)
         .into_any_element()

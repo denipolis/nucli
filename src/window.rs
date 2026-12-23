@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::menu::{self, Menu};
+use crate::motion::{self, Appear};
 use crate::palette::{Palette, PaletteEvent};
 use crate::persist::{Selected, View};
 use crate::session::Session;
@@ -568,8 +569,11 @@ impl Render for WorkspaceView {
             root = root.child(menu::render(menu, cx));
         }
         if let Some(palette) = &self.palette {
-            let content =
-                div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette.clone());
+            let content = div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(palette.clone())
+                .appear("palette-appear", motion::BASE, -motion::NEAR);
+            let content = div().child(content);
             let backdrop =
                 div().id("palette-backdrop").absolute().top_0().left_0().size_full().occlude().on_mouse_down(
                     MouseButton::Left,

@@ -3,15 +3,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window, canvas,
-    div, px,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    Window, canvas, div, px,
 };
 use serde_json::Value;
 
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu::{self, Run};
+use crate::motion;
 use crate::settings;
 use crate::settings_list::{Control, Page, Setting, found, number_text, spot, terms};
 use crate::text_input::TextInput;
@@ -400,6 +401,10 @@ pub fn link(id: impl Into<SharedString>, label: impl Into<SharedString>, theme: 
 pub fn switch(id: impl Into<SharedString>, on: bool, changed: bool, grid: Grid, theme: &Theme) -> Stateful<Div> {
     let height = (grid.line * 0.8).round();
     let knob = height - 6.0;
+    let width = (height * 1.9).round();
+    let thumb = (knob * 1.2).round();
+    let travel = width - thumb - 6.0;
+    let id: SharedString = id.into();
     let edge = if changed { theme.accent } else { theme.muted };
     let fill = match (on, changed) {
         (true, true) => theme.accent,
@@ -407,18 +412,21 @@ pub fn switch(id: impl Into<SharedString>, on: bool, changed: bool, grid: Grid, 
         _ => theme.faint,
     };
     div()
-        .id(id.into())
+        .id(id.clone())
         .flex()
         .flex_none()
         .items_center()
-        .w(px((height * 1.9).round()))
+        .w(px(width))
         .h(px(height))
         .px(px(2.0))
         .border_1()
         .border_color(edge)
-        .when(on, |this| this.justify_end())
         .hover(|style| style.border_color(theme.text))
-        .child(div().w(px((knob * 1.2).round())).h(px(knob)).bg(fill))
+        .child(div().w(px(thumb)).h(px(knob)).bg(fill).with_spring(
+            SharedString::from(format!("{id}-knob")),
+            motion::glide(if on { 1.0 } else { 0.0 }),
+            move |this, at| this.ml(px(travel * at)),
+        ))
 }
 
 pub fn segments(

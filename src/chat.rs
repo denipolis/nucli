@@ -279,6 +279,8 @@ pub struct Chat {
     opened: HashSet<usize>,
     recall: Option<(usize, String)>,
     list: Option<ListState>,
+    listed_outgoing: usize,
+    arrived: Option<(std::ops::Range<usize>, std::time::Instant)>,
     composer: Option<Entity<TextInput>>,
 }
 
@@ -709,9 +711,15 @@ impl Chat {
 
     fn relist(&mut self, first: usize) {
         let count = self.rows.len() + self.outgoing.len();
+        let sent = std::mem::replace(&mut self.listed_outgoing, self.outgoing.len());
         match &self.list {
             Some(list) => {
                 let old = list.item_count();
+                let added = count.saturating_sub(old);
+                if (1..=ARRIVING).contains(&added) {
+                    let end = if self.outgoing.len() > sent { count } else { self.rows.len() };
+                    self.arrived = Some((end.saturating_sub(added)..end, std::time::Instant::now()));
+                }
                 let first = first.min(old).min(count);
                 list.splice(first..old, count - first);
             }
@@ -4507,7 +4515,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
-    let items = list(list_state.clone(), move |index, _, _| {
+    let arrived = session.chat.arrived.clone();
+    let items = list(list_state.clone(), move |index, window, cx| {
         let sent = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at));
         let sending = sent.is_some_and(|sent| sent.now);
         let look = Look {
@@ -4537,7 +4546,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 images: &[],
             },
         };
-        match rows.get(index) {
+        let row = match rows.get(index) {
             Some(Row::Message(at)) => bubble(&messages[*at], *at, false, &look),
             Some(Row::Tools(start, end)) => {
                 let open = options.run_open(expanded.contains(start));
@@ -4552,6 +4561,12 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 ),
                 None => div().into_any_element(),
             },
+        };
+        match &arrived {
+            Some((range, born)) if range.contains(&index) => {
+                crate::motion::since(div(), *born, crate::motion::FAR, window, cx).child(row).into_any_element()
+            }
+            _ => row,
         }
     })
     .flex_1()
@@ -4830,6 +4845,7 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
 }
 
 const FRESH_COLUMN: f32 = 720.0;
+const ARRIVING: usize = 4;
 
 pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
     div()
@@ -4855,6 +4871,19 @@ mod tests {
         assert_eq!(restored(&rows("> "), &messages), None);
         assert_eq!(restored(&rows("> done"), &messages), None);
         assert_eq!(restored(&rows("> Auto mode: edits auto-approved"), &messages), None);
+    }
+
+    #[test]
+    fn marks_only_new_rows_as_arriving() {
+        let said = |count: usize| (0..count).map(|_| Message::new(Role::Assistant, "hello")).collect::<Vec<_>>();
+        let range = |chat: &Chat| chat.arrived.clone().map(|(range, _)| range);
+        let mut chat = Chat::default();
+        chat.update(1, said(10));
+        assert_eq!(range(&chat), None);
+        chat.update(2, said(11));
+        assert_eq!(range(&chat), Some(10..11));
+        chat.update(3, said(30));
+        assert_eq!(range(&chat), Some(10..11));
     }
 
     #[test]
