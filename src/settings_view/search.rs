@@ -45,12 +45,11 @@ fn hit(setting: &Setting, query: &str, changed_only: bool, workspace: Option<&st
 
 fn hits(page: Page, query: &str, changed_only: bool, workspace: Option<&str>, cx: &gpui::App) -> Vec<&'static Setting> {
     let mut hits: Vec<_> = page.settings().filter(|setting| hit(setting, query, changed_only, workspace, cx)).collect();
-    if hits.iter().any(|setting| setting.key == "nucleus.models")
-        && !hits.iter().any(|setting| setting.key == "nucleus.agents")
-    {
+    let merged = |setting: &&Setting| matches!(setting.key, "nucleus.models" | "nucleus.default_agent");
+    if hits.iter().any(merged) && !hits.iter().any(|setting| setting.key == "nucleus.agents") {
         hits.extend(crate::settings_list::find("nucleus.agents"));
     }
-    hits.retain(|setting| setting.key != "nucleus.models");
+    hits.retain(|setting| !merged(setting));
     hits
 }
 

@@ -102,6 +102,7 @@ pub struct Session {
     pub asked: Option<std::time::Instant>,
     pub background: bool,
     pub limit: Option<crate::limit::Limited>,
+    pub limit_grace: std::time::Duration,
     pub ping: Option<crate::limit::Ping>,
     pub chat: crate::chat::Chat,
     _events: Task<()>,
@@ -165,14 +166,16 @@ pub fn is_working(running: bool, activity: Activity, output_age: Option<std::tim
 impl Session {
     pub fn spawn(spec: Spec, size: GridSize, cx: &mut App) -> anyhow::Result<Entity<Session>> {
         let id = spec.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let own = settings::of(cx, &spec.workspace);
         let chat = match spec.profile.as_ref().map(|profile| profile.view.as_str()) {
             Some("chat") => true,
             Some("terminal") => false,
-            _ => settings::get(cx).agent_chat,
+            _ => own.agent_chat,
         };
+        let visuals = chat && own.chat.visuals;
         let executor = cx.background_executor();
         let (spec, (program, args, mut profile_env)) = futures::executor::block_on(executor.spawn(async move {
-            let command = command(&spec, chat);
+            let command = command(&spec, visuals);
             (spec, command)
         }));
         let settings = settings::of(cx, &spec.workspace);
@@ -319,6 +322,7 @@ impl Session {
                 asked: None,
                 background: false,
                 limit: None,
+                limit_grace: nucli_core::chips::LIMIT_GRACE,
                 ping: None,
                 chat: Default::default(),
                 _events: task,
@@ -537,6 +541,7 @@ impl Session {
         self.view.theme = own;
         self.view.blinks = settings.blinks();
         self.view.cursor_hidden &= self.view.blinks;
+        self.limit_grace = settings.limits.grace();
         self.tint = self.own_profile(settings).and_then(|profile| profile.color);
         self.terminal.set_cursor(terminal::cursor_style(settings.cursor, settings.blinks()));
     }
@@ -698,7 +703,7 @@ fn with_nucli(path: &std::ffi::OsStr) -> String {
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
 }
 
-fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String)>) {
+fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, String)>) {
     let extra: Vec<String> = match (&spec.profile, &spec.conversation) {
         (Some(profile), Some(id)) => match profile.kind() {
             Some(kind) if spec.resume => kind.resume_arguments(id),
@@ -718,7 +723,7 @@ fn command(spec: &Spec, chat: bool) -> (String, Vec<String>, Vec<(String, String
         flag.or_else(|| prompt.starts_with('-').then_some("--")).map(String::from).into_iter().chain([prompt])
     });
     let mut visualization = Vec::new();
-    if chat
+    if visuals
         && !spec.nucleus
         && spec.kind == Kind::Agent
         && let (Some(profile), Ok(executable)) = (&spec.profile, std::env::current_exe())

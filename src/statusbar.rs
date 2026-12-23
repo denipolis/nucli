@@ -22,7 +22,7 @@ use crate::theme::Theme;
 use crate::transcript::Entry;
 use crate::ui;
 use crate::window::WorkspaceView;
-use nucli_core::chips::{duration, level, running, tokens};
+use nucli_core::chips::{duration, level, level_from, running, tokens};
 
 type Chips = Vec<(Chip, AnyElement)>;
 
@@ -713,18 +713,19 @@ fn agent_chips(
     }
     if !info.limits.is_empty() && Chip::Usage.shown(cx) {
         let mut element = clickable(chip("status-usage", LIMITS, theme), Chip::Usage, theme, cx);
+        let high = settings::get(cx).limits.high();
         for limit in &info.limits {
             let percent = limit.current();
             element = element
                 .child(div().text_color(theme.muted).child(limit.label()))
-                .child(div().text_color(level(percent, theme)).child(format!("{percent}%")));
+                .child(div().text_color(level_from(percent, high, theme)).child(format!("{percent}%")));
         }
         let limits = info.clone();
         let menu = move |view: &mut WorkspaceView,
                          event: &gpui::ClickEvent,
                          _: &mut Window,
                          cx: &mut Context<WorkspaceView>| {
-            view.open_menu(event.position(), limits_menu(&limits), cx)
+            view.open_menu(event.position(), limits_menu(&limits, settings::get(cx).limits.high()), cx)
         };
         chips.push((Chip::Usage, element.on_click(cx.listener(menu)).into_any_element()));
     }
@@ -777,6 +778,7 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu:
         (Some(used), Some(window)) => items.push(menu::Item::Meter {
             label: "used".into(),
             percent: used * 100 / window,
+            high: nucli_core::chips::HIGH_USE,
             detail: format!("{} of {}", tokens(used), tokens(window)).into(),
         }),
         (Some(used), None) => items.push(menu::Item::Header(format!("{} used", tokens(used)).into())),
@@ -800,7 +802,7 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu:
     items
 }
 
-pub fn limits_menu(info: &AgentInfo) -> Vec<menu::Item> {
+pub fn limits_menu(info: &AgentInfo, high: u64) -> Vec<menu::Item> {
     let mut items = vec![menu::Item::Header(format!("usage limits · {}", agent_name(info)).into())];
     let width = info.limits.iter().map(|limit| limit.label().chars().count()).max().unwrap_or_default();
     for limit in &info.limits {
@@ -811,6 +813,7 @@ pub fn limits_menu(info: &AgentInfo) -> Vec<menu::Item> {
         items.push(menu::Item::Meter {
             label: format!("{:<width$}", limit.label()).into(),
             percent: limit.current(),
+            high,
             detail: detail.into(),
         });
     }
@@ -896,10 +899,8 @@ fn session_theme(session: &Entity<Session>, cx: &App) -> std::rc::Rc<Theme> {
     session.read(cx).view.theme.clone().unwrap_or_else(|| ui::theme(cx))
 }
 
-fn fill(row: Div, chips: Vec<AnyElement>, chat: bool) -> Div {
-    if !chat {
-        return row.children(chips);
-    }
+fn fill(row: Div, chips: Vec<AnyElement>, chat: Option<settings::ChatWidth>) -> Div {
+    let Some(width) = chat else { return row.children(chips) };
     row.justify_center().child(
         div()
             .flex()
@@ -909,7 +910,7 @@ fn fill(row: Div, chips: Vec<AnyElement>, chat: bool) -> Div {
             .gap(px(4.0))
             .w_full()
             .min_w_0()
-            .max_w(px(crate::chat::COLUMN - 20.0))
+            .when_some(width.points(), |this, width| this.max_w(px(width - 20.0)))
             .overflow_hidden()
             .children(chips),
     )
@@ -918,7 +919,8 @@ fn fill(row: Div, chips: Vec<AnyElement>, chat: bool) -> Div {
 pub fn session_row(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = session_theme(session, cx);
     let chips = arrange(session_chips(view, session, &theme, cx), cx);
-    fill(row(&theme, cx), chips, session.read(cx).chat.shown).into_any_element()
+    let chat = session.read(cx).chat.shown.then(|| settings::here(cx).chat.width);
+    fill(row(&theme, cx), chips, chat).into_any_element()
 }
 
 pub fn file_row(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
@@ -949,6 +951,7 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
         chips.push(div().min_w_0().truncate().text_color(theme.red).child(error).into_any_element());
     }
     let chat = session.as_ref().is_some_and(|session| session.read(cx).chat.shown);
+    let chat = chat.then(|| settings::here(cx).chat.width);
     (session.is_some() || !chips.is_empty()).then(|| fill(row(&theme, cx), chips, chat).into_any_element())
 }
 

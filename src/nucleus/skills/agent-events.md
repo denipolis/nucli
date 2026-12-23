@@ -49,7 +49,7 @@ Run `nucli screen <tab>`.
 
 ## Usage limit
 
-Send the agent nothing before the time the line names. Nucli tells it to continue a minute after the reset and types a line here; when that line says a question holds it, handle the question as under Waiting. Tell the user once which agents wait and until when.
+Send the agent nothing before the time the line names. Nucli tells it to continue soon after the reset and types a line here; when that line says a question holds it, handle the question as under Waiting. Tell the user once which agents wait and until when.
 
 ## Exited
 

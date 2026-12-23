@@ -11,8 +11,6 @@ use crate::settings;
 use crate::transcript::Parsed;
 use crate::usage::{Limit, Reading};
 
-pub use nucli_core::chips::HIGH_USE;
-
 pub const STALE: Duration = Duration::from_secs(900);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 const CLOUD: [&str; 3] = ["anthropic", "openai-codex", "github-copilot"];
@@ -123,14 +121,14 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
     }
 }
 
-pub fn alert(rows: &[Row], active: &HashSet<String>, now: SystemTime) -> Option<Alert> {
+pub fn alert(rows: &[Row], active: &HashSet<String>, high: u64, now: SystemTime) -> Option<Alert> {
     let own = || rows.iter().filter(|row| active.contains(&row.name));
     if let Some(row) = own().filter(|row| row.limited_until.is_some()).min_by_key(|row| row.limited_until) {
         return Some(Alert::Limited { name: row.name.clone(), until: row.limited_until? });
     }
     let mut closest: Option<Alert> = None;
     for row in own().filter(|row| row.state == State::Fresh) {
-        for limit in row.limits.iter().filter(|limit| !passed(limit, now) && limit.percent >= HIGH_USE) {
+        for limit in row.limits.iter().filter(|limit| !passed(limit, now) && limit.percent >= high) {
             let higher = match &closest {
                 Some(Alert::Close { percent, .. }) => limit.percent > *percent,
                 _ => true,
@@ -322,6 +320,7 @@ pub fn board(cx: &App) -> Option<&Board> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucli_core::chips::HIGH_USE;
     use std::cell::Cell;
 
     fn at(seconds: u64) -> SystemTime {
@@ -365,17 +364,17 @@ mod tests {
         ];
         board.apply(&profiles, &tabs, &nothing);
         let rows = board.rows(&profiles, now);
-        assert_eq!(alert(&rows, &active(&["a"]), now), None);
-        assert_eq!(alert(&rows, &active(&[]), now), None);
+        assert_eq!(alert(&rows, &active(&["a"]), HIGH_USE, now), None);
+        assert_eq!(alert(&rows, &active(&[]), HIGH_USE, now), None);
         assert_eq!(
-            alert(&rows, &active(&["a", "b", "c"]), now),
+            alert(&rows, &active(&["a", "b", "c"]), HIGH_USE, now),
             Some(Alert::Close { name: "b".into(), percent: 95, window: "5h".into() })
         );
         assert_eq!(
-            alert(&rows, &active(&["a", "c"]), now),
+            alert(&rows, &active(&["a", "c"]), HIGH_USE, now),
             Some(Alert::Close { name: "c".into(), percent: 90, window: "week".into() })
         );
-        assert_eq!(alert(&rows, &active(&["other"]), now), None);
+        assert_eq!(alert(&rows, &active(&["other"]), HIGH_USE, now), None);
     }
 
     #[test]
@@ -387,7 +386,7 @@ mod tests {
         board.snapshots.get_mut("a").unwrap().seen = Some(at(1000));
         let rows = board.rows(&profiles, now);
         assert_eq!(rows[0].state, State::Stale);
-        assert_eq!(alert(&rows, &active(&["a"]), now), None);
+        assert_eq!(alert(&rows, &active(&["a"]), HIGH_USE, now), None);
     }
 
     #[test]
@@ -397,7 +396,7 @@ mod tests {
         let mut board = Board::default();
         board.apply(&profiles, &[tab("a", vec![limit(300, 99, Some(at(9000))), limit(10080, 40, None)])], &nothing);
         let rows = board.rows(&profiles, now);
-        assert_eq!(alert(&rows, &active(&["a"]), now), None);
+        assert_eq!(alert(&rows, &active(&["a"]), HIGH_USE, now), None);
         assert!(passed(&rows[0].limits[0], now));
         assert!(text(&rows, now).contains("5h reset passed"));
         assert!(!text(&rows, now).contains("5h 0%"));
@@ -413,11 +412,11 @@ mod tests {
         board.apply(&profiles, &[tab("a", vec![limit(300, 99, None)]), limited], &nothing);
         let rows = board.rows(&profiles, now);
         assert_eq!(
-            alert(&rows, &active(&["a", "b"]), now),
+            alert(&rows, &active(&["a", "b"]), HIGH_USE, now),
             Some(Alert::Limited { name: "b".into(), until: at(11000) })
         );
         assert_eq!(
-            alert(&rows, &active(&["a"]), now),
+            alert(&rows, &active(&["a"]), HIGH_USE, now),
             Some(Alert::Close { name: "a".into(), percent: 99, window: "5h".into() })
         );
         let later = at(11001);
@@ -445,7 +444,7 @@ mod tests {
         assert_eq!(rows[1].state, State::NotReported);
         assert_eq!(rows[2].state, State::NotReported);
         assert_eq!((rows[3].state, rows[3].hint), (State::NotReported, "needs a running tab"));
-        assert_eq!(alert(&rows, &active(&["local", "cloud", "none", "cx"]), now), None);
+        assert_eq!(alert(&rows, &active(&["local", "cloud", "none", "cx"]), HIGH_USE, now), None);
     }
 
     #[test]

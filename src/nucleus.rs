@@ -143,8 +143,6 @@ pub fn agents_of(workspace: &str, cx: &App) -> Option<Agents> {
     Some(Agents::of(state, settings::of(cx, workspace)))
 }
 
-pub const DECIDE_AFTER: Duration = Duration::from_secs(nucli_core::notice::DECIDE_SECONDS);
-
 #[derive(Debug, PartialEq)]
 enum Timer {
     Off,
@@ -155,25 +153,34 @@ enum Timer {
 fn timer(
     asked: Instant,
     now: Instant,
+    wait: Duration,
     waiting: bool,
-    trust: bool,
     queued: bool,
     idle: bool,
     answered: Option<Instant>,
 ) -> Timer {
-    if !waiting || trust || answered.is_some_and(|answered| answered > asked) {
+    if !waiting || answered.is_some_and(|answered| answered > asked) {
         Timer::Off
     } else if queued {
         Timer::From(now)
-    } else if idle && now.duration_since(asked) >= DECIDE_AFTER {
+    } else if idle && now.duration_since(asked) >= wait {
         Timer::Due
     } else {
         Timer::From(asked)
     }
 }
 
-pub fn decides_in(session: &Session) -> Option<Duration> {
-    session.asked.map(|asked| DECIDE_AFTER.saturating_sub(asked.elapsed()))
+pub fn decides_in(session: &Session, workspace: &str, cx: &App) -> Option<Duration> {
+    let asked = session.asked?;
+    Some(settings::of(cx, workspace).nucleus.decide_after().saturating_sub(asked.elapsed()))
+}
+
+fn waited(wait: Duration) -> String {
+    match wait.as_secs() {
+        60 => "a minute".into(),
+        seconds if seconds.is_multiple_of(60) => format!("{} minutes", seconds / 60),
+        seconds => format!("{seconds} seconds"),
+    }
 }
 
 pub fn brief(workspace: &Workspace, settings: &settings::Settings) -> String {
@@ -336,8 +343,8 @@ impl Store {
 
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
-        let profile =
-            settings::get(cx).agents.iter().find(|item| Some(&item.name) == target.nucleus.profile.as_ref()).cloned();
+        let name = target.nucleus.profile.as_ref().or(settings::of(cx, workspace).nucleus.profile.as_ref());
+        let profile = settings::get(cx).agents.iter().find(|item| Some(&item.name) == name).cloned();
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
         }
@@ -458,25 +465,26 @@ impl Store {
             let session = entity.read(cx);
             let (Some(asked), Some(nucleus)) = (session.asked, self.nucleus_for(&session.id)) else { continue };
             let short = crate::control::short(&session.id).to_string();
+            let workspace = self.workspace_of(&session.id).map(|workspace| workspace.id.as_str()).unwrap_or_default();
+            let own = &settings::of(cx, workspace).nucleus;
+            let wait = own.decide_after();
             let line = format!(
-                "[nucli] tab {short} ({}): the user did not answer in {} minutes, decide now.{}",
+                "[nucli] tab {short} ({}): the user did not answer in {}, decide now.{}",
                 session.display_title(),
-                DECIDE_AFTER.as_secs() / 60,
+                waited(wait),
                 skills::hint(skills::AGENT_EVENTS)
             );
             let boss = nucleus.read(cx);
             let prefix = format!("[nucli] tab {short} ");
-            let decides = self
-                .workspace_of(&session.id)
-                .is_none_or(|workspace| settings::of(cx, &workspace.id).nucleus.on(Feature::DecideUnanswered));
+            let decides = own.on(Feature::DecideUnanswered);
             let next = if !decides {
                 Timer::Off
             } else {
                 timer(
                     asked,
                     now,
-                    session.activity == Activity::Waiting && session.exit.is_none(),
-                    session.asks_trust(),
+                    wait,
+                    session.activity == Activity::Waiting && session.exit.is_none() && !session.asks_trust(),
                     boss.inbox.iter().any(|line| line.starts_with(&prefix)),
                     boss.is_running() && boss.activity == Activity::Idle,
                     session.typed.max(boss.typed),
@@ -678,12 +686,17 @@ pub fn go_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Contex
     }
 }
 
+pub fn runs_on(state: &Workspace, cx: &App) -> Option<String> {
+    let chosen = || settings::of(cx, &state.id).nucleus.profile.clone().filter(|_| state.host.is_none());
+    state.nucleus.profile.clone().or_else(chosen)
+}
+
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.nucleus.shown && state.host.is_none()) else { return };
     if state.nucleus.tab.is_some() || state.nucleus.starting {
         return;
     }
-    let remembered = state.nucleus.profile.clone();
+    let remembered = runs_on(state, cx);
     match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
         Some(profile) => start(view, profile, None, cx),
         None => choose(view, window, cx),
@@ -721,7 +734,7 @@ pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Works
             }
             return;
         }
-        let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
+        let remembered = view.state(cx).and_then(|state| runs_on(state, cx));
         match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
             Some(profile) if view.state(cx).is_some_and(|state| !state.nucleus.starting) => {
                 start(view, profile, Some(text), cx);
@@ -739,7 +752,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     }
     let theme = view.theme(cx);
     let profiles = offered(&view.workspace, cx);
-    let remembered = view.state(cx).and_then(|state| state.nucleus.profile.clone());
+    let remembered = view.state(cx).and_then(|state| runs_on(state, cx));
     let last = remembered.or(view.store(cx).last_agent.clone());
     let initial = profiles.iter().position(|profile| Some(&profile.name) == last.as_ref()).unwrap_or(0);
     let items = profiles
@@ -1136,15 +1149,21 @@ mod tests {
     #[test]
     fn decides_for_the_user_after_the_delay() {
         let asked = Instant::now();
-        let later = asked + DECIDE_AFTER;
+        let wait = Duration::from_secs(120);
+        let later = asked + wait;
         let soon = asked + Duration::from_secs(30);
-        assert_eq!(timer(asked, soon, true, false, false, true, None), Timer::From(asked));
-        assert_eq!(timer(asked, later, true, false, false, true, None), Timer::Due);
-        assert_eq!(timer(asked, later, true, false, false, true, Some(asked - Duration::from_secs(5))), Timer::Due);
-        assert_eq!(timer(asked, later, true, false, false, false, None), Timer::From(asked));
-        assert_eq!(timer(asked, later, true, false, true, true, None), Timer::From(later));
-        assert_eq!(timer(asked, later, false, false, false, true, None), Timer::Off);
-        assert_eq!(timer(asked, later, true, false, false, true, Some(soon)), Timer::Off);
-        assert_eq!(timer(asked, later, true, true, false, true, None), Timer::Off);
+        assert_eq!(timer(asked, soon, wait, true, false, true, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, wait, true, false, true, None), Timer::Due);
+        assert_eq!(timer(asked, later, wait, true, false, true, Some(asked - Duration::from_secs(5))), Timer::Due);
+        assert_eq!(timer(asked, later, wait, true, false, false, None), Timer::From(asked));
+        assert_eq!(timer(asked, later, wait, true, true, true, None), Timer::From(later));
+        assert_eq!(timer(asked, later, wait, false, false, true, None), Timer::Off);
+        assert_eq!(timer(asked, later, wait, true, false, true, Some(soon)), Timer::Off);
+        let patient = Duration::from_secs(600);
+        assert_eq!(timer(asked, later, patient, true, false, true, None), Timer::From(asked));
+        assert_eq!(timer(asked, asked + patient, patient, true, false, true, None), Timer::Due);
+        assert_eq!(waited(patient), "10 minutes");
+        assert_eq!(waited(Duration::from_secs(60)), "a minute");
+        assert_eq!(waited(Duration::from_secs(90)), "90 seconds");
     }
 }

@@ -130,16 +130,38 @@ pub fn running(started: SystemTime) -> String {
 pub const HIGH_USE: u64 = 80;
 
 pub fn level(percent: u64, theme: &Theme) -> Hsla {
-    match percent {
-        0..50 => theme.green,
-        50..HIGH_USE => theme.orange,
-        _ => theme.red,
+    level_from(percent, HIGH_USE, theme)
+}
+
+pub fn level_from(percent: u64, high: u64, theme: &Theme) -> Hsla {
+    if percent >= high {
+        theme.red
+    } else if percent * 8 >= high * 5 {
+        theme.orange
+    } else {
+        theme.green
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_usage_from_the_chosen_percent() {
+        let theme = crate::theme::resolve("nucli", true, &[]);
+        for (percent, high, color) in [
+            (49, 80, theme.green),
+            (50, 80, theme.orange),
+            (79, 80, theme.orange),
+            (80, 80, theme.red),
+            (80, 90, theme.orange),
+            (100, 100, theme.red),
+        ] {
+            assert_eq!(level_from(percent, high, &theme), color, "{percent} of {high}");
+        }
+        assert_eq!(level(80, &theme), theme.red);
+    }
 
     #[test]
     fn formats_numbers() {

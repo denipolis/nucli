@@ -374,7 +374,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           checks, agents, questions and results
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
-it to continue a minute after the reset), background (its turn ended while background shells, monitors or agents
+it to continue soon after the reset), background (its turn ended while background shells, monitors or agents
 still run; it reported finished, and reports again if one wakes it), idle, done (finished and not seen yet), exited.
 ";
 
@@ -629,6 +629,11 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
     if let Some(default) = nucleus.as_ref().and_then(|agents| agents.default.as_ref()) {
         lines.push(format!("Default when no profile is specified: {default}."));
     }
+    let most = nucleus_settings(caller, cx).map_or(0, |nucleus| nucleus.max_agents);
+    if let Some(workspace) = caller.filter(|_| most > 0).and_then(|caller| store.nucleus_of(caller)) {
+        let running = reporting(&workspace.id, cx).len();
+        lines.push(format!("Agents at the same time: {running} of at most {most}."));
+    }
     lines.join("\n")
 }
 
@@ -718,8 +723,13 @@ fn user_count(messages: &[Message]) -> usize {
     messages.iter().filter(|message| message.role == Role::User).count()
 }
 
-fn check_send_limit(id: &str, limit: Option<crate::limit::Limited>, now: std::time::SystemTime) -> Result<(), String> {
-    match crate::limit::active_reset(limit, now) {
+fn check_send_limit(
+    id: &str,
+    limit: Option<crate::limit::Limited>,
+    now: std::time::SystemTime,
+    grace: std::time::Duration,
+) -> Result<(), String> {
+    match crate::limit::active_reset(limit, now, grace) {
         Some(reset) => Err(format!("Tab {id} is {}.", crate::limit::status(reset))),
         None => Ok(()),
     }
@@ -746,7 +756,7 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     if session.exit.is_some() {
         return Err(format!("Tab {id} has exited."));
     }
-    check_send_limit(&id, session.limit, std::time::SystemTime::now())?;
+    check_send_limit(&id, session.limit, std::time::SystemTime::now(), session.limit_grace)?;
     let agent = session.kind == Kind::Agent || session.running_agent.is_some();
     if session.activity == Activity::Waiting || agent && session.asked(&session.terminal.screen_lines()).is_some() {
         return Err(format!(
@@ -944,6 +954,35 @@ fn pick_model(
     Ok(model)
 }
 
+fn reporting(workspace: &str, cx: &App) -> Vec<String> {
+    let store = store::store(cx).read(cx);
+    let tabs = store.workspace(workspace).into_iter().flat_map(|workspace| workspace.all_projects());
+    tabs.flat_map(|project| &project.tabs)
+        .filter_map(|id| Some(store.session(id)?.read(cx)))
+        .filter(|session| session.supervised && !session.nucleus && !session.idea_fork && session.is_running())
+        .map(|session| format!("{} ({}): {}", short(&session.id), session.display_title(), status(session)))
+        .collect()
+}
+
+fn check_room(nucleus: &NucleusSettings, running: &[String], starting: usize) -> Result<(), String> {
+    let (most, count) = (nucleus.max_agents as usize, running.len() + starting);
+    if most == 0 || count < most {
+        return Ok(());
+    }
+    let close = if nucleus.on(Feature::CloseFinished) {
+        "close one that is done with `nucli close <tab>`"
+    } else {
+        "ask the user to close one that is done"
+    };
+    let listed: String = running.iter().map(|line| format!("\n  {line}")).collect();
+    let starting = if starting > 0 { format!("\n  {starting} more starting in a worktree") } else { String::new() };
+    Err(format!(
+        "Not started: the user lets the Nucleus run {most} {} at the same time (Settings › Nucleus) and {count} {} open:{listed}{starting}\nKeep the task for later. Start it once a [nucli] line says an agent finished and its tab is closed: {close}. Work that belongs to a running agent's own task goes to it with `nucli send <tab>`.",
+        if most == 1 { "agent" } else { "agents" },
+        if count == 1 { "is" } else { "are" },
+    ))
+}
+
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
     let NewTab { profile, project, title, prompt, worktree, model, idea } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
@@ -991,10 +1030,15 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if settings::of(cx, &workspace).hides(&profile.name) {
         return Err(turned_off(&profile.name));
     }
+    let limits = switches.filter(|_| supervised);
+    if let Some(nucleus) = &limits {
+        let starting = store::store(cx).read(cx).starting_agents.get(&workspace).copied().unwrap_or_default();
+        check_room(nucleus, &reporting(&workspace, cx), starting)?;
+    }
     let launched_by = caller.map(String::from);
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
-    let (fallback, project) = (short(&id).to_string(), path.clone());
+    let (fallback, project, holds) = (short(&id).to_string(), path.clone(), workspace.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
         let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model.clone() };
@@ -1068,11 +1112,24 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         return Err("--worktree needs a project: name it with -p <project>.".into());
     }
     let name = if name.is_empty() { fallback.clone() } else { name };
+    let place = limits.map(|_| holds);
+    if let Some(place) = &place {
+        store::store(cx).update(cx, |store, _| *store.starting_agents.entry(place.clone()).or_default() += 1);
+    }
     Ok(later(
         async move |cx| {
             let made =
-                cx.background_executor().spawn(async move { crate::worktree::add(&project, &name, &fallback) }).await?;
-            cx.update(|cx| start(Some(made), cx))
+                cx.background_executor().spawn(async move { crate::worktree::add(&project, &name, &fallback) }).await;
+            cx.update(|cx| {
+                if let Some(place) = &place {
+                    store::store(cx).update(cx, |store, _| {
+                        if let Some(count) = store.starting_agents.get_mut(place) {
+                            *count = count.saturating_sub(1);
+                        }
+                    });
+                }
+                start(Some(made?), cx)
+            })
         },
         cx,
     ))
@@ -1390,11 +1447,33 @@ mod tests {
             error: true,
             ..message(Role::Assistant, "You've hit your usage limit.")
         }]);
-        let end = reset + nucli_core::chips::LIMIT_GRACE;
-        assert!(check_send_limit("task", limit, reset - Duration::from_secs(1)).unwrap_err().contains("limited until"));
-        assert!(check_send_limit("task", limit, end - Duration::from_secs(1)).is_err());
-        assert_eq!(check_send_limit("task", limit, end), Ok(()));
-        assert_eq!(check_send_limit("task", None, reset), Ok(()));
+        let grace = Duration::from_secs(300);
+        let end = reset + grace;
+        assert!(
+            check_send_limit("task", limit, reset - Duration::from_secs(1), grace)
+                .unwrap_err()
+                .contains("limited until")
+        );
+        assert!(check_send_limit("task", limit, end - Duration::from_secs(1), grace).is_err());
+        assert_eq!(check_send_limit("task", limit, end, grace), Ok(()));
+        assert_eq!(check_send_limit("task", None, reset, grace), Ok(()));
+    }
+
+    #[test]
+    fn holds_back_agents_past_the_limit_of_the_nucleus() {
+        let running = ["a1b2c3d4 (Faster search): working".to_string(), "e5f6a7b8 (Login page): done".to_string()];
+        let mut nucleus = NucleusSettings::default();
+        assert_eq!(check_room(&nucleus, &running, 5), Ok(()));
+        nucleus.max_agents = 3;
+        assert_eq!(check_room(&nucleus, &running, 0), Ok(()));
+        assert!(check_room(&nucleus, &running, 1).unwrap_err().contains("1 more starting"));
+        nucleus.max_agents = 2;
+        let refused = check_room(&nucleus, &running, 0).unwrap_err();
+        assert!(refused.contains("run 2 agents at the same time"), "{refused}");
+        assert!(refused.contains("\n  e5f6a7b8 (Login page): done\n"), "{refused}");
+        assert!(refused.contains("nucli close <tab>"), "{refused}");
+        nucleus.features.insert(Feature::CloseFinished, false);
+        assert!(check_room(&nucleus, &running, 0).unwrap_err().contains("ask the user to close"));
     }
 
     #[test]

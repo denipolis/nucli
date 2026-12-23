@@ -568,6 +568,7 @@ pub struct Store {
     pub tick: usize,
     pub tick_fast: usize,
     pub progress: Vec<Progress>,
+    pub starting_agents: HashMap<String, usize>,
     next_progress: u64,
     pub diffstats: HashMap<PathBuf, crate::git::DiffStat>,
     pub changed: HashMap<PathBuf, std::collections::HashSet<PathBuf>>,
@@ -627,6 +628,7 @@ impl Store {
             tick: 0,
             tick_fast: 0,
             progress: Vec::new(),
+            starting_agents: HashMap::new(),
             next_progress: 0,
             diffstats: HashMap::new(),
             changed: HashMap::new(),
@@ -927,7 +929,7 @@ impl Store {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
                     let items = match event {
                         SessionEvent::ContextMenu(_) => crate::statusbar::context_menu(&info, entity.downgrade()),
-                        _ => crate::statusbar::limits_menu(&info),
+                        _ => crate::statusbar::limits_menu(&info, settings::get(cx).limits.high()),
                     };
                     let position = *position;
                     cx.defer(move |cx| {

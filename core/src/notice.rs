@@ -115,11 +115,18 @@ pub struct Agent {
     pub answered: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
     pub now: u64,
+    pub decides_after: u64,
     pub tasks: BTreeMap<String, Task>,
     pub agents: Vec<Agent>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Live { now: 0, decides_after: DECIDE_SECONDS, tasks: BTreeMap::new(), agents: Vec::new() }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -261,7 +268,9 @@ pub fn items(live: &Live) -> Vec<Notice> {
             Role::Own => {}
             Role::Supervised => {
                 let waited = live.now.saturating_sub(agent.since);
-                if agent.activity == Activity::Waiting && !agent.failed && (agent.user_only || waited >= DECIDE_SECONDS)
+                if agent.activity == Activity::Waiting
+                    && !agent.failed
+                    && (agent.user_only || waited >= live.decides_after)
                 {
                     let item = Item::Dialog { tab: agent.tab.clone(), since: agent.since };
                     found.push(make(item, Kind::Dialog, task_title(live, agent), ""));
@@ -384,6 +393,10 @@ mod tests {
         state.now = 100 + DECIDE_SECONDS;
         assert_eq!(run(&state, &away(), &mut sent), ["Login needs your answer"]);
         assert!(run(&state, &away(), &mut sent).is_empty());
+        state.decides_after = 600;
+        assert!(run(&state, &away(), &mut sent).is_empty());
+        state.now = 700;
+        assert_eq!(run(&state, &away(), &mut sent), ["Login needs your answer"]);
     }
 
     #[test]

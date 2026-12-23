@@ -1,4 +1,5 @@
 mod agents;
+mod chat;
 mod chips;
 mod keys;
 pub mod look;
@@ -698,20 +699,24 @@ pub fn frame_row(setting: &'static Setting, row: Row, sheet: &Sheet, cx: &App) -
     if workspace.is_none() && setting.per_workspace() {
         for (id, name) in names.into_iter().filter(|(id, _)| settings::is_set(Some(id), &path, cx)) {
             let tip = format!("{name} has its own: {}", setting.show(&setting.value(Some(&id), cx), cx));
-            row = row.icon(
-                div()
-                    .id(SharedString::from(format!("own-{id}")))
-                    .flex_none()
-                    .px(px(4.0))
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.accent))
-                    .child(if sheet.grid.notes { format!("{} {name}", icons::WINDOW) } else { icons::WINDOW.into() })
-                    .tooltip(ui::tooltip(tip))
-                    .on_click(elsewhere(id)),
-            );
+            row = row.icon(own(id, &name, tip, sheet));
         }
     }
     row
+}
+
+fn own(id: String, name: &str, tip: String, sheet: &Sheet) -> gpui::Stateful<gpui::Div> {
+    let theme = &sheet.theme;
+    let accent = theme.accent;
+    div()
+        .id(SharedString::from(format!("own-{id}")))
+        .flex_none()
+        .px(px(4.0))
+        .text_color(theme.faint)
+        .hover(move |style| style.text_color(accent))
+        .child(if sheet.grid.notes { format!("{} {name}", icons::WINDOW) } else { icons::WINDOW.into() })
+        .tooltip(ui::tooltip(tip))
+        .on_click(elsewhere(id))
 }
 
 fn elsewhere(id: String) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
@@ -754,7 +759,26 @@ fn setting_row(
         _ => None,
     };
     let Some(page) = &view.settings else { return };
-    let parts = Parts { input: input.as_ref(), fonts: Some(&page.font_picker) };
+    let idle = input.as_ref().is_some_and(|input| !input.focus_handle(cx).is_focused(window));
+    let worded =
+        matches!(setting.control, Control::Number { .. }) && !(setting.unit.is_empty() && setting.zero.is_empty());
+    let scope = sheet.workspace.clone();
+    let words = (idle && worded).then(|| {
+        let text = setting.show(&setting.value(sheet.scope(), cx), cx);
+        (
+            text.chars().count(),
+            div()
+                .id(SharedString::from(format!("{}-words", setting.key)))
+                .cursor_text()
+                .child(text)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    edit_field(view, scope.as_deref(), setting.key, window, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    });
+    let parts = Parts { input: input.as_ref(), words, fonts: Some(&page.font_picker) };
     let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);
     if matches!(setting.control, Control::Select(_)) {
         let spots = page.spots.clone();
@@ -809,6 +833,7 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     match page {
         Page::Keybindings => return keys::keys(view, sheet, cx),
         Page::Terminal if sheet.workspace.is_none() || page.differs() => terminal::sample(sheet, window, cx),
+        Page::Chat => chat::sample(sheet, cx),
         _ => {}
     }
     let mut group = "";
@@ -830,7 +855,11 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
         if setting.group != group && event {
             notifications::events_heading(sheet);
         } else if setting.group != group && (!own || matches!(setting.key, "env" | "accent" | "titlebar_hidden")) {
-            let icons = if setting.group == "Theme" { look::theme_icons(&sheet.theme) } else { Vec::new() };
+            let icons = match setting.group {
+                "Theme" => look::theme_icons(&sheet.theme),
+                "The Nucleus" => nucleus::restart_icon(view, sheet, cx),
+                _ => Vec::new(),
+            };
             sheet.heading(setting.group, icons);
         }
         group = setting.group;

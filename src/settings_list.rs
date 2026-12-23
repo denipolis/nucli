@@ -127,6 +127,8 @@ pub struct Setting {
     pub note: &'static str,
     pub help: &'static str,
     pub words: &'static str,
+    pub unit: &'static str,
+    pub zero: &'static str,
     pub control: Control,
     pub scope: Scope,
     pub shown: bool,
@@ -134,7 +136,20 @@ pub struct Setting {
 
 impl Setting {
     const fn new(page: Page, group: &'static str, key: &'static str, name: &'static str, control: Control) -> Setting {
-        Setting { key, page, group, name, note: "", help: "", words: "", control, scope: Scope::General, shown: true }
+        Setting {
+            key,
+            page,
+            group,
+            name,
+            note: "",
+            help: "",
+            words: "",
+            unit: "",
+            zero: "",
+            control,
+            scope: Scope::General,
+            shown: true,
+        }
     }
 
     const fn note(self, note: &'static str) -> Setting {
@@ -147,6 +162,14 @@ impl Setting {
 
     const fn words(self, words: &'static str) -> Setting {
         Setting { words, ..self }
+    }
+
+    const fn unit(self, unit: &'static str) -> Setting {
+        Setting { unit, ..self }
+    }
+
+    const fn zero(self, zero: &'static str) -> Setting {
+        Setting { zero, ..self }
     }
 
     const fn scope(self, scope: Scope) -> Setting {
@@ -193,7 +216,11 @@ impl Setting {
             (Control::Text(placeholder), Value::Null) => placeholder.into(),
             (Control::Text(placeholder), Value::String(value)) if value.trim().is_empty() => placeholder.into(),
             (_, Value::String(value)) => value.clone(),
-            (_, Value::Number(number)) => number_text(number.as_f64().unwrap_or_default()),
+            (_, Value::Number(number)) => match number.as_f64().unwrap_or_default() {
+                0.0 if !self.zero.is_empty() => self.zero.into(),
+                number if matches!(self.unit, "" | "%") => number_text(number) + self.unit,
+                number => format!("{} {}", number_text(number), self.unit),
+            },
             _ => String::new(),
         }
     }
@@ -274,6 +301,17 @@ const THEME: &str =
 const fn feature(group: &'static str, feature: Feature, name: &'static str) -> Setting {
     Setting::new(Page::Nucleus, group, feature.path(), name, Control::Switch).scope(Scope::Workspace)
 }
+
+const fn chat(group: &'static str, key: &'static str, name: &'static str, control: Control) -> Setting {
+    Setting::new(Page::Chat, group, key, name, control).scope(Scope::Workspace)
+}
+
+const SEND: &[(&str, &str)] = if cfg!(target_os = "macos") {
+    &[("Enter", "enter"), ("Cmd Enter", "modifier_enter")]
+} else {
+    &[("Enter", "enter"), ("Ctrl Enter", "modifier_enter")]
+};
+const SEND_NOTE: &str = "Shift Enter always starts a new line";
 
 const BADGE: &str = if cfg!(target_os = "macos") { "Count on the Dock icon" } else { "Count in the window title" };
 
@@ -519,51 +557,116 @@ pub static SETTINGS: &[Setting] = &[
         .scope(Scope::Workspace),
     Setting::new(Page::Agents, "Agents", "agents", "Agents", Control::Custom)
         .words("profiles name executable program arguments model effort permissions environment variables config folder account detect rename color claude codex"),
-    Setting::new(Page::Chat, "Agent tabs", "agent_chat", "Show agents as chat", Control::Switch)
-        .note("For new tabs")
+    chat("Agent tabs", "agent_chat", "Show agents as chat", Control::Switch)
+        .note("For new tabs. Off opens the terminal")
         .help("Agent tabs open as a chat with Nucli's own input. The agent's terminal runs under it and is one key away.")
         .words("terminal view bubbles messages conversation"),
+    chat("Agent tabs", "chat.visuals", "Charts and diagrams", Control::Switch)
+        .note("Tells new agents they can draw them")
+        .help("Adds one line to an agent's start that names the help page about charts, diagrams, tables and images.")
+        .words("visualization picture image table mockup system prompt"),
+    chat("Writing", "chat.send", "Send with", Control::Choice(SEND))
+        .note(SEND_NOTE)
+        .words("enter return newline line key submit shortcut"),
+    chat("Writing", "chat.input_lines", "Input grows to", Control::Number { min: 2.0, max: 40.0, step: 1.0 })
+        .unit("lines")
+        .note("Then it scrolls")
+        .words("height box composer tall"),
+    chat("Writing", "chat.cache_warning", "Warn of costly messages", Control::Switch)
+        .note("A long conversation after a long pause")
+        .help("After a pause the provider forgets the conversation, so the next message pays for all of it again. Nucli then offers to compact it or start fresh first.")
+        .words("cache expired tokens price compact clear"),
+    chat(
+        "Look",
+        "chat.width",
+        "Width",
+        Control::Choice(&[("Narrow", "narrow"), ("Normal", "normal"), ("Wide", "wide"), ("Full", "full")]),
+    )
+    .words("column size margin"),
+    chat("Look", "chat.text_size", "Text size", Control::Number { min: 70.0, max: 200.0, step: 5.0 })
+        .unit("%")
+        .note("Of the interface size")
+        .words("font zoom scale bigger smaller larger"),
+    chat("Look", "chat.times", "Time beside each message", Control::Switch).words("clock date timestamp when"),
+    chat("Look", "chat.pinned_prompt", "Your message stays on top", Control::Switch)
+        .note("While you scroll through its answer")
+        .words("sticky pinned prompt header"),
+    chat("Look", "chat.edited_files", "List of edited files", Control::Switch)
+        .note("Above the input").words("changes diff list strip"),
+    chat(
+        "Long content",
+        "chat.tool_runs",
+        "Tool runs start",
+        Control::Choice(&[("Folded", "folded"), ("Open", "open")]),
+    )
+    .note("The commands and edits of an agent")
+    .words("collapse expand calls verbose"),
+    chat("Long content", "chat.fold_lines", "Fold messages after", Control::Number { min: 0.0, max: 200.0, step: 2.0 })
+        .unit("lines")
+        .zero("Never")
+        .note("Yours, and the output of commands")
+        .words("collapse long more lines"),
+    chat("Long content", "chat.diff_lines", "Lines of an edit", Control::Number { min: 0.0, max: 200.0, step: 2.0 })
+        .unit("lines")
+        .zero("Nothing")
+        .note("A click on the edit shows the rest")
+        .words("diff changes collapse"),
+    Setting::new(
+        Page::Nucleus,
+        "The Nucleus",
+        "nucleus.profile",
+        "Runs on",
+        Control::Select(|cx| agents("Asked at its first start", cx)),
+    )
+    .note("From its next start")
+    .help("The agent program the Nucleus runs on. A workspace remembers the last one it used.")
+    .words("agent profile program choose")
+    .scope(Scope::Beside),
     Setting::new(Page::Nucleus, "The Nucleus", "nucleus.model", "Model", Control::Text("The CLI's choice"))
         .note("From its next start")
         .words("opus sonnet")
         .scope(Scope::Workspace),
-    Setting::new(
-        Page::Nucleus,
-        "The Nucleus",
-        "nucleus.fork_profile",
-        "Idea chats run on",
-        Control::Select(|cx| agents("Same as the Nucleus", cx)),
-    )
-    .note("The chat you open on an idea")
-    .words("fork agent profile")
-    .scope(Scope::Workspace),
-    Setting::new(
-        Page::Nucleus,
-        "The Nucleus",
-        "nucleus.fork_model",
-        "Idea chats model",
-        Control::Text("Same as the Nucleus"),
-    )
-    .words("fork")
-    .scope(Scope::Workspace),
     Setting::new(Page::Nucleus, "The Nucleus", "nucleus.prompt", "Your instructions", Control::Custom)
         .words("prompt rules")
         .scope(Scope::Workspace),
+    Setting::new(
+        Page::Nucleus,
+        "The Nucleus",
+        "nucleus.max_agents",
+        "Agents at the same time",
+        Control::Number { min: 0.0, max: 100.0, step: 1.0 },
+    )
+    .zero("No limit")
+    .note("When full, new tasks wait")
+    .help("Counts the open tabs of agents that report to the Nucleus. At the limit it cannot start another one until a tab closes. Agents that already run are never stopped, and yours do not count.")
+    .words("maximum parallel limit concurrent many")
+    .scope(Scope::Workspace),
     Setting::new(Page::Nucleus, "Agents it may start", "nucleus.agents", "Agents it may start", Control::Custom)
-        .words("allowed profiles")
+        .words("allowed profiles default star favorite")
         .scope(Scope::Workspace),
-    Setting::new(Page::Nucleus, "Agents it may start", "nucleus.default_agent", "Default agent", Control::Select(|cx| agents("The Nucleus chooses", cx)))
-        .note("For work nobody named an agent for")
+    Setting::new(Page::Nucleus, "Agents it may start", "nucleus.default_agent", "Default agent", Control::Custom)
+        .words("star favorite")
         .scope(Scope::Workspace),
     Setting::new(Page::Nucleus, "Agents it may start", "nucleus.models", "Models it may use", Control::Custom)
         .words("opus sonnet")
         .scope(Scope::Workspace),
     feature("Decides alone", Feature::AnswerQuestions, "Routine questions")
         .note("Approach, commits, one-time permissions")
-        .help("Answers an agent's routine questions itself instead of asking you."),
+        .help("Off: it brings every question of an agent to you."),
     feature("Decides alone", Feature::DecideUnanswered, "Unanswered questions")
-        .note("Picks the safest option after 2 minutes")
-        .help("When an agent's question waits on you for 2 minutes, the Nucleus picks the safest option."),
+        .note("It decides when you do not answer")
+        .help("Off: an agent's question waits until you answer it. What widens an agent's permissions always waits for you."),
+    Setting::new(
+        Page::Nucleus,
+        "Decides alone",
+        "nucleus.decide_minutes",
+        "Your time to answer",
+        Control::Number { min: 0.5, max: 120.0, step: 0.5 },
+    )
+    .unit("min")
+    .note("Then it picks the safest option")
+    .words("wait time delay minutes seconds unanswered")
+    .scope(Scope::Workspace),
     feature("Decides alone", Feature::OpenProjects, "Add projects").note("When a task needs a folder"),
     feature("Decides alone", Feature::Worktrees, "Use worktrees")
         .note("For agents in the same repository")
@@ -578,14 +681,51 @@ pub static SETTINGS: &[Setting] = &[
     feature("Shows you", Feature::Plan, "Plan").note("The work as ideas beside the chat"),
     feature("Shows you", Feature::TaskNotes, "Task ideas").note("One per agent, with its live status"),
     feature("Shows you", Feature::Reviews, "Reviews").note("A card with the changes when work is ready"),
+    Setting::new(
+        Page::Nucleus,
+        "Idea chats",
+        "nucleus.fork_profile",
+        "Run on",
+        Control::Select(|cx| agents("Same as the Nucleus", cx)),
+    )
+    .note("The chat you open on one idea")
+    .words("fork agent profile")
+    .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "Idea chats", "nucleus.fork_model", "Model", Control::Text("Same as the Nucleus"))
+        .words("fork")
+        .scope(Scope::Workspace),
     Setting::new(Page::Limits, "Usage limits", "usage_limits", "Show usage limits", Control::Switch)
         .note("Asks each account for its numbers")
         .words("quota 5 hour week chip rate cost tokens spent"),
+    Setting::new(
+        Page::Limits,
+        "Usage limits",
+        "limits.warn_percent",
+        "Warn from",
+        Control::Number { min: 30.0, max: 100.0, step: 5.0 },
+    )
+    .unit("%")
+    .note("Numbers turn red, the title bar icon orange")
+    .words("percent threshold color high quota"),
     Setting::new(Page::Limits, "After a limit", "auto_ping", "Continue after the reset", Control::Switch)
-        .note("Tells a limited agent to go on")
-        .help("A minute after the limit resets, Nucli types a message that tells the agent to continue.")
+        .note("Tells a stopped agent to go on")
+        .help("Once the limit of a stopped agent resets, Nucli types a message into its tab.")
         .words("auto-ping autoping resume rate limit quota retry")
         .scope(Scope::Workspace),
+    Setting::new(Page::Limits, "After a limit", "limits.message", "Message", Control::Text(settings::LIMIT_MESSAGE))
+        .words("text prompt ping continue")
+        .scope(Scope::Workspace),
+    Setting::new(
+        Page::Limits,
+        "After a limit",
+        "limits.grace_minutes",
+        "Extra wait",
+        Control::Number { min: 0.0, max: 720.0, step: 1.0 },
+    )
+    .unit("min")
+    .note("After the reset, before it continues")
+    .help("Until then the tab still counts as limited. More minutes keep several agents from starting at the very moment of the reset.")
+    .words("grace delay minutes later"),
     Setting::new(Page::Terminal, "Text", "font", "Font", Control::Font)
         .words("family typeface letters text monospace")
         .scope(Scope::Workspace),
@@ -745,6 +885,7 @@ mod tests {
         keys.sort();
         assert_eq!(listed, keys);
         assert!(SETTINGS.iter().all(|setting| setting.note.chars().count() <= 45));
+        assert!(SETTINGS.iter().all(|setting| setting.name.chars().count() <= 27), "a longer name is cut");
         assert!(SETTINGS.iter().all(|setting| Page::all().any(|page| page == setting.page)));
     }
 
@@ -777,6 +918,8 @@ mod tests {
         assert_eq!(reach("nucleus.models"), Reach::Whole);
         assert_eq!(reach("auto"), Reach::None);
         assert_eq!(reach("uplink.share"), Reach::None);
+        assert_eq!(reach("nucleus.profile"), Reach::None);
+        assert_eq!(reach("chat"), Reach::Part);
         assert!(find("font_size").unwrap().matches("font"));
         assert!(!find("auto_ping").unwrap().matches("font"));
         assert!(find("appearance").unwrap().matches("how do I make it dark"));

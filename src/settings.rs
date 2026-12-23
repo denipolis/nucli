@@ -310,6 +310,128 @@ impl TerminalSettings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSend {
+    #[default]
+    Enter,
+    ModifierEnter,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatWidth {
+    Narrow,
+    #[default]
+    Normal,
+    Wide,
+    Full,
+}
+
+impl ChatWidth {
+    pub fn points(self) -> Option<f32> {
+        match self {
+            ChatWidth::Narrow => Some(760.0),
+            ChatWidth::Normal => Some(1040.0),
+            ChatWidth::Wide => Some(1400.0),
+            ChatWidth::Full => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolRuns {
+    #[default]
+    Folded,
+    Open,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct ChatSettings {
+    pub send: ChatSend,
+    pub input_lines: u32,
+    pub cache_warning: bool,
+    pub width: ChatWidth,
+    pub text_size: u32,
+    pub times: bool,
+    pub pinned_prompt: bool,
+    pub edited_files: bool,
+    pub tool_runs: ToolRuns,
+    pub fold_lines: u32,
+    pub diff_lines: u32,
+    pub visuals: bool,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        ChatSettings {
+            send: ChatSend::Enter,
+            input_lines: 10,
+            cache_warning: true,
+            width: ChatWidth::Normal,
+            text_size: 100,
+            times: false,
+            pinned_prompt: true,
+            edited_files: true,
+            tool_runs: ToolRuns::Folded,
+            fold_lines: 14,
+            diff_lines: 12,
+            visuals: true,
+        }
+    }
+}
+
+impl ChatSettings {
+    pub fn fold(&self, total: usize) -> Option<usize> {
+        let limit = self.fold_lines as usize;
+        (limit > 0 && total > limit).then(|| (limit * 4 / 7).max(1))
+    }
+
+    pub fn run_open(&self, turned: bool) -> bool {
+        turned != (self.tool_runs == ToolRuns::Open)
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.text_size.clamp(50, 250) as f32 / 100.0
+    }
+
+    pub fn input_lines(&self) -> f32 {
+        self.input_lines.clamp(1, 40) as f32
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct LimitSettings {
+    pub message: String,
+    pub grace_minutes: u32,
+    pub warn_percent: u32,
+}
+
+pub const LIMIT_MESSAGE: &str = "Your usage limit has reset. Continue where you stopped.";
+
+impl Default for LimitSettings {
+    fn default() -> Self {
+        LimitSettings { message: LIMIT_MESSAGE.into(), grace_minutes: 1, warn_percent: 80 }
+    }
+}
+
+impl LimitSettings {
+    pub fn message(&self) -> &str {
+        Some(self.message.trim()).filter(|text| !text.is_empty()).unwrap_or(LIMIT_MESSAGE)
+    }
+
+    pub fn high(&self) -> u64 {
+        u64::from(self.warn_percent.clamp(1, 100))
+    }
+
+    pub fn grace(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(60 * u64::from(self.grace_minutes.min(720)))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct UplinkSettings {
@@ -337,6 +459,9 @@ impl Default for UplinkSettings {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct NucleusSettings {
+    pub profile: Option<String>,
+    pub max_agents: u32,
+    pub decide_minutes: f32,
     pub prompt: String,
     pub features: BTreeMap<Feature, bool>,
     pub agents: Option<Vec<String>>,
@@ -350,6 +475,9 @@ pub struct NucleusSettings {
 impl Default for NucleusSettings {
     fn default() -> Self {
         NucleusSettings {
+            profile: None,
+            max_agents: 0,
+            decide_minutes: 2.0,
             prompt: String::new(),
             features: Feature::ALL.into_iter().map(|feature| (feature, true)).collect(),
             agents: None,
@@ -365,6 +493,10 @@ impl Default for NucleusSettings {
 impl NucleusSettings {
     pub fn on(&self, feature: Feature) -> bool {
         self.features.get(&feature).copied().unwrap_or(true)
+    }
+
+    pub fn decide_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.decide_minutes.clamp(0.5, 120.0) * 60.0)
     }
 }
 
@@ -462,11 +594,13 @@ pub struct Settings {
     pub notifications: bool,
     pub notify: NotifySettings,
     pub agent_chat: bool,
+    pub chat: ChatSettings,
     pub status_chips: StatusChips,
     pub hidden_chips: Vec<String>,
     pub chip_order: Vec<String>,
     pub usage_limits: bool,
     pub auto_ping: bool,
+    pub limits: LimitSettings,
     pub auto_update: AutoUpdate,
     pub agents: Vec<AgentProfile>,
     pub hidden_agents: Vec<String>,
@@ -511,11 +645,13 @@ impl Default for Settings {
             notifications: true,
             notify: NotifySettings::default(),
             agent_chat: true,
+            chat: ChatSettings::default(),
             status_chips: StatusChips::Focused,
             hidden_chips: Vec::new(),
             chip_order: Vec::new(),
             usage_limits: false,
             auto_ping: true,
+            limits: LimitSettings::default(),
             auto_update: AutoUpdate::Notify,
             agents: Vec::new(),
             hidden_agents: Vec::new(),
@@ -638,6 +774,11 @@ impl Settings {
 
     pub fn ui_line(&self, height: f32) -> f32 {
         (self.ui_font_size() * (height + self.density.spread())).round()
+    }
+
+    pub fn chat_text(&self) -> (f32, f32) {
+        let size = self.ui_font_size() * self.chat.scale();
+        (size, (size * (1.5 + self.density.spread())).round())
     }
 
     pub fn blinks(&self) -> bool {
@@ -965,22 +1106,27 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     });
 }
 
-fn beside<'a>(workspace: &str, path: &[&str], cx: &'a App) -> Option<(&'a crate::store::Workspace, Option<bool>)> {
+fn beside(workspace: &str, path: &[&str], cx: &App) -> Option<Option<Value>> {
     let state = crate::store::store(cx).read(cx).workspace(workspace)?;
     match path {
-        ["notifications"] => Some((state, state.notifications)),
-        ["uplink", "share"] => Some((state, state.uplink)),
+        ["notifications"] => Some(state.notifications.map(Value::Bool)),
+        ["uplink", "share"] => Some(state.uplink.map(Value::Bool)),
+        ["nucleus", "profile"] => Some(state.nucleus.profile.clone().map(Value::String)),
         _ => None,
     }
 }
 
-fn set_beside(workspace: &str, path: &[&str], on: Option<bool>, cx: &mut App) -> bool {
+fn set_beside(workspace: &str, path: &[&str], value: &Value, cx: &mut App) -> bool {
     if beside(workspace, path, cx).is_none() {
         return false;
     }
     crate::store::store(cx).update(cx, |store, cx| {
         if let Some(state) = store.workspace_mut(workspace) {
-            if path == ["notifications"] { state.notifications = on } else { state.uplink = on }
+            match path {
+                ["notifications"] => state.notifications = value.as_bool(),
+                ["uplink", ..] => state.uplink = value.as_bool(),
+                _ => state.nucleus.profile = value.as_str().map(String::from),
+            }
         }
         store.changed(cx);
     });
@@ -1069,8 +1215,8 @@ pub fn value(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
         sided(path, own, || value(None, &["theme"], cx))
     };
     let Some(workspace) = workspace else { return general() };
-    if let Some((_, own)) = beside(workspace, path, cx) {
-        return own.map_or_else(general, Value::Bool);
+    if let Some(own) = beside(workspace, path, cx) {
+        return own.unwrap_or_else(general);
     }
     match resolved.workspaces.get(workspace) {
         Some((_, values)) => {
@@ -1089,7 +1235,7 @@ pub fn is_set(workspace: Option<&str>, path: &[&str], cx: &App) -> bool {
                 let settings = get(cx);
                 settings.overrides(id, path) || theme_side(path).is_some() && settings.overrides(id, &["theme"])
             },
-            |(_, own)| own.is_some(),
+            |own| own.is_some(),
         ),
     }
 }
@@ -1114,7 +1260,7 @@ pub fn set(workspace: Option<&str>, path: &[&str], value: Value, cx: &mut App) -
             },
         );
     };
-    if set_beside(workspace, path, value.as_bool(), cx) {
+    if set_beside(workspace, path, &value, cx) {
         return true;
     }
     let name = name_of(workspace, cx);
@@ -1123,7 +1269,7 @@ pub fn set(workspace: Option<&str>, path: &[&str], value: Value, cx: &mut App) -
 
 pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
     let Some(workspace) = workspace else { return edit(cx, |document| forget_value(document, path, false)) };
-    if set_beside(workspace, path, None, cx) {
+    if set_beside(workspace, path, &Value::Null, cx) {
         return true;
     }
     edit(cx, |document| change_workspace(document, workspace, None, |layer| forget_value(layer, path, true)))
@@ -1141,7 +1287,9 @@ fn rename_references(layer: &mut Document, from: &str, to: &str) {
             rename_in(list, from, to);
         }
     }
-    for path in [["tabs", "default_agent"], ["nucleus", "default_agent"], ["nucleus", "fork_profile"]] {
+    let single =
+        [["tabs", "default_agent"], ["nucleus", "profile"], ["nucleus", "default_agent"], ["nucleus", "fork_profile"]];
+    for path in single {
         if let Some(name) = find_mut(layer, &path).filter(|name| **name == from) {
             *name = to.into();
         }
@@ -1219,6 +1367,37 @@ mod tests {
 
     fn read(json: Value) -> Settings {
         parse(&document(json)).0
+    }
+
+    #[test]
+    fn chat_options_keep_the_chat_as_it_is_by_default() {
+        let mut chat = ChatSettings::default();
+        assert_eq!((chat.fold(14), chat.fold(15)), (None, Some(8)));
+        assert_eq!((chat.run_open(false), chat.run_open(true)), (false, true));
+        chat.tool_runs = ToolRuns::Open;
+        assert_eq!((chat.run_open(false), chat.run_open(true)), (true, false));
+        for (limit, total, kept) in [(0, 9000, None), (1, 2, Some(1)), (4, 5, Some(2))] {
+            chat.fold_lines = limit;
+            assert_eq!(chat.fold(total), kept);
+        }
+    }
+
+    #[test]
+    fn limit_and_nucleus_options_fall_back_to_sane_values() {
+        let (settings, faults) = parse(&document(json!({
+            "limits": { "message": "  ", "grace_minutes": 5, "warn_percent": 400 },
+            "nucleus": { "decide_minutes": 0, "profile": "old" },
+            "workspaces": { "w": { "nucleus": { "decide_minutes": 5 } } }
+        })));
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(settings.limits.message(), LIMIT_MESSAGE);
+        assert_eq!(settings.limits.grace().as_secs(), 300);
+        assert_eq!(settings.limits.high(), 100);
+        assert_eq!(settings.nucleus.decide_after().as_secs(), 30);
+        assert_eq!(NucleusSettings::default().decide_after().as_secs(), 120);
+        let mut renamed = document(json!({ "agents": [{ "name": "old" }], "nucleus": { "profile": "old" } }));
+        rename_everywhere(&mut renamed, "old", "new");
+        assert_eq!(renamed["nucleus"]["profile"], "new");
     }
 
     #[test]

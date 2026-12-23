@@ -10,8 +10,6 @@ use crate::session::{Activity, Session};
 use crate::store::Store;
 use crate::terminal::now_ms;
 
-pub const PING: &str = "Your usage limit has reset. Continue where you stopped.";
-const GRACE: Duration = nucli_core::chips::LIMIT_GRACE;
 const RETRY: Duration = Duration::from_secs(30);
 const TRIES: u8 = 3;
 
@@ -143,9 +141,9 @@ pub enum Step {
     Hold,
 }
 
-fn step(limit: Limited, now: SystemTime, last: Option<Ping>, ready: bool, question: bool) -> Step {
+fn step(limit: Limited, now: SystemTime, grace: Duration, last: Option<Ping>, ready: bool, question: bool) -> Step {
     let same = last.filter(|last| last.reset == limit.reset);
-    if now < limit.reset + GRACE || !ready || last.is_some_and(|last| last.reset > limit.reset) {
+    if now < limit.reset + grace || !ready || last.is_some_and(|last| last.reset > limit.reset) {
         return Step::Wait;
     }
     let answered = |last: &Ping| limit.at.is_some_and(|at| at > last.at);
@@ -159,24 +157,24 @@ fn step(limit: Limited, now: SystemTime, last: Option<Ping>, ready: bool, questi
     }
 }
 
-pub fn active_reset(limit: Option<Limited>, now: SystemTime) -> Option<SystemTime> {
-    limit.map(|limit| limit.reset).filter(|reset| now < *reset + GRACE)
+pub fn active_reset(limit: Option<Limited>, now: SystemTime, grace: Duration) -> Option<SystemTime> {
+    limit.map(|limit| limit.reset).filter(|reset| now < *reset + grace)
 }
 
 impl Session {
     pub fn limited_until(&self) -> Option<SystemTime> {
-        active_reset(self.limit, SystemTime::now())
+        active_reset(self.limit, SystemTime::now(), self.limit_grace)
     }
 
     pub fn holds_inbox(&self) -> bool {
         let now = SystemTime::now();
         self.limit.is_some_and(|limit| {
-            now < limit.reset + GRACE
+            now < limit.reset + self.limit_grace
                 || self.ping.is_some_and(|ping| ping.reset == limit.reset && ping.tries > 0 && now < ping.at + RETRY)
         })
     }
 
-    fn autoping(&mut self, now: SystemTime, cx: &mut Context<Self>) -> (Step, bool) {
+    fn autoping(&mut self, now: SystemTime, message: &str, cx: &mut Context<Self>) -> (Step, bool) {
         let Some(limit) = self.limit.filter(|_| self.remote.is_none()) else { return (Step::Wait, false) };
         let reset = limit.reset;
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < Duration::from_secs(4));
@@ -185,19 +183,19 @@ impl Session {
         let ready =
             self.is_running() && self.activity != Activity::Working && settled && !typing && self.pending.is_none();
         let lines = self.terminal.screen_lines();
-        if ready && now >= reset + GRACE && self.codex_nudges(&lines) {
+        if ready && now >= reset + self.limit_grace && self.codex_nudges(&lines) {
             self.terminal.write(b"\x1b");
             return (Step::Wait, false);
         }
         let question = self.activity == Activity::Waiting || self.asked(&lines).is_some();
         let tries = self.ping.filter(|ping| ping.reset == reset).map_or(0, |ping| ping.tries);
-        let next = step(limit, now, self.ping, ready, question);
+        let next = step(limit, now, self.limit_grace, self.ping, ready, question);
         match next {
             Step::Ping => {
                 if tries > 0 {
                     self.terminal.write(&[5, 21]);
                 }
-                self.type_message(PING, cx);
+                self.type_message(message, cx);
                 self.ping = Some(Ping { reset, tries: tries + 1, at: now, held: false });
             }
             Step::Hold => self.ping = Some(Ping { reset, tries, at: now, held: true }),
@@ -210,13 +208,19 @@ impl Session {
 impl Store {
     pub fn autoping(&mut self, cx: &mut Context<Self>) {
         let now = SystemTime::now();
-        let pings = |id: &str| {
+        let message = |id: &str| {
             let workspace = self.workspace_of(id).map(|workspace| workspace.id.as_str()).unwrap_or_default();
-            crate::settings::of(cx, workspace).auto_ping
+            let settings = crate::settings::of(cx, workspace);
+            settings.auto_ping.then(|| settings.limits.message().to_string())
         };
-        let sessions: Vec<_> = self.sessions.values().filter(|session| pings(&session.read(cx).id)).cloned().collect();
-        for entity in sessions {
-            let (next, first) = entity.update(cx, |session, cx| session.autoping(now, cx));
+        let sessions: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|session| session.read(cx).limit.is_some())
+            .filter_map(|session| Some((session.clone(), message(&session.read(cx).id)?)))
+            .collect();
+        for (entity, message) in sessions {
+            let (next, first) = entity.update(cx, |session, cx| session.autoping(now, &message, cx));
             let id = entity.read(cx).id.clone();
             match next {
                 Step::Ping if first => self.report(&id, "its usage limit reset, Nucli told it to continue", cx),
@@ -238,6 +242,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GRACE: Duration = nucli_core::chips::LIMIT_GRACE;
 
     fn zones(zone: Option<&str>, at: DateTime<Utc>) -> Option<FixedOffset> {
         let summer = at.month() > 3 && at.month() < 11;
@@ -337,7 +343,7 @@ mod tests {
         let found = Some(Limited { reset: at(100).unwrap(), at: at(40) });
         assert_eq!(limited(&messages(Vec::new())), found);
         assert_eq!(limited(&messages(vec![Message::new(Role::User, "[nucli] tab ab: finished")])), found);
-        assert_eq!(limited(&messages(vec![Message::new(Role::User, PING)])), None);
+        assert_eq!(limited(&messages(vec![Message::new(Role::User, crate::settings::LIMIT_MESSAGE)])), None);
         assert_eq!(limited(&messages(vec![Message::new(Role::Assistant, "Done.")])), None);
         assert_eq!(limited(&[Message { error: true, ..Message::new(Role::Assistant, "Overloaded") }]), None);
     }
@@ -348,20 +354,28 @@ mod tests {
         let reset = time(1000);
         let limit = |reset| Limited { reset, at: Some(time(500)) };
         let pinged = |tries, at, held| Some(Ping { reset, tries, at: time(at), held });
-        assert_eq!(step(limit(reset), time(1059), None, true, false), Step::Wait);
-        assert_eq!(step(limit(reset), time(1060), None, true, false), Step::Ping);
-        assert_eq!(step(limit(reset), time(1060), None, false, false), Step::Wait);
-        assert_eq!(step(limit(reset), time(1060), None, true, true), Step::Hold);
-        assert_eq!(step(limit(reset), time(1100), pinged(0, 1060, true), true, true), Step::Wait);
-        assert_eq!(step(limit(reset), time(1061), pinged(0, 1060, true), true, false), Step::Ping);
-        assert_eq!(step(limit(reset), time(1080), pinged(1, 1060, false), true, false), Step::Wait);
-        assert_eq!(step(limit(reset), time(1090), pinged(1, 1060, false), true, false), Step::Ping);
-        assert_eq!(step(limit(reset), time(1200), pinged(1, 1060, false), true, true), Step::Hold);
-        assert_eq!(step(limit(reset), time(5000), pinged(3, 1120, false), true, false), Step::Wait);
-        assert_eq!(step(limit(time(900)), time(5000), pinged(1, 1060, false), true, false), Step::Wait);
-        assert_eq!(step(limit(time(2000)), time(2060), pinged(3, 1120, false), true, false), Step::Ping);
+        let slow = Duration::from_secs(600);
+        assert_eq!(step(limit(reset), time(1599), slow, None, true, false), Step::Wait);
+        assert_eq!(step(limit(reset), time(1600), slow, None, true, false), Step::Ping);
+        assert_eq!(active_reset(Some(limit(reset)), time(1599), slow), Some(reset));
+        assert_eq!(active_reset(Some(limit(reset)), time(1600), slow), None);
+        assert_eq!(step(limit(reset), time(1059), GRACE, None, true, false), Step::Wait);
+        assert_eq!(step(limit(reset), time(1060), GRACE, None, true, false), Step::Ping);
+        assert_eq!(step(limit(reset), time(1060), GRACE, None, false, false), Step::Wait);
+        assert_eq!(step(limit(reset), time(1060), GRACE, None, true, true), Step::Hold);
+        assert_eq!(step(limit(reset), time(1100), GRACE, pinged(0, 1060, true), true, true), Step::Wait);
+        assert_eq!(step(limit(reset), time(1061), GRACE, pinged(0, 1060, true), true, false), Step::Ping);
+        assert_eq!(step(limit(reset), time(1080), GRACE, pinged(1, 1060, false), true, false), Step::Wait);
+        assert_eq!(step(limit(reset), time(1090), GRACE, pinged(1, 1060, false), true, false), Step::Ping);
+        assert_eq!(step(limit(reset), time(1200), GRACE, pinged(1, 1060, false), true, true), Step::Hold);
+        assert_eq!(step(limit(reset), time(5000), GRACE, pinged(3, 1120, false), true, false), Step::Wait);
+        assert_eq!(step(limit(time(900)), time(5000), GRACE, pinged(1, 1060, false), true, false), Step::Wait);
+        assert_eq!(step(limit(time(2000)), time(2060), GRACE, pinged(3, 1120, false), true, false), Step::Ping);
         let again = Limited { reset, at: Some(time(1070)) };
-        assert_eq!(step(again, time(1200), pinged(1, 1060, false), true, false), Step::Wait);
-        assert_eq!(step(Limited { reset, at: None }, time(1200), pinged(1, 1060, false), true, false), Step::Ping);
+        assert_eq!(step(again, time(1200), GRACE, pinged(1, 1060, false), true, false), Step::Wait);
+        assert_eq!(
+            step(Limited { reset, at: None }, time(1200), GRACE, pinged(1, 1060, false), true, false),
+            Step::Ping
+        );
     }
 }

@@ -71,7 +71,8 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
     }
     let theme = ui::theme(cx);
     let now = SystemTime::now();
-    let (color, tip) = match usage_board::alert(&rows, &active_profiles(view, cx), now) {
+    let (color, tip) = match usage_board::alert(&rows, &active_profiles(view, cx), settings::get(cx).limits.high(), now)
+    {
         Some(Alert::Limited { name, until }) => (theme.red, format!("{name} {}", limit::status(until))),
         Some(Alert::Close { name, percent, window }) => {
             (theme.orange, format!("{name} used {percent}% of its {window} limit"))
@@ -120,6 +121,7 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
 
 fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
+    let high = settings::get(cx).limits.high();
     let label_width = rows
         .iter()
         .filter(|row| matches!(row.state, State::Fresh | State::Stale))
@@ -152,7 +154,7 @@ fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceVi
                 .child("refreshed every 5 minutes"),
         );
     for (index, row) in rows.iter().enumerate() {
-        list = list.child(profile(index, row, label_width, now, &theme));
+        list = list.child(profile(index, row, label_width, high, now, &theme));
     }
     deferred(
         anchored()
@@ -165,7 +167,7 @@ fn panel(rows: &[Row], width: f32, now: SystemTime, cx: &mut Context<WorkspaceVi
     .into_any_element()
 }
 
-fn profile(index: usize, row: &Row, label_width: usize, now: SystemTime, theme: &Theme) -> AnyElement {
+fn profile(index: usize, row: &Row, label_width: usize, high: u64, now: SystemTime, theme: &Theme) -> AnyElement {
     let (badge, tone) = match (row.limited_until, row.state) {
         (Some(until), _) => (limit::status(until), theme.red),
         (None, State::Stale) => (stale(row.seen), theme.orange),
@@ -207,7 +209,7 @@ fn profile(index: usize, row: &Row, label_width: usize, now: SystemTime, theme: 
         }
         State::Fresh | State::Stale => {
             for limit in &row.limits {
-                block = block.child(limit_line(limit, label_width, row.state == State::Stale, now, theme));
+                block = block.child(limit_line(limit, label_width, row.state == State::Stale, high, now, theme));
             }
         }
     }
@@ -228,6 +230,7 @@ fn limit_line(
     limit: &crate::usage::Limit,
     label_width: usize,
     stale: bool,
+    high: u64,
     now: SystemTime,
     theme: &Theme,
 ) -> AnyElement {
@@ -240,7 +243,7 @@ fn limit_line(
             .child(div().text_color(theme.faint).child("reset passed"))
             .into_any_element();
     }
-    let color = nucli_core::chips::level(limit.percent, theme);
+    let color = nucli_core::chips::level_from(limit.percent, high, theme);
     let reset = limit.resets.map(|resets| format!("resets {}", limit::until(resets))).unwrap_or_default();
     div()
         .flex()

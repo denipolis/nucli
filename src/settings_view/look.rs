@@ -228,7 +228,7 @@ pub fn terminal_rows(fonts: &Entity<FontPicker>, theme: &Theme, cx: &App) -> Any
         .flex()
         .flex_col()
         .children(rows.map(|setting| {
-            let parts = Parts { input: None, fonts: Some(fonts) };
+            let parts = Parts { input: None, words: None, fonts: Some(fonts) };
             div()
                 .flex()
                 .items_center()

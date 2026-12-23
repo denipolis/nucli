@@ -797,7 +797,7 @@ fn header(view: &WorkspaceView, session: &Entity<Session>, cx: &mut Context<Work
 fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let starting = state.nucleus.starting;
-    let profile = state.nucleus.profile.clone();
+    let profile = nucleus::runs_on(state, cx);
     let tick = view.store(cx).tick_fast;
     let line = |text: &str, color: Hsla| div().text_color(color).child(text.to_string());
     div()

@@ -18,7 +18,7 @@ pub enum Item {
     Action { label: SharedString, key: String, run: Run },
     Colors { current: Option<ItemColor>, run: ColorRun },
     Header(SharedString),
-    Meter { label: SharedString, percent: u64, detail: SharedString },
+    Meter { label: SharedString, percent: u64, high: u64, detail: SharedString },
     Separator,
 }
 
@@ -141,8 +141,8 @@ pub fn render(menu: &Menu, cx: &mut Context<WorkspaceView>) -> AnyElement {
             Item::Header(label) => {
                 div().px(px(10.0)).pt(px(4.0)).text_color(theme.faint).child(ui::title(label)).into_any_element()
             }
-            Item::Meter { label, percent, detail } => {
-                let color = nucli_core::chips::level(*percent, &theme);
+            Item::Meter { label, percent, high, detail } => {
+                let color = nucli_core::chips::level_from(*percent, *high, &theme);
                 div()
                     .flex()
                     .items_center()

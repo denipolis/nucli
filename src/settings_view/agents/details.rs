@@ -539,9 +539,10 @@ impl Details<'_> {
         let rows = usage_board::board(cx).map(|board| board.rows(std::slice::from_ref(agent), now));
         let limits = rows.and_then(|rows| rows.into_iter().next()).filter(|_| on);
         let known = limits.as_ref().is_some_and(|row| !row.limits.is_empty());
+        let high = settings::get(cx).limits.high();
         let shown = limits.into_iter().flat_map(|row| row.limits).map(|limit| {
             let passed = usage_board::passed(&limit, now);
-            let color = if passed { theme.faint } else { nucli_core::chips::level(limit.percent, &theme) };
+            let color = if passed { theme.faint } else { nucli_core::chips::level_from(limit.percent, high, &theme) };
             let tip = limit.resets.map(|resets| format!("Resets {}", limit::until(resets))).unwrap_or_default();
             div()
                 .id(SharedString::from(format!("usage-{}", limit.label())))

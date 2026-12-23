@@ -109,7 +109,8 @@ impl Store {
                 }
             }
         }
-        Live { now: seconds(SystemTime::now()), tasks, agents }
+        let decides_after = settings::of(cx, &workspace.id).nucleus.decide_after().as_secs();
+        Live { now: seconds(SystemTime::now()), decides_after, tasks, agents }
     }
 
     fn looking_of(&self, workspace: &Workspace, live: &Live, cx: &mut Context<Self>) -> Looking {

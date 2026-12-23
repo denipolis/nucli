@@ -15,6 +15,7 @@ use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session, SessionEvent};
+use crate::settings::{ChatSend, ChatSettings};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, ui};
 
@@ -260,6 +261,7 @@ pub struct Chat {
     unseen: usize,
     stepped: Option<usize>,
     drawn: Option<gpui::ListOffset>,
+    laid_out: Option<(ChatSettings, f32)>,
     hooked: bool,
     files_open: bool,
     pub tasks: crate::chat_tasks::Tasks,
@@ -322,7 +324,7 @@ fn clip(line: &str) -> String {
     }
 }
 
-gpui::actions!(chat, [PageUp, PageDown, PreviousPrompt, NextPrompt, SendNow]);
+gpui::actions!(chat, [PageUp, PageDown, PreviousPrompt, NextPrompt, Send, SendNow]);
 
 pub fn bindings() -> Vec<gpui::KeyBinding> {
     vec![
@@ -330,7 +332,8 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("pagedown", PageDown, Some("Chat")),
         gpui::KeyBinding::new(crate::commands::primary!("up"), PreviousPrompt, Some("Chat")),
         gpui::KeyBinding::new(crate::commands::primary!("down"), NextPrompt, Some("Chat")),
-        gpui::KeyBinding::new(crate::commands::primary!("enter"), SendNow, Some("Chat")),
+        gpui::KeyBinding::new(crate::commands::primary!("enter"), Send, Some("Chat")),
+        gpui::KeyBinding::new(crate::commands::primary!("shift-enter"), SendNow, Some("Chat")),
     ]
 }
 
@@ -718,6 +721,22 @@ impl Chat {
         }
     }
 
+    fn lay_out(&mut self, options: ChatSettings, size: f32) {
+        let Some((before, _)) = self.laid_out.replace((options, size)).filter(|before| *before != (options, size))
+        else {
+            return;
+        };
+        if before.tool_runs != options.tool_runs {
+            self.expanded.clear();
+        }
+        if let Some(list) = &self.list {
+            list.remeasure();
+        }
+        if let Some(agent) = &mut self.agent {
+            agent.lay_out(before.tool_runs != options.tool_runs);
+        }
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
         if let Some(composer) = &self.composer {
             let focus = composer.read(cx).focus_handle(cx);
@@ -1010,7 +1029,8 @@ impl Session {
         if !(self.is_running() || self.nucleus && self.exit.is_some()) || self.chat.tasks.busy() {
             return;
         }
-        let stale = self.activity != Activity::Working
+        let stale = self.chat_settings(cx).cache_warning
+            && self.activity != Activity::Working
             && !text.starts_with(['/', '!'])
             && self.agent_info.as_ref().and_then(|info| crate::cache::expired(info, SystemTime::now())).is_some();
         if stale && self.chat.cache_gate == CacheGate::Closed {
@@ -1172,6 +1192,14 @@ impl Session {
         let (queued, now) = std::mem::take(&mut self.chat.outgoing).into_iter().partition(Sent::queued);
         self.chat.outgoing = now;
         queued
+    }
+
+    fn chat_settings(&self, cx: &App) -> ChatSettings {
+        let store = crate::store::store(cx).read(cx);
+        store
+            .shower_of(&self.id)
+            .map_or_else(|| crate::settings::get(cx), |workspace| crate::settings::of(cx, &workspace.id))
+            .chat
     }
 
     pub fn can_send_now(&self, cx: &App) -> bool {
@@ -1989,6 +2017,9 @@ impl Session {
                 session.chat.dismissed = session.chat.completion.as_ref().map(|completion| completion.start);
                 session.set_completion(None, cx);
             }
+            InputEvent::Submit if session.chat_settings(cx).send == ChatSend::ModifierEnter => {
+                composer.update(cx, |composer, cx| composer.insert("\n", cx))
+            }
             InputEvent::Submit => session.send_chat(cx),
             InputEvent::Cancel if session.activity == Activity::Working && session.chat.limit_wait.is_none() => {
                 session.terminal.write(b"\x1b")
@@ -2309,6 +2340,7 @@ pub struct Look<'a> {
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
     pub replies: bool,
+    pub options: ChatSettings,
     pub paint: Paint<'a>,
 }
 
@@ -2377,11 +2409,8 @@ fn title(call: &Call, look: &Look) -> gpui::Div {
     )
 }
 
-const DIFF_SHOWN: usize = 12;
-const FOLD_LINES: usize = 14;
 const IMAGE_WIDTH: f32 = 240.0;
 const IMAGE_HEIGHT: f32 = 160.0;
-const FOLD_SHOWN: usize = 8;
 
 fn pictures(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
     let theme = look.theme;
@@ -2507,7 +2536,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         _ => title(&call, look),
     };
     let long_input = call.input.contains('\n') || call.input.chars().count() > call.detail.chars().count() + 2;
-    let more = !call.output.is_empty() || long_input || call.diff.len() > DIFF_SHOWN;
+    let more = !call.output.is_empty() || long_input || call.diff.len() > look.options.diff_lines as usize;
     let session = look.paint.session.clone();
     let group = SharedString::from(format!("chat-call-group-{index}"));
     let open_file = file.map(|(path, line)| {
@@ -2560,7 +2589,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
         .or(step)
         .filter(|_| call.count == 1 && !open)
         .map(|result| outcome(result, if call.failed { theme.red } else { theme.faint }));
-    let shown = if open { call.diff.len() } else { DIFF_SHOWN };
+    let shown = if open { call.diff.len() } else { look.options.diff_lines as usize };
     let diff = (!call.diff.is_empty()).then(|| {
         let hidden = call.diff.len().saturating_sub(shown);
         div()
@@ -2735,6 +2764,7 @@ pub(crate) fn transcript(
         edits: &edits,
         subagents: &[],
         replies: false,
+        options: crate::settings::here(cx).chat,
         paint: Paint {
             theme: &theme,
             range: None,
@@ -2750,6 +2780,54 @@ pub(crate) fn transcript(
         },
     };
     messages.iter().enumerate().map(|(index, message)| bubble(message, index, false, &look)).collect()
+}
+
+pub(crate) fn sample(
+    messages: &[Message],
+    options: ChatSettings,
+    size: f32,
+    theme: &crate::theme::Theme,
+) -> Vec<AnyElement> {
+    let runs = crate::chat_text::Runs::default();
+    let (opened, edits, links, tabs, code) = Default::default();
+    let session = gpui::WeakEntity::new_invalid();
+    let look = Look {
+        theme,
+        project: String::new(),
+        live: usize::MAX,
+        queue: false,
+        pending_label: None,
+        last: usize::MAX,
+        spinner: icons::SPINNER[0],
+        opened: &opened,
+        edits: &edits,
+        subagents: &[],
+        replies: false,
+        options,
+        paint: Paint {
+            theme,
+            range: None,
+            runs: &runs,
+            links: &links,
+            tabs: &tabs,
+            size,
+            session: session.clone(),
+            query: "",
+            current: None,
+            code: &code,
+            images: &[],
+        },
+    };
+    rows(messages)
+        .iter()
+        .enumerate()
+        .map(|(at, row)| match *row {
+            Row::Message(index) => bubble(&messages[index], index, false, &look),
+            Row::Tools(start, end) => {
+                tools(&messages[start..end], start, at, options.run_open(false), &look, session.clone())
+            }
+        })
+        .collect()
 }
 
 const PREVIEW_ROWS: usize = 12;
@@ -2787,6 +2865,7 @@ impl gpui::Render for ChatPreview {
             edits: &edits,
             subagents: &[],
             replies: true,
+            options: crate::settings::here(cx).chat,
             paint: Paint {
                 theme: &theme,
                 range: None,
@@ -3150,22 +3229,22 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
         Role::User => {
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
             let total = message.text.lines().count();
-            let folded = total > FOLD_LINES && !look.opened.contains(&index);
+            let kept = look.options.fold(total);
+            let folded = kept.filter(|_| !look.opened.contains(&index));
             let numbered: Vec<(usize, crate::messages::Picture)> = crate::chat_text::image_tags(&message.text)
                 .into_iter()
                 .map(|(_, number)| number)
                 .zip(message.images.iter().cloned())
                 .collect();
             let paint = Paint { images: &numbered, ..look.paint.clone() };
-            let lines =
-                message.text.lines().take(if folded { FOLD_SHOWN } else { total }).enumerate().map(|(line, text)| {
-                    let key = (!pending).then_some((index, line, 0));
-                    match crate::chat_text::quoted(text) {
-                        Some(quote) => quote_line(run(quote, key, false, &paint), theme),
-                        None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
-                    }
-                });
-            let fold = (total > FOLD_LINES && !pending).then(|| {
+            let lines = message.text.lines().take(folded.unwrap_or(total)).enumerate().map(|(line, text)| {
+                let key = (!pending).then_some((index, line, 0));
+                match crate::chat_text::quoted(text) {
+                    Some(quote) => quote_line(run(quote, key, false, &paint), theme),
+                    None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
+                }
+            });
+            let fold = kept.filter(|_| !pending).map(|_| {
                 let session = look.paint.session.clone();
                 div()
                     .id(SharedString::from(format!("chat-fold-{index}")))
@@ -3173,10 +3252,9 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                     .text_color(theme.faint)
                     .hover(|style| style.text_color(theme.accent))
                     .cursor_pointer()
-                    .child(if folded {
-                        format!("{} {} more lines", icons::CHEVRON_DOWN, total - FOLD_SHOWN)
-                    } else {
-                        format!("{} show less", icons::CHEVRON_UP)
+                    .child(match folded {
+                        Some(kept) => format!("{} {} more lines", icons::CHEVRON_DOWN, total - kept),
+                        None => format!("{} show less", icons::CHEVRON_UP),
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -3322,8 +3400,9 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
     let theme = look.theme;
     let first = bare(&message.text).lines().count();
     let total = message.output.lines().count();
-    let folded = total > FOLD_LINES && !look.opened.contains(&index);
-    let shown: Vec<&str> = message.output.lines().take(if folded { FOLD_SHOWN } else { total }).collect();
+    let kept = look.options.fold(total);
+    let folded = kept.filter(|_| !look.opened.contains(&index));
+    let shown: Vec<&str> = message.output.lines().take(folded.unwrap_or(total)).collect();
     let body = match command(&message.text) {
         Some(Command::Slash) => markdown(&shown.join("\n"), index, first, &look.paint, false, None).into_any_element(),
         _ => div()
@@ -3337,17 +3416,16 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
             .into_any_element(),
     };
     let session = look.paint.session.clone();
-    let fold = (total > FOLD_LINES).then(|| {
+    let fold = kept.map(|_| {
         div()
             .id(SharedString::from(format!("chat-fold-{index}")))
             .pt(px(4.0))
             .text_color(theme.faint)
             .hover(|style| style.text_color(theme.accent))
             .cursor_pointer()
-            .child(if folded {
-                format!("{} {} more lines", icons::CHEVRON_DOWN, total - FOLD_SHOWN)
-            } else {
-                format!("{} show less", icons::CHEVRON_UP)
+            .child(match folded {
+                Some(kept) => format!("{} {} more lines", icons::CHEVRON_DOWN, total - kept),
+                None => format!("{} show less", icons::CHEVRON_UP),
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
@@ -3439,27 +3517,33 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
             .hover(|style| style.text_color(theme.accent))
             .child(format!("{glyph} {name}"))
     };
-    let copy = div()
-        .flex()
-        .gap(px(6.0))
-        .child(
-            button(icons::COPY, "copy")
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
-        )
-        .children(
-            message.at.map(|at| div().flex_none().text_color(theme.faint).child(crate::history::relative_age(at))),
-        );
+    let fixed = look.options.times;
+    let hidden = |this: gpui::Div| this.invisible().group_hover(group.clone(), |style| style.visible());
+    let copy = div().flex_none().when(fixed, hidden).child(
+        button(icons::COPY, "copy")
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
+    );
+    let time = message.at.map(|at| {
+        let time = if fixed { crate::limit::until(at) } else { crate::history::relative_age(at) };
+        div().flex_none().text_color(theme.faint).child(time)
+    });
+    let line = div().flex().gap(px(6.0));
+    let line = match fixed && reply {
+        true => line.children(time).child(copy),
+        false => line.child(copy).children(time),
+    };
     div()
         .flex()
         .flex_col()
         .flex_none()
-        .invisible()
-        .group_hover(group, |style| style.visible())
-        .child(copy)
+        .when(!fixed, hidden)
+        .child(line)
         .when(reply && look.replies, |this| {
-            this.child(div().flex().child(button(icons::REPLY, "reply").on_click(move |_, window, cx| {
-                let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
-            })))
+            this.child(div().flex().when(fixed, hidden).child(button(icons::REPLY, "reply").on_click(
+                move |_, window, cx| {
+                    let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
+                },
+            )))
         })
         .into_any_element()
 }
@@ -4001,7 +4085,7 @@ pub fn model_menu(
 }
 
 fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Vec<AnyElement> {
-    use nucli_core::chips::{level, tokens};
+    use nucli_core::chips::{level, level_from, tokens};
     let Some(info) = session.agent_info.as_ref() else { return Vec::new() };
     let id = session.id.clone();
     let hover = theme.hover;
@@ -4047,11 +4131,12 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
     }
     if !info.limits.is_empty() && Chip::Usage.shown(cx) {
         let mut element = chip("limits", icons::LIMITS, "Usage limits", SessionEvent::LimitsMenu);
+        let high = crate::settings::get(cx).limits.high();
         for limit in &info.limits {
             let percent = limit.current();
             element = element
                 .child(div().text_color(theme.muted).child(limit.label()))
-                .child(div().text_color(level(percent, theme)).child(format!("{percent}%")));
+                .child(div().text_color(level_from(percent, high, theme)).child(format!("{percent}%")));
         }
         chips.push(element.into_any_element());
     }
@@ -4099,6 +4184,12 @@ fn composer_box(
         || session.chat.reply.is_some();
     let now = session.can_send_now(cx);
     let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
+    let shift = if cfg!(target_os = "macos") { icons::KEY_SHIFT } else { "shift " };
+    let enter = icons::KEY_ENTER;
+    let (send_key, now_key) = match session.chat_settings(cx).send {
+        ChatSend::Enter => (enter.to_string(), format!("{primary}{enter}")),
+        ChatSend::ModifierEnter => (format!("{primary}{enter}"), format!("{primary}{shift}{enter}")),
+    };
     div()
         .flex_none()
         .flex()
@@ -4110,6 +4201,10 @@ fn composer_box(
         .bg(theme.surface)
         .when(compact, |this| this.occlude())
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
+        .on_action(cx.listener(|session, _: &Send, _, cx| match session.chat_settings(cx).send {
+            ChatSend::Enter => session.send_now(cx),
+            ChatSend::ModifierEnter => session.send_chat(cx),
+        }))
         .on_action(cx.listener(|session, _: &SendNow, _, cx| session.send_now(cx)))
         .when_some(session.chat.board_mention.as_ref().filter(|_| compact), |this, mention| {
             this.child(div().mx(px(10.0)).mt(px(8.0)).flex().child(
@@ -4227,10 +4322,7 @@ fn composer_box(
                             .text_color(theme.accent)
                             .hover(|style| style.bg(theme.hover))
                             .child(format!("{} send now", icons::SEND_NOW))
-                            .tooltip(ui::tooltip(format!(
-                                "Send now instead of after the agent's turn {primary}{}",
-                                icons::KEY_ENTER
-                            )))
+                            .tooltip(ui::tooltip(format!("Send now instead of after the agent's turn {now_key}")))
                             .on_click(cx.listener(|session, _, _, cx| session.send_now(cx))),
                     )
                 })
@@ -4246,8 +4338,8 @@ fn composer_box(
                             if working && session.subagent.is_none() { "queue" } else { "send" }
                         ))
                         .tooltip(ui::tooltip(match working {
-                            true => format!("Queue the message for after the agent's turn {}", icons::KEY_ENTER),
-                            false => format!("Send the message {}", icons::KEY_ENTER),
+                            true => format!("Queue the message for after the agent's turn {send_key}"),
+                            false => format!("Send the message {send_key}"),
                         }))
                         .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
                 ),
@@ -4298,7 +4390,15 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     if session.chat.list.is_none() {
         session.chat.relist(0);
     }
+    let settings = crate::settings::here(cx);
+    let options = settings.chat;
+    let (size, line) = settings.chat_text();
+    session.chat.lay_out(options, size);
     let composer = session.composer(cx);
+    composer.update(cx, |composer, _| {
+        composer.max_lines = options.input_lines();
+        composer.scale = options.scale();
+    });
     let lines = session.terminal.screen_lines();
     if let Some(query) = session.chat.mirror.clone() {
         let items = match (session.agent(), session.input_box(&lines)) {
@@ -4390,7 +4490,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
     let tabs = std::rc::Rc::new(nucleus_tabs(session, cx));
-    let size = crate::settings::here(cx).ui_font_size();
     let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
@@ -4413,7 +4512,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pinned = (top.item_ix < rows.len())
         .then(|| prompts.iter().rev().find(|(row, _)| *row <= top.item_ix).cloned())
         .flatten()
-        .filter(|(row, _)| *row < top.item_ix);
+        .filter(|(row, _)| options.pinned_prompt && *row < top.item_ix);
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
@@ -4432,6 +4531,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             edits: &edits,
             subagents: &subagents,
             replies: true,
+            options,
             paint: Paint {
                 theme: &item_theme,
                 range,
@@ -4449,7 +4549,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         match rows.get(index) {
             Some(Row::Message(at)) => bubble(&messages[*at], *at, false, &look),
             Some(Row::Tools(start, end)) => {
-                tools(&messages[*start..*end], *start, index, expanded.contains(start), &look, entity.clone())
+                let open = options.run_open(expanded.contains(start));
+                tools(&messages[*start..*end], *start, index, open, &look, entity.clone())
             }
             None => match outgoing.get(index - rows.len()) {
                 Some(sent) => bubble(
@@ -4548,7 +4649,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
             )
         });
-    let edits = asked.is_none().then(|| edits_strip(session, &theme, cx)).flatten();
+    let edits = (asked.is_none() && options.edited_files).then(|| edits_strip(session, &theme, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let blocked = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy);
     let approval = blocked.then(|| crate::strip::antigravity_approval(&lines)).flatten();
@@ -4578,8 +4679,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
     };
     let header = crate::subagents::header(session, &theme, cx);
-    let column = column(fresh)
+    let column = column(fresh, options.width)
         .h_full()
+        .text_size(px(size))
+        .line_height(px(line))
         .when(fresh, |this| this.justify_center().pb(px(80.0)))
         .children(header)
         .child(body)
@@ -4735,11 +4838,15 @@ fn selection_menu(session: &Session, theme: &crate::theme::Theme, cx: &mut Conte
     Some(gpui::deferred(anchored).with_priority(1).into_any_element())
 }
 
-pub const COLUMN: f32 = 1040.0;
 const FRESH_COLUMN: f32 = 720.0;
 
-pub fn column(fresh: bool) -> gpui::Div {
-    div().w_full().max_w(px(COLUMN)).flex().flex_col().when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)))
+pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
+    div()
+        .w_full()
+        .when_some(width.points(), |this, width| this.max_w(px(width)))
+        .flex()
+        .flex_col()
+        .when(fresh, |this| this.max_w(px(FRESH_COLUMN)).px(px(40.0)))
 }
 
 #[cfg(test)]

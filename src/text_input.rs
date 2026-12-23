@@ -183,6 +183,8 @@ pub struct TextInput {
     reversed: bool,
     marked: Option<Range<usize>>,
     pub multiline: bool,
+    pub max_lines: f32,
+    pub scale: f32,
     pub menu: bool,
     pub masked: bool,
     layout: Option<Layout>,
@@ -196,7 +198,6 @@ pub struct TextInput {
     atoms_for: String,
 }
 
-const MAX_LINES: f32 = 10.0;
 const BULLET: &str = "•";
 
 fn scrolled(scroll: Pixels, height: Pixels, content: Pixels, caret: Option<Range<Pixels>>) -> Pixels {
@@ -294,6 +295,8 @@ impl TextInput {
             reversed: false,
             marked: None,
             multiline: false,
+            max_lines: 10.0,
+            scale: 1.0,
             menu: false,
             masked: false,
             layout: None,
@@ -945,6 +948,7 @@ impl Element for InputElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
+        let max_lines = input.max_lines;
         let (text, runs, font_size, _) = styled(input, window, cx);
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
@@ -955,7 +959,7 @@ impl Element for InputElement {
                 .iter()
                 .map(|(_, line)| line.wrap_boundaries().len() + 1)
                 .sum();
-            Size { width: width.unwrap_or_default(), height: line_height * (rows as f32).clamp(1.0, MAX_LINES) }
+            Size { width: width.unwrap_or_default(), height: line_height * (rows as f32).clamp(1.0, max_lines) }
         });
         (layout, ())
     }
@@ -1066,7 +1070,7 @@ impl TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = settings::here(cx).ui_font_size();
+        let size = settings::here(cx).ui_font_size() * self.scale;
         div()
             .relative()
             .key_context(if self.multiline { "TextInput multiline" } else { "TextInput" })
@@ -1074,7 +1078,7 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .font_family(FONT)
             .text_size(px(size))
-            .line_height(px(settings::here(cx).ui_line(1.6)))
+            .line_height(px((settings::here(cx).ui_line(1.6) * self.scale).round()))
             .w_full()
             .overflow_hidden()
             .when(!self.multiline, |this| {

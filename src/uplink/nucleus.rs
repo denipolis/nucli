@@ -24,7 +24,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         profile: nucleus.profile.clone(),
         starting: nucleus.starting,
         ideas: Some(nucleus.ideas.iter().map(idea_out).collect()),
-        notes: nucleus.notes.iter().map(|note| note_out(note, &nucleus.ideas, store, cx)).collect(),
+        notes: nucleus.notes.iter().map(|note| note_out(note, workspace, store, cx)).collect(),
         hidden: nucleus
             .ideas
             .iter()
@@ -32,7 +32,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
             .map(|idea| {
                 let name = idea.note.clone().unwrap_or_else(|| idea.id.clone());
                 let note = idea.parked_note.clone().unwrap_or_else(|| Note { name, ..Default::default() });
-                note_out(&note, &nucleus.ideas, store, cx)
+                note_out(&note, workspace, store, cx)
             })
             .collect(),
         reviews: store
@@ -105,7 +105,8 @@ fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
     }
 }
 
-fn note_out(note: &Note, ideas: &[crate::ideas::Idea], store: &Store, cx: &App) -> RemoteNote {
+fn note_out(note: &Note, workspace: &Workspace, store: &Store, cx: &App) -> RemoteNote {
+    let ideas = &workspace.nucleus.ideas;
     let card = crate::ideas::of_note(ideas, &note.name);
     let session = note.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
     let (files, added, removed) = match &note.changes {
@@ -156,7 +157,9 @@ fn note_out(note: &Note, ideas: &[crate::ideas::Idea], store: &Store, cx: &App) 
         position: note.position,
         checks,
         latest: session.and_then(crate::nucleus_view::latest),
-        decides: session.and_then(crate::nucleus::decides_in).map(|left| left.as_secs()),
+        decides: session
+            .and_then(|session| crate::nucleus::decides_in(session, &workspace.id, cx))
+            .map(|left| left.as_secs()),
         files,
         added,
         removed,

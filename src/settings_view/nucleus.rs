@@ -1,14 +1,33 @@
 use gpui::prelude::FluentBuilder;
-use gpui::{App, Context, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
+};
 use serde_json::Value;
 
-use super::row::{self, Press, Row, Sheet, act, switch};
-use super::{Blank, edit_field, field, frame_row};
+use super::row::{self, Press, Row, Sheet, act, icon, switch};
+use super::{Blank, edit_field, field, frame_row, own};
+use crate::icons;
+use crate::menu;
 use crate::settings;
 use crate::settings_list::Setting;
 use crate::window::WorkspaceView;
 
 const AGENTS: [&str; 2] = ["nucleus", "agents"];
+const DEFAULT: [&str; 2] = ["nucleus", "default_agent"];
+
+pub fn restart_icon(view: &WorkspaceView, sheet: &Sheet, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+    let runs = crate::nucleus::session(view, cx).is_some_and(|session| session.read(cx).is_running());
+    if !runs || sheet.workspace.as_ref().is_some_and(|id| *id != view.workspace) {
+        return Vec::new();
+    }
+    let tip = "Restart the Nucleus with these settings now. It keeps its conversation";
+    let restart =
+        icon("nucleus-restart", icons::RESTART, tip, &sheet.theme).on_click(cx.listener(|view, _, window, cx| {
+            crate::nucleus::restart(view, false, window, cx);
+        }));
+    vec![restart.into_any_element()]
+}
 
 pub fn prompt(
     view: &mut WorkspaceView,
@@ -19,11 +38,55 @@ pub fn prompt(
 ) {
     let theme = sheet.theme.clone();
     let key = SharedString::from(setting.key);
+    let text: String = setting.value(sheet.scope(), cx).as_str().unwrap_or_default().into();
+    let open = sheet.opened.contains(&key);
+    let lines = match text.trim().lines().count() {
+        0 => "None yet".to_string(),
+        1 => "1 line".to_string(),
+        count => format!("{count} lines"),
+    };
+    let changed = setting.changed(sheet.scope(), cx);
+    let toggle = {
+        let key = key.clone();
+        move |view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>| {
+            let Some(page) = &mut view.settings else { return };
+            page.selected = Some(key.clone());
+            if !page.opened.remove(&key) {
+                page.opened.insert(key.clone());
+                page.fresh = Some(key.clone());
+            }
+            cx.notify();
+        }
+    };
+    let control = div()
+        .id("nucleus-prompt-toggle")
+        .flex()
+        .gap(px(8.0))
+        .text_color(if changed { theme.accent } else { theme.text })
+        .hover(|style| style.text_color(theme.accent))
+        .child(lines)
+        .child(div().text_color(theme.muted).child(if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }))
+        .on_click(cx.listener({
+            let toggle = toggle.clone();
+            move |view, _, _, cx| toggle(view, cx)
+        }));
+    let row = Row::new(key.clone(), setting.name, control)
+        .note("Read at its next start")
+        .help("What the Nucleus should know or always do. It is added after what Nucli tells it");
+    let row = frame_row(setting, row, sheet, cx).act(act(move |press, view, _, cx| {
+        let open = view.settings.as_ref().is_some_and(|page| page.opened.contains("nucleus.prompt"));
+        if matches!((press, open), (Press::Open | Press::Toggle, _) | (Press::Less, true) | (Press::More, false)) {
+            toggle(view, cx);
+        }
+    }));
+    if !open {
+        return sheet.push(row, cx);
+    }
     let workspace = sheet.workspace.clone();
     let blank = Blank {
         row: &key,
         id: key.clone(),
-        text: setting.value(sheet.scope(), cx).as_str().unwrap_or_default().into(),
+        text,
         placeholder: "Anything the Nucleus should know or always do",
         multiline: true,
     };
@@ -31,10 +94,7 @@ pub fn prompt(
         settings::set(workspace.as_deref(), &setting.path(), Value::from(text), cx);
     };
     let Some(input) = field(view, sheet, blank, save, window, cx) else { return };
-    let row = Row::new(key, setting.name, div().text_color(theme.faint).child("Read at its next start")).help(
-        "Added after what Nucli tells the Nucleus. \"Nucleus: Restart\" applies them now and keeps the conversation.",
-    );
-    let row = frame_row(setting, row, sheet, cx).block(
+    let row = row.block(
         div()
             .min_h(px(sheet.grid.line * 5.0))
             .px(px(8.0))
@@ -45,6 +105,16 @@ pub fn prompt(
             .child(input),
     );
     sheet.push(row, cx);
+}
+
+fn star(workspace: Option<&str>, name: &str, cx: &mut App) {
+    let current = settings::value(workspace, &DEFAULT, cx);
+    let next = if current == name { Value::Null } else { Value::from(name) };
+    if next == inherited(workspace, &DEFAULT, cx) {
+        settings::reset(workspace, &DEFAULT, cx);
+    } else {
+        settings::set(workspace, &DEFAULT, next, cx);
+    }
 }
 
 pub fn names(value: &Value, all: &[String]) -> Vec<String> {
@@ -93,13 +163,17 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     if profiles.is_empty() {
         sheet.text("Add an agent on the Agents page first", theme.muted);
     }
+    let default = settings::value(sheet.scope(), &DEFAULT, cx);
+    let shared_default = inherited(sheet.scope(), &DEFAULT, cx);
     for profile in profiles {
         let name = profile.name.clone();
         let on = allowed.contains(&name);
         let differs = on != shared.contains(&name);
         let models = ["nucleus", "models", name.as_str()];
         let limited = settings::is_set(sheet.scope(), &models, cx);
-        let changed = differs || limited;
+        let starred = default == name;
+        let restarred = starred != (shared_default == name);
+        let changed = differs || limited || restarred;
         if sheet.changed_only && !changed {
             continue;
         }
@@ -138,6 +212,24 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             .child(toggle)
             .when_some(input, |this, input| this.child(row::field(&input, sheet.grid.field, limited, &theme)));
         let (glyph, color) = profile.icon();
+        let (mark, tip) = match starred {
+            true => (icons::STAR, "The default. Click to let the Nucleus choose"),
+            false => (icons::STAR_OUTLINE, "Make it the default, for work nobody named an agent for"),
+        };
+        let choose = icon(format!("{row}-star"), mark, tip, &theme)
+            .when(starred, |this| this.text_color(theme.accent))
+            .on_click({
+                let (workspace, name) = (workspace.clone(), name.clone());
+                move |_, _, cx| star(workspace.as_deref(), &name, cx)
+            });
+        let entry = {
+            let (workspace, name) = (workspace.clone(), name.clone());
+            move |_: &App| {
+                let (workspace, name) = (workspace.clone(), name.clone());
+                let label = if starred { "Let the Nucleus Choose the Default" } else { "Make Default" };
+                vec![menu::action(label, move |_, _, cx| star(workspace.as_deref(), &name, cx))]
+            }
+        };
         let mut line = Row::new(row.clone(), name.clone(), control)
             .glyph(glyph, color.color(theme.dark))
             .help(if takes_model {
@@ -155,6 +247,12 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
                     Press::More => allow(workspace.as_deref(), &name, true, cx),
                 }
             }));
+        if sheet.workspace.is_none() {
+            for (id, title) in sheet.names.iter().filter(|(id, _)| apart(id, &profile.name, &all, cx)) {
+                line = line.icon(own(id.clone(), title, format!("{title} has its own"), sheet));
+            }
+        }
+        line = line.when(on, |line| line.icon(choose).menu(entry));
         if changed {
             let tip = if workspace.is_some() { "Same as all workspaces" } else { "Default: On, any model" };
             line = line.changed(tip, move |_, _, cx| {
@@ -163,8 +261,20 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
                 let all = all_names(cx);
                 let shared = names(&inherited(workspace, &AGENTS, cx), &all);
                 allow(workspace, &name, shared.contains(&name), cx);
+                if restarred {
+                    settings::reset(workspace, &DEFAULT, cx);
+                }
             });
         }
         sheet.push(line, cx);
     }
+}
+
+fn apart(workspace: &str, name: &str, all: &[String], cx: &App) -> bool {
+    let allowed = |scope| names(&settings::value(scope, &AGENTS, cx), all).iter().any(|allowed| allowed == name);
+    let starred = |scope| settings::value(scope, &DEFAULT, cx) == name;
+    let scope = Some(workspace);
+    settings::is_set(scope, &["nucleus", "models", name], cx)
+        || allowed(scope) != allowed(None)
+        || starred(scope) != starred(None)
 }

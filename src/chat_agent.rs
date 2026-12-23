@@ -32,6 +32,13 @@ impl AgentView {
         self.list.remeasure_items(row..row + 1);
     }
 
+    pub fn lay_out(&mut self, fold: bool) {
+        if fold {
+            self.expanded.clear();
+        }
+        self.list.remeasure();
+    }
+
     pub fn messages(&self) -> Rc<Vec<Message>> {
         self.messages.clone()
     }
@@ -147,7 +154,8 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let links = session.chat.links.clone();
     let code = session.chat.code.clone();
     let project = format!("{}/", session.project.display());
-    let size = crate::settings::here(cx).ui_font_size();
+    let settings = crate::settings::here(cx);
+    let (options, (size, _)) = (settings.chat, settings.chat_text());
     let entity = cx.entity().downgrade();
     let item_theme = ui::theme(cx);
     let live = match running {
@@ -169,6 +177,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             edits: &edits,
             subagents: &subagents,
             replies: true,
+            options,
             paint: Paint {
                 theme: &item_theme,
                 range: None,
@@ -189,7 +198,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
                 &messages[*start..*end],
                 *start,
                 index,
-                expanded.contains(start),
+                options.run_open(expanded.contains(start)),
                 &look,
                 entity.clone(),
             ),

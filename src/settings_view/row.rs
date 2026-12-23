@@ -528,6 +528,7 @@ pub fn number(value: f64, min: f64, max: f64) -> Value {
 
 pub struct Parts<'a> {
     pub input: Option<&'a Entity<TextInput>>,
+    pub words: Option<(usize, AnyElement)>,
     pub fonts: Option<&'a Entity<FontPicker>>,
 }
 
@@ -559,13 +560,15 @@ pub fn control(
         .into_any_element(),
         Control::Number { .. } => {
             let shown = parts.input.map_or_else(|| setting.show(&value, cx), |input| input.read(cx).text.clone());
-            let width = grid.char * (shown.chars().count().max(4) as f32 + 1.0);
-            let center = div().w(px(width)).flex().justify_center().child(match parts.input {
-                Some(input) => {
+            let count = parts.words.as_ref().map_or_else(|| shown.chars().count(), |(count, _)| *count);
+            let width = grid.char * (count.max(4) as f32 + 1.0);
+            let center = div().w(px(width)).flex().justify_center().child(match (parts.words, parts.input) {
+                (Some((_, words)), _) => words,
+                (None, Some(input)) => {
                     let width = grid.char * shown.chars().count().max(1) as f32 + 2.0;
                     div().w(px(width)).child(input.clone()).into_any_element()
                 }
-                None => shown.into_any_element(),
+                (None, None) => shown.into_any_element(),
             });
             let step = move |sign, window: &mut Window, cx: &mut App| {
                 if let Some(next) = stepped(setting, &setting.value(own.as_deref(), cx), sign) {
@@ -575,7 +578,10 @@ pub fn control(
             stepper(setting.key, center, changed, step, theme).into_any_element()
         }
         Control::Text(_) => match parts.input {
-            Some(input) => field(input, grid.field, changed, theme).into_any_element(),
+            Some(input) => {
+                let width = if setting.key == "limits.message" { grid.field * 1.8 } else { grid.field };
+                field(input, width, changed, theme).flex_shrink(1.0).into_any_element()
+            }
             None => div().into_any_element(),
         },
         Control::Select(_) => {

@@ -60,7 +60,7 @@ pub(super) fn render(
             .justify_center()
             .on_action(cx.listener(|view, _: &LeaveInput, window, cx| window.focus(&view.board.focus, cx)))
             .child(
-                chat::column(false).relative().child(body).child(
+                chat::column(false, crate::settings::here(cx).chat.width).relative().child(body).child(
                     canvas(
                         move |bounds, window, _| {
                             if height.replace(bounds.size.height) != bounds.size.height {

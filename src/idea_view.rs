@@ -418,8 +418,9 @@ pub(crate) fn waiting_question(
     let hosted =
         state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab)).and_then(|note| note.hosted.as_ref());
     let text = crate::answer::question(state, session)?.text;
-    let left =
-        hosted.map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides).map(|left| left.as_secs());
+    let left = hosted
+        .map_or_else(|| crate::nucleus::decides_in(session, &state.id, cx), |hosted| hosted.decides)
+        .map(|left| left.as_secs());
     let watched = tab.to_string();
     let key = SharedString::from(format!("idea-waiting-{tab}"));
     let open = note_ui::option(key, icons::EYE, "Look into the agent", None, &theme).on_click(cx.listener(
@@ -805,7 +806,7 @@ pub fn described(
         .then(|| {
             let note = state.nucleus.notes.iter().find(|note| note.tab.as_deref() == Some(tab));
             note.and_then(|note| note.hosted.as_ref())
-                .map_or_else(|| crate::nucleus::decides_in(session), |hosted| hosted.decides)
+                .map_or_else(|| crate::nucleus::decides_in(session, &view.workspace, cx), |hosted| hosted.decides)
         })
         .flatten();
     let moment = Moment {
