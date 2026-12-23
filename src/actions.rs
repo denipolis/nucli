@@ -1188,6 +1188,9 @@ fn leave(cx: &mut App, restart: bool) {
         return;
     }
     let handles: Vec<_> = store::store(cx).read(cx).windows.values().copied().collect();
+    for handle in &handles {
+        let _ = handle.update(cx, |view, _, cx| crate::file_view::autosave_all(view, cx));
+    }
     let dirty: Vec<_> = handles
         .iter()
         .copied()
@@ -1248,6 +1251,9 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
             .any(|tab| store.read(cx).session(tab).is_some_and(|session| session.read(cx).is_running()))
     });
     let view = window.root::<WorkspaceView>().flatten();
+    if let Some(view) = &view {
+        view.update(cx, |view, cx| crate::file_view::autosave_all(view, cx));
+    }
     let dirty = view.as_ref().is_some_and(|view| crate::file_view::any_dirty(view.read(cx), cx));
     let id = id.to_string();
     let finish = move |window: &mut Window, cx: &mut App| {

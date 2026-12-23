@@ -905,6 +905,17 @@ pub static SETTINGS: &[Setting] = &[
     )
     .note("Width of a tab and of one indent")
     .words("indentation spaces width"),
+    Setting::new(Page::FileView, "Saving", "editor.autosave", "Save when you leave", Control::Switch)
+        .note("Another tab, pane or app")
+        .help("A file saves when it loses focus. It does not save over a file that changed on disk meanwhile, and files of another computer still wait for you.")
+        .words("autosave auto automatic focus"),
+    Setting::new(Page::FileView, "Saving", "editor.trim_on_save", "Trim line ends", Control::Switch)
+        .note("Removes spaces at line ends on save")
+        .help("Takes away spaces and tabs at the end of every line of the file. In Markdown two spaces at a line end mean a line break.")
+        .words("whitespace trailing strip clean"),
+    Setting::new(Page::FileView, "Saving", "editor.final_newline", "End with a new line", Control::Switch)
+        .note("Adds one on save when it is missing")
+        .words("final newline eof last"),
     Setting::new(Page::FileView, "Path above a file", "breadcrumb_icons", "Icons", Control::Switch)
         .note("For folders, files and symbols")
         .words("breadcrumbs glyphs file header"),

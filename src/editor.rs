@@ -163,6 +163,8 @@ pub struct Loaded {
     pub text: String,
     pub trailing_newline: bool,
     pub modified: Option<SystemTime>,
+    #[serde(default)]
+    pub lossy: bool,
 }
 
 const IMAGES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"];
@@ -176,8 +178,14 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
     let full = if Path::new(path).is_absolute() { PathBuf::from(path) } else { project.join(path) };
     let meta = std::fs::metadata(&full).ok();
     let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
-    let empty =
-        |content: Content| Loaded { content, rows: Vec::new(), text: String::new(), trailing_newline: false, modified };
+    let empty = |content: Content| Loaded {
+        content,
+        rows: Vec::new(),
+        text: String::new(),
+        trailing_newline: false,
+        modified,
+        lossy: false,
+    };
     if commit.is_none() && is_image(&full) && full.is_file() {
         return empty(Content::Image);
     }
@@ -205,7 +213,12 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
                 .collect()
         }
     };
-    let disk = std::fs::read(&full).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let bytes = std::fs::read(&full).unwrap_or_default();
+    let lossy = std::str::from_utf8(&bytes).is_err();
+    let disk = String::from_utf8_lossy(&bytes).into_owned();
+    for row in &mut rows {
+        row.text.truncate(row.text.trim_end_matches('\r').len());
+    }
     if commit.is_none() && disk.ends_with('\n') {
         let new = rows.iter().filter(|row| row.kind != LineKind::Removed).count() + 1;
         let old = rows.iter().rev().find_map(|row| row.old).map(|old| old + 1);
@@ -217,7 +230,7 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
             row.old = None;
         }
     }
-    Loaded { content: Content::Text, trailing_newline: false, text: disk, rows, modified }
+    Loaded { content: Content::Text, trailing_newline: false, text: disk, rows, modified, lossy }
 }
 
 pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
@@ -231,6 +244,38 @@ pub fn file_text(rows: &[Row], trailing_newline: bool) -> String {
         text.push('\n');
     }
     text
+}
+
+fn encoded(rows: &[Row], trailing_newline: bool, crlf: bool) -> String {
+    let text = file_text(rows, trailing_newline);
+    if crlf { text.replace('\n', "\r\n") } else { text }
+}
+
+fn uses_crlf(text: &str) -> bool {
+    let breaks = text.matches('\n').count();
+    breaks > 0 && text.matches("\r\n").count() * 2 > breaks
+}
+
+fn trim_ends(rows: &mut [Row]) -> bool {
+    let mut changed = false;
+    for row in rows.iter_mut().filter(|row| row.kind != LineKind::Removed) {
+        let kept = row.text.trim_end_matches([' ', '\t']).len();
+        changed |= kept < row.text.len();
+        row.text.truncate(kept);
+    }
+    changed
+}
+
+fn end_with_newline(rows: &mut Vec<Row>) -> bool {
+    let missing = rows.iter().rev().find(|row| row.kind != LineKind::Removed).is_some_and(|row| !row.text.is_empty());
+    if missing {
+        rows.push(Row { kind: LineKind::Added, text: String::new(), old: None, new: None });
+    }
+    missing
+}
+
+fn on_disk(full: &Path, expected: &str) -> bool {
+    std::fs::read(full).is_ok_and(|bytes| bytes == expected.as_bytes())
 }
 
 pub struct Hidden {
@@ -433,6 +478,9 @@ pub struct Editor {
     revealed: Pos,
     original: String,
     trailing_newline: bool,
+    crlf: bool,
+    lossy: bool,
+    watching: Vec<gpui::Subscription>,
     modified: Option<SystemTime>,
     pub dirty: bool,
     undo: Vec<Snapshot>,
@@ -495,6 +543,9 @@ impl Editor {
             revealed: Pos::default(),
             original: String::new(),
             trailing_newline: true,
+            crlf: false,
+            lossy: false,
+            watching: Vec::new(),
             modified: None,
             dirty: false,
             undo: Vec::new(),
@@ -953,7 +1004,7 @@ impl Editor {
     }
 
     pub fn is_editable(&self) -> bool {
-        self.commit.is_none() && self.content == Content::Text && self.writable
+        self.commit.is_none() && self.content == Content::Text && self.writable && !self.lossy
     }
 
     pub fn changed(&self) -> bool {
@@ -1021,6 +1072,7 @@ impl Editor {
                     text: String::new(),
                     trailing_newline: false,
                     modified: None,
+                    lossy: false,
                 })),
                 None => None,
             };
@@ -1099,6 +1151,8 @@ impl Editor {
         self.outline = outline;
         self.link = None;
         self.edits += 1;
+        self.crlf = uses_crlf(&loaded.text);
+        self.lossy = loaded.lossy;
         self.original = loaded.text;
         self.trailing_newline = loaded.trailing_newline;
         self.modified = loaded.modified;
@@ -1213,7 +1267,7 @@ impl Editor {
         if self.link.take().is_some() {
             self.bump_link();
         }
-        self.dirty = file_text(&self.rows, self.trailing_newline) != self.original;
+        self.dirty = encoded(&self.rows, self.trailing_newline, self.crlf) != self.original;
         self.tokens.resize(self.rows.len(), Vec::new());
         self.scroll.scroll_to_item(self.cursor.row, ScrollStrategy::Top);
         cx.notify();
@@ -1247,9 +1301,13 @@ impl Editor {
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.lossy {
+            self.show_notice(self.cursor, "Not UTF-8 text: read only".into(), cx);
+        }
         if !self.is_editable() {
             return;
         }
+        let text = &text.replace("\r\n", "\n");
         if self.rows.is_empty() {
             self.rows.push(Row { kind: LineKind::Added, text: String::new(), old: None, new: None });
         }
@@ -1293,7 +1351,8 @@ impl Editor {
         if !self.is_editable() || !self.dirty {
             return;
         }
-        let text = file_text(&self.rows, self.trailing_newline);
+        self.tidy(cx);
+        let text = encoded(&self.rows, self.trailing_newline, self.crlf);
         if self.backend.is_remote() {
             let action = crate::uplink::protocol::Action::Write { path: self.path.clone(), text: text.clone() };
             let written = self.backend.act(action, cx);
@@ -1301,15 +1360,8 @@ impl Editor {
                 let result = written.await;
                 let _ = this.update(cx, |editor, cx| {
                     match result {
-                        Ok(()) => {
-                            editor.original = text;
-                            editor.dirty = false;
-                            editor.reload(cx);
-                        }
-                        Err(reason) => {
-                            let at = editor.cursor;
-                            editor.notice = Some((at, format!("not saved: {reason}")));
-                        }
+                        Ok(()) => editor.saved(text, cx),
+                        Err(reason) => editor.not_saved(reason, cx),
                     }
                     cx.notify();
                 });
@@ -1317,12 +1369,51 @@ impl Editor {
             .detach();
             return;
         }
-        if std::fs::write(&self.full, &text).is_ok() {
-            self.original = text;
-            self.dirty = false;
-            self.reload(cx);
+        match std::fs::write(&self.full, &text) {
+            Ok(()) => self.saved(text, cx),
+            Err(error) => self.not_saved(error.to_string(), cx),
         }
         cx.notify();
+    }
+
+    pub fn autosave(&mut self, cx: &mut Context<Self>) {
+        if !settings::get(cx).editor.autosave || !self.dirty || !self.is_editable() || self.backend.is_remote() {
+            return;
+        }
+        if on_disk(&self.full, &self.original) {
+            self.save_file(cx);
+        } else {
+            self.not_saved("the file changed on disk, save by hand to overwrite".into(), cx);
+        }
+    }
+
+    fn saved(&mut self, text: String, cx: &mut Context<Self>) {
+        self.original = text;
+        self.dirty = false;
+        self.reload(cx);
+    }
+
+    fn not_saved(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.show_notice(self.cursor, format!("Not saved: {reason}"), cx);
+    }
+
+    fn tidy(&mut self, cx: &mut Context<Self>) {
+        let options = &settings::get(cx).editor;
+        let (trim, newline) = (options.trim_on_save, options.final_newline);
+        let before = Snapshot { rows: self.rows.clone(), cursor: self.cursor, anchor: self.anchor };
+        let mut changed = trim && trim_ends(&mut self.rows);
+        changed |= newline && end_with_newline(&mut self.rows);
+        if !changed {
+            return;
+        }
+        self.undo.push(before);
+        self.redo.clear();
+        self.last_edit = None;
+        self.cursor.col = self.clamp_col(self.cursor.row, self.cursor.col);
+        self.anchor = None;
+        self.edits += 1;
+        self.tokens.resize(self.rows.len(), Vec::new());
+        self.refresh_tokens(cx);
     }
 
     fn move_to(&mut self, pos: Pos, select: bool, cx: &mut Context<Self>) {
@@ -1554,6 +1645,17 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let focused = self.focus.is_focused(window);
+        if self.watching.is_empty() {
+            let focus = self.focus.clone();
+            self.watching = vec![
+                cx.on_focus_out(&focus, window, |editor, _, _, cx| editor.autosave(cx)),
+                cx.observe_window_activation(window, |editor, window, cx| {
+                    if !window.is_window_active() {
+                        editor.autosave(cx);
+                    }
+                }),
+            ];
+        }
         let count = self.rows.len();
         let (font_size, cell) = cell(settings::here(cx), window);
         calibrate(window, cx, cell.width);
@@ -2372,7 +2474,7 @@ impl Drop for Editor {
             return;
         }
         let saved = SavedHistory {
-            text: file_text(&self.rows, self.trailing_newline),
+            text: encoded(&self.rows, self.trailing_newline, self.crlf),
             undo: std::mem::take(&mut self.undo),
             redo: std::mem::take(&mut self.redo),
         };
@@ -2604,6 +2706,39 @@ mod tests {
         assert_eq!(marks("\ta"), [(0.0, "→   ".to_string())]);
         assert_eq!(marks("   "), [(0.0, "···".to_string())]);
         assert!(marks("a b").is_empty());
+    }
+
+    #[test]
+    fn keeps_line_endings_and_tidies_on_save() {
+        assert!(uses_crlf("a\r\nb\r\n"));
+        assert!(!uses_crlf("a\nb\n"));
+        assert!(!uses_crlf("a"));
+        let mut lines = rows(&[(LineKind::Context, "a  "), (LineKind::Removed, "old "), (LineKind::Added, "b\t")]);
+        assert!(trim_ends(&mut lines));
+        assert_eq!(lines[1].text, "old ");
+        assert!(end_with_newline(&mut lines));
+        assert!(!end_with_newline(&mut lines));
+        assert!(!trim_ends(&mut lines));
+        assert_eq!(encoded(&lines, false, true), "a\r\nb\r\n");
+        assert!(!end_with_newline(&mut Vec::new()));
+    }
+
+    #[test]
+    fn loads_windows_and_other_encodings_safely() {
+        let dir = std::env::temp_dir().join(format!("nucli-encoding-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            load(&dir, &dir.join(name).to_string_lossy(), None)
+        };
+        let windows = file("crlf.txt", b"\xef\xbb\xbfa\r\nb\r\n");
+        assert!(!windows.lossy && uses_crlf(&windows.text));
+        assert_eq!(encoded(&windows.rows, false, true), windows.text);
+        assert!(file("latin.txt", b"caf\xe9\n").lossy);
+        assert!(on_disk(&dir.join("crlf.txt"), &windows.text));
+        assert!(!on_disk(&dir.join("crlf.txt"), "a\n"));
+        assert!(!on_disk(&dir.join("gone.txt"), ""));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -763,6 +763,9 @@ fn confirm_close(
     cx: &mut Context<WorkspaceView>,
     close: impl FnOnce(&mut WorkspaceView, &Path, &str, &mut Window, &mut Context<WorkspaceView>) + 'static,
 ) {
+    if let Some(editor) = view.files.open.get(&key(project, file)).cloned() {
+        editor.update(cx, |editor, cx| editor.autosave(cx));
+    }
     let dirty = view.files.open.get(&key(project, file)).filter(|editor| editor.read(cx).dirty).cloned();
     let Some(editor) = dirty else {
         close(view, project, file, window, cx);
@@ -846,6 +849,7 @@ fn close_tabs(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    autosave_all(view, cx);
     let (dirty, clean): (Vec<String>, Vec<String>) = files
         .into_iter()
         .partition(|file| view.files.open.get(&key(project, file)).is_some_and(|editor| editor.read(cx).dirty));
@@ -937,6 +941,12 @@ pub fn file_status(editor: &Entity<Editor>, cx: &App) -> FileStatus {
         added: editor.added,
         removed: editor.removed,
         commit: editor.commit.clone(),
+    }
+}
+
+pub fn autosave_all(view: &WorkspaceView, cx: &mut App) {
+    for editor in view.files.open.values().cloned().collect::<Vec<_>>() {
+        editor.update(cx, |editor, cx| editor.autosave(cx));
     }
 }
 

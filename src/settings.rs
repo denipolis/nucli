@@ -614,6 +614,9 @@ pub struct EditorSettings {
     pub highlight_same: bool,
     pub whitespace: bool,
     pub ruler: u32,
+    pub autosave: bool,
+    pub trim_on_save: bool,
+    pub final_newline: bool,
 }
 
 impl Default for EditorSettings {
@@ -628,6 +631,9 @@ impl Default for EditorSettings {
             highlight_same: true,
             whitespace: false,
             ruler: 0,
+            autosave: false,
+            trim_on_save: false,
+            final_newline: false,
         }
     }
 }
