@@ -7,7 +7,7 @@ use crate::session::Kind;
 use crate::store::{self, Store};
 
 pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, their steps and the agents on them.
-Replies are JSON, except tree.
+`list` and `show` reply in JSON.
 
   nucli idea add <idea> <title> [--parent <idea>|-] [--tab <tab>] [--status <status>] [--color <color>]
                  [--text <text>] [--summary <summary>]             add an idea under <parent>, else under the plan (made when
@@ -26,11 +26,13 @@ Replies are JSON, except tree.
   nucli idea card <idea> [--hide]             show the idea's card beside the chat, or hide it; hiding
                                               changes nothing on the idea
   nucli idea remove <idea>... | --all         remove ideas with their children and cards
-  nucli idea tree                             every idea as a tree: status, agent, progress, checks
+  nucli idea tree [--all]                     the open ideas as a tree: status, agent, progress, checks;
+                                              --all adds the finished ones
   nucli idea assign <idea> <tab> [<note>]     assign or reassign an idea to an agent tab; a new idea is a card of
                                               its own, shown on the note <note>, else <idea>
   nucli idea child <idea> <child-idea> <tab>  assign a child idea to an agent you started with nucli new
-  nucli idea list                             the ideas you see: progress, blockers, results, open questions
+  nucli idea list [--all]                     the open ideas you see: progress, blockers, open questions;
+                                              --all adds the finished ones
   nucli idea show <idea>                      an idea and its activity, in order
   nucli idea step <idea> <step> <text> [--summary <summary>]        plan a step
   nucli idea done <idea> <step>               complete a step
@@ -146,8 +148,10 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
-        ["list"] => list(caller, &actor, cx),
-        ["tree"] => tree(caller, &actor, cx),
+        ["list"] => list(caller, &actor, false, cx),
+        ["list", "--all"] => list(caller, &actor, true, cx),
+        ["tree"] => tree(caller, &actor, false, cx),
+        ["tree", "--all"] => tree(caller, &actor, true, cx),
         ["add", idea, title, rest @ ..] => add(caller, &actor, idea, title, rest, cx),
         ["title", idea, words] => {
             let title = text(words)?.trim().to_string();
@@ -199,7 +203,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             manages(&actor)?;
             let id = idea.to_string();
             ideas::change(&workspace, cx, |nucleus| ideas::set_parent(&mut nucleus.ideas, &id, parent))?;
-            json(format!("Moved idea {id}."))
+            Ok(format!("Moved idea {id}."))
         }
         ["card", idea, flag @ ..] if flag.is_empty() || *flag == ["--hide"] => {
             manages(&actor)?;
@@ -213,7 +217,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 .then_some(())
                 .ok_or_else(|| format!("Idea {id} has no card to {}.", if shown { "show" } else { "hide" }))
             })?;
-            json(format!("{} the card of idea {id}.", if shown { "Showed" } else { "Hid" }))
+            Ok(format!("{} the card of idea {id}.", if shown { "Showed" } else { "Hid" }))
         }
         ["remove", "--all"] => {
             manages(&actor)?;
@@ -225,7 +229,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 }
                 Ok(())
             })?;
-            json("Removed every idea.")
+            Ok("Removed every idea.".into())
         }
         ["remove", first, rest @ ..] => {
             manages(&actor)?;
@@ -237,7 +241,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
                 })?;
                 removed.push(idea.to_string());
             }
-            json(format!("Removed {}.", removed.join(", ")))
+            Ok(format!("Removed {}.", removed.join(", ")))
         }
         ["show", idea] => {
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
@@ -342,9 +346,9 @@ fn move_idea(caller: Option<&str>, actor: &Actor, id: &str, target: Status, cx: 
             true => ideas::park(idea),
             false => ideas::set_status(idea, target),
         }
-        Ok(idea.clone())
+        Ok(changed(idea))
     })?;
-    json(summary(&found))
+    Ok(found)
 }
 
 fn needs_user(ideas: &[Idea], root: &Idea, waiting: impl Fn(&str) -> bool) -> bool {
@@ -369,9 +373,20 @@ fn edit(
     let found = ideas::change(&workspace, cx, |nucleus| {
         let found = nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or("The idea is gone.")?;
         change(actor, found)?;
-        Ok(found.clone())
+        Ok(changed(found))
     })?;
-    json(summary(&found))
+    Ok(found)
+}
+
+fn changed(idea: &Idea) -> String {
+    format!("Idea {} is {}.", idea.id, idea.status.name())
+}
+
+fn recorded(idea: &str, recorded: &Recorded) -> String {
+    match recorded {
+        Recorded::New(_) => format!("Recorded on idea {idea}."),
+        Recorded::Repeated => format!("Already recorded on idea {idea}."),
+    }
 }
 
 #[derive(Serialize)]
@@ -461,7 +476,7 @@ fn add(
     if let Some(tab) = tab {
         tell_assigned(&id, &tab, cx);
     }
-    json(format!("Added idea {id}."))
+    Ok(format!("Added idea {id}."))
 }
 
 pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
@@ -476,27 +491,48 @@ pub(super) fn assigned_line(idea: &str) -> String {
     )
 }
 
-fn tree(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {
+fn stands(ideas: &[Idea], idea: &Idea) -> bool {
+    ideas::family(ideas, idea)
+        .into_iter()
+        .any(|idea| idea.status.open() || idea.checking() || !idea.pending().is_empty())
+}
+
+fn left_out(count: usize) -> Option<String> {
+    let ideas = if count == 1 { "finished idea is" } else { "finished ideas are" };
+    (count > 0).then(|| format!("{count} {ideas} left out: `nucli idea tree --all` or `nucli idea show <idea>`."))
+}
+
+fn tree(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<String, String> {
     let store = store::store(cx).read(cx);
     let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
-    let mut lines = Vec::new();
+    let (mut lines, mut seen) = (Vec::new(), 0);
     for workspace in store
         .workspaces
         .iter()
         .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
     {
         let ideas = &workspace.nucleus.ideas;
+        seen += ideas.iter().filter(|idea| idea.visible_to(actor)).count();
         let roots = ideas
             .iter()
             .filter(|idea| idea.parent.is_none() || !ideas.iter().any(|known| Some(&known.id) == idea.parent.as_ref()));
         for root in roots {
-            branch(ideas, root, 0, actor, store, &mut lines, cx);
+            lines.extend(branch(ideas, root, 0, actor, all, store, cx));
         }
     }
-    Ok(if lines.is_empty() { "No ideas.".into() } else { lines.join("\n") })
+    let hidden = seen - lines.len();
+    if lines.is_empty() {
+        lines.push(if hidden > 0 { "No open ideas.".into() } else { "No ideas.".into() });
+    }
+    lines.extend(left_out(hidden));
+    Ok(lines.join("\n"))
 }
 
-fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, store: &Store, lines: &mut Vec<String>, cx: &App) {
+fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, all: bool, store: &Store, cx: &App) -> Vec<String> {
+    if !all && !stands(ideas, idea) {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
     if idea.visible_to(actor) {
         let mut parts = vec![format!("{}{} · {}", "  ".repeat(depth), idea.id, idea.title())];
         let summary = idea.summary();
@@ -516,26 +552,30 @@ fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, store: &Stor
         lines.push(parts.join(" · "));
     }
     for child in ideas::children(ideas, &idea.id) {
-        branch(ideas, child, depth + 1, actor, store, lines, cx);
+        lines.extend(branch(ideas, child, depth + 1, actor, all, store, cx));
     }
+    lines
 }
 
-fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {
+fn list(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Pending<'a> {
+        id: &'a str,
+        text: &'a str,
+        options: &'a [String],
+    }
     #[derive(Serialize)]
     struct Summary<'a> {
         id: &'a str,
         title: &'a str,
-        text: &'a str,
         summary: String,
-        log: Vec<ideas::Entry>,
         status: &'a str,
         tab: Option<&'a str>,
         note: Option<&'a str>,
         parent: Option<&'a str>,
         progress: (usize, usize),
         blockers: Vec<&'a str>,
-        results: Vec<&'a str>,
-        pending: Vec<&'a str>,
+        pending: Vec<Pending<'a>>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         hidden: bool,
     }
@@ -545,14 +585,15 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
         .workspaces
         .iter()
         .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
-        .flat_map(|workspace| &workspace.nucleus.ideas)
+        .flat_map(|workspace| {
+            let ideas = &workspace.nucleus.ideas;
+            ideas.iter().filter(move |idea| all || stands(ideas, idea))
+        })
         .filter(|idea| idea.visible_to(actor))
         .map(|idea| Summary {
             id: &idea.id,
             title: idea.title(),
-            text: &idea.text,
             summary: idea.summary(),
-            log: full_idea(idea.clone()).log,
             status: idea.status.name(),
             tab: idea.tab.as_deref().map(crate::control::short),
             note: idea.note.as_deref(),
@@ -560,12 +601,11 @@ fn list(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String>
             progress: idea.progress(),
             hidden: idea.hidden,
             blockers: idea.blockers(),
-            results: idea.results(),
             pending: idea
                 .pending()
                 .into_iter()
                 .filter_map(|entry| match &entry.event {
-                    Event::Question { id, .. } => Some(id.as_str()),
+                    Event::Question { id, text, options, .. } => Some(Pending { id, text, options }),
                     _ => None,
                 })
                 .collect(),
@@ -643,9 +683,7 @@ fn started_by(caller: Option<&str>, tab: &str, cx: &App) -> Result<gpui::Entity<
 
 fn record(caller: Option<&str>, actor: Actor, idea: &str, event: Event, cx: &mut App) -> Result<String, String> {
     let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
-    match ideas::record_in(&workspace, idea, actor, event, cx)? {
-        Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
-    }
+    Ok(recorded(idea, &ideas::record_in(&workspace, idea, actor, event, cx)?))
 }
 
 #[cfg(test)]
@@ -691,6 +729,29 @@ mod move_tests {
         assert_eq!(parent_target(&["sample"]), Ok(Some("sample")));
         assert_eq!(parent_target(&["--parent", "sample"]), Ok(Some("sample")));
         assert!(parent_target(&[]).is_err());
+    }
+
+    #[test]
+    fn leaves_out_finished_ideas_with_nothing_open_below() {
+        let idea = |id: &str, parent: &str, status| Idea {
+            id: id.into(),
+            parent: Some(parent.to_string()),
+            status,
+            ..Default::default()
+        };
+        let mut ideas = [
+            idea("old", PLAN, Status::Done),
+            idea("half", PLAN, Status::Done),
+            idea("step", "half", Status::Working),
+            idea("ticked", PLAN, Status::Done),
+            idea("dropped", PLAN, Status::Dropped),
+        ];
+        ideas[3].check = Some(crate::persist::Check::Pending);
+        let shown: Vec<&str> = ideas.iter().filter(|idea| stands(&ideas, idea)).map(|idea| idea.id.as_str()).collect();
+        assert_eq!(shown, ["half", "step", "ticked"]);
+        assert_eq!(left_out(0), None);
+        assert!(left_out(1).unwrap().starts_with("1 finished idea is left out"));
+        assert!(left_out(2).unwrap().contains("nucli idea tree --all"));
     }
 
     #[test]
@@ -746,11 +807,7 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
     let actor = Actor::Fork(fork.id.clone());
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(FORK_HELP.into()),
-        ["tree"] => {
-            let mut lines = Vec::new();
-            branch(&state.nucleus.ideas, root, 0, &Actor::Nucleus, store.read(cx), &mut lines, cx);
-            Ok(lines.join("\n"))
-        }
+        ["tree"] => Ok(branch(&state.nucleus.ideas, root, 0, &Actor::Nucleus, true, store.read(cx), cx).join("\n")),
         ["list"] => json(
             family
                 .iter()
@@ -789,16 +846,14 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
                     idea.text = super::unescape(&value).trim_end().to_string();
                     idea.summary = summary;
                 }
-                json(self::summary(idea))
+                Ok(changed(idea))
             })
         }
         ["step", target, step, words, rest @ ..] => {
             let target = fork_target(&family, target)?.id.clone();
             let (text, summary) = content(words, rest)?;
             let event = Event::Step { summary, id: id(step)?, text: self::text(&text)? };
-            match ideas::record_in(&workspace, &target, actor, event, cx)? {
-                Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
-            }
+            Ok(recorded(&target, &ideas::record_in(&workspace, &target, actor, event, cx)?))
         }
         ["ask", target, args @ ..] => {
             let target = fork_target(&family, target)?.id.clone();
@@ -806,9 +861,7 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
             if matches!(&event, Event::Question { options, .. } if options.is_empty()) {
                 return Err("Idea chat questions need at least one option.".into());
             }
-            match ideas::record_in(&workspace, &target, actor, event, cx)? {
-                Recorded::New(entry) | Recorded::Repeated(entry) => json(entry),
-            }
+            Ok(recorded(&target, &ideas::record_in(&workspace, &target, actor, event, cx)?))
         }
         ["propose", target, words] if *target == root_id => {
             let text = text(words)?;
@@ -818,7 +871,7 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
                     fork.proposal = Some(crate::idea_fork::Proposal { id: uuid::Uuid::new_v4().to_string(), text });
                     store.changed(cx);
                 }
-                json("Decision ready for approval.")
+                Ok("Decision ready for approval.".into())
             })
         }
         _ => Err("Run `nucli idea help` for the scoped idea chat commands.".into()),

@@ -1,8 +1,8 @@
 # Ideas, plan and statuses
 
-`nucli idea help` lists every command. Replies are JSON, except `nucli idea tree`.
+`nucli idea help` lists every command.
 
-- Read: `nucli idea tree`, `nucli idea list` (status, tab, questions and results of every idea), `nucli idea show <idea>`.
+- Read: `nucli idea tree`, `nucli idea list` (status, tab, blockers and open questions), both without finished ideas unless you add `--all`; `nucli idea show <idea>` (everything, with its results).
 - Write: `nucli idea add <idea> '<title>' [--parent <idea>] [--text '<details>']`, `nucli idea text <idea> '<details>'`, `nucli idea result <idea> '<result>'`.
 - Steps and blockers: `nucli idea step <idea> <step> '<text>'`, `nucli idea done <idea> <step>`, `nucli idea block <idea> <blocker> '<text>'`, `nucli idea unblock <idea> <blocker>`.
 - The user reads the `--summary` of a text: the outcome or the next action, and where. Evidence, commits and links go in the full Markdown text, with absolute file paths.

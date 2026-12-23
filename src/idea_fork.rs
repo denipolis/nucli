@@ -257,7 +257,7 @@ impl Store {
     ) -> Result<(), String> {
         let state = self.workspace_mut(workspace).ok_or("The workspace is closed.")?;
         let recorded = crate::ideas::approve_fork_answer(&mut state.nucleus.ideas, idea, question, text.clone())?;
-        if matches!(recorded, crate::ideas::Recorded::Repeated(_)) {
+        if matches!(recorded, crate::ideas::Recorded::Repeated) {
             return Ok(());
         }
         self.changed(cx);

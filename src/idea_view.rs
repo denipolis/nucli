@@ -1395,7 +1395,7 @@ fn answer(view: &WorkspaceView, idea: &str, question: &str, text: String, cx: &m
     }
     match crate::ideas::answer(&view.workspace, idea, question, text, cx) {
         Ok(crate::ideas::Recorded::New(_)) => true,
-        Ok(crate::ideas::Recorded::Repeated(_)) => false,
+        Ok(crate::ideas::Recorded::Repeated) => false,
         Err(error) => {
             crate::actions::alert(&view.workspace, "Not answered", error, cx);
             false
@@ -1579,7 +1579,7 @@ mod tests {
             let result = record(&mut ideas, &idea, Actor::User, event.clone()).unwrap();
             let Recorded::New(entry) = result else { panic!() };
             assert_eq!(entry.by, Actor::User);
-            assert!(matches!(record(&mut ideas, &idea, Actor::User, event), Ok(Recorded::Repeated(_))));
+            assert!(matches!(record(&mut ideas, &idea, Actor::User, event), Ok(Recorded::Repeated)));
         }
         assert_eq!(ideas[0].progress(), (1, 1));
         assert_eq!(ideas[1].progress(), (0, 1));

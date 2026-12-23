@@ -151,7 +151,7 @@ impl Idea {
 
 pub enum Recorded {
     New(Entry),
-    Repeated(Entry),
+    Repeated,
 }
 
 fn now() -> u64 {
@@ -572,7 +572,7 @@ fn record_with_approval(
         && let Some(previous) = idea.declared(key)
     {
         return match same(previous) {
-            true => Ok(Recorded::Repeated(previous.clone())),
+            true => Ok(Recorded::Repeated),
             false => Err(format!("{key} is already used on idea {id}.")),
         };
     }
@@ -589,12 +589,12 @@ fn record_with_approval(
         if let Some(previous) = idea.closed(key) {
             return match matches!(event, Event::Answer { .. }) && !same(previous) {
                 true => Err("That question already has an answer.".into()),
-                false => Ok(Recorded::Repeated(previous.clone())),
+                false => Ok(Recorded::Repeated),
             };
         }
     }
-    if let Some(previous) = idea.log.iter().find(|previous| same(previous)) {
-        return Ok(Recorded::Repeated(previous.clone()));
+    if idea.log.iter().any(same) {
+        return Ok(Recorded::Repeated);
     }
     let entry = Entry { at, time: now(), by, event };
     idea.log.push(entry.clone());
@@ -966,12 +966,12 @@ mod tests {
             options: vec!["A".into(), "B".into()],
         };
         assert!(matches!(record(&mut ideas, "feature", agent(), ask.clone()), Ok(Recorded::New(_))));
-        assert!(matches!(record(&mut ideas, "feature", agent(), ask), Ok(Recorded::Repeated(_))));
+        assert!(matches!(record(&mut ideas, "feature", agent(), ask), Ok(Recorded::Repeated)));
         assert_eq!(ideas[0].pending().len(), 1);
         let answer = |text: &str| Event::Answer { question: "q".into(), text: text.into() };
         assert!(record(&mut ideas, "feature", agent(), answer("A")).is_err());
         assert!(matches!(record(&mut ideas, "feature", Actor::User, answer("A")), Ok(Recorded::New(_))));
-        assert!(matches!(record(&mut ideas, "feature", Actor::User, answer("A")), Ok(Recorded::Repeated(_))));
+        assert!(matches!(record(&mut ideas, "feature", Actor::User, answer("A")), Ok(Recorded::Repeated)));
         assert_eq!(
             record(&mut ideas, "feature", Actor::Nucleus, answer("B")).err().as_deref(),
             Some("That question already has an answer.")
@@ -1027,7 +1027,7 @@ mod tests {
         assert!(run(agent(), step("parse", "Other")).is_err());
         assert!(run(Actor::Tab("peer".into()), Event::Done { step: "parse".into() }).is_err());
         assert!(matches!(run(agent(), Event::Done { step: "parse".into() }), Ok(Recorded::New(_))));
-        assert!(matches!(run(Actor::Nucleus, Event::Done { step: "parse".into() }), Ok(Recorded::Repeated(_))));
+        assert!(matches!(run(Actor::Nucleus, Event::Done { step: "parse".into() }), Ok(Recorded::Repeated)));
         assert!(run(agent(), Event::Unblocked { blocker: "parse".into() }).is_err());
         assert!(
             run(agent(), Event::Blocker { summary: String::new(), id: "key".into(), text: "No key".into() }).is_ok()
@@ -1036,7 +1036,7 @@ mod tests {
         assert!(run(agent(), Event::Action { summary: String::new(), text: "Read the loader".into() }).is_ok());
         assert!(matches!(
             run(agent(), Event::Result { summary: String::new(), text: "Parser done".into() }),
-            Ok(Recorded::Repeated(_))
+            Ok(Recorded::Repeated)
         ));
         assert_eq!(ideas[0].progress(), (1, 2));
         assert_eq!(ideas[0].steps(), [("Parse".to_string(), true), ("Write".to_string(), false)]);
