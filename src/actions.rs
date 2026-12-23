@@ -1230,18 +1230,15 @@ fn leave(cx: &mut App, restart: bool) {
         if choice == cancel {
             return;
         }
-        cx.update(|cx| {
-            if choice == 0 {
-                let mut saved = true;
-                for handle in dirty {
-                    saved &= handle.update(cx, |view, _, cx| crate::file_view::save_all(view, cx)).unwrap_or(true);
-                }
-                if !saved {
-                    return;
-                }
+        for handle in dirty.into_iter().filter(|_| choice == 0) {
+            let Ok(saved) = handle.update(cx, |view, _, cx| crate::file_view::save_all(view, cx)) else { continue };
+            let unsaved = saved.await;
+            if !unsaved.is_empty() {
+                let _ = handle.update(cx, |_, window, cx| crate::file_view::tell_unsaved(&unsaved, window, cx));
+                return;
             }
-            finish(cx);
-        });
+        }
+        cx.update(finish);
     })
     .detach();
 }
@@ -1288,12 +1285,15 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
             if choice == 2 {
                 return;
             }
-            cx.update(|cx| {
-                if choice == 0
-                    && let Some(view) = view
-                    && !view.update(cx, |view, cx| crate::file_view::save_all(view, cx))
-                {
-                    return;
+            let unsaved = match view.filter(|_| choice == 0) {
+                Some(view) => view.update(cx, |view, cx| crate::file_view::save_all(view, cx)).await,
+                None => Vec::new(),
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                if unsaved.is_empty() {
+                    finish(window, cx);
+                } else {
+                    crate::file_view::tell_unsaved(&unsaved, window, cx);
                 }
                 let _ = handle.update(cx, |_, window, cx| finish(window, cx));
             });

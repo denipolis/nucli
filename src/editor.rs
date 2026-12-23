@@ -8,8 +8,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Axis, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Hsla, InteractiveElement, IntoElement, KeyBinding, ListHorizontalSizingBehavior, MouseButton,
-    ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, StyledText, TextRun, UTF16Selection,
-    UniformListScrollHandle, Window, actions, canvas, div, point, px, size, uniform_list,
+    ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, StyledText, Task, TextRun,
+    UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, point, px, size, uniform_list,
 };
 
 use crate::commands::{self, NextChange, PreviousChange, Save};
@@ -191,6 +191,17 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
         return empty(Content::Image);
     }
     let lines = if Path::new(path).is_absolute() { None } else { git::file_diff(project, path, commit) };
+    let as_is = |text: &str| -> Vec<Row> {
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| Row {
+                kind: LineKind::Context,
+                text: line.trim_end_matches('\r').to_string(),
+                old: Some(index + 1),
+                new: Some(index + 1),
+            })
+            .collect()
+    };
     let mut rows: Vec<Row> = match lines {
         Some(lines) => lines
             .into_iter()
@@ -202,16 +213,7 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
             if bytes.len() > 4000000 || bytes.contains(&0) {
                 return empty(Content::Binary(meta.len()));
             }
-            let text = String::from_utf8_lossy(&bytes);
-            text.lines()
-                .enumerate()
-                .map(|(index, line)| Row {
-                    kind: LineKind::Context,
-                    text: line.trim_end_matches('\r').to_string(),
-                    old: Some(index + 1),
-                    new: Some(index + 1),
-                })
-                .collect()
+            as_is(&String::from_utf8_lossy(&bytes))
         }
     };
     let bytes = std::fs::read(&full).unwrap_or_default();
@@ -219,6 +221,17 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
     let disk = String::from_utf8_lossy(&bytes).into_owned();
     for row in &mut rows {
         row.text.truncate(row.text.trim_end_matches('\r').len());
+    }
+    if commit.is_none() && !lossy && disk.len() <= 4000000 && !disk.contains('\0') {
+        let plain = as_is(&disk);
+        if !rows
+            .iter()
+            .filter(|row| row.kind != LineKind::Removed)
+            .map(|row| &row.text)
+            .eq(plain.iter().map(|row| &row.text))
+        {
+            rows = plain;
+        }
     }
     if commit.is_none() && disk.ends_with('\n') {
         let new = rows.iter().filter(|row| row.kind != LineKind::Removed).count() + 1;
@@ -274,6 +287,10 @@ fn end_with_newline(rows: &mut Vec<Row>) -> bool {
     }
     missing
 }
+
+const READ_ONLY: &str = "it can only be read now";
+const CHANGED_ON_DISK: &str = "the file changed on disk, save again to overwrite it";
+const TYPED_SINCE: &str = "it changed while it was being saved";
 
 fn on_disk(full: &Path, expected: &str) -> bool {
     std::fs::read(full).is_ok_and(|bytes| bytes == expected.as_bytes())
@@ -512,6 +529,7 @@ pub struct Editor {
     lossy: bool,
     watching: Vec<gpui::Subscription>,
     modified: Option<SystemTime>,
+    warned: Option<SystemTime>,
     pub dirty: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -581,6 +599,7 @@ impl Editor {
             lossy: false,
             watching: Vec::new(),
             modified: None,
+            warned: None,
             dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1399,37 +1418,64 @@ impl Editor {
     }
 
     pub fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        self.save_file(cx);
+        self.save_file(cx).detach();
     }
 
-    pub fn save_file(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.is_editable() || !self.dirty {
-            return !self.dirty;
+    pub fn save_file(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        if !self.dirty {
+            return Task::ready(Ok(()));
+        }
+        if !self.is_editable() {
+            return Task::ready(self.not_saved(READ_ONLY.into(), cx));
+        }
+        if self.backend.is_remote() {
+            return self.save_there(cx);
+        }
+        let found = std::fs::metadata(&self.full).and_then(|meta| meta.modified()).ok();
+        if found.is_some() && !on_disk(&self.full, &self.original) && !self.may_overwrite(found) {
+            return Task::ready(self.not_saved(CHANGED_ON_DISK.into(), cx));
         }
         self.tidy(cx);
         let text = encoded(&self.rows, self.trailing_newline, self.crlf);
-        if self.backend.is_remote() {
-            let action = crate::uplink::protocol::Action::Write { path: self.path.clone(), text: text.clone() };
-            let written = self.backend.act(action, cx);
-            cx.spawn(async move |this, cx| {
-                let result = written.await;
-                let _ = this.update(cx, |editor, cx| {
-                    match result {
-                        Ok(()) => editor.saved(text, cx),
-                        Err(reason) => editor.not_saved(reason, cx),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-            return true;
-        }
-        match std::fs::write(&self.full, &text) {
+        Task::ready(match std::fs::write(&self.full, &text) {
             Ok(()) => self.saved(text, cx),
             Err(error) => self.not_saved(error.to_string(), cx),
-        }
-        cx.notify();
-        !self.dirty
+        })
+    }
+
+    fn save_there(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let query = crate::backend::Query::Load { path: self.path.clone(), commit: None };
+        let found = self.backend.ask::<Loaded>(query, cx);
+        cx.spawn(async move |this, cx| {
+            let found = found.await.filter(|found| found.content == Content::Text);
+            let written = this.update(cx, |editor, cx| {
+                if let Some(found) = found.filter(|found| found.text != editor.original)
+                    && !editor.may_overwrite(found.modified)
+                {
+                    return Err(CHANGED_ON_DISK.to_string());
+                }
+                editor.tidy(cx);
+                let text = encoded(&editor.rows, editor.trailing_newline, editor.crlf);
+                let action = crate::uplink::protocol::Action::Write { path: editor.path.clone(), text: text.clone() };
+                Ok((editor.backend.act(action, cx), text))
+            });
+            let result = match written {
+                Ok(Ok((written, text))) => written.await.map(|()| text),
+                Ok(Err(reason)) => Err(reason),
+                Err(error) => return Err(error.to_string()),
+            };
+            this.update(cx, |editor, cx| match result {
+                Ok(text) => editor.saved(text, cx),
+                Err(reason) => editor.not_saved(reason, cx),
+            })
+            .unwrap_or_else(|error| Err(error.to_string()))
+        })
+    }
+
+    fn may_overwrite(&mut self, found: Option<SystemTime>) -> bool {
+        let warned = found.is_some() && self.warned == found;
+        self.warned = found;
+        warned
     }
 
     pub fn autosave(&mut self, cx: &mut Context<Self>) {
@@ -1437,20 +1483,25 @@ impl Editor {
             return;
         }
         if on_disk(&self.full, &self.original) {
-            self.save_file(cx);
+            self.save_file(cx).detach();
         } else {
-            self.not_saved("the file changed on disk, save by hand to overwrite".into(), cx);
+            self.warned = std::fs::metadata(&self.full).and_then(|meta| meta.modified()).ok();
+            _ = self.not_saved(CHANGED_ON_DISK.into(), cx);
         }
     }
 
-    fn saved(&mut self, text: String, cx: &mut Context<Self>) {
+    fn saved(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
         self.original = text;
-        self.dirty = false;
+        self.warned = None;
+        self.dirty = encoded(&self.rows, self.trailing_newline, self.crlf) != self.original;
         self.reload(cx);
+        cx.notify();
+        if self.dirty { Err(TYPED_SINCE.into()) } else { Ok(()) }
     }
 
-    fn not_saved(&mut self, reason: String, cx: &mut Context<Self>) {
+    fn not_saved(&mut self, reason: String, cx: &mut Context<Self>) -> Result<(), String> {
         self.show_notice(self.cursor, format!("Not saved: {reason}"), cx);
+        Err(reason)
     }
 
     fn tidy(&mut self, cx: &mut Context<Self>) {
@@ -2902,6 +2953,23 @@ mod tests {
         assert!(on_disk(&dir.join("crlf.txt"), &windows.text));
         assert!(!on_disk(&dir.join("crlf.txt"), "a\n"));
         assert!(!on_disk(&dir.join("gone.txt"), ""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shows_what_is_on_disk_when_git_would_change_it() {
+        let dir = std::env::temp_dir().join(format!("nucli-filter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| assert!(crate::git::run(&dir, args).is_some(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "filter.short.clean", "head -n 1"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=short\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "changed\nkept\n").unwrap();
+        let loaded = load(&dir, "a.txt", None);
+        assert_eq!(encoded(&loaded.rows, false, false), "changed\nkept\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    ParentElement, PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, canvas, div, fill, img, point, px, size,
 };
 
@@ -788,12 +788,13 @@ fn confirm_close(
         if choice == 2 {
             return;
         }
-        let _ = this.update_in(cx, |view, window, cx| {
-            if choice == 0 && !editor.update(cx, |editor, cx| editor.save_file(cx)) {
-                return;
-            }
-            close(view, &project, &file, window, cx);
-        });
+        if choice == 0
+            && let Err(reason) = editor.update(cx, |editor, cx| editor.save_file(cx)).await
+        {
+            let _ = cx.update(|window, cx| tell_unsaved(&[format!("{file}: {reason}")], window, cx));
+            return;
+        }
+        let _ = this.update_in(cx, |view, window, cx| close(view, &project, &file, window, cx));
     })
     .detach();
 }
@@ -878,16 +879,21 @@ fn close_tabs(
         if choice == 2 {
             return;
         }
-        let _ = this.update_in(cx, |view, window, cx| {
-            for file in &dirty {
-                if choice == 0
-                    && let Some(editor) = view.files.open.get(&key(&project, file)).cloned()
-                {
-                    editor.update(cx, |editor, cx| editor.save_file(cx));
-                }
-                remove_tab(view, &project, file, window, cx);
+        let mut unsaved = Vec::new();
+        for file in &dirty {
+            let find = |view: &mut WorkspaceView, _: &mut Context<WorkspaceView>| {
+                view.files.open.get(&key(&project, file)).cloned().filter(|_| choice == 0)
+            };
+            let Ok(editor) = this.update(cx, find) else { return };
+            if let Some(editor) = editor
+                && let Err(reason) = editor.update(cx, |editor, cx| editor.save_file(cx)).await
+            {
+                unsaved.push(format!("{file}: {reason}"));
+                continue;
             }
-        });
+            let _ = this.update_in(cx, |view, window, cx| remove_tab(view, &project, file, window, cx));
+        }
+        let _ = cx.update(|window, cx| tell_unsaved(&unsaved, window, cx));
     })
     .detach();
 }
@@ -957,14 +963,29 @@ pub fn any_dirty(view: &WorkspaceView, cx: &App) -> bool {
     view.files.open.values().any(|editor| editor.read(cx).dirty)
 }
 
-pub fn save_all(view: &WorkspaceView, cx: &mut App) -> bool {
+pub fn save_all(view: &WorkspaceView, cx: &mut App) -> Task<Vec<String>> {
     let editors: Vec<Entity<Editor>> =
         view.files.open.values().filter(|editor| editor.read(cx).dirty).cloned().collect();
-    let mut saved = true;
-    for editor in editors {
-        saved &= editor.update(cx, |editor, cx| editor.save_file(cx));
+    let saves: Vec<_> = editors
+        .into_iter()
+        .map(|editor| (editor.read(cx).path.clone(), editor.update(cx, |editor, cx| editor.save_file(cx))))
+        .collect();
+    cx.spawn(async move |_| {
+        let mut unsaved = Vec::new();
+        for (file, save) in saves {
+            if let Err(reason) = save.await {
+                unsaved.push(format!("{file}: {reason}"));
+            }
+        }
+        unsaved
+    })
+}
+
+pub fn tell_unsaved(unsaved: &[String], window: &mut Window, cx: &mut App) {
+    if !unsaved.is_empty() {
+        let title = if unsaved.len() == 1 { "A file was not saved" } else { "Some files were not saved" };
+        drop(window.prompt(PromptLevel::Warning, title, Some(&unsaved.join("\n")), &["OK"], cx));
     }
-    saved
 }
 
 fn run_with(app: &str, file: &Path) {
