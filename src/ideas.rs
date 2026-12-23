@@ -202,6 +202,16 @@ pub fn ancestors<'a>(ideas: &'a [Idea], idea: &'a Idea) -> impl Iterator<Item = 
     .skip(1)
 }
 
+pub fn claimed<'a>(family: &[&'a Idea], working: bool) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    for idea in family.iter().filter(|_| working) {
+        if idea.checking() || idea.parent.as_deref().is_some_and(|parent| found.contains(parent)) {
+            found.insert(idea.id.as_str());
+        }
+    }
+    found
+}
+
 pub fn pending_questions<'a>(ideas: &'a [Idea], family: &[&'a Idea]) -> Vec<(&'a Idea, &'a Entry)> {
     let own = family.iter().flat_map(|&member| member.pending().into_iter().map(move |entry| (member, entry)));
     let inherited = family.first().into_iter().flat_map(|root| {

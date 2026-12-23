@@ -1003,12 +1003,16 @@ fn card_state(members: &[(&Idea, Option<CardState>)]) -> CardState {
         Some((root, _)) if !root.status.open() => CardState::Done,
         _ => CardState::Idle,
     };
+    let family: Vec<&Idea> = members.iter().map(|(idea, _)| *idea).collect();
+    let working = members.iter().any(|(_, agent)| *agent == Some(CardState::Working));
+    let claimed = crate::ideas::claimed(&family, working);
     members
         .iter()
         .flat_map(|(idea, agent)| {
-            let needs = idea.status == crate::ideas::Status::Blocked
-                || !idea.pending().is_empty()
-                || (idea.status.open() && !idea.blockers().is_empty());
+            let needs = !claimed.contains(idea.id.as_str())
+                && (idea.status == crate::ideas::Status::Blocked
+                    || !idea.pending().is_empty()
+                    || (idea.status.open() && !idea.blockers().is_empty()));
             [needs.then_some(CardState::NeedsYou), *agent]
         })
         .flatten()
@@ -1490,6 +1494,26 @@ mod tests {
         assert_eq!(card_state(&[(&todo, working), (&todo, limited)]), CardState::Limited(reset));
         assert_eq!(card_state(&[(&todo, working), (&blocked, limited)]), CardState::NeedsYou);
         assert_eq!(card_state(&[(&todo, Some(CardState::NeedsYou)), (&todo, working)]), CardState::NeedsYou);
+    }
+
+    #[test]
+    fn a_working_agent_covers_the_blockers_of_a_checked_idea() {
+        let named = |id: &str, parent: Option<&str>| Idea {
+            id: id.into(),
+            parent: parent.map(String::from),
+            status: crate::ideas::Status::Blocked,
+            ..Default::default()
+        };
+        let root = Idea { id: "ship".into(), ..Default::default() };
+        let mut step = named("docs", Some("ship"));
+        step.check = Some(crate::persist::Check::Pending);
+        let below = named("links", Some("docs"));
+        let working = Some(CardState::Working);
+        assert_eq!(card_state(&[(&root, working), (&step, None), (&below, None)]), CardState::Working);
+        assert_eq!(card_state(&[(&root, None), (&step, None), (&below, None)]), CardState::NeedsYou);
+        assert_eq!(card_state(&[(&root, None), (&step, Some(CardState::NeedsYou))]), CardState::NeedsYou);
+        let other = named("site", Some("ship"));
+        assert_eq!(card_state(&[(&root, working), (&step, None), (&other, None)]), CardState::NeedsYou);
     }
 
     #[test]

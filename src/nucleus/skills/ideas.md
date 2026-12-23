@@ -28,7 +28,7 @@ Change the status as the work moves: `nucli idea move <idea> <status>`.
 
 ## The user's checks
 
-- A check by the user is a request (`checking` in `nucli idea tree`). Have an important claim verified first (deployed, released, merged, pushed, tests green, a bug fixed), by the agent on the idea or a new one. Confirm a trivial or old item at once.
+- A check by the user is a request (`checking` in `nucli idea tree`). Have an important claim verified first (deployed, released, merged, pushed, tests green, a bug fixed), by the agent on the idea or a new one on it (`nucli new ... --idea <idea>`, or `nucli idea assign <idea> <tab>` for a running one), so its card shows the work. Keep the status until you decide. Confirm a trivial or old item at once.
 - Confirm with `nucli idea check <idea>` or refuse with `nucli idea reject <idea> '<short reason>'`, and tell the user in a line.
 - Closed as not needed: stop the work, and close its agent when that was its only task. Reopened: pick it up when the user asks.
 {{/}}

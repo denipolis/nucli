@@ -184,7 +184,16 @@ fn card(
 ) -> Card {
     let ideas = &state.nucleus.ideas;
     let family = crate::ideas::family(ideas, idea);
-    let mut work = Work { planned: idea.status, parked: idea.parked, ..Default::default() };
+    let working = family.iter().any(|member| member.tab.as_deref().is_some_and(|tab| status(tab) == Status::Working));
+    let claimed = crate::ideas::claimed(&family, working);
+    let stands = |need: &crate::ideas::Need| {
+        matches!(need, crate::ideas::Need::Agent { .. }) || !claimed.contains(need.owner().id.as_str())
+    };
+    let planned = match idea.status {
+        crate::ideas::Status::Blocked if claimed.contains(idea.id.as_str()) => crate::ideas::Status::Working,
+        status => status,
+    };
+    let mut work = Work { planned, parked: idea.parked, ..Default::default() };
     let (title, project) = idea.title().rsplit_once(" · ").unwrap_or((idea.title(), ""));
     let mut project = project.to_owned();
     let waiting = |tab: &str| status(tab) == Status::Waiting;
@@ -194,6 +203,7 @@ fn card(
     for member in &family {
         let priority = crate::ideas::needs(ideas, &[*member], waiting)
             .iter()
+            .filter(|need| stands(need))
             .map(|need| match need {
                 crate::ideas::Need::Blocker { .. } => Status::Blocked,
                 _ => Status::Waiting,
@@ -214,7 +224,8 @@ fn card(
             selected = priority;
         }
     }
-    let needs = crate::ideas::needs(ideas, &family, waiting);
+    let mut needs = crate::ideas::needs(ideas, &family, waiting);
+    needs.retain(stands);
     let attention = needs.first().map(|need| Attention {
         owner: need.owner().id.clone(),
         text: need.text(),
@@ -1141,6 +1152,25 @@ mod tests {
             },
         );
         assert_eq!(answer_target(&state, &card(&state), |_| false), Some(Answer::Idea("docs".into(), "tone".into())));
+    }
+
+    #[test]
+    fn a_checked_idea_stays_in_working_while_its_agent_checks_it() {
+        let mut state = Workspace::new("Test");
+        state.nucleus.ideas = vec![Idea {
+            id: "docs".into(),
+            tab: Some("writer".into()),
+            status: Planned::Blocked,
+            check: Some(crate::persist::Check::Pending),
+            ..Default::default()
+        }];
+        let blocker = Event::Blocker { summary: String::new(), id: "access".into(), text: "Access".into() };
+        record(&mut state.nucleus.ideas, "docs", Actor::Nucleus, blocker).unwrap();
+        let checking = cards(&state, |_| Status::Working);
+        assert_eq!((checking[0].column, checking[0].attention.is_some()), (Column::Working, false));
+        let stopped = cards(&state, |_| Status::Idle);
+        assert_eq!((stopped[0].column, stopped[0].attention.is_some()), (Column::NeedsYou, true));
+        assert_eq!(cards(&state, |_| Status::Waiting)[0].column, Column::NeedsYou);
     }
 
     #[test]
