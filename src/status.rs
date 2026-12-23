@@ -451,9 +451,13 @@ impl Store {
                     }
                 }
                 for (id, (event, text)) in events {
-                    store.report(&id, &text, cx);
+                    match event {
+                        Event::Finished => store.owe(&id, text.clone(), cx),
+                        _ => store.report(&id, &text, cx),
+                    }
                     store.mark_attention(&id, Some(event), text, cx);
                 }
+                store.settle(cx);
                 store.refresh_forks(cx);
                 store.autoping(cx);
                 store.remind(cx);

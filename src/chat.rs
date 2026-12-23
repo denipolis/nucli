@@ -3292,7 +3292,7 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 .text_color(theme.faint)
                 .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
                 .child(div().min_w_0().cursor(gpui::CursorStyle::IBeam).child(run(
-                    text,
+                    &text,
                     Some((index, 0, 0)),
                     false,
                     &look.paint,

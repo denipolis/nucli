@@ -243,9 +243,15 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 
 pub type Shown = (Line, String, Vec<Swap>);
 
-pub fn event_text(text: &str) -> Option<&str> {
-    let text = text.strip_prefix("[nucli]")?.trim();
-    Some(text.split(" See it with `nucli ").next().unwrap_or(text))
+pub fn event_text(text: &str) -> Option<String> {
+    text.starts_with("[nucli]").then(|| {
+        let lines = crate::nucleus::report::headlines(text).map(|line| {
+            let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
+            let line = line.split(" See it with `nucli ").next().unwrap_or(line);
+            line.split(crate::nucleus::report::MARK).next().unwrap_or(line)
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    })
 }
 
 pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
@@ -254,7 +260,7 @@ pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
     }
     let slash = command(&message.text) == Some(Command::Slash);
     if let Some(event) = event_text(&message.text) {
-        let (text, swaps) = display(event, links);
+        let (text, swaps) = display(&event, links);
         return vec![((0, 0), text, swaps)];
     }
     let mut out: Vec<Shown> = bare(&message.text)

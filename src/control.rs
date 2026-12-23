@@ -171,11 +171,22 @@ fn seen(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) {
     if let Some(session) = store::store(cx).read(cx).sessions.get(caller).cloned() {
         session.update(cx, |session, _| session.inbox.retain(|line| !stale(line, &id, command)));
     }
+    if command == "read" {
+        target.update(cx, |target, _| {
+            if target.activity == Activity::Idle && !target.background {
+                target.owed = None;
+            }
+        });
+    }
 }
 
 fn stale(line: &str, id: &str, command: &str) -> bool {
     line.starts_with(&format!("[nucli] tab {id} "))
-        && (command == "close" || line.contains(&format!("`nucli {command} {id}`")))
+        && (command == "close"
+            || line.contains(&format!("`nucli {command} {id}`"))
+            || command == "read"
+                && line.contains(crate::nucleus::report::MARK)
+                && !line.contains(&format!("`nucli screen {id}`")))
 }
 
 fn done(result: Result<String, String>) -> Answer {
@@ -1062,6 +1073,21 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let launched_by = caller.map(String::from);
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
+    let tracked = match &idea {
+        Some(idea) => store::store(cx)
+            .read(cx)
+            .workspace(&workspace)
+            .is_some_and(|target| target.nucleus.ideas.iter().any(|known| &known.id == idea))
+            .then(|| idea.clone()),
+        None => notes.then(|| short(&id).to_string()),
+    };
+    let prompt = match tracked {
+        Some(tracked) => {
+            let note = ideas::assigned_line(&tracked);
+            Some(prompt.map(|prompt| format!("{prompt}\n\n{note}")).unwrap_or(note))
+        }
+        None => prompt,
+    };
     let (fallback, project, holds) = (short(&id).to_string(), path.clone(), workspace.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
@@ -1115,9 +1141,6 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .unwrap_or(None),
             None => None,
         };
-        if let Some(task) = &task {
-            ideas::tell_assigned(task, &id, cx);
-        }
         let place = store
             .read(cx)
             .workspace(&workspace)

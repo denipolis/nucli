@@ -466,12 +466,14 @@ fn add(
 
 pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
     if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
-        let line = format!(
-            "[nucli] idea {idea} is assigned to you. Run `nucli idea help` and report your work on it. {}",
-            crate::nucleus::skills::SUMMARY_CUE
-        );
-        session.update(cx, |session, _| session.inbox.push(line));
+        session.update(cx, |session, _| session.inbox.push(assigned_line(idea)));
     }
+}
+
+pub(super) fn assigned_line(idea: &str) -> String {
+    format!(
+        "[nucli] idea {idea} is assigned to you. Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<one sentence, at most 120 characters>'`. A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
+    )
 }
 
 fn tree(caller: Option<&str>, actor: &Actor, cx: &App) -> Result<String, String> {

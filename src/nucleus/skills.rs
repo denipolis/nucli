@@ -8,7 +8,6 @@ use crate::settings::{Feature, NucleusSettings};
 pub const START_AGENTS: &str = "nucli-start-agents";
 pub const AGENT_EVENTS: &str = "nucli-agent-events";
 pub const IDEAS: &str = "nucli-ideas";
-pub const SUMMARY_CUE: &str = "For every idea description, step, blocker, question, report and result, provide a meaningful --summary of at most 120 characters. Keep technical details, evidence and links in the full Markdown text.";
 pub const REVIEW: &str = "nucli-review";
 pub const NOTES: &str = "nucli-notes";
 
