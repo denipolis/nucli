@@ -28,6 +28,8 @@ pub struct Idea {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Status::is_todo")]
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]

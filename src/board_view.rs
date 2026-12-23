@@ -1,11 +1,13 @@
 mod composer;
 mod detail;
 mod drag;
+mod filter;
 mod headline;
 mod idea_chat;
 mod quick;
 
 pub(crate) use composer::LeaveInput;
+pub(crate) use filter::input_event as filter_event;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -107,6 +109,7 @@ struct Card {
     title: String,
     summary: String,
     project: String,
+    projects: Vec<String>,
     color: Option<ItemColor>,
     note: Option<String>,
     idea: String,
@@ -194,8 +197,6 @@ fn card(
         status => status,
     };
     let mut work = Work { planned, parked: idea.parked, ..Default::default() };
-    let (title, project) = idea.title().rsplit_once(" · ").unwrap_or((idea.title(), ""));
-    let mut project = project.to_owned();
     let waiting = |tab: &str| status(tab) == Status::Waiting;
     let mut selected = Status::Idle;
     let mut tab = None;
@@ -242,11 +243,20 @@ fn card(
             (idea.to_owned(), item)
         },
     });
-    if project.is_empty()
-        && let Some(source) = tab.as_deref().and_then(|id| state.project_of(id)).filter(|p| !p.is_scratch())
-    {
-        project = source.display_name();
+    let mut projects: Vec<String> = Vec::new();
+    let shown_member = family.iter().find(|member| tab.is_some() && member.tab == tab).copied();
+    for member in [Some(idea), shown_member].into_iter().flatten().chain(family.iter().copied()) {
+        if let Some(name) = filter::own_project(state, member)
+            && !projects.contains(&name)
+        {
+            projects.push(name);
+        }
     }
+    let project = projects.first().cloned().unwrap_or_default();
+    let title = match idea.title().rsplit_once(" · ") {
+        Some((head, tail)) if tail.trim().eq_ignore_ascii_case(&project) => head,
+        _ => idea.title(),
+    };
     let note = crate::ideas::card(ideas, idea).map(String::from);
     let shown = note.as_ref().and_then(|name| state.nucleus.notes.iter().find(|known| known.name == *name));
     let (done, total) = crate::ideas::progress(&family);
@@ -256,6 +266,7 @@ fn card(
         title: title.to_owned(),
         summary: idea.summary(),
         project,
+        projects,
         color: crate::ideas::color(ideas, idea).or(shown.and_then(|note| note.color)),
         note,
         idea: idea.id.clone(),
@@ -351,12 +362,14 @@ pub struct Board {
     across: ScrollHandle,
     down: [ScrollHandle; COLUMNS.len()],
     dragging: Option<drag::DraggedCard>,
+    filter: filter::Filter,
     drop_hint: Option<&'static str>,
 }
 
 impl Board {
-    pub fn new(cx: &App) -> Self {
+    pub fn new(search: gpui::Entity<crate::text_input::TextInput>, cx: &App) -> Self {
         Self {
+            filter: filter::Filter::new(search),
             focus: cx.focus_handle(),
             composer: composer::Composer::default(),
             chat: Default::default(),
@@ -391,8 +404,12 @@ pub(crate) fn open_task(view: &mut WorkspaceView, idea: &str, window: &mut Windo
 }
 
 fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let filtering = view.board.filter.active(cx);
     let board = &mut view.board;
-    board.expanded = !board.expanded;
+    match filtering {
+        true => board.filter.folded = !board.filter.folded,
+        false => board.expanded = !board.expanded,
+    }
     board.selected = Some("done".into());
     board.across.scroll_to_item(Column::Done as usize);
     window.focus(&board.focus, cx);
@@ -680,6 +697,8 @@ pub fn render(
     let shown = view.board.detail.as_ref().and(view.board.selected.as_deref());
     let shown = shown.filter(|key| locate(&cards, Some(key)).is_some()).unwrap_or_default().to_owned();
     let page = motion::changed("board-page", shown, window, cx);
+    let key_of_filter = view.board.filter.key(cx);
+    let query = view.board.filter.query(cx);
     if view.board.detail.is_some() {
         if let Some((card, row)) = locate(&cards, view.board.selected.as_deref()) {
             let detail = detail::Detail::render(view, state, card, row, window, cx);
@@ -692,9 +711,18 @@ pub fn render(
         view.board.dragging = None;
     }
     let input = composer::render(view, None, window, cx);
-    let board_expanded = view.board.expanded;
+    let filtering = view.board.filter.active(cx);
+    let (cards, hidden): (Vec<_>, Vec<_>) =
+        cards.into_iter().partition(|card| view.board.filter.keeps(state, card, &query));
+    let tally = filter::tally(&cards, &hidden);
+    let board_expanded = if filtering { !view.board.filter.folded } else { view.board.expanded };
     let padding = view.board.composer.padding();
     let theme = ui::theme(cx);
+    let mut totals = [0; COLUMNS.len()];
+    for card in cards.iter().chain(&hidden) {
+        totals[card.column as usize] += 1;
+    }
+    let filter_row = filter::row(view, &tally, &theme, cx);
     let (grid, count) = grid(cards, board_expanded);
     let board = &view.board;
     let selected = grid
@@ -704,20 +732,30 @@ pub fn render(
             let row = cards.iter().position(|card| Some(key(card)) == board.selected.as_deref())?;
             Some((col, row))
         })
-        .unwrap_or_else(|| (grid.iter().position(|cards| !cards.is_empty()).unwrap(), 0));
+        .unwrap_or_else(|| {
+            let first =
+                grid.iter().enumerate().find_map(|(col, cards)| Some((col, cards.iter().position(Option::is_some)?)));
+            first.unwrap_or((Column::Done as usize, 0))
+        });
     let lists = COLUMNS.map(|column| {
         let keys = grid[column as usize].iter().flatten().map(|card| SharedString::from(card.key.clone())).collect();
-        motion::list(("board-cards", column as usize), keys, window, cx)
+        let scope = SharedString::from(format!("board-cards-{}-{key_of_filter}", column as usize));
+        motion::list(scope, keys, window, cx)
     });
-    let unfolded = motion::changed("board-done", if board_expanded { "open" } else { "folded" }, window, cx);
+    let scope = SharedString::from(format!("board-done-{key_of_filter}"));
+    let unfolded = motion::changed(scope, if board_expanded { "open" } else { "folded" }, window, cx);
     let board = &view.board;
     let columns = COLUMNS.into_iter().map(|column| {
         let col = column as usize;
         let entries = &grid[col];
         let (title, color, empty) = column.labels(&theme);
-        let folded = column == Column::Done && !board.expanded;
+        let folded = column == Column::Done && !board_expanded;
+        let tasks = |shown: usize| match filtering {
+            true => format!("{shown}/{}", totals[col]),
+            false => shown.to_string(),
+        };
         let heading = if column == Column::Done {
-            note_ui::section("board-done", title, Some(count.to_string()), Vec::new(), folded, Some(color), &theme)
+            note_ui::section("board-done", title, Some(tasks(count)), Vec::new(), folded, Some(color), &theme)
                 .cursor_pointer()
                 .when(selected == (col, 0), |bar| bar.bg(theme.selection))
                 .on_click(cx.listener(|view, _, window, cx| toggle(view, window, cx)))
@@ -730,7 +768,7 @@ pub fn render(
                 .pr(px(note_ui::END))
                 .text_color(color)
                 .child(div().flex_1().font_weight(FontWeight::BOLD).child(title))
-                .child(note_ui::trail(entries.len().to_string()))
+                .child(note_ui::trail(tasks(entries.len())))
                 .into_any_element()
         };
         let width = px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into()));
@@ -795,7 +833,12 @@ pub fn render(
                         .p(px(note_ui::PAD))
                         .gap(px(8.0))
                         .when(entries.iter().all(Option::is_none), |list| {
-                            list.child(div().text_color(theme.faint).child(empty))
+                            let hidden = filtering && totals[col] > 0;
+                            let text = match hidden {
+                                true => format!("{} hidden by filters", totals[col]),
+                                false => empty.to_string(),
+                            };
+                            list.child(div().text_color(theme.faint).child(text))
                         })
                         .child(lists[col].mark())
                         .children(tiles)
@@ -837,15 +880,21 @@ pub fn render(
         .id("nucleus-board")
         .track_focus(&board.focus)
         .relative()
+        .flex()
+        .flex_col()
         .w_full()
         .flex_1()
         .min_h_0()
+        .on_action(cx.listener(|view, _: &crate::commands::Find, window, cx| filter::focus(view, window, cx)))
+        .child(filter_row)
         .child(
             motion::born(div(), page, motion::BASE, px(0.0))
                 .id("board-columns")
                 .track_scroll(&board.across)
                 .overflow_x_scroll()
-                .size_full()
+                .w_full()
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .children(columns),
         )
@@ -859,6 +908,7 @@ pub fn render(
                 return;
             }
             match stroke.key.as_str() {
+                "escape" if filter::escape(view, cx) => {}
                 "enter" => match &grid[selected.0][selected.1] {
                     Some(card) => open(view, &card.key, window, cx),
                     None => toggle(view, window, cx),
@@ -916,6 +966,45 @@ mod tests {
 
     fn board(state: &Workspace) -> Vec<String> {
         cards(state, |_| Status::Idle).into_iter().map(|card| card.idea).collect()
+    }
+
+    #[test]
+    fn filters_by_words_and_by_the_project_of_the_family() {
+        let mut state = Workspace::new("Test");
+        let mut kite = crate::store::Project::new("/work/kite".into());
+        kite.tabs = vec!["writer".into()];
+        state.projects = vec![kite];
+        state.nucleus.ideas = vec![
+            Idea { id: "ship".into(), title: "Ship".into(), ..Default::default() },
+            Idea {
+                id: "guide".into(),
+                title: "Guide".into(),
+                text: "Explain the Harbor map".into(),
+                tab: Some("writer".into()),
+                parent: Some("ship".into()),
+                ..Default::default()
+            },
+            Idea { id: "paint".into(), title: "Paint · Lantern".into(), ..Default::default() },
+            Idea { id: "old".into(), title: "Old".into(), project: Some("/gone/anchor".into()), ..Default::default() },
+            Idea { id: "loose".into(), title: "Loose".into(), ..Default::default() },
+        ];
+        let found = |state: &Workspace, picked: &[Option<&str>], query: &str| {
+            let picked = picked.iter().map(|name| name.map(String::from)).collect();
+            cards(state, |_| Status::Idle)
+                .into_iter()
+                .filter(|card| filter::keeps(&picked, state, card, query))
+                .map(|card| card.idea)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&state, &[], "harbor"), ["ship"]);
+        assert_eq!(found(&state, &[Some("kite")], ""), ["ship"]);
+        assert_eq!(found(&state, &[Some("Lantern"), Some("anchor")], ""), ["paint", "old"]);
+        assert_eq!(found(&state, &[None], ""), ["loose"]);
+        assert_eq!(found(&state, &[Some("kite")], "paint"), Vec::<String>::new());
+        state.stamp_ideas();
+        state.projects.clear();
+        state.nucleus.ideas[1].tab = None;
+        assert_eq!(found(&state, &[Some("kite")], ""), ["ship"]);
     }
 
     #[test]

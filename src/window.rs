@@ -165,6 +165,10 @@ impl WorkspaceView {
                 })
             })
             .collect();
+        let search = cx.new(|cx| TextInput::new("Search tasks", cx));
+        subscriptions.push(cx.subscribe_in(&search, window, |view, _, event, window, cx| {
+            crate::board_view::filter_event(view, event, window, cx)
+        }));
         subscriptions.extend([
             cx.observe_in(&store, window, |view, store, window, cx| {
                 crate::review::sync(view, window, cx);
@@ -263,7 +267,7 @@ impl WorkspaceView {
             settings_fade: Fade::new(motion::BASE),
             pairing_fade: Fade::new(motion::BASE),
             nucleus_strip: Default::default(),
-            board: crate::board_view::Board::new(cx),
+            board: crate::board_view::Board::new(search, cx),
             idea_details: Default::default(),
             flash: Default::default(),
             _subscriptions: subscriptions,

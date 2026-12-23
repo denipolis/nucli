@@ -402,6 +402,18 @@ impl Workspace {
         self.projects.iter_mut().find(|project| project.path == path)
     }
 
+    pub fn stamp_ideas(&mut self) {
+        for idea in &mut self.nucleus.ideas {
+            let Some(tab) = &idea.tab else { continue };
+            let held = |project: &&Project| project.tabs.contains(tab) || project.terminals.contains(tab);
+            if let Some(project) = self.projects.iter().find(held)
+                && idea.project.as_ref() != Some(&project.path)
+            {
+                idea.project = Some(project.path.clone());
+            }
+        }
+    }
+
     pub fn project_of(&self, tab: &str) -> Option<&Project> {
         self.all_projects().find(|project| project.tabs.iter().chain(&project.terminals).any(|id| id == tab))
     }
@@ -677,6 +689,7 @@ impl Store {
     pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.close_orphan_forks(cx);
         self.workspaces.iter_mut().for_each(Workspace::normalize_groups);
+        self.workspaces.iter_mut().for_each(Workspace::stamp_ideas);
         self.workspaces.iter_mut().chain(&mut self.remotes).for_each(Workspace::touch_mru);
         cx.notify();
         self.schedule_save(cx);
