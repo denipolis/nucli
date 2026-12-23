@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -10,6 +12,7 @@ use crate::agent_kind::Start;
 use crate::agents::{AgentProfile, Part, StartField, command_name};
 use crate::palette::{Item, Palette};
 use crate::settings_list::Page;
+use crate::settings_view::models::{self, Picker};
 use crate::settings_view::row::{self, Grid, Line, Press, Row, Sheet, act, icon, link, segments, switch};
 use crate::settings_view::{Blank, edit_field, field, nucleus, open_page};
 use crate::theme::ItemColor;
@@ -49,7 +52,7 @@ pub fn details(
     page.account(view, sheet, window, cx);
     environment::rows(view, sheet, agent, slot, window, cx);
     page.look(view, sheet, cx);
-    page.nucleus(view, sheet, window, cx);
+    page.nucleus(view, sheet, cx);
     let body = std::mem::take(&mut sheet.body);
     div()
         .flex()
@@ -251,6 +254,15 @@ fn remark(row: Row, text: impl Into<SharedString>, color: Hsla, grid: Grid) -> R
     row.block(div().mt(px(-4.0)).pl(px(grid.name - 12.0)).text_color(color).child(text.into()))
 }
 
+fn opens(picker: Picker) -> Option<row::Act> {
+    let open = picker.opener();
+    act(move |press, view, window, cx| {
+        if press == Press::Open {
+            open(view, window, cx);
+        }
+    })
+}
+
 type Choice = (String, Value);
 
 fn choose(
@@ -333,7 +345,7 @@ impl Details<'_> {
         let set = current != "";
         let slot = self.slot.clone();
         let store = move |value: Value, cx: &mut App| write(&slot, key, value, cx);
-        let open = std::rc::Rc::new({
+        let open = Rc::new({
             let (choices, current, store) = (choices.clone(), current.clone(), store.clone());
             move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
                 choose(view, (row, name), &choices, &current, store.clone(), window, cx)
@@ -413,8 +425,23 @@ impl Details<'_> {
         sheet.push(row, cx);
         let kind = agent.kind().map(|kind| kind.agent());
         if kind.is_some_and(|kind| kind.model_flag.is_some()) {
-            let labels = ("agents.model", "model", "Model");
-            let row = self.text(view, sheet, labels, (&agent.model, "The CLI's choice", None), window, cx);
+            crate::models::ensure(crate::models::FRESH, cx);
+            let slot = self.slot.clone();
+            let model = agent.model.trim().to_string();
+            let picker = Picker {
+                row: "agents.model".into(),
+                agents: vec![agent.clone()],
+                within: Vec::new(),
+                none: "The CLI's choice",
+                many: false,
+                chosen: Rc::new(move |_| Some(model.clone()).filter(|model| !model.is_empty()).into_iter().collect()),
+                store: Rc::new(move |ids, cx| {
+                    let model = ids.first().map_or(Value::Null, |id| Value::from(id.as_str()));
+                    write(&slot, "model", model, cx);
+                }),
+            };
+            let field = picker.field(view, sheet, sheet.grid.field, false, cx);
+            let row = Row::new("agents.model", "Model", field).act(opens(picker));
             let row = row.help("A model chosen for one task wins over this one");
             let row = self.clearable(row, "model", !agent.model.is_empty());
             sheet.push(self.start_row(row, StartField::Model, sheet), cx);
@@ -630,13 +657,7 @@ impl Details<'_> {
         sheet.push(row, cx);
     }
 
-    fn nucleus(
-        &self,
-        view: &mut WorkspaceView,
-        sheet: &mut Sheet,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceView>,
-    ) {
+    fn nucleus(&self, view: &WorkspaceView, sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
         let theme = sheet.theme.clone();
         let agent = self.agent;
         if !agent.is_launchable() {
@@ -663,33 +684,8 @@ impl Details<'_> {
         if !on || agent.kind().and_then(|kind| kind.model_flag()).is_none() {
             return;
         }
-        let row = SharedString::from("agents.models");
-        let id = self.slot.field("models");
-        let value = settings::value(None, &["nucleus", "models", &agent.name], cx);
-        let blank = Blank {
-            row: &row,
-            id: id.clone(),
-            text: value.as_array().map(|_| nucleus::names(&value, &[]).join(", ")).unwrap_or_default(),
-            placeholder: "Any model",
-            multiline: false,
-        };
-        let slot = self.slot.clone();
-        let save = move |text: String, cx: &mut App| {
-            let name = slot.name();
-            let path = ["nucleus", "models", name.as_str()];
-            match nucleus::parse(&text) {
-                models if models.is_empty() => settings::reset(None, &path, cx),
-                models => settings::set(None, &path, Value::from(models), cx),
-            };
-        };
-        let Some(input) = field(view, sheet, blank, save, window, cx) else { return };
-        let row = Row::new(row, "Models it may use", row::field(&input, sheet.grid.field, false, &theme))
-            .help("Model names with commas between them. The first one is used by default")
-            .act(act(move |press, view, window, cx| {
-                if press == Press::Open {
-                    edit_field(view, None, &id, window, cx);
-                }
-            }));
-        sheet.push(row, cx);
+        let picker = models::allowed(None, agent, "agents.models".into());
+        let field = picker.field(view, sheet, sheet.grid.field, false, cx);
+        sheet.push(Row::new("agents.models", "Models it may use", field).act(opens(picker)), cx);
     }
 }

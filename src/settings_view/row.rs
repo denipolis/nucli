@@ -584,8 +584,9 @@ pub fn control(
             }
             None => div().into_any_element(),
         },
-        Control::Select(_) => {
+        Control::Select(_) | Control::Model(_) => {
             let shown = setting.show(&value, cx);
+            let empty = matches!(setting.control, Control::Model(_)) && value.as_str().unwrap_or_default().is_empty();
             frame(grid.field, theme)
                 .flex()
                 .gap(px(8.0))
@@ -596,6 +597,7 @@ pub fn control(
                         .min_w_0()
                         .truncate()
                         .when(changed, |this| this.text_color(theme.accent))
+                        .when(empty, |this| this.text_color(theme.faint))
                         .child(shown),
                 )
                 .child(div().flex_none().text_color(theme.muted).child(icons::CHEVRON_DOWN))

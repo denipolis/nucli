@@ -46,6 +46,7 @@ mod instance;
 mod limit;
 mod menu;
 mod messages;
+mod models;
 mod navigate;
 mod note_text;
 pub mod note_ui;

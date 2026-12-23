@@ -409,6 +409,11 @@ impl WorkspaceView {
                 PaletteEvent::Confirm(item, alternate) => {
                     let run =
                         if *alternate { item.alternate.clone().unwrap_or(item.run.clone()) } else { item.run.clone() };
+                    if item.stays {
+                        run(view, window, cx);
+                        palette.update(cx, |palette, cx| palette.confirmed(cx));
+                        return;
+                    }
                     view.palette = None;
                     view.focus_current(window, cx);
                     run(view, window, cx);

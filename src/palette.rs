@@ -34,6 +34,8 @@ pub struct Item {
     pub run: Run,
     pub alternate: Option<Run>,
     pub preview: Option<Run>,
+    pub star: Option<bool>,
+    pub stays: bool,
 }
 
 impl Item {
@@ -59,6 +61,8 @@ impl Item {
             run: Rc::new(run),
             alternate: None,
             preview: None,
+            star: None,
+            stays: false,
         }
     }
 
@@ -321,6 +325,9 @@ impl Choices {
     }
 }
 
+pub type Live = Rc<dyn Fn(&App) -> (Vec<Item>, SharedString)>;
+pub type Typed = Rc<dyn Fn(&str) -> Item>;
+
 pub struct Palette {
     pub input: Entity<TextInput>,
     pub title: SharedString,
@@ -337,7 +344,12 @@ pub struct Palette {
     everything: bool,
     scoped: bool,
     scroll: UniformListScrollHandle,
+    live: Option<Live>,
+    typed: Option<Typed>,
+    typed_shown: bool,
+    note: SharedString,
     _subscription: Subscription,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -432,7 +444,12 @@ impl Palette {
             everything: false,
             scoped: false,
             scroll: UniformListScrollHandle::new(),
+            live: None,
+            typed: None,
+            typed_shown: false,
+            note: SharedString::default(),
             _subscription: subscription,
+            _watch: None,
         };
         if multiline_prompt {
             return palette;
@@ -444,6 +461,41 @@ impl Palette {
             palette.selected = row;
         }
         palette
+    }
+
+    pub fn picker(title: &str, live: Live, typed: Option<Typed>, cx: &mut Context<Self>) -> Self {
+        let (items, note) = live(cx);
+        let initial = items.iter().position(|item| item.glyph == icons::CHECK).unwrap_or(0);
+        let placeholder = if typed.is_some() { "filter or type a name" } else { "type to filter" };
+        let mut palette = Self::new(title, placeholder, items, initial, cx);
+        palette.scroll.scroll_to_item(palette.selected, gpui::ScrollStrategy::Center);
+        palette._watch = Some(cx.observe_global::<crate::models::Models>(Self::refresh));
+        Palette { live: Some(live), typed, note, ..palette }
+    }
+
+    pub fn confirmed(&mut self, cx: &mut Context<Self>) {
+        if self.typed_shown && self.current().is_some_and(|item| item.title == self.input.read(cx).text.trim()) {
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some((items, note)) = self.live.as_ref().map(|live| live(cx)) else { return };
+        let current = self.current().map(|item| item.title.clone());
+        let was = self.selected;
+        (self.items, self.note, self.typed_shown) = (items, note, false);
+        self.rows = self.found(cx);
+        self.selected = current
+            .and_then(|title| {
+                let same = |row: &Row| matches!(row, Row::Item { index, .. } if self.items[*index].title == title);
+                self.rows.iter().position(same)
+            })
+            .unwrap_or_else(|| first_selected(&self.rows));
+        if self.selected != was {
+            self.scroll.scroll_to_item(self.selected, gpui::ScrollStrategy::Center);
+        }
+        cx.notify();
     }
 
     pub fn everything(mut self, commands: bool, cx: &mut Context<Self>) -> Self {
@@ -495,13 +547,16 @@ impl Palette {
         }
     }
 
-    fn filter(&mut self, cx: &mut Context<Self>) {
+    fn found(&mut self, cx: &App) -> Vec<Row> {
         let text = self.input.read(cx).text.clone();
         let (query, scoped) = query_of(&text, self.everything);
         self.scoped = scoped;
+        if std::mem::take(&mut self.typed_shown) {
+            self.items.pop();
+        }
         let store = crate::store::store(cx);
         let picks = &store.read(cx).picks;
-        self.rows = if self.prompt && self.choices != Choices::None {
+        let mut rows = if self.prompt && self.choices != Choices::None {
             choice_rows(&self.items, self.choices != Choices::ConfirmWithText && !query.is_empty())
         } else if self.prompt && !query.is_empty() {
             Vec::new()
@@ -512,6 +567,18 @@ impl Palette {
         } else {
             sections(&self.items)
         };
+        if let Some(typed) = self.typed.as_ref().filter(|_| !query.is_empty())
+            && !self.items.iter().any(|item| item.title == query)
+        {
+            rows.push(item_row(self.items.len()));
+            self.items.push(typed(query));
+            self.typed_shown = true;
+        }
+        rows
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        self.rows = self.found(cx);
         self.selected = first_selected(&self.rows);
         self.scroll.scroll_to_item(self.selected, gpui::ScrollStrategy::Top);
         self.preview(cx);
@@ -845,6 +912,30 @@ impl Render for Palette {
                                         }),
                                 )
                                 .child(div().flex_none().text_color(faint).child(item.detail.clone()))
+                                .when_some(item.star, |row, first| {
+                                    let (glyph, tip) = match first {
+                                        true => (icons::STAR, "The default"),
+                                        false => (icons::STAR_OUTLINE, "Make it the default"),
+                                    };
+                                    let item = item.clone();
+                                    row.child(
+                                        div()
+                                            .id("palette-star")
+                                            .flex_none()
+                                            .px(px(4.0))
+                                            .text_color(match (active, first) {
+                                                (true, _) => theme.on_accent,
+                                                (false, true) => theme.accent,
+                                                (false, false) => theme.muted,
+                                            })
+                                            .child(glyph)
+                                            .tooltip(ui::tooltip(tip))
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.emit(PaletteEvent::Confirm(item.clone(), true));
+                                            })),
+                                    )
+                                })
                                 .when(palette.everything, |row| {
                                     row.child(
                                         div()
@@ -920,7 +1011,8 @@ impl Render for Palette {
             return body.child(Self::footer("Confirm Enter".into(), &theme, cx));
         }
         if self.width.is_some() {
-            return body;
+            let note = div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.muted);
+            return body.when(!self.note.is_empty(), |body| body.child(note.child(self.note.clone())));
         }
         let hints = self.hints(choices, count);
         body.child(

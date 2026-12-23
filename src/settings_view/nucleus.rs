@@ -5,8 +5,9 @@ use gpui::{
 };
 use serde_json::Value;
 
-use super::row::{self, Press, Row, Sheet, act, icon, switch};
-use super::{Blank, edit_field, field, frame_row, own};
+use super::models::{self, Picker};
+use super::row::{Press, Row, Sheet, act, icon, switch};
+use super::{Blank, field, frame_row, own};
 use crate::icons;
 use crate::menu;
 use crate::settings;
@@ -148,11 +149,8 @@ pub fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
     }
 }
 
-pub fn parse(text: &str) -> Vec<String> {
-    text.split(',').map(str::trim).filter(|model| !model.is_empty()).map(String::from).collect()
-}
-
-pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+pub fn agents(view: &WorkspaceView, sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
+    crate::models::ensure(crate::models::FRESH, cx);
     if !sheet.searching {
         sheet.heading("Agents it may start", Vec::new());
     }
@@ -180,28 +178,10 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         }
         let row = SharedString::from(format!("nucleus.agents.{name}"));
         let workspace = sheet.workspace.clone();
-        let takes_model = profile.kind().and_then(|kind| kind.model_flag()).is_some();
-        let input = if on && takes_model {
-            let value = settings::value(sheet.scope(), &models, cx);
-            let blank = Blank {
-                row: &row,
-                id: row.clone(),
-                text: value.as_array().map(|_| names(&value, &[]).join(", ")).unwrap_or_default(),
-                placeholder: "Any model",
-                multiline: false,
-            };
-            let (workspace, name) = (workspace.clone(), name.clone());
-            let save = move |text: String, cx: &mut App| {
-                let path = ["nucleus", "models", name.as_str()];
-                match parse(&text) {
-                    models if models.is_empty() && workspace.is_none() => settings::reset(None, &path, cx),
-                    models => settings::set(workspace.as_deref(), &path, Value::from(models), cx),
-                };
-            };
-            field(view, sheet, blank, save, window, cx)
-        } else {
-            None
-        };
+        let picker =
+            (on && models::takes_model(&profile)).then(|| models::allowed(workspace.clone(), &profile, row.clone()));
+        let width = if sheet.grid.notes { sheet.grid.field } else { sheet.grid.field - 48.0 };
+        let field = picker.as_ref().map(|picker| picker.field(view, sheet, width, limited, cx));
         let toggle = switch(format!("{row}-switch"), on, differs, sheet.grid, &theme).on_click({
             let (workspace, name) = (workspace.clone(), name.clone());
             move |_, _, cx| allow(workspace.as_deref(), &name, !on, cx)
@@ -223,7 +203,7 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             .gap(px(10.0))
             .child(toggle)
             .child(choose.when(!on, |this| this.invisible()))
-            .when_some(input, |this, input| this.child(row::field(&input, sheet.grid.field, limited, &theme)));
+            .children(field);
         let entry = {
             let (workspace, name) = (workspace.clone(), name.clone());
             move |_: &App| {
@@ -232,22 +212,15 @@ pub fn agents(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
                 vec![menu::action(label, move |_, _, cx| star(workspace.as_deref(), &name, cx))]
             }
         };
-        let mut line = Row::new(row.clone(), name.clone(), control)
-            .glyph(glyph, color.color(theme.dark))
-            .help(if takes_model {
-                "Model names with commas between them. The first one is used by default."
-            } else {
-                ""
-            })
-            .act(act({
-                let (workspace, name, row) = (workspace.clone(), name.clone(), row.clone());
-                move |press, view, window, cx| match press {
-                    Press::Open => edit_field(view, workspace.as_deref(), &row, window, cx),
-                    Press::Toggle => allow(workspace.as_deref(), &name, !on, cx),
-                    Press::Less => allow(workspace.as_deref(), &name, false, cx),
-                    Press::More => allow(workspace.as_deref(), &name, true, cx),
-                }
-            }));
+        let mut line = Row::new(row.clone(), name.clone(), control).glyph(glyph, color.color(theme.dark)).act(act({
+            let (workspace, name, open) = (workspace.clone(), name.clone(), picker.map(Picker::opener));
+            move |press, view, window, cx| match press {
+                Press::Open => _ = open.as_ref().map(|open| open(view, window, cx)),
+                Press::Toggle => allow(workspace.as_deref(), &name, !on, cx),
+                Press::Less => allow(workspace.as_deref(), &name, false, cx),
+                Press::More => allow(workspace.as_deref(), &name, true, cx),
+            }
+        }));
         if sheet.workspace.is_none() {
             for (id, title) in sheet.names.iter().filter(|(id, _)| apart(id, &profile.name, &all, cx)) {
                 line = line.icon(own(id.clone(), title, format!("{title} has its own"), sheet));

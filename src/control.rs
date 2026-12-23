@@ -234,7 +234,10 @@ fn handle(request: Request, cx: &mut App) -> Answer {
         "help" => done(help(caller, &args, cx)),
         "tabs" => done(Ok(tabs(caller, cx))),
         "projects" => done(Ok(projects(caller, cx))),
-        "agents" => done(Ok(profiles(caller, cx))),
+        "agents" => {
+            crate::models::ensure(crate::models::HOUR, cx);
+            done(Ok(profiles(caller, cx)))
+        }
         "read" => read(caller, &args, cx),
         "screen" => done(screen(caller, &args, cx)),
         "send" => send(caller, &args, cx).unwrap_or_else(|error| done(Err(error))),
@@ -563,6 +566,8 @@ fn agent_line(profile: &AgentProfile, tags: &[String], limits: &str) -> String {
     format!("{:<16} {}{tags}{limits}", profile.name, profile.summary())
 }
 
+const REPORTED: usize = 40;
+
 fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<String>>) -> String {
     let models: Vec<_> = models
         .iter()
@@ -575,7 +580,12 @@ fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<Str
             }
         })
         .collect();
-    if models.is_empty() { String::new() } else { format!(" · reported models {}", models.join(", ")) }
+    let more = match models.len().saturating_sub(REPORTED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let models = &models[..models.len().min(REPORTED)];
+    if models.is_empty() { String::new() } else { format!(" · reported models {}{more}", models.join(", ")) }
 }
 
 fn settings_for<'a>(caller: Option<&str>, cx: &'a App) -> &'a settings::Settings {
@@ -597,7 +607,7 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
     let mut lines: Vec<String> = settings_for(caller, cx)
         .offered()
         .map(|profile| {
-            let mut tabs = store.sessions.values().map(|session| session.read(cx)).filter(|session| {
+            let tabs = store.sessions.values().map(|session| session.read(cx)).filter(|session| {
                 session.profile.as_deref() == Some(profile.name.as_str())
                     && (!nucleus_caller || (session.remote.is_none() && session.is_running()))
             });
@@ -618,11 +628,16 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
                 if let Some(at) = tabs.clone().filter_map(Session::limited_until).max() {
                     line.push_str(&format!(" · tab {}", crate::limit::status(at)));
                 }
-                if profile.kind().and_then(|kind| kind.model_flag()).is_some()
-                    && let Some(info) =
-                        tabs.find_map(|session| session.agent_info.as_ref().filter(|info| !info.models.is_empty()))
-                {
-                    line.push_str(&reported_models(&info.models, agents.models_of(&profile.name)));
+                if profile.kind().and_then(|kind| kind.model_flag()).is_some() {
+                    let allowed = agents.models_of(&profile.name);
+                    let listed = crate::models::entries(crate::models::of(profile, cx), allowed.is_none());
+                    let running = || tabs.filter_map(|session| session.agent_info.as_ref()).map(|info| &info.models);
+                    let listed = if listed.is_empty() {
+                        running().find(|models| !models.is_empty()).cloned().unwrap_or_default()
+                    } else {
+                        listed
+                    };
+                    line.push_str(&reported_models(&listed, allowed));
                 }
             }
             line
@@ -1768,6 +1783,8 @@ mod tests {
             " · reported models \"routine\" (\"Economical for small edits\")"
         );
         assert!(reported_models(&[], Some(&allowed)).is_empty());
+        let many = vec![catalog[0].clone(); REPORTED + 2];
+        assert!(reported_models(&many, None).ends_with(" and 2 more"));
     }
 
     #[test]

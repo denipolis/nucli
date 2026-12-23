@@ -100,6 +100,7 @@ pub enum Control {
     Choice(&'static [(&'static str, &'static str)]),
     Number { min: f64, max: f64, step: f64 },
     Text(&'static str),
+    Model(&'static str),
     Select(fn(&App) -> Vec<(String, Value)>),
     Font,
     List(&'static str),
@@ -222,8 +223,12 @@ impl Setting {
                 .unwrap_or_else(|| value.as_str().unwrap_or_default().into()),
             (Control::Font, Value::Null) => "As terminal".into(),
             (Control::List(_), Value::Array(items)) => list_text(items),
-            (Control::Text(placeholder), Value::Null) => placeholder.into(),
-            (Control::Text(placeholder), Value::String(value)) if value.trim().is_empty() => placeholder.into(),
+            (Control::Text(placeholder) | Control::Model(placeholder), Value::Null) => placeholder.into(),
+            (Control::Text(placeholder) | Control::Model(placeholder), Value::String(value))
+                if value.trim().is_empty() =>
+            {
+                placeholder.into()
+            }
             (_, Value::String(value)) => value.clone(),
             (_, Value::Number(number)) => match number.as_f64().unwrap_or_default() {
                 0.0 if !self.zero.is_empty() => self.zero.into(),
@@ -649,7 +654,7 @@ pub static SETTINGS: &[Setting] = &[
     .help("The agent program the Nucleus runs on. A workspace remembers the last one it used.")
     .words("agent profile program choose")
     .scope(Scope::Beside),
-    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.model", "Model", Control::Text("The CLI's choice"))
+    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.model", "Model", Control::Model("The CLI's choice"))
         .note("From its next start")
         .words("opus sonnet")
         .scope(Scope::Workspace),
@@ -718,7 +723,8 @@ pub static SETTINGS: &[Setting] = &[
     .note("The chat you open on one idea")
     .words("fork agent profile")
     .scope(Scope::Workspace),
-    Setting::new(Page::Nucleus, "Idea chats", "nucleus.fork_model", "Model", Control::Text("Same as the Nucleus"))
+    Setting::new(Page::Nucleus, "Idea chats", "nucleus.fork_model", "Model", Control::Model("Nucli's choice"))
+        .help("Nucli's choice is a cheaper one of the models it may use, haiku for Claude Code when it may use any, and the CLI's own choice for the others")
         .words("fork")
         .scope(Scope::Workspace),
     Setting::new(Page::Limits, "", "usage_limits", "Show usage limits", Control::Switch)
@@ -1071,7 +1077,7 @@ mod tests {
                 Control::Choice(choices) => choices.iter().map(|(_, value)| json!(value)).collect(),
                 Control::Number { min, max, .. } => vec![json!(min.ceil() as u64), json!(max as u64)],
                 Control::Select(_) if setting.key.ends_with("font_size") => Vec::new(),
-                Control::Text(_) | Control::Select(_) | Control::Font => vec![json!("text")],
+                Control::Text(_) | Control::Model(_) | Control::Select(_) | Control::Font => vec![json!("text")],
                 Control::List(_) => vec![json!(["text"])],
                 Control::Custom => Vec::new(),
             };

@@ -5,6 +5,7 @@ mod file_view;
 pub mod git;
 mod keys;
 pub mod look;
+mod models;
 mod notifications;
 mod nucleus;
 pub mod row;
@@ -571,6 +572,10 @@ fn press_setting(
             open_select(view, setting, workspace.map(String::from), window, cx);
             None
         }
+        (Control::Model(none), Press::Open) => {
+            models::open_setting(view, setting, none, workspace.map(String::from), window, cx);
+            None
+        }
         (Control::Font, Press::Open) => {
             if let Some(fonts) = view.settings.as_ref().map(|page| page.fonts(setting).clone()) {
                 fonts.update(cx, |fonts, cx| fonts.show(window, cx));
@@ -809,7 +814,7 @@ fn setting_row(
     });
     let parts = Parts { input: input.as_ref(), words, fonts: Some(page.fonts(setting)) };
     let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);
-    if matches!(setting.control, Control::Select(_)) {
+    if matches!(setting.control, Control::Select(_) | Control::Model(_)) {
         let spots = page.spots.clone();
         let (workspace, spot) = (sheet.workspace.clone(), row.clone());
         control = div()
@@ -824,7 +829,7 @@ fn setting_row(
                     .size_full(),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                open_select(view, setting, workspace.clone(), window, cx);
+                press_setting(setting, Press::Open, workspace.as_deref(), view, window, cx);
             }))
             .into_any_element();
     }
@@ -858,7 +863,7 @@ fn custom(
         "hidden_chips" => chips::board(sheet, cx),
         "chip_order" if sheet.searching => chips::order(sheet, setting, cx),
         "nucleus.prompt" => nucleus::prompt(view, sheet, setting, window, cx),
-        "nucleus.agents" => nucleus::agents(view, sheet, window, cx),
+        "nucleus.agents" => nucleus::agents(view, sheet, cx),
         "uplink.excluded_networks" => crate::uplink::page::networks(sheet, setting, cx),
         _ => {}
     }

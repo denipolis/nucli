@@ -107,6 +107,8 @@ Command palette: `up` and `down` move, `pageup` and `pagedown` move by 10 rows, 
 
 Settings: typing searches, and `cmd-f` (`ctrl-f`) goes back to the search field. `down` goes from the search to the rows, `up` and `down` move between them, and `up` on the first row returns to the search. `left` and `right` change a value, `space` flips a switch, `enter` opens a list or edits a field, `backspace` resets the row, `tab` and `shift-tab` go to the next and previous page, in search results to the next and previous group (inside a field, to the next and previous field), `cmd-enter` (`ctrl-enter`) opens the page of the selected result, `esc` clears the search and then closes. On the Agents page `enter` or `right` goes from the list into the agent, `up` from its first row goes back, `space` turns it off or on, and `alt-up` and `alt-down` move it. On the Status chips page `space` shows or hides the selected chip, and `left` and `right` move it. On the Keybindings page `enter` records a new key: press it, `backspace` clears the key, `esc` cancels.
 
+Model picker in the settings: typing filters or names a model, `enter` chooses it and `esc` closes. Where several models can be chosen, `enter` ticks and unticks with the list open, and `cmd-enter` (`ctrl-enter`) makes the selected one the default.
+
 New tab picker: arrows, `enter`, `1`–`9` launch the numbered agent or shell, `esc` closes. Rows under CONVERSATIONS resume that conversation.
 
 Projects view: double-click a project or tab to rename it inline (`enter` saves, `esc` cancels, empty restores the default name).

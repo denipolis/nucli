@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -10,6 +10,7 @@ use crate::agents::{self, AgentKind, AgentProfile};
 use crate::{paths, settings};
 
 const PATIENCE: Duration = Duration::from_secs(5);
+const MOST: u64 = 16 * 1024 * 1024;
 const MARK: &str = "nucli-path-mark";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -133,7 +134,7 @@ fn interactive_path() -> Option<Vec<PathBuf>> {
     }
     let mut command = Command::new(agents::login_shell());
     command.args(["-l", "-i", "-c", &format!("printf '\\n%s%s\\n' {MARK} \"$PATH\"")]);
-    let text = output(command, &[])?;
+    let text = output(command, Run::default())?;
     let line = text.lines().rev().find_map(|line| line.strip_prefix(MARK))?;
     Some(std::env::split_paths(line).collect())
 }
@@ -141,7 +142,7 @@ fn interactive_path() -> Option<Vec<PathBuf>> {
 fn read_version(file: &Path, path: &[PathBuf]) -> Option<String> {
     let mut command = Command::new(file);
     command.arg("--version");
-    version_in(&output(command, path)?)
+    version_in(&output(command, Run { path, ..Default::default() })?)
 }
 
 fn version_in(text: &str) -> Option<String> {
@@ -150,7 +151,21 @@ fn version_in(text: &str) -> Option<String> {
     Some(word.trim_end_matches([',', ')']).chars().take(24).collect())
 }
 
-fn output(mut command: Command, path: &[PathBuf]) -> Option<String> {
+pub struct Run<'a> {
+    pub path: &'a [PathBuf],
+    pub variables: Vec<(String, String)>,
+    pub input: &'static str,
+    pub patience: Duration,
+}
+
+impl Default for Run<'_> {
+    fn default() -> Self {
+        Run { path: &[], variables: Vec::new(), input: "", patience: PATIENCE }
+    }
+}
+
+pub fn output(mut command: Command, run: Run) -> Option<String> {
+    let Run { path, variables, input, patience } = run;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -158,6 +173,7 @@ fn output(mut command: Command, path: &[PathBuf]) -> Option<String> {
             .env_clear()
             .env("HOME", paths::home())
             .env("USER", std::env::var("USER").unwrap_or_default())
+            .env("SHELL", agents::login_shell())
             .env("TERM", "dumb")
             .env(
                 "PATH",
@@ -181,21 +197,25 @@ fn output(mut command: Command, path: &[PathBuf]) -> Option<String> {
         command.creation_flags(0x08000000);
     }
     let mut child = command
+        .envs(variables)
         .current_dir(paths::home())
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
         .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    }
     let mut stdout = child.stdout.take()?;
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = stdout.by_ref().take(65536).read_to_end(&mut bytes);
+        let _ = stdout.by_ref().take(MOST).read_to_end(&mut bytes);
         let _ = sender.send(bytes);
     });
     let start = Instant::now();
-    while start.elapsed() < PATIENCE {
+    while start.elapsed() < patience {
         if let Ok(Some(_)) = child.try_wait() {
             let bytes = receiver.recv_timeout(Duration::from_millis(500)).ok()?;
             return Some(String::from_utf8_lossy(&bytes).into_owned());
@@ -233,6 +253,6 @@ mod tests {
         assert_eq!(locate("", &path), None);
         let mut echo = Command::new("/bin/sh");
         echo.args(["-c", "echo 1.2; exit 1"]);
-        assert_eq!(output(echo, &path).as_deref(), Some("1.2\n"));
+        assert_eq!(output(echo, Run { path: &path, ..Default::default() }).as_deref(), Some("1.2\n"));
     }
 }

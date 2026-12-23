@@ -229,6 +229,7 @@ impl Store {
         prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        crate::models::ensure(crate::models::HOUR, cx);
         let profiles = &settings::get(cx).agents;
         let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
         if target.nucleus.tab.is_some() {

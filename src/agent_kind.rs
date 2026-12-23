@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::{self, Ask, Source};
 use crate::transcript::{Format, Parsed};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -63,6 +64,7 @@ pub struct Agent {
     pub start_effort: Option<Start>,
     pub start_permissions: Option<Start>,
     pub model_flag: Option<&'static str>,
+    pub models: Option<Source>,
     pub prompt_flag: Option<&'static str>,
 }
 
@@ -82,6 +84,8 @@ pub struct Start {
     pub arguments: fn(&str) -> Vec<String>,
     pub choices: &'static [(&'static str, &'static str)],
 }
+
+const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 const LOW: (&str, &str) = ("low", "Low");
 const MEDIUM: (&str, &str) = ("medium", "Medium");
@@ -223,6 +227,27 @@ const CLAUDE: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source {
+        ask: Ask::Command {
+            arguments: &[
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--settings",
+                r#"{"disableAllHooks":true}"#,
+            ],
+            input: concat!(
+                r#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"#,
+                "\n"
+            ),
+        },
+        read: models::claude,
+    }),
     prompt_flag: None,
 };
 
@@ -296,6 +321,7 @@ const CODEX: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::Command { arguments: &["debug", "models"], input: "" }, read: models::codex }),
     prompt_flag: None,
 };
 
@@ -350,6 +376,7 @@ const GEMINI: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::gemini }),
     prompt_flag: None,
 };
 
@@ -420,6 +447,10 @@ const AGY: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source {
+        ask: Ask::Command { arguments: &["--log-file", NOWHERE, "models"], input: "" },
+        read: models::agy,
+    }),
     prompt_flag: Some("--prompt-interactive"),
 };
 
@@ -455,6 +486,7 @@ const OPENCODE: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::Command { arguments: &["models"], input: "" }, read: models::paths_of }),
     prompt_flag: None,
 };
 
@@ -517,6 +549,10 @@ const PI: Agent = Agent {
     }),
     start_permissions: None,
     model_flag: Some("--model"),
+    models: Some(Source {
+        ask: Ask::Command { arguments: &["--offline", "--list-models"], input: "" },
+        read: models::pi,
+    }),
     prompt_flag: None,
 };
 
@@ -552,6 +588,7 @@ const AMP: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: None,
+    models: None,
     prompt_flag: None,
 };
 
@@ -595,6 +632,23 @@ const AIDER: Agent = Agent {
         choices: &[("skip", "Skip all checks")],
     }),
     model_flag: Some("--model"),
+    models: Some(Source {
+        ask: Ask::Command {
+            arguments: &[
+                "--no-git",
+                "--no-check-update",
+                "--no-analytics",
+                "--chat-history-file",
+                NOWHERE,
+                "--input-history-file",
+                NOWHERE,
+                "--list-models",
+                "/",
+            ],
+            input: "",
+        },
+        read: models::paths_of,
+    }),
     prompt_flag: None,
 };
 
@@ -630,6 +684,7 @@ const CURSOR_AGENT: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::cursor }),
     prompt_flag: None,
 };
 
@@ -665,6 +720,7 @@ const GOOSE: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: None,
+    models: None,
     prompt_flag: None,
 };
 
@@ -700,6 +756,7 @@ const CRUSH: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: None,
+    models: None,
     prompt_flag: None,
 };
 
@@ -745,6 +802,7 @@ const QWEN: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::File("settings.json"), read: models::qwen }),
     prompt_flag: None,
 };
 
@@ -793,6 +851,7 @@ const COPILOT: Agent = Agent {
         ],
     }),
     model_flag: Some("--model"),
+    models: Some(Source { ask: Ask::Command { arguments: &["help", "config"], input: "" }, read: models::copilot }),
     prompt_flag: None,
 };
 
@@ -828,6 +887,7 @@ const DROID: Agent = Agent {
     start_effort: None,
     start_permissions: None,
     model_flag: None,
+    models: None,
     prompt_flag: None,
 };
 
