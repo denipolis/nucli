@@ -22,7 +22,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_ui, nucleus, resize, ui};
+use crate::{icons, idea_view, note_ui, nucleus, resize, spinner, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
@@ -448,7 +448,13 @@ fn agent_line(
     };
     let (glyph, color) = shown.status;
     let trail = note_ui::trail(
-        div().flex().items_center().gap(px(note_ui::GAP)).text_color(color).children(shown.status_time).child(glyph),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(note_ui::GAP))
+            .text_color(color)
+            .children(shown.status_time)
+            .child(spinner::text(glyph)),
     );
     let size = crate::settings::here(cx).ui_font_size();
     div()

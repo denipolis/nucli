@@ -1322,6 +1322,7 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
             if frame.full { this.h_full() } else { this.h(gpui::relative(0.88)).border_1().border_color(theme.border) }
         })
         .bg(theme.background)
+        .child(crate::spinner::cover())
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
         .capture_any_mouse_down(cx.listener(|view, _, _, cx| {

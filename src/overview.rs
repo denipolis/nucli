@@ -53,7 +53,7 @@ fn row(
         .child(div().w(px(16.0)).text_color(color).child(glyph))
         .child(div().min_w_0().truncate().child(title.into()))
         .child(div().flex_1().min_w_0().truncate().text_color(theme.faint).child(subtitle.into()))
-        .child(div().text_color(theme.faint).child(detail.into()))
+        .child(div().text_color(theme.faint).child(crate::spinner::text(detail)))
         .on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
 }
 
@@ -66,7 +66,6 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     };
     let remote = view.state(cx).is_some_and(|state| state.host.is_some());
     let store = view.store(cx);
-    let tick = store.tick_fast;
     let last_launcher = store.last_launcher.clone();
     let shell = if remote { String::new() } else { store.terminal_shell(&view.workspace, cx) };
     let conversations = store.conversations_for(&project.path).cloned();
@@ -74,7 +73,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .tabs
         .iter()
         .filter_map(|id| store.session(id))
-        .map(|session| crate::sidebar::TabInfo::new(session.read(cx), &theme, tick))
+        .map(|session| crate::sidebar::TabInfo::new(session.read(cx), &theme))
         .collect();
     let folders: Vec<String> = project
         .tabs

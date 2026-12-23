@@ -12,7 +12,7 @@ use crate::chat::Chat;
 use crate::messages::{Task, TaskKind};
 use crate::session::Session;
 use crate::strip::TaskDialog;
-use crate::{icons, ui};
+use crate::{icons, spinner, ui};
 
 const STOP: char = 'x';
 const OUTPUT_LINES: usize = 12;
@@ -363,7 +363,6 @@ fn row(
     task: &Task,
     index: usize,
     theme: &crate::theme::Theme,
-    spinner: &'static str,
     cx: &mut Context<Session>,
 ) -> AnyElement {
     let id = &session.id;
@@ -388,7 +387,13 @@ fn row(
     let runtime = task.at.and_then(|at| at.elapsed().ok()).map(|age| nucli_core::chips::duration(age.as_secs()));
     let mut actions: Vec<AnyElement> = Vec::new();
     if managing {
-        actions.push(div().flex_none().text_color(theme.faint).child(format!("{spinner} stopping")).into_any_element());
+        actions.push(
+            div()
+                .flex_none()
+                .text_color(theme.faint)
+                .child(spinner::text(format!("{} stopping", spinner::MARK)))
+                .into_any_element(),
+        );
     } else if !busy {
         let task = task.clone();
         actions.push(
@@ -502,8 +507,6 @@ pub fn strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
     }
     let open = session.chat.tasks.open;
     let id = session.id.clone();
-    let tick = crate::store::store(cx).read(cx).tick_fast;
-    let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
     let header = div()
         .id(SharedString::from(format!("chat-tasks-{id}")))
         .flex()
@@ -511,7 +514,7 @@ pub fn strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
         .gap(px(8.0))
         .px(px(8.0))
         .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(theme.cyan).child(spinner))
+        .child(div().flex_none().text_color(theme.cyan).child(spinner::spinner()))
         .child(div().flex_none().text_color(theme.muted).child(summary.join(" · ")))
         .child(div().flex_none().text_color(theme.faint).child(if open {
             icons::CHEVRON_DOWN
@@ -538,11 +541,7 @@ pub fn strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
                 this.child(div().pl(px(24.0)).text_color(theme.faint).child("not in the conversation"))
             })
             .children(
-                tasks
-                    .iter()
-                    .enumerate()
-                    .map(|(index, task)| row(session, task, index, theme, spinner, cx))
-                    .collect::<Vec<_>>(),
+                tasks.iter().enumerate().map(|(index, task)| row(session, task, index, theme, cx)).collect::<Vec<_>>(),
             )
     });
     Some(

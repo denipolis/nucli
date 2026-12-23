@@ -15,7 +15,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::text_input::{InputEvent, TextInput};
 use crate::window::WorkspaceView;
-use crate::{chat, icons, note_ui, nucleus, ui};
+use crate::{chat, icons, note_ui, nucleus, spinner, ui};
 
 #[derive(Default)]
 pub(super) struct Chat {
@@ -175,15 +175,14 @@ fn transcript(
         ))
     });
     let status = if fork.starting {
-        Some((format!("{} starting…", icons::SPINNER[0]), theme.faint))
+        Some((format!("{} starting…", spinner::MARK), theme.faint))
     } else if let Some(error) = &fork.error {
         Some((error.clone(), theme.red))
     } else {
         match running.map(|session| session.read(cx)) {
             Some(session) if !session.inbox.is_empty() => Some(("message queued".into(), theme.faint)),
             Some(session) if session.activity == Activity::Working => {
-                let tick = view.store(cx).tick_fast;
-                Some((format!("{} working", icons::SPINNER[tick % icons::SPINNER.len()]), theme.accent))
+                Some((format!("{} working", spinner::MARK), theme.accent))
             }
             Some(_) => None,
             None => match session.as_ref().and_then(|session| session.read(cx).exit) {
@@ -231,7 +230,9 @@ fn transcript(
             .children(handoffs)
             .children(proposal)
             .children(waiting)
-            .when_some(status, |this, (text, color)| this.child(div().px(px(14.0)).text_color(color).child(text)))
+            .when_some(status, |this, (text, color)| {
+                this.child(div().px(px(14.0)).text_color(color).child(spinner::text(text)))
+            })
             .into_any_element(),
     )
 }

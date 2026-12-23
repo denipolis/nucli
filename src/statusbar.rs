@@ -20,6 +20,7 @@ use crate::paths;
 use crate::session::Session;
 use crate::settings::{self, SettingsError, StatusChips};
 use crate::sidebar::DragPreview;
+use crate::spinner;
 use crate::theme::Theme;
 use crate::transcript::Entry;
 use crate::ui;
@@ -693,8 +694,8 @@ fn agent_chips(
     if (info.tokens.is_some() || info.compacting) && Chip::Context.shown(cx) {
         let mut element = clickable(chip("status-context", icons::GAUGE, theme), Chip::Context, theme, cx);
         if info.compacting {
-            let spinner = icons::SPINNER[crate::store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
-            element = element.child(div().text_color(theme.accent).child(format!("{spinner} compacting")));
+            element = element
+                .child(div().text_color(theme.accent).child(spinner::text(format!("{} compacting", spinner::MARK))));
         }
         match (info.tokens, info.window.filter(|window| *window > 0)) {
             (Some(used), Some(window)) => {

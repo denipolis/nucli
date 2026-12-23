@@ -506,6 +506,7 @@ impl Render for WorkspaceView {
             self.view_drag = false;
         }
         settings::begin_draw(&self.workspace, cx);
+        crate::spinner::begin_draw(window, cx);
         let theme = ui::theme(cx);
         let ui_size = settings::here(cx).ui_font_size();
         if self.state(cx).is_none() {

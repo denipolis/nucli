@@ -17,7 +17,7 @@ use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session, SessionEvent};
 use crate::settings::{ChatSend, ChatSettings};
 use crate::text_input::{InputEvent, TextInput};
-use crate::{icons, ui};
+use crate::{icons, spinner, ui};
 
 pub(crate) mod codex;
 mod enter;
@@ -2399,7 +2399,6 @@ pub struct Look<'a> {
     pub queue: bool,
     pub pending_label: Option<&'static str>,
     pub last: usize,
-    pub spinner: &'static str,
     pub opened: &'a HashSet<usize>,
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
@@ -2584,7 +2583,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
     let open = look.opened.contains(&index);
     let (bullet, color) = match () {
         _ if call.failed => ("●", theme.red),
-        _ if running => (look.spinner, theme.accent),
+        _ if running => (spinner::MARK, theme.accent),
         _ if call.result.is_some() => ("●", theme.green),
         _ => ("●", theme.faint),
     };
@@ -2635,7 +2634,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
                 });
             })
         })
-        .child(div().flex_none().text_color(color).child(bullet))
+        .child(div().flex_none().text_color(color).child(spinner::text(bullet)))
         .child(line.min_w_0().truncate())
         .children(counts(call.added, call.removed, theme))
         .children(running.then(|| running_for(message.at, theme)).flatten())
@@ -2824,7 +2823,6 @@ pub(crate) fn transcript(
         queue: false,
         pending_label: None,
         last: usize::MAX,
-        spinner: icons::SPINNER[0],
         opened: &opened,
         edits: &edits,
         subagents: &[],
@@ -2864,7 +2862,6 @@ pub(crate) fn sample(
         queue: false,
         pending_label: None,
         last: usize::MAX,
-        spinner: icons::SPINNER[0],
         opened: &opened,
         edits: &edits,
         subagents: &[],
@@ -2927,7 +2924,6 @@ impl gpui::Render for ChatPreview {
             queue: false,
             pending_label: None,
             last: usize::MAX,
-            spinner: icons::SPINNER[0],
             opened: &chat.opened,
             edits: &edits,
             subagents: &[],
@@ -3169,7 +3165,7 @@ pub fn tools(
     let pending = calls.iter().any(|call| call.done < call.count);
     let live = start >= look.live && pending;
     let (bullet, color) = match () {
-        _ if live => (look.spinner, theme.accent),
+        _ if live => (spinner::MARK, theme.accent),
         _ if calls.iter().any(|call| call.failed) => ("●", theme.red),
         _ if !pending => ("●", theme.green),
         _ => ("●", theme.faint),
@@ -3192,7 +3188,7 @@ pub fn tools(
         .gap(px(8.0))
         .px(px(6.0))
         .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(color).child(bullet))
+        .child(div().flex_none().text_color(color).child(spinner::text(bullet)))
         .max_w_full()
         .child(line.min_w_0().truncate())
         .children(counts(added, removed, theme))
@@ -3633,9 +3629,8 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
         .into_any_element()
 }
 
-fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme, cx: &App) -> Option<(String, gpui::Hsla)> {
-    let tick = crate::store::store(cx).read(cx).tick_fast;
-    let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
+fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> Option<(String, gpui::Hsla)> {
+    let spinner = spinner::MARK;
     match (session.exit, session.activity) {
         (Some(_), _) if session.subagent.is_some() => Some(("finished".into(), theme.faint)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
@@ -4210,8 +4205,8 @@ fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Se
     if (info.tokens.is_some() || info.compacting) && Chip::Context.shown(cx) {
         let mut element = chip("context", icons::GAUGE, "Context details", SessionEvent::ContextMenu);
         if info.compacting {
-            let spinner = icons::SPINNER[crate::store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
-            element = element.child(div().text_color(theme.accent).child(format!("{spinner} compacting")));
+            element = element
+                .child(div().text_color(theme.accent).child(spinner::text(format!("{} compacting", spinner::MARK))));
         }
         match (info.tokens, info.window.filter(|window| *window > 0)) {
             (Some(used), Some(window)) => {
@@ -4591,7 +4586,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     };
     let queue = session.queue_editable();
     let project = format!("{}/", session.project.display());
-    let tick = crate::store::store(cx).read(cx).tick_fast;
     let range = session.chat.selection.ordered();
     let runs = session.chat.selection.runs.clone();
     runs.borrow_mut().clear();
@@ -4635,7 +4629,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             queue: queue && !sending,
             pending_label: sent.and_then(Sent::pending_label),
             last: last_message,
-            spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
             edits: &edits,
             subagents: &subagents,
@@ -4681,7 +4674,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     })
     .flex_1()
     .min_h_0();
-    let status = status(session, &lines, &theme, cx);
+    let status = status(session, &lines, &theme);
     let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
     let latest = behind.then_some(unseen);
     let latest = session.chat.entering.latest.follow(latest.as_ref(), |_, _| true, window, cx);
@@ -4763,7 +4756,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .py(px(2.0))
         .children(status.map(|(text, color)| {
             let line = crate::motion::born(div(), status_born, crate::motion::FAST, px(0.0));
-            line.flex_1().min_w_0().truncate().text_color(color).child(text)
+            line.flex_1().ml(px(-2.0)).pl(px(2.0)).min_w_0().truncate().text_color(color).child(spinner::text(text))
         }))
         .when(nucleus && session.exit.is_some(), |this| {
             this.child(

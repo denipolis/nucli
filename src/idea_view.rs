@@ -16,7 +16,7 @@ use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, menu, note_ui, ui};
+use crate::{icons, menu, note_ui, spinner, ui};
 pub(crate) use reply::{PREVIEW, Reply, has_reply, is_reply};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
@@ -792,7 +792,6 @@ pub fn described(
 ) -> Option<Described> {
     let theme = ui::theme(cx);
     let session = view.store(cx).session(tab)?.read(cx);
-    let tick = view.store(cx).tick_fast;
     let (glyph, color) = crate::sidebar::tab_glyph(session);
     let limited = session.limited_until();
     let countdown = (session.exit.is_none() && session.activity == Activity::Waiting)
@@ -854,7 +853,6 @@ pub fn described(
         title: session.display_title(),
         status: status_glyph(
             status(session.exit, session.shown_activity(), session.attention, limited.is_some()),
-            tick,
             &theme,
         ),
         second,
@@ -938,7 +936,7 @@ pub fn agent_rows(
         .items_center()
         .gap(px(note_ui::GAP))
         .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
-        .child(div().text_color(color).child(status));
+        .child(div().text_color(color).child(spinner::text(status)));
     let trail = note_ui::trail_with(group.clone(), Some(value.into_any_element()), actions.into_iter().collect());
     let block = note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.second, size, &theme).flex_1();
     let row = note_ui::row(group, &theme)
@@ -978,9 +976,9 @@ fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool, limite
     }
 }
 
-fn status_glyph(status: Status, tick: usize, theme: &crate::theme::Theme) -> (SharedString, Hsla) {
+fn status_glyph(status: Status, theme: &crate::theme::Theme) -> (SharedString, Hsla) {
     match status {
-        Status::Working => (icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent),
+        Status::Working => (spinner::MARK.into(), theme.accent),
         Status::Exited => (icons::STOP.into(), theme.red),
         Status::Waiting => (icons::QUESTION.into(), theme.orange),
         Status::Limited => (icons::LIMITS.into(), theme.orange),
@@ -1045,7 +1043,7 @@ pub(crate) fn card_mark(
     let (glyph, color, words): (&str, Hsla, String) = match card {
         CardState::NeedsYou => (icons::QUESTION, theme.orange, "needs you".into()),
         CardState::Limited(at) => (icons::LIMITS, theme.orange, crate::limit::status(at)),
-        CardState::Working => (icons::SPINNER[store.tick_fast % icons::SPINNER.len()], theme.accent, "working".into()),
+        CardState::Working => (spinner::MARK, theme.accent, "working".into()),
         CardState::Done => ("✓", theme.green, "done".into()),
         CardState::Idle => {
             let words = match idea.status {
@@ -1195,8 +1193,8 @@ fn badge(view: &WorkspaceView, state: &Workspace, idea: &Idea, cx: &Context<Work
         return Some(note_ui::count(done, total, &theme).into_any_element());
     }
     let session = idea.tab.as_ref().and_then(|tab| view.store(cx).session(tab))?.read(cx);
-    let (glyph, color) = crate::sidebar::status_glyph(session, &theme, view.store(cx).tick_fast)?;
-    Some(div().flex_none().self_center().text_color(color).child(glyph).into_any_element())
+    let (glyph, color) = crate::sidebar::status_glyph(session, &theme)?;
+    Some(div().flex_none().self_center().text_color(color).child(spinner::text(glyph)).into_any_element())
 }
 
 pub(crate) fn mention(idea: &Idea) -> String {

@@ -101,7 +101,7 @@ fn header(
 ) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(session) = view.store(cx).session(id) else { return div().into_any_element() };
-    let info = TabInfo::new(session.read(cx), &theme, view.store(cx).tick_fast);
+    let info = TabInfo::new(session.read(cx), &theme);
     let (text, faint) = if focused { (theme.on_accent, theme.on_accent) } else { (theme.muted, theme.faint) };
     let glyph = if focused {
         theme.on_accent
@@ -135,7 +135,8 @@ fn header(
         .children(info.status.map(|(status, color)| {
             let born =
                 motion::changed(SharedString::from(format!("pane-status-{id}")), format!("{color:?}"), window, cx);
-            let shown = div().flex_none().text_color(if focused { text } else { color }).child(status);
+            let shown =
+                div().flex_none().text_color(if focused { text } else { color }).child(crate::spinner::text(status));
             motion::born(shown, born, motion::BASE, px(0.0))
         }))
         .child(
@@ -467,7 +468,7 @@ fn preview(view: &WorkspaceView, shown: &Layout, cx: &App) -> Option<AnyElement>
     let items = rects
         .into_iter()
         .map(|(tab, rect)| {
-            let info = view.store(cx).session(&tab).map(|session| TabInfo::new(session.read(cx), &theme, 0));
+            let info = view.store(cx).session(&tab).map(|session| TabInfo::new(session.read(cx), &theme));
             let glyph = info
                 .as_ref()
                 .map(|info| (info.glyph.0, info.glyph.1.map(|color| color.color(theme.dark)).unwrap_or(theme.muted)))

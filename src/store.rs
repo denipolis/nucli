@@ -572,7 +572,6 @@ pub struct Store {
     pub history: Option<Vec<Conversation>>,
     conversations_loading: std::collections::HashSet<PathBuf>,
     pub tick: usize,
-    pub tick_fast: usize,
     pub progress: Vec<Progress>,
     pub starting_agents: HashMap<String, usize>,
     next_progress: u64,
@@ -633,7 +632,6 @@ impl Store {
             history: None,
             conversations_loading: Default::default(),
             tick: 0,
-            tick_fast: 0,
             progress: Vec::new(),
             starting_agents: HashMap::new(),
             next_progress: 0,
@@ -1430,10 +1428,20 @@ impl Store {
         self.conversations.get(path)
     }
 
-    pub fn begin(&mut self, text: impl Into<String>) -> u64 {
+    pub fn begin(&mut self, text: impl Into<String>, cx: &mut Context<Self>) -> u64 {
         self.next_progress += 1;
-        self.progress.push(Progress { id: self.next_progress, text: text.into(), started: Instant::now() });
-        self.next_progress
+        let id = self.next_progress;
+        self.progress.push(Progress { id, text: text.into(), started: Instant::now() });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PROGRESS_DELAY).await;
+            let _ = this.update(cx, |store, cx| {
+                if store.progress.iter().any(|item| item.id == id) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        id
     }
 
     pub fn finish(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1449,7 +1457,7 @@ impl Store {
             return;
         }
         let sources = crate::history::sources(&settings::get(cx).agents);
-        let progress = self.begin("loading conversations");
+        let progress = self.begin("loading conversations", cx);
         cx.spawn(async move |this, cx| {
             let lookup = if path.as_os_str().is_empty() { paths::home() } else { path.clone() };
             let list = cx.background_executor().spawn(async move { crate::history::list(&lookup, &sources, 30) }).await;
@@ -1468,7 +1476,7 @@ impl Store {
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
         let sources = crate::history::sources(&settings::get(cx).agents);
         let limit = settings::get(cx).history.limit.clamp(10, 2000) as usize;
-        let progress = self.begin("loading history");
+        let progress = self.begin("loading history", cx);
         cx.spawn(async move |this, cx| {
             let list = cx.background_executor().spawn(async move { crate::history::all(&sources, limit) }).await;
             let _ = this.update(cx, |store, cx| {
@@ -1490,7 +1498,7 @@ pub struct Progress {
 }
 
 pub fn begin_progress(text: impl Into<String>, cx: &mut App) -> u64 {
-    store(cx).update(cx, |store, _| store.begin(text))
+    store(cx).update(cx, |store, cx| store.begin(text, cx))
 }
 
 pub fn finish_progress(id: u64, cx: &mut App) {

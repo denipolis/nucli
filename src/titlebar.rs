@@ -7,7 +7,6 @@ use gpui::{
 };
 
 use crate::commands;
-use crate::icons;
 use crate::motion::{self, Appear, Pose};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
@@ -15,6 +14,7 @@ use crate::store::PROGRESS_DELAY;
 use crate::ui;
 use crate::update::Phase;
 use crate::window::WorkspaceView;
+use crate::{icons, spinner};
 
 const TRAFFIC_LIGHT_CENTER: f32 = 17.0;
 pub const PARTS: [(&str, &str); 4] = [
@@ -147,16 +147,8 @@ fn messages(view: &WorkspaceView, cx: &App) -> Vec<String> {
     messages
 }
 
-fn dropdown(
-    view: &WorkspaceView,
-    pose: Pose,
-    messages: &[String],
-    agents: &[AgentRow],
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
+fn dropdown(pose: Pose, messages: &[String], agents: &[AgentRow], cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
-    let tick = view.store(cx).tick_fast;
-    let spinner = icons::SPINNER[tick % icons::SPINNER.len()];
     let mut list = div()
         .id("status-list")
         .occlude()
@@ -182,14 +174,13 @@ fn dropdown(
                 .py(px(4.0))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_none().w(px(14.0)).text_color(theme.accent).child(spinner))
+                .child(div().flex_none().w(px(14.0)).text_color(theme.accent).child(spinner::spinner()))
                 .child(div().min_w_0().truncate().text_color(theme.muted).child(message.clone())),
         );
     }
     for row in agents {
         let data = row.session.read(cx);
-        let (glyph, color) =
-            crate::sidebar::status_glyph(data, &theme, tick).unwrap_or((icons::DOT.into(), theme.muted));
+        let (glyph, color) = crate::sidebar::status_glyph(data, &theme).unwrap_or((icons::DOT.into(), theme.muted));
         let notice = data.notice.as_ref().filter(|_| data.attention);
         let text = match (row.status, notice) {
             (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
@@ -220,7 +211,7 @@ fn dropdown(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(div().flex_none().w(px(14.0)).text_color(color).child(glyph))
+                        .child(div().flex_none().w(px(14.0)).text_color(color).child(spinner::text(glyph)))
                         .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                         .children(age.map(|age| div().flex_none().text_color(theme.faint).child(age))),
                 )
@@ -263,7 +254,6 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     if messages.is_empty() && agents.is_empty() && view.status_fade.pose().is_none() {
         return line;
     }
-    let spinner = icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()];
     let mut chip = div()
         .id("status")
         .occlude()
@@ -291,7 +281,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
                     .gap(px(6.0))
                     .min_w_0()
                     .text_color(theme.muted)
-                    .child(div().flex_none().text_color(theme.accent).child(spinner))
+                    .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
                     .child(div().min_w_0().truncate().child(message.clone()))
                     .appear(gpui::SharedString::from(format!("status-message-{message}")), motion::BASE, px(0.0)),
             )
@@ -306,12 +296,12 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
                     .items_center()
                     .gap(px(6.0))
                     .text_color(theme.muted)
-                    .child(div().text_color(color).child(glyph))
+                    .child(div().text_color(color).child(spinner::text(glyph)))
                     .child(format!("{count} {label}"))
             })
         };
         chip = chip
-            .children(count(Status::Working, spinner, theme.accent, "working"))
+            .children(count(Status::Working, spinner::MARK, theme.accent, "working"))
             .children(count(Status::Waiting, icons::QUESTION, theme.orange, "waiting"))
             .children(count(Status::Limited, icons::LIMITS, theme.orange, "limited"))
             .children(count(Status::Done, icons::CHECK, theme.green, "done"))
@@ -320,7 +310,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             });
     }
     if let Some(pose) = view.status_fade.pose() {
-        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(view, pose, &messages, &agents, cx)));
+        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, cx)));
     }
     line.child(chip)
 }
@@ -361,11 +351,9 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
                     .when(!on, |this| this.text_color(theme.accent))
                     .child(icons::NUCLEUS)
                     .child("Nucleus")
-                    .children(
-                        status.map(|(glyph, color)| {
-                            div().text_color(if on { theme.on_accent } else { color }).child(glyph)
-                        }),
-                    )
+                    .children(status.map(|(glyph, color)| {
+                        div().text_color(if on { theme.on_accent } else { color }).child(spinner::text(glyph))
+                    }))
                     .when(attention && !working && !on, |this| this.child(div().text_color(theme.green).child("●")))
                     .when(reviews > 0, |this| {
                         this.child(
@@ -389,13 +377,11 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
     )
 }
 
-fn update(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+fn update(cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let (version, phase) = crate::update::pending(cx)?;
     let theme = ui::theme(cx);
     let (glyph, color, tip) = match phase {
-        Phase::Downloading => {
-            (icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()], theme.accent, "downloading")
-        }
+        Phase::Downloading => (spinner::MARK, theme.accent, "downloading"),
         Phase::Ready => (icons::ARROW_UP, theme.green, "restart to install"),
         Phase::Failed(_) => (icons::ARROW_UP, theme.orange, "the download failed"),
         Phase::Idle => (icons::ARROW_UP, theme.accent, "available"),
@@ -412,7 +398,7 @@ fn update(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyEl
             .px(px(8.0))
             .text_color(theme.muted)
             .hover(|style| style.bg(theme.hover).text_color(theme.text))
-            .child(div().text_color(color).child(glyph))
+            .child(div().text_color(color).child(spinner::text(glyph)))
             .child(version.clone())
             .tooltip(ui::tooltip(format!("Nucli {version}: {tip}")))
             .on_click(|_, window, cx| crate::update::show(window, cx))
@@ -585,7 +571,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 .items_center()
                 .justify_end()
                 .children(status)
-                .children(update(view, cx))
+                .children(update(cx))
                 .children(shows_usage.then(|| crate::usage_view::button(view, window, cx)).flatten())
                 .children(shows_awake.then(|| keep_awake(view, cx)))
                 .when(client_decorated, |this| {

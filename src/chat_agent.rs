@@ -12,7 +12,7 @@ use crate::chat::{Chat, Look, Row};
 use crate::chat_text::Paint;
 use crate::messages::{Message, Role};
 use crate::session::Session;
-use crate::{icons, ui};
+use crate::{icons, spinner, ui};
 
 pub struct AgentView {
     pub id: String,
@@ -149,7 +149,6 @@ impl Session {
 pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
     let agent = session.chat.agent.as_ref()?;
     let id = session.id.clone();
-    let tick = crate::store::store(cx).read(cx).tick_fast;
     let running = session.subagents.iter().any(|subagent| subagent.id == agent.id);
     let messages = agent.messages.clone();
     let arrived = agent.arrived.clone();
@@ -179,7 +178,6 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             queue: false,
             pending_label: None,
             last: messages.len().saturating_sub(1),
-            spinner: icons::SPINNER[tick % icons::SPINNER.len()],
             opened: &opened,
             edits: &edits,
             subagents: &subagents,
@@ -246,9 +244,9 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
         .child(div().flex_none().text_color(theme.faint).child(agent.kind.clone()))
         .child(div().flex_1())
         .child(div().flex_none().text_color(if running { theme.accent } else { theme.faint }).child(if running {
-            format!("{} running", icons::SPINNER[tick % icons::SPINNER.len()])
+            spinner::text(format!("{} running", spinner::MARK))
         } else {
-            "finished".to_string()
+            "finished".into_any_element()
         }));
     let empty = agent.loaded && agent.rows.is_empty();
     Some(

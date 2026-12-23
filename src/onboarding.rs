@@ -10,7 +10,6 @@ use gpui::{
 };
 
 use crate::agents::{self, AgentProfile, ShellProfile};
-use crate::icons;
 use crate::motion::{self, Appear};
 use crate::paths;
 use crate::persist::StateFile;
@@ -18,6 +17,7 @@ use crate::settings::{self, Appearance, CursorShape, FONT, Settings};
 use crate::settings_view;
 use crate::theme::{CustomTheme, Theme};
 use crate::ui;
+use crate::{icons, spinner};
 use nucli_core::logo::{self, BLINK_MS};
 
 pub struct Active;
@@ -139,7 +139,7 @@ impl Onboarding {
                     let time = view.shown.elapsed().as_millis();
                     let welcome = view.step == Step::Welcome && (time < ACTIONS_MS + 600 || time % BLINK_MS < 40);
                     let blink = view.step == Step::Terminal && time % BLINK_MS < 40;
-                    if welcome || blink || view.detecting {
+                    if welcome || blink {
                         cx.notify();
                     }
                 });
@@ -321,10 +321,6 @@ fn footer(chrome: bool, theme: &Theme) -> Div {
         .border_t_1()
         .border_color(if chrome { theme.border } else { gpui::transparent_black() })
         .when(chrome, |this| this.bg(theme.surface))
-}
-
-fn spinner(time: u128) -> &'static str {
-    icons::SPINNER[(time / 110) as usize % icons::SPINNER.len()]
 }
 
 pub fn terminal_preview(current: &Settings, time: u128, theme: &Theme) -> Div {
@@ -521,7 +517,6 @@ impl Onboarding {
 
     fn agents_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = ui::theme(cx);
-        let time = self.shown.elapsed().as_millis();
         let rows = self.agents.iter().enumerate().map(|(index, (profile, on))| {
             let (glyph, color) = profile.icon();
             let detail = if profile.config_dir.is_empty() { String::new() } else { profile.config_dir.clone() };
@@ -548,7 +543,6 @@ impl Onboarding {
                 "No agent CLIs found. Install one (Claude Code, Codex, opencode, pi, …) and detect again.",
                 "You can add agents by hand later.",
             ],
-            time,
             &theme,
             cx,
         )
@@ -556,7 +550,6 @@ impl Onboarding {
 
     fn shells_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = ui::theme(cx);
-        let time = self.shown.elapsed().as_millis();
         let default = self.shells.iter().position(|(_, on)| *on);
         let rows = self.shells.iter().enumerate().map(|(index, (shell, on))| {
             choice(("shell", index), *on, &theme)
@@ -578,7 +571,6 @@ impl Onboarding {
             rows.collect(),
             self.detecting,
             ["looking for shells", "No shells found.", "You can add shells by hand later."],
-            time,
             &theme,
             cx,
         )
@@ -797,7 +789,6 @@ fn list(
     rows: Vec<AnyElement>,
     detecting: bool,
     [looking, empty, later]: [&'static str; 3],
-    time: u128,
     theme: &Theme,
     cx: &mut Context<Onboarding>,
 ) -> Vec<AnyElement> {
@@ -807,7 +798,7 @@ fn list(
                 .flex()
                 .gap(px(8.0))
                 .text_color(theme.muted)
-                .child(div().text_color(theme.accent).child(spinner(time)))
+                .child(div().text_color(theme.accent).child(spinner::spinner()))
                 .child(looking)
                 .into_any_element(),
         )
@@ -837,7 +828,8 @@ fn list(
 }
 
 impl Render for Onboarding {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        spinner::begin_draw(window, cx);
         let theme = ui::theme(cx);
         let ui_size = settings::here(cx).ui_font_size();
         let content = match position(self.step) {

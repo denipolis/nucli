@@ -8,21 +8,21 @@ use super::devices::Device;
 use super::protocol::RemoteTab;
 use super::wire::Key;
 use super::{Uplink, mirror_id};
-use crate::icons;
 use crate::menu::{self, Item};
 use crate::session::{Activity, Kind};
 use crate::sidebar::{TINT, matches, stripe};
 use crate::theme::Theme;
 use crate::ui;
 use crate::window::WorkspaceView;
+use crate::{icons, spinner};
 
-pub fn status_glyph(tab: &RemoteTab, theme: &Theme, tick: usize) -> Option<(SharedString, Hsla)> {
+pub fn status_glyph(tab: &RemoteTab, theme: &Theme) -> Option<(SharedString, Hsla)> {
     if !tab.running {
         return tab.failed.then(|| (icons::CROSS.into(), theme.red));
     }
     match tab.activity {
         Activity::Waiting => Some((icons::QUESTION.into(), theme.orange)),
-        Activity::Working => Some((icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent)),
+        Activity::Working => Some((spinner::MARK.into(), theme.accent)),
         Activity::Idle if tab.limited_until().is_some() => Some((icons::LIMITS.into(), theme.orange)),
         Activity::Idle => tab.attention.then(|| (icons::CHECK.into(), theme.green)),
     }
@@ -57,7 +57,6 @@ pub fn tab_row(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
-    let tick = cx.global::<crate::store::StoreHandle>().0.read(cx).tick_fast;
     let (glyph, glyph_color) = tab_glyph(tab);
     let tint = tab.color.map(|color| color.color(theme.dark));
     let title_color = if selected {
@@ -119,10 +118,9 @@ pub fn tab_row(
                 ),
         )
         .when(opened && !selected, |this| this.child(div().text_color(theme.accent).child(icons::EYE)))
-        .children(
-            status_glyph(tab, &theme, tick)
-                .map(|(glyph, color)| div().text_color(if selected { theme.on_accent } else { color }).child(glyph)),
-        )
+        .children(status_glyph(tab, &theme).map(|(glyph, color)| {
+            div().text_color(if selected { theme.on_accent } else { color }).child(spinner::text(glyph))
+        }))
         .on_click(cx.listener(move |view, _, _, cx| {
             let workspace = view.workspace.clone();
             if let Some(uplink) = super::uplink(cx) {

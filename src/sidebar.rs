@@ -7,7 +7,6 @@ use gpui::{
 };
 
 use crate::history::relative_age;
-use crate::icons;
 use crate::motion::{self, Appear};
 use crate::nucleus_menu::NucleusMenu;
 use crate::persist::{Selected, View};
@@ -17,6 +16,7 @@ use crate::store::{self, Project};
 use crate::text_input::TextInput;
 use crate::ui;
 use crate::window::{Rename, WorkspaceView};
+use crate::{icons, spinner};
 
 #[derive(Clone)]
 pub struct DraggedTab {
@@ -63,7 +63,7 @@ pub struct TabInfo {
 }
 
 impl TabInfo {
-    pub fn new(session: &Session, theme: &crate::theme::Theme, tick: usize) -> TabInfo {
+    pub fn new(session: &Session, theme: &crate::theme::Theme) -> TabInfo {
         let title = session.display_title();
         let subtitle = if let Some(at) = session.limited_until().filter(|_| session.is_running()) {
             crate::limit::status(at)
@@ -87,7 +87,7 @@ impl TabInfo {
             color: session.color,
             attention: session.attention,
             running: session.is_running(),
-            status: status_glyph(session, theme, tick),
+            status: status_glyph(session, theme),
             terminal: session.kind == Kind::Terminal,
             gutter: 12.0,
             indent: 26.0,
@@ -129,7 +129,7 @@ pub fn first_match(view: &WorkspaceView, query: &str, cx: &App) -> Option<Select
     None
 }
 
-pub fn status_glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> Option<(SharedString, Hsla)> {
+pub fn status_glyph(session: &Session, theme: &crate::theme::Theme) -> Option<(SharedString, Hsla)> {
     if let Some(code) = session.exit {
         if code != Some(0) {
             return Some((icons::CROSS.into(), theme.red));
@@ -140,7 +140,7 @@ pub fn status_glyph(session: &Session, theme: &crate::theme::Theme, tick: usize)
         return Some((icons::QUESTION.into(), theme.orange));
     }
     if session.activity == Activity::Working {
-        return Some((icons::SPINNER[tick % icons::SPINNER.len()].into(), theme.accent));
+        return Some((spinner::MARK.into(), theme.accent));
     }
     if session.limited_until().is_some() {
         return Some((icons::LIMITS.into(), theme.orange));
@@ -178,7 +178,7 @@ fn hidden_status(view: &WorkspaceView, project: &Project, cx: &App) -> Option<(S
         .find(|session| session.activity == Activity::Waiting)
         .or_else(|| sessions.iter().find(|session| session.activity == Activity::Working))
         .or_else(|| sessions.iter().find(|session| session.attention))?;
-    status_glyph(session, &ui::theme(cx), store.tick_fast)
+    status_glyph(session, &ui::theme(cx))
 }
 
 fn faded(
@@ -191,7 +191,7 @@ fn faded(
     let scope = SharedString::from(format!("status-{key}"));
     let born = motion::changed(scope, format!("{color:?}"), window, cx);
     let shown = if selected { ui::theme(cx).on_accent } else { color };
-    motion::born(div().text_color(shown).child(glyph), born, motion::BASE, px(0.0)).into_any_element()
+    motion::born(div().text_color(shown).child(spinner::text(glyph)), born, motion::BASE, px(0.0)).into_any_element()
 }
 
 fn project_row(
@@ -519,7 +519,6 @@ type Rows = Vec<(SharedString, AnyElement)>;
 fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Rows {
     let Some(state) = view.state(cx).cloned() else { return Vec::new() };
     let store = view.store(cx);
-    let tick = store.tick_fast;
     let sessions: Vec<(String, gpui::Entity<Session>)> = state
         .all_projects()
         .flat_map(|project| project.tabs.iter())
@@ -574,7 +573,7 @@ fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Con
             });
             let selected = state.selected_tab() == Some(id.as_str());
             let theme = ui::theme(cx);
-            let mut info = TabInfo::new(session.read(cx), &theme, tick);
+            let mut info = TabInfo::new(session.read(cx), &theme);
             info.gutter = width;
             info.indent = indent + NEST * (*depth).min(MAX_NEST) as f32;
             info.watched = crate::uplink::sidebar::watched(id, cx);
@@ -593,7 +592,6 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
     let Some(state) = view.state(cx).cloned() else { return Vec::new() };
     let theme = ui::theme(cx);
     let store = view.store(cx);
-    let tick = store.tick_fast;
     let mut groups: Vec<(&str, BoardGroup)> =
         vec![("Waiting", Vec::new()), ("Done", Vec::new()), ("Working", Vec::new()), ("Idle", Vec::new())];
     for project in state.all_projects() {
@@ -647,7 +645,7 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
             let Some((_, session, path)) = items.iter().find(|(item, ..)| *item == id) else { continue };
             let project = state.project(path).cloned().unwrap_or_default();
             let selected = state.selected_tab() == Some(id.as_str());
-            let mut info = TabInfo::new(session.read(cx), &theme, tick);
+            let mut info = TabInfo::new(session.read(cx), &theme);
             info.indent += NEST * depth.min(MAX_NEST) as f32;
             let key = SharedString::from(format!("tab-{id}"));
             let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));

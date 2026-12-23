@@ -244,33 +244,6 @@ impl Store {
                 }
             }
         }));
-        cx.spawn(async move |this, cx| {
-            let mut still = 0;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(110)).await;
-                let alive = this.update(cx, |store, cx| {
-                    let busy = !store.progress.is_empty()
-                        || store.sessions.values().any(|session| {
-                            let session = session.read(cx);
-                            session.activity == Activity::Working || session.is_starting()
-                        });
-                    if busy && !crate::settings::get(cx).reduce_motion {
-                        store.tick_fast = store.tick_fast.wrapping_add(1);
-                        cx.notify();
-                    } else if busy {
-                        store.tick_fast = 0;
-                        still = (still + 1) % 9;
-                        if still == 0 {
-                            cx.notify();
-                        }
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     fn open_projects(&self) -> Vec<PathBuf> {

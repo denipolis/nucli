@@ -23,7 +23,7 @@ use crate::palette::{Item, Palette};
 use crate::sidebar::DragPreview;
 use crate::store::{self, Launcher};
 use crate::window::WorkspaceView;
-use crate::{agent_list, icons, paths, programs, settings, ui};
+use crate::{agent_list, icons, paths, programs, settings, spinner, ui};
 
 const LIST: f32 = 36.0;
 const DETAILS: f32 = 62.0;
@@ -392,7 +392,6 @@ fn list(
     let loading = state.is_none_or(|programs| programs.loading);
     let found: Vec<AgentProfile> =
         state.map(|programs| agent_list::unknown(&programs.found, agents).cloned().collect()).unwrap_or_default();
-    let spinner = icons::SPINNER[store::store(cx).read(cx).tick_fast % icons::SPINNER.len()];
     let count = match agents.len() {
         0 => "No agents yet".to_string(),
         1 => "1 agent".to_string(),
@@ -411,7 +410,7 @@ fn list(
         .child(
             icon(
                 "agents-refresh",
-                if loading { spinner } else { icons::REFRESH },
+                if loading { spinner::MARK } else { icons::REFRESH },
                 "Look at this computer again",
                 &theme,
             )

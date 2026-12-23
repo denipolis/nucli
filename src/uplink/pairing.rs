@@ -1,11 +1,10 @@
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 
 use super::devices::{Access, Device};
@@ -366,16 +365,8 @@ fn primary(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> S
         .child(label.into())
 }
 
-fn spinner(id: &'static str, theme: &Theme, cx: &App) -> AnyElement {
-    if crate::settings::get(cx).reduce_motion {
-        return div().text_color(theme.accent).child(icons::SPINNER[0]).into_any_element();
-    }
-    div()
-        .text_color(theme.accent)
-        .with_animation(id, Animation::new(Duration::from_millis(660)).repeat(), |this, delta| {
-            this.child(icons::SPINNER[(delta * icons::SPINNER.len() as f32) as usize % icons::SPINNER.len()])
-        })
-        .into_any_element()
+fn spinner(theme: &Theme) -> AnyElement {
+    div().text_color(theme.accent).child(crate::spinner::spinner()).into_any_element()
 }
 
 fn heading(step: usize, title: String, description: String, theme: &Theme) -> Div {
@@ -391,10 +382,10 @@ fn section(title: &'static str, theme: &Theme) -> Div {
     div().pt(px(8.0)).text_color(theme.faint).child(title)
 }
 
-fn number(sas: Option<&str>, theme: &Theme, cx: &App) -> Div {
+fn number(sas: Option<&str>, theme: &Theme) -> Div {
     let shown = match sas {
         Some(sas) => div().text_size(px(40.0)).line_height(px(52.0)).text_color(theme.accent).child(sas.to_string()),
-        None => div().flex().gap(px(8.0)).child(spinner("pairing-connecting", theme, cx)).child("connecting…"),
+        None => div().flex().gap(px(8.0)).child(spinner(theme)).child("connecting…"),
     };
     group(theme).px(px(16.0)).py(px(12.0)).child(div().text_color(theme.faint).child("both screens show")).child(shown)
 }
@@ -452,7 +443,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
                 .px(px(12.0))
                 .py(px(6.0))
                 .text_color(theme.muted)
-                .child(spinner("pairing-looking", theme, cx))
+                .child(spinner(theme))
                 .child("Looking for computers on this network with Uplink on…"),
         );
     }
@@ -514,7 +505,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
     body
 }
 
-fn asked(name: &str, sas: &str, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+fn asked(name: &str, sas: &str, theme: &Theme) -> Vec<AnyElement> {
     vec![
         heading(
             1,
@@ -523,12 +514,12 @@ fn asked(name: &str, sas: &str, theme: &Theme, cx: &App) -> Vec<AnyElement> {
             theme,
         )
         .into_any_element(),
-        number(Some(sas), theme, cx).into_any_element(),
+        number(Some(sas), theme).into_any_element(),
         div().text_color(theme.faint).child("If the numbers are not the same, deny.").into_any_element(),
     ]
 }
 
-fn waiting(name: &str, sas: Option<&str>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+fn waiting(name: &str, sas: Option<&str>, theme: &Theme) -> Vec<AnyElement> {
     vec![
         heading(
             1,
@@ -537,12 +528,12 @@ fn waiting(name: &str, sas: Option<&str>, theme: &Theme, cx: &App) -> Vec<AnyEle
             theme,
         )
         .into_any_element(),
-        number(sas, theme, cx).into_any_element(),
+        number(sas, theme).into_any_element(),
         div()
             .flex()
             .gap(px(8.0))
             .text_color(theme.muted)
-            .child(spinner("pairing-waiting", theme, cx))
+            .child(spinner(theme))
             .child("waiting for an answer")
             .into_any_element(),
     ]
@@ -653,8 +644,8 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<Any
     let theme = ui::theme(cx);
     let mut body = match &dialog.step {
         Step::Connect => connect(dialog, uplink, cx, &theme),
-        Step::Asked { name, sas, .. } => asked(name, sas, &theme, cx),
-        Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme, cx),
+        Step::Asked { name, sas, .. } => asked(name, sas, &theme),
+        Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme),
         Step::Permissions { key, name } => permissions(*key, name, uplink.device(key), &theme),
     };
     if let Some(error) = &dialog.error {

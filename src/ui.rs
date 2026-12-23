@@ -86,6 +86,7 @@ impl Render for Tooltip {
             .border_color(theme.border)
             .text_color(theme.text)
             .child(self.0.clone())
+            .child(crate::spinner::cover())
             .appear("tooltip-appear", motion::FAST, px(0.0))
     }
 }

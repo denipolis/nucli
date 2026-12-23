@@ -3481,6 +3481,7 @@ dependencies = [
  "plist",
  "portable-pty",
  "qrcode",
+ "raw-window-handle",
  "ring",
  "serde",
  "serde_json",

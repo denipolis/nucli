@@ -385,7 +385,7 @@ pub fn icon(
         .px(px(4.0))
         .text_color(theme.muted)
         .hover(|style| style.text_color(theme.accent))
-        .child(glyph)
+        .child(crate::spinner::text(glyph))
         .tooltip(ui::tooltip(tip))
 }
 

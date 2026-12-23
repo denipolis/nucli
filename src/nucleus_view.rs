@@ -15,7 +15,7 @@ use crate::session::{Activity, Session};
 use crate::store::Workspace;
 use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, menu, note_ui, nucleus, ui};
+use crate::{icons, idea_view, menu, note_ui, nucleus, spinner, ui};
 
 const FLASH: std::time::Duration = std::time::Duration::from_millis(1200);
 
@@ -77,16 +77,15 @@ pub fn latest(session: &Session) -> Option<String> {
     })
 }
 
-fn glyph(session: &Session, theme: &crate::theme::Theme, tick: usize) -> (SharedString, Hsla) {
-    crate::sidebar::status_glyph(session, theme, tick).unwrap_or_else(|| ("·".into(), theme.faint))
+fn glyph(session: &Session, theme: &crate::theme::Theme) -> (SharedString, Hsla) {
+    crate::sidebar::status_glyph(session, theme).unwrap_or_else(|| ("·".into(), theme.faint))
 }
 
 pub fn nucleus_glyph(view: &WorkspaceView, cx: &App) -> Option<(SharedString, Hsla)> {
     let theme = ui::theme(cx);
-    let tick = view.store(cx).tick_fast;
     let session = nucleus::session(view, cx)?;
     let session = session.read(cx);
-    crate::sidebar::status_glyph(session, &theme, tick)
+    crate::sidebar::status_glyph(session, &theme)
 }
 
 fn notes_width(window: &Window) -> gpui::Pixels {
@@ -507,7 +506,7 @@ fn note_card(
         Some((_, glyph, color, words)) => (glyph, color, Some(words)),
         None => (glyph, tint, None),
     };
-    let mark = note_ui::mark(glyph, if watched { theme.on_accent } else { glyph_tint })
+    let mark = note_ui::mark(spinner::text(glyph), if watched { theme.on_accent } else { glyph_tint })
         .id(SharedString::from(format!("note-status-{name}")))
         .when_some(words, |this, words| this.tooltip(ui::tooltip(words)));
     let value = (reset.is_some() || total > 0).then(|| {
@@ -812,8 +811,7 @@ fn header(
 ) -> AnyElement {
     let theme = ui::theme(cx);
     let data = session.read(cx);
-    let tick = view.store(cx).tick_fast;
-    let (status, color) = glyph(data, &theme, tick);
+    let (status, color) = glyph(data, &theme);
     let (kind, kind_color) = crate::sidebar::tab_glyph(data);
     let kind_color = kind_color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
     let project =
@@ -830,7 +828,8 @@ fn header(
     let id = data.id.clone();
     let scope = SharedString::from(format!("header-status-{id}"));
     let born = motion::changed(scope, format!("{color:?}"), window, cx);
-    let status = motion::born(div().flex_none().text_color(color).child(status), born, motion::BASE, px(0.0));
+    let status =
+        motion::born(div().flex_none().text_color(color).child(spinner::text(status)), born, motion::BASE, px(0.0));
     let data = session.read(cx);
     let actions = crate::nucleus_actions::session_menu(view, &id, false, cx);
     let items = actions.clone();
@@ -879,8 +878,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
     let theme = ui::theme(cx);
     let starting = state.nucleus.starting;
     let profile = nucleus::runs_on(state, cx);
-    let tick = view.store(cx).tick_fast;
-    let line = |text: &str, color: Hsla| div().text_color(color).child(text.to_string());
+    let line = |text: &str, color: Hsla| div().text_color(color).child(spinner::text(text.to_string()));
     div()
         .size_full()
         .flex()
@@ -894,11 +892,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .child(div().h(px(12.0)))
         .child(if starting {
             line(
-                &format!(
-                    "{} starting {}…",
-                    icons::SPINNER[tick % icons::SPINNER.len()],
-                    profile.unwrap_or_else(|| "the nucleus".into())
-                ),
+                &format!("{} starting {}…", spinner::MARK, profile.unwrap_or_else(|| "the nucleus".into())),
                 theme.accent,
             )
             .into_any_element()

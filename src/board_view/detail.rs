@@ -14,7 +14,7 @@ use crate::ideas::Idea;
 use crate::nucleus_menu::NucleusMenu;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
-use crate::{icons, idea_view, note_ui, ui};
+use crate::{icons, idea_view, note_ui, spinner, ui};
 
 #[derive(Default)]
 pub(super) struct Detail {
@@ -248,7 +248,7 @@ impl Detail {
         let (tone, line) = headline::headline(&needs, &workers(view, card, cx), column == Column::Done);
         let (tone_color, tone_glyph) = match tone {
             Tone::Attention => (theme.orange, icons::QUESTION),
-            Tone::Working => (theme.blue, icons::SPINNER[view.store(cx).tick_fast % icons::SPINNER.len()]),
+            Tone::Working => (theme.blue, spinner::MARK),
             Tone::Idle => (theme.muted, icons::DOT),
             Tone::Done => (theme.green, icons::CHECK),
         };
@@ -263,7 +263,7 @@ impl Detail {
             .bg(tone_color.opacity(0.08))
             .border_b_1()
             .border_color(theme.border)
-            .child(div().flex_none().text_color(tone_color).child(tone_glyph))
+            .child(div().flex_none().text_color(tone_color).child(spinner::text(tone_glyph)))
             .child(div().flex_1().min_w_0().text_color(theme.text).child(line));
         let replied = reply
             .and_then(|reply| reply.sent(state, cx))

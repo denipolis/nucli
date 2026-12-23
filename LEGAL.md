@@ -31,10 +31,11 @@ Direct dependencies, declared in the workspace's `Cargo.toml` files (`Cargo.toml
 | tree-sitter grammar: astro-next | MIT OR Apache-2.0 | Astro grammar and its highlight query |
 | [fancy-regex](https://github.com/fancy-regex/fancy-regex) | MIT | Regular expressions with backreferences and lookaround for find and replace in the file view |
 | [image](https://github.com/image-rs/image) | MIT OR Apache-2.0 | Pixel size of images in the file view, PNG writing in the development build, bounded visualization image decoding on desktop and Uplink |
-| [core-graphics](https://github.com/servo/core-foundation-rs) | MIT OR Apache-2.0 | macOS only: window capture in the development build's control file |
+| [core-graphics](https://github.com/servo/core-foundation-rs) | MIT OR Apache-2.0 | macOS only: window capture in the development build's control file, the geometry of the turning spinner's layer |
 | [block](https://github.com/SSheldon/rust-block) | MIT | macOS only: completion handlers of the system notification API |
 | [embed-resource](https://github.com/nabijaczleweli/rust-embed-resource) | MIT | Windows only, build time: the executable icon |
-| [objc](https://github.com/SSheldon/rust-objc) | MIT | macOS only: the Dock badge, dragging files out of the window |
+| [objc](https://github.com/SSheldon/rust-objc) | MIT | macOS only: the Dock badge, dragging files out of the window, the turning spinner |
+| [raw-window-handle](https://github.com/rust-windowing/raw-window-handle) | MIT OR Apache-2.0 OR Zlib | macOS only: the native view of a window, where the turning spinner has its layer |
 | [plist](https://github.com/ebarnard/rust-plist) | MIT | macOS only: reading Nucli 1 preferences when onboarding offers to import them |
 | [ring](https://github.com/briansmith/ring) | Apache-2.0 AND ISC | Updates: the Ed25519 signature check of a downloaded release |
 | [sha2](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 | Updates: the SHA-256 check of a downloaded release. macOS: the name of the Keychain item Claude Code keeps its sign-in in for a custom config folder (usage limits chip) |

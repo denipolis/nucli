@@ -613,6 +613,7 @@ impl Render for CommitTooltip {
                     .child(div().flex_none().text_color(lane).child(icons::COMMIT))
                     .child(div().min_w_0().truncate().text_color(theme.yellow).child(self.commit.hash.clone())),
             )
+            .child(crate::spinner::cover())
             .appear("commit-tooltip-appear", motion::FAST, px(0.0))
     }
 }
