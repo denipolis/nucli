@@ -840,6 +840,10 @@ pub struct SettingsError {
 impl Global for SettingsError {}
 
 impl SettingsError {
+    pub fn hides_agents(&self) -> bool {
+        self.unreadable.is_some() || self.faults.iter().any(|fault| fault.path == ["agents"])
+    }
+
     pub fn text(&self) -> Option<String> {
         self.unreadable.clone().or_else(|| {
             let fault = self.faults.first()?;
@@ -1283,6 +1287,10 @@ pub fn reload(cx: &mut App) {
         Ok(None) => cx.set_global(SettingsError::default()),
         Err(error) => cx.set_global(SettingsError { unreadable: Some(error), faults: Vec::new() }),
     }
+}
+
+pub fn agents_unknown(cx: &App) -> bool {
+    get(cx).agents.is_empty() && cx.try_global::<SettingsError>().is_some_and(SettingsError::hides_agents)
 }
 
 pub fn refresh(cx: &mut App) {
@@ -1851,6 +1859,8 @@ mod tests {
         assert_eq!((settings.uplink.port, settings.uplink.name.as_str()), (UPLINK_PORT, "studio"));
         let paths: Vec<String> = faults.iter().map(|fault| fault.path.join(".")).collect();
         assert_eq!(paths, ["font_size", "agents", "uplink.port"]);
+        assert!(SettingsError { unreadable: None, faults: faults.clone() }.hides_agents());
+        assert!(!SettingsError { unreadable: None, faults: faults[..1].to_vec() }.hides_agents());
         let before = document(json!({"agents": [{"name": "a"}]}));
         let overwritten = document(json!({"agents": [{"name": "b", "executable": "b"}]}));
         assert!(overwrites(&faults[1], &before, &overwritten));

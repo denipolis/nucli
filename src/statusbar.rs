@@ -933,6 +933,10 @@ pub fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<A
     let error = cx
         .try_global::<SettingsError>()
         .and_then(SettingsError::text)
+        .map(|error| match view.store(cx).unrestored.is_empty() {
+            true => error,
+            false => format!("{error}. The saved tabs open once this is fixed"),
+        })
         .or_else(|| cx.try_global::<crate::commands::Keys>().and_then(|keys| keys.error.clone()))
         .or_else(|| cx.try_global::<crate::theme::Themes>().and_then(|themes| themes.error.clone()));
     let focused = settings::get(cx).status_chips == StatusChips::Focused && view.settings.is_none();

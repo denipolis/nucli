@@ -232,6 +232,7 @@ impl Store {
         })
         .detach();
         cx.observe_global::<crate::settings::Settings>(|store, cx| store.apply_settings(cx)).detach();
+        cx.observe_global::<crate::settings::SettingsError>(|store, cx| store.restore_waiting(cx)).detach();
         cx.observe_global::<crate::ui::ActiveTheme>(|store, cx| store.apply_settings(cx)).detach();
         cx.observe_global::<crate::theme::Themes>(|store, cx| store.apply_settings(cx)).detach();
         self.poll_task = Some(cx.spawn(async move |this, cx| {

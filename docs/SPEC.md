@@ -114,7 +114,7 @@ An agent profile is `{name, executable, arguments, config_dir, model, effort, pe
 
 **Turned off** (`hidden_agents`, a list of names): the agent stays in the list but is not offered in pickers, `nucli agents`, `nucli new`, Uplink and usage limits. Its open and saved tabs keep working. A workspace can have its own list, which holds on paired devices too.
 
-**Rename**: a new name reaches every place that refers to the agent: the default, turned off and Nucleus settings of all workspaces, open and saved tabs, history, ideas, usage numbers and the last used agent. Tabs of an agent that is not in the list stay in `state.json` and open again once an agent with that name exists.
+**Rename**: a new name reaches every place that refers to the agent: the default, turned off and Nucleus settings of all workspaces, open and saved tabs, history, ideas, usage numbers and the last used agent. Tabs of an agent that is not in the list stay in `state.json` and open again once an agent with that name exists. When Nucli starts with a `settings.json` it cannot read, or with a wrong `agents` value, the saved tabs, splits and the Nucleus wait, the status bar says so, and they open as soon as the file is fixed.
 
 ### Launching
 

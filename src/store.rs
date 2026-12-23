@@ -556,6 +556,7 @@ pub struct Store {
     pub remotes: Vec<Workspace>,
     pub sessions: HashMap<String, Entity<Session>>,
     pub windows: HashMap<String, WindowHandle<WorkspaceView>>,
+    pub unrestored: std::collections::HashSet<String>,
     pub titles: HashMap<String, String>,
     pub last_launcher: Option<String>,
     pub last_agent: Option<String>,
@@ -616,6 +617,7 @@ impl Store {
             remotes,
             sessions: HashMap::new(),
             windows: HashMap::new(),
+            unrestored: std::collections::HashSet::new(),
             titles: HashMap::new(),
             last_launcher: state.last_launcher,
             last_agent: state.last_agent,
@@ -1242,8 +1244,23 @@ impl Store {
         state
     }
 
+    pub fn restore_waiting(&mut self, cx: &mut Context<Self>) {
+        if settings::agents_unknown(cx) {
+            return;
+        }
+        for workspace in std::mem::take(&mut self.unrestored) {
+            if self.windows.contains_key(&workspace) {
+                self.restore(&workspace, cx);
+            }
+        }
+    }
+
     pub fn restore(&mut self, workspace: &str, cx: &mut Context<Self>) {
         let Some(target) = self.workspace(workspace) else { return };
+        if target.host.is_none() && settings::agents_unknown(cx) {
+            self.unrestored.insert(workspace.to_string());
+            return;
+        }
         let missing: Vec<(PathBuf, crate::persist::Worktree)> = target
             .all_projects()
             .flat_map(|project| project.saved.iter().map(move |tab| (project.path.clone(), tab)))
