@@ -50,6 +50,7 @@ pub struct Spec {
     pub prompt: Option<String>,
     pub nucleus: bool,
     pub idea_fork: bool,
+    pub short_cache: bool,
     pub model: Option<String>,
 }
 
@@ -757,12 +758,13 @@ fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, Str
         .chain(prompt.into_iter().flatten())
         .collect();
     let own_model = spec.model.is_none();
+    let short_cache = spec.profile.as_ref().filter(|_| spec.short_cache).and_then(AgentProfile::short_cache);
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {
-                let env = profile
-                    .environment()
+                let env = short_cache
                     .into_iter()
+                    .chain(profile.environment())
                     .map(|(key, value)| (key, crate::paths::expand(&value).to_string_lossy().into_owned()))
                     .collect();
                 let args =
@@ -772,7 +774,8 @@ fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, Str
                 let path = nucli_dir()
                     .map(|dir| format!("PATH={}:\"$PATH\" ", agents::quote(&dir.to_string_lossy())))
                     .unwrap_or_default();
-                let (command, env) = profile.shell_command(own_model, &extra);
+                let (command, mut env) = profile.shell_command(own_model, &extra);
+                env.extend(short_cache);
                 let command = format!("{path}{command}");
                 (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command], env)
             }
@@ -889,6 +892,7 @@ mod tests {
             prompt: Some("go".into()),
             nucleus: true,
             idea_fork: false,
+            short_cache: false,
             model: Some("opus".into()),
         };
         let (_, args, _) = command(&spec, true);
@@ -911,6 +915,50 @@ mod tests {
     }
 
     #[test]
+    fn a_short_cache_is_passed_unless_the_user_chose_one() {
+        let root = std::env::temp_dir().join(format!("nucli-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut profile = AgentProfile {
+            executable: "claude".into(),
+            config_dir: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let passed = |profile: &AgentProfile, short_cache: bool| {
+            let spec = Spec {
+                workspace: String::new(),
+                project: None,
+                shell_name: None,
+                id: None,
+                kind: Kind::Agent,
+                profile: Some(profile.clone()),
+                shell: None,
+                conversation: None,
+                resume: false,
+                cwd: root.clone(),
+                restored: None,
+                prompt: None,
+                nucleus: false,
+                idea_fork: false,
+                short_cache,
+                model: None,
+            };
+            let (_, _, env) = command(&spec, false);
+            env.contains(&("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "5m".into()))
+        };
+        assert!(passed(&profile, true) && !passed(&profile, false));
+        std::fs::write(root.join("settings.json"), r#"{"promptCacheTtl": "1h"}"#).unwrap();
+        assert!(!passed(&profile, true));
+        std::fs::write(root.join("settings.json"), "{}").unwrap();
+        assert!(passed(&profile, true));
+        profile.env.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
+        assert!(!passed(&profile, true));
+        profile.env.clear();
+        profile.executable = "codex".into();
+        assert!(!passed(&profile, true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn visualization_discovery_is_part_of_agent_start_and_resume() {
         let root = std::env::temp_dir().join(format!("nucli-launch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -929,6 +977,7 @@ mod tests {
             prompt: Some("caller prompt".into()),
             nucleus: false,
             idea_fork: false,
+            short_cache: false,
             model: Some("model-name".into()),
         };
         let marker = "nucli_chat_visualization";

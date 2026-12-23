@@ -1065,6 +1065,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         && options.isolate == Isolate::Every
         && !path.as_os_str().is_empty()
         && limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Worktrees));
+    let short_cache = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::ShortCache));
     let lands = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Land));
     if let Some(nucleus) = &limits {
         let starting = store::store(cx).read(cx).starting_agents.get(&workspace).copied().unwrap_or_default();
@@ -1092,7 +1093,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let (fallback, project, holds) = (short(&id).to_string(), path.clone(), workspace.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
-        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model.clone() };
+        let model_name = model.clone();
+        let launcher =
+            Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model_name, short_cache };
         let store = store::store(cx);
         let Some(id) = store.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx)) else {
             return Err(match worktree {

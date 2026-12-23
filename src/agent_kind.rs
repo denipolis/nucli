@@ -66,12 +66,19 @@ pub struct Agent {
     pub model_flag: Option<&'static str>,
     pub models: Option<Source>,
     pub prompt_flag: Option<&'static str>,
+    pub short_cache: Option<ShortCache>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SendNow {
     Key(&'static [u8]),
     Interrupt,
+}
+
+pub struct ShortCache {
+    pub variable: (&'static str, &'static str),
+    pub settings: &'static str,
+    pub chosen: &'static [&'static str],
 }
 
 pub struct Effort {
@@ -249,6 +256,11 @@ const CLAUDE: Agent = Agent {
         read: models::claude,
     }),
     prompt_flag: None,
+    short_cache: Some(ShortCache {
+        variable: ("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m"),
+        settings: "settings.json",
+        chosen: &["promptCacheTtl", "PROMPT_CACH"],
+    }),
 };
 
 const CODEX: Agent = Agent {
@@ -323,6 +335,7 @@ const CODEX: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["debug", "models"], input: "" }, read: models::codex }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const GEMINI: Agent = Agent {
@@ -378,6 +391,7 @@ const GEMINI: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::gemini }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const AGY: Agent = Agent {
@@ -452,6 +466,7 @@ const AGY: Agent = Agent {
         read: models::agy,
     }),
     prompt_flag: Some("--prompt-interactive"),
+    short_cache: None,
 };
 
 const OPENCODE: Agent = Agent {
@@ -488,6 +503,7 @@ const OPENCODE: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["models"], input: "" }, read: models::paths_of }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const PI: Agent = Agent {
@@ -554,6 +570,7 @@ const PI: Agent = Agent {
         read: models::pi,
     }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const AMP: Agent = Agent {
@@ -590,6 +607,7 @@ const AMP: Agent = Agent {
     model_flag: None,
     models: None,
     prompt_flag: None,
+    short_cache: None,
 };
 
 const AIDER: Agent = Agent {
@@ -650,6 +668,7 @@ const AIDER: Agent = Agent {
         read: models::paths_of,
     }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const CURSOR_AGENT: Agent = Agent {
@@ -686,6 +705,7 @@ const CURSOR_AGENT: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::cursor }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const GOOSE: Agent = Agent {
@@ -722,6 +742,7 @@ const GOOSE: Agent = Agent {
     model_flag: None,
     models: None,
     prompt_flag: None,
+    short_cache: None,
 };
 
 const CRUSH: Agent = Agent {
@@ -758,6 +779,7 @@ const CRUSH: Agent = Agent {
     model_flag: None,
     models: None,
     prompt_flag: None,
+    short_cache: None,
 };
 
 const QWEN: Agent = Agent {
@@ -804,6 +826,7 @@ const QWEN: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::File("settings.json"), read: models::qwen }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const COPILOT: Agent = Agent {
@@ -853,6 +876,7 @@ const COPILOT: Agent = Agent {
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["help", "config"], input: "" }, read: models::copilot }),
     prompt_flag: None,
+    short_cache: None,
 };
 
 const DROID: Agent = Agent {
@@ -889,6 +913,7 @@ const DROID: Agent = Agent {
     model_flag: None,
     models: None,
     prompt_flag: None,
+    short_cache: None,
 };
 
 impl AgentKind {

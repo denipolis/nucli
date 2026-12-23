@@ -678,6 +678,10 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Nucleus, "Agents it may start", "nucleus.models", "Models it may use", Control::Custom)
         .words("opus sonnet")
         .scope(Scope::Workspace),
+    feature("Agents it may start", Feature::ShortCache, "Five-minute cache")
+        .note("Cheaper for agents without long waits")
+        .help("Claude Code keeps an agent's context in the cache for an hour on a subscription, and storing it costs 60% more than for five minutes. On: agents the Nucleus starts use five minutes, and one that waits longer stores its context again. A cache time set in the profile or in Claude Code's settings wins. The Nucleus itself keeps the hour.")
+        .words("prompt cache ttl cost price tokens cheap saving"),
     feature("Decides alone", Feature::AnswerQuestions, "Routine questions")
         .note("Approach, commits, one-time permissions")
         .help("Off: it brings every question of an agent to you."),

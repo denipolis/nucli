@@ -111,6 +111,17 @@ impl AgentProfile {
         !self.executable.trim().is_empty()
     }
 
+    pub fn short_cache(&self) -> Option<(String, String)> {
+        let cache = self.kind()?.agent().short_cache.as_ref()?;
+        let chosen = |text: &str| cache.chosen.iter().any(|word| text.contains(word));
+        let settings = self.data_dir().and_then(|dir| std::fs::read_to_string(dir.join(cache.settings)).ok());
+        let own = self.env.keys().any(|key| chosen(key))
+            || chosen(&self.arguments)
+            || settings.is_some_and(|settings| chosen(&settings));
+        let (name, value) = cache.variable;
+        (!own).then(|| (name.into(), value.into()))
+    }
+
     pub fn data_dir(&self) -> Option<PathBuf> {
         let agent = self.kind()?.agent();
         let configured = if self.config_dir.is_empty() {

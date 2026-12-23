@@ -543,10 +543,11 @@ pub enum Feature {
     Plan,
     TaskNotes,
     VerifyChecks,
+    ShortCache,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 10] = [
+    pub const ALL: [Feature; 11] = [
         Feature::AnswerQuestions,
         Feature::DecideUnanswered,
         Feature::OpenProjects,
@@ -557,6 +558,7 @@ impl Feature {
         Feature::Plan,
         Feature::TaskNotes,
         Feature::VerifyChecks,
+        Feature::ShortCache,
     ];
 
     pub const fn path(self) -> &'static str {
@@ -571,6 +573,7 @@ impl Feature {
             Feature::Plan => "nucleus.features.plan",
             Feature::TaskNotes => "nucleus.features.task_notes",
             Feature::VerifyChecks => "nucleus.features.verify_checks",
+            Feature::ShortCache => "nucleus.features.short_cache",
         }
     }
 
