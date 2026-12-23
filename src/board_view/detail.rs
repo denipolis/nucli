@@ -125,7 +125,7 @@ fn workers(view: &WorkspaceView, card: &Card, cx: &App) -> Vec<Worker> {
             Some(Worker {
                 name: headline::agent_name(session),
                 state: headline::state_of(session),
-                action: headline::latest(session),
+                action: headline::doing(session),
                 ago: session.output_age(),
             })
         })

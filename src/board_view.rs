@@ -125,7 +125,7 @@ struct Card {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CardRow<'a> {
-    Title { progress: bool },
+    Title,
     Summary(&'a str),
     Project { name: &'a str, progress: bool },
     Agent(&'a str),
@@ -167,8 +167,8 @@ impl Card {
             .map(|item| CardRow::Attention { text: &item.text, more: self.more })
             .or_else(|| self.parked.then_some(CardRow::Parked));
         [
-            Some(CardRow::Title { progress: progress && !project }),
-            project.then_some(CardRow::Project { name: &self.project, progress }),
+            Some(CardRow::Title),
+            (project || progress).then_some(CardRow::Project { name: self.project.trim(), progress }),
             (!self.summary.is_empty()).then_some(CardRow::Summary(&self.summary)),
             self.tab.as_deref().map(CardRow::Agent),
             self.latest.as_deref().filter(|_| self.column == Column::Working).map(CardRow::Latest),
@@ -299,7 +299,7 @@ fn live_cards(view: &WorkspaceView, state: &Workspace, cx: &App) -> Vec<Card> {
         let last = session.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
         let elapsed = std::time::Duration::from_millis(crate::terminal::now_ms().saturating_sub(last));
         let ago = (last > 0).then(|| headline::ago(elapsed));
-        match (headline::latest(session), ago) {
+        match (headline::doing(session), ago) {
             (Some(action), Some(ago)) => Some(format!("{ago} · {action}")),
             (action, ago) => action.or(ago),
         }
@@ -498,7 +498,7 @@ fn tile(
     let notice =
         |text: String| div().truncate().text_color(if card.parked { theme.muted } else { theme.orange }).child(text);
     let rows = card.rows().map(|row| match row {
-        CardRow::Title { progress } => {
+        CardRow::Title => {
             let root = state.nucleus.ideas.iter().find(|idea| idea.id == card.idea);
             let chat = root.and_then(|idea| idea.fork.as_ref()).filter(|fork| !fork.id.is_empty()).map(|_| {
                 let asks = card.family(state).iter().any(|member| {
@@ -542,13 +542,15 @@ fn tile(
                         .child(card.title.clone()),
                 )
                 .children(chat)
-                .when(progress, |row| row.child(meter()))
                 .when(!actions.is_empty(), |row| row.child(overlay.children(actions)))
                 .into_any_element()
         }
         CardRow::Project { name, progress } => line()
-            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(name.to_owned()))
-            .when(progress, |row| row.child(meter()))
+            .flex_wrap()
+            .when(!name.is_empty(), |row| {
+                row.child(div().flex_grow(1.0).max_w_full().truncate().text_color(theme.muted).child(name.to_owned()))
+            })
+            .when(progress, |row| row.child(meter().ml_auto()))
             .into_any_element(),
         CardRow::Summary(text) => div()
             .line_clamp(2)
@@ -1066,35 +1068,35 @@ mod tests {
     }
 
     #[test]
-    fn card_rows_put_progress_on_the_title_or_project() {
+    fn card_rows_give_progress_a_line_below_the_title() {
         let state = planned(vec![note("plan", "- [ ] Release notes")], &[]);
         let mut card = cards(&state, |_| Status::Idle).remove(0);
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }]);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title, CardRow::Project { name: "", progress: true }]);
 
         card.progress = (0, 0);
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: false }]);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title]);
 
         card.project = "Editor".into();
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: false }, CardRow::Project { name: "Editor", progress: false }]
+            [CardRow::Title, CardRow::Project { name: "Editor", progress: false }]
         );
 
         card.progress = (2, 3);
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: false }, CardRow::Project { name: "Editor", progress: true }]
+            [CardRow::Title, CardRow::Project { name: "Editor", progress: true }]
         );
 
         card.project = " ".into();
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }]);
+        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title, CardRow::Project { name: "", progress: true }]);
     }
 
     #[test]
     fn card_rows_include_only_present_agent_and_attention() {
         let state = planned(vec![note("plan", "- [ ] Release notes · Editor")], &[]);
         let mut card = cards(&state, |_| Status::Idle).remove(0);
-        let title = || CardRow::Title { progress: false };
+        let title = || CardRow::Title;
         let project = || CardRow::Project { name: "Editor", progress: true };
         card.tab = Some("writer".into());
         assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
@@ -1119,18 +1121,33 @@ mod tests {
         card.tab = None;
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: true }, CardRow::Attention { text: "Which tone?", more: 2 }]
+            [
+                title(),
+                CardRow::Project { name: "", progress: true },
+                CardRow::Attention { text: "Which tone?", more: 2 }
+            ]
         );
         card.attention = None;
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Parked]);
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title, CardRow::Project { name: "", progress: true }, CardRow::Parked]
+        );
         card.column = Column::Working;
         card.latest = Some("Edited src/main.rs · 4s ago".into());
         assert_eq!(
             card.rows().collect::<Vec<_>>(),
-            [CardRow::Title { progress: true }, CardRow::Latest("Edited src/main.rs · 4s ago"), CardRow::Parked]
+            [
+                CardRow::Title,
+                CardRow::Project { name: "", progress: true },
+                CardRow::Latest("Edited src/main.rs · 4s ago"),
+                CardRow::Parked
+            ]
         );
         card.column = Column::Todo;
-        assert_eq!(card.rows().collect::<Vec<_>>(), [CardRow::Title { progress: true }, CardRow::Parked]);
+        assert_eq!(
+            card.rows().collect::<Vec<_>>(),
+            [CardRow::Title, CardRow::Project { name: "", progress: true }, CardRow::Parked]
+        );
     }
 
     #[test]

@@ -80,7 +80,10 @@ pub(super) fn render(
     }
     let title = member.map_or_else(|| shown.title.as_str(), Idea::title);
     let heading = note_ui::agent_head(shown.glyph, shown.color, title.to_owned(), tools);
-    let activity = if asked { Some("Question in Needs you".to_owned()) } else { latest };
+    let activity = match asked {
+        true => Some("Question in Needs you".to_owned()),
+        false => super::super::headline::doing(session),
+    };
     let small = crate::settings::here(cx).ui_line(0.85);
     let second = div()
         .flex()

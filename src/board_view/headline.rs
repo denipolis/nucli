@@ -100,6 +100,10 @@ pub(super) fn latest(session: &Session) -> Option<String> {
     session.chat.messages.iter().rev().find_map(phrase).map(str::to_owned)
 }
 
+pub(super) fn doing(session: &Session) -> Option<String> {
+    session.working().then(|| latest(session)).flatten()
+}
+
 pub(super) fn agent_name(session: &Session) -> String {
     let name = session.agent.map(|kind| kind.agent().name).or(session.profile.as_deref()).unwrap_or("The agent");
     name.split_whitespace().next().unwrap_or(name).to_string()
