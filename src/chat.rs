@@ -543,7 +543,7 @@ impl Chat {
             let replied = |message: &Message| message.role == Role::User && crate::idea_view::has_reply(&message.text);
             self.replies = (0..self.messages.len()).filter(|&at| replied(&self.messages[at])).collect();
             let rows = rows(&self.messages);
-            if self.list.as_ref().is_some_and(behind) {
+            if self.list.as_ref().is_some_and(behind) && !self.entering.gliding() {
                 self.unseen += rows.len().saturating_sub(self.rows.len());
             }
             let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
@@ -742,6 +742,9 @@ impl Chat {
                     self.arrived = Some((end.saturating_sub(added)..end, std::time::Instant::now()));
                 }
                 let first = first.min(old).min(count);
+                if count >= old {
+                    self.entering.hold(list, first);
+                }
                 list.splice(first..old, count - first);
             }
             None => self.list = Some(ListState::new(count, ListAlignment::Bottom, px(400.0))),
@@ -1942,7 +1945,8 @@ impl Session {
         self.chat.outgoing.push(sent);
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
         self.chat.relist(last);
-        if let Some(list) = &self.chat.list {
+        if let Some(list) = self.chat.list.as_ref().filter(|_| !self.chat.entering.gliding()) {
+            self.chat.entering.glide_to_latest(list);
             to_latest(list);
         }
         self.chat.stepped = None;
