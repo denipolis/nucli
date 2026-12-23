@@ -5,6 +5,8 @@ const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘
 const MARKERS: &[char] = &['❯', '›', '▶', '→'];
 const MENU_MARKERS: &[char] = &['❯', '▶', '→'];
 const ARROWS: &[char] = &['←', '→', '↑', '↓'];
+const CLAUDE_SPINNER: &[char] = &['·', '✢', '✳', '∗', '*', '✶', '✻', '✽'];
+const CODEX_SPINNER: &[char] = &['•', '◦'];
 const PROMPTS: [&str; 11] = [
     "enter to confirm",
     "esc to cancel",
@@ -296,18 +298,13 @@ pub fn tabs(line: &str, marked: Range<usize>) -> Option<Tabs> {
 }
 
 pub fn activity(lines: &[String]) -> Option<String> {
+    let lines = input_rows(lines).map_or(lines, |(top, _)| &lines[..=top]);
     let last = lines.iter().rposition(|line| !blank(line))?;
-    let recent: Vec<&str> = lines[last.saturating_sub(15)..=last]
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.contains("shift+tab") && !line.starts_with(['⏵', '⏸', '❯', '>', '›']))
-        .collect();
-    let line = recent
-        .iter()
-        .find(|line| retrying(line))
-        .or_else(|| recent.iter().find(|line| line.contains('…') || line.to_lowercase().contains("to interrupt")))
-        .or_else(|| recent.iter().find(|line| border(line) && line.chars().any(spinner)))?;
+    let recent = || lines[last.saturating_sub(15)..=last].iter().rev();
+    let line = recent()
+        .find(|line| retry_line(line))
+        .or_else(|| recent().find(|line| working_line(line)))
+        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)))?;
     let text = line
         .trim_start_matches(|character: char| !character.is_alphanumeric())
         .trim_end_matches(|character: char| RULE.contains(character) || character == ' ');
@@ -323,8 +320,39 @@ pub fn activity(lines: &[String]) -> Option<String> {
     Some(text.replace("()", "").trim().to_string())
 }
 
-fn spinner(character: char) -> bool {
+fn braille(character: char) -> bool {
     ('\u{2801}'..='\u{28ff}').contains(&character)
+}
+
+fn spun(line: &str) -> Option<(char, &str)> {
+    let mut chars = line.strip_prefix(' ').unwrap_or(line).chars();
+    let glyph = chars.next()?;
+    let text = chars.as_str().strip_prefix(' ')?.trim_start();
+    (braille(glyph) || CLAUDE_SPINNER.contains(&glyph) || CODEX_SPINNER.contains(&glyph)).then_some((glyph, text))
+}
+
+fn working_line(line: &str) -> bool {
+    let Some((glyph, text)) = spun(line) else { return false };
+    let interrupts = text.contains("to interrupt");
+    if CLAUDE_SPINNER.contains(&glyph) {
+        interrupts || text.contains('…')
+    } else if CODEX_SPINNER.contains(&glyph) {
+        interrupts || timed(text)
+    } else {
+        text.starts_with(char::is_alphanumeric)
+    }
+}
+
+fn timed(text: &str) -> bool {
+    text.split('(').skip(1).any(|part| {
+        let unit = part.trim_start_matches(|character: char| character.is_ascii_digit());
+        unit.len() < part.len() && unit.starts_with(['h', 'm', 's'])
+    })
+}
+
+fn retry_line(line: &str) -> bool {
+    let text = line.trim_start();
+    retrying(line) && (spun(line).is_some() || text.starts_with('⎿') || text.starts_with("Retrying"))
 }
 
 pub fn retrying(line: &str) -> bool {
@@ -799,6 +827,44 @@ mod tests {
         );
         assert_eq!(label(" ❯ ✔ Auto (match terminal)"), "✔ Auto (match terminal)");
         assert_eq!(label("   2. No"), "2. No");
+    }
+
+    #[test]
+    fn leaves_notices_out_of_the_working_line() {
+        let claude = |above: &str, footer: &str| {
+            let text = format!("⏺ Done.\n\n{above}\n{RULE_LINE}\n❯ \n{RULE_LINE}\n{footer}\n");
+            activity(&screen(&text, 20))
+        };
+        for notice in [
+            "  You've used 50% of your weekly limit · resets Jan 1 at 9am (Etc/U… · ✔ Update installed · Restart to update",
+            "  ✔ Update installed · Restart to apply…",
+            "  1 MCP server failed · /mcp for info…",
+            "  Context left until auto-compact: 8% · /compact to free spa…",
+            "  Tip: press ctrl+g to edit the prompt in your editor…",
+            "  Press esc again to interrupt…",
+            "  Plugin demo is retrying in 5s",
+            "  You've used 50% of your\n  weekly limit · resets Jan…",
+        ] {
+            assert_eq!(claude("", notice), None, "{notice}");
+            assert_eq!(claude(notice, ""), None, "{notice}");
+            assert_eq!(claude("✶ Pondering… (3s)", notice).as_deref(), Some("Pondering… (3s)"), "{notice}");
+        }
+        assert_eq!(claude("✻ Cooked for 2m 3s\n  · a list item and so on…", ""), None);
+        assert_eq!(claude("• Ran cargo build in the demo app…", ""), None);
+        assert_eq!(claude("✽ Reticulating spli…", "").as_deref(), Some("Reticulating spli…"));
+        assert_eq!(
+            claude("  ⎿  API Error (529) · Retrying in 5 seconds… (attempt 1/10)", "").as_deref(),
+            Some("API Error (529) · Retrying in 5 seconds… (attempt 1/10)")
+        );
+        let codex = "• Explored the demo app…\n\n◦ Reading files (1m 02s • esc to…\n\n› Ask Codex to do anything\n\n  ⚠ weekly limit: 9% left · /sta…\n";
+        assert_eq!(activity(&screen(codex, 20)).as_deref(), Some("Reading files (1m 02s • esc to…"));
+        let antigravity = format!(
+            "⣾  Generating...\n└ Tip: Use /diff.\n{RULE_LINE}\n> \n{RULE_LINE}\n  Update available, restart to apply…\n"
+        );
+        assert_eq!(activity(&screen(&antigravity, 20)).as_deref(), Some("Generating..."));
+        let pi =
+            format!("Update available. Run pi update…\n ⠙ Reading the demo\n{RULE_LINE}\n\n{RULE_LINE}\n/work/app");
+        assert_eq!(activity(&screen(&pi, 10)).as_deref(), Some("Reading the demo"));
     }
 
     #[test]
