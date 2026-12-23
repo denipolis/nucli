@@ -2,8 +2,8 @@ use std::path::Path;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 
 use crate::commands::*;
@@ -663,6 +663,14 @@ fn column(
     mark.into_iter().chain(cards.into_iter().enumerate().map(item)).collect()
 }
 
+fn merged(window: &Window) -> bool {
+    window.viewport_size().width - notes_width(window) * 2.0 < px(560.0)
+}
+
+fn room(merged: bool, width: f32, left: bool, right: bool) -> [f32; 2] {
+    [left || (!merged && right), right || (!merged && left)].map(|kept| if kept { width } else { 0.0 })
+}
+
 fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Notes {
     let width = notes_width(window);
     let viewport = window.viewport_size();
@@ -674,7 +682,7 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
             .position
             .map(|[x, y]| gpui::point(if note.side == Side::Right { area.width - px(x) } else { px(x) }, px(y))),
     };
-    let merged = viewport.width - width * 2.0 < px(560.0);
+    let merged = merged(window);
     let shown: Vec<&Note> = state.nucleus.notes.iter().filter(|note| note.tab.is_none()).collect();
     let docked: Vec<(&Note, bool, f32)> = {
         let measured = view.pane_bounds.borrow();
@@ -1001,9 +1009,11 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     view.flash.scroll = false;
     let bounds = view.pane_bounds.clone();
     let overlay = matches!(active, Tab::Chat | Tab::Session(_));
-    let width = notes_width(window);
-    let roomy = window.viewport_size().width - width * 2.0 >= px(560.0);
-    let pad = if overlay && roomy && (left.is_some() || right.is_some()) { width } else { px(0.0) };
+    let width = f32::from(notes_width(window));
+    let [left_room, right_room] = room(merged(window), width, overlay && left.is_some(), overlay && right.is_some());
+    let spacer = |id: &'static str, room: f32| {
+        div().flex_none().with_spring(id, motion::glide(room), |this, at| this.w(px(at.max(0.0))))
+    };
     let float = |gutter: Option<AnyElement>, left: bool| {
         gutter.map(|gutter| match overlay {
             true => div()
@@ -1041,17 +1051,18 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 cx.notify();
             }))
             .children(before)
+            .children(overlay.then(|| spacer("nucleus-room-left", left_room)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(pad)
                     .flex()
                     .flex_col()
                     .items_center()
                     .child(div().w_full().flex_1().min_h_0().child(main)),
             )
+            .children(overlay.then(|| spacer("nucleus-room-right", right_room)))
             .children(right)
             .children(after)
             .children(placed)
@@ -1136,6 +1147,13 @@ pub fn register(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_chat_clear_of_the_cards() {
+        assert_eq!(room(true, 300.0, false, true), [0.0, 300.0]);
+        assert_eq!(room(false, 300.0, false, true), [300.0, 300.0]);
+        assert_eq!(room(false, 300.0, false, false), [0.0, 0.0]);
+    }
 
     #[test]
     fn alternates_the_columns() {
