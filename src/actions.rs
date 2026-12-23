@@ -1253,7 +1253,10 @@ pub fn close_workspace_window(id: &str, window: &mut Window, cx: &mut App) {
     });
     let view = window.root::<WorkspaceView>().flatten();
     if let Some(view) = &view {
-        view.update(cx, |view, cx| crate::file_view::autosave_all(view, cx));
+        view.update(cx, |view, cx| {
+            crate::settings_view::commit_all(view, cx);
+            crate::file_view::autosave_all(view, cx);
+        });
     }
     let dirty = view.as_ref().is_some_and(|view| crate::file_view::any_dirty(view.read(cx), cx));
     let id = id.to_string();

@@ -14,7 +14,7 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use super::row::{Line, Press, Row, Sheet, act, icon, revealer, switch};
-use super::{commit, focus, offer_undo};
+use super::{commit_all, focus, offer_undo};
 use crate::agent_kind::AGENTS;
 use crate::agents::{AgentKind, AgentProfile};
 use crate::menu;
@@ -93,11 +93,6 @@ struct DraggedAgent {
 
 pub fn row(name: &str) -> SharedString {
     format!("agent:{name}").into()
-}
-
-fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
-    let fields: Vec<SharedString> = view.settings.iter().flat_map(|page| page.fields.keys().cloned()).collect();
-    fields.iter().for_each(|id| commit(view, id, cx));
 }
 
 pub fn open(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {

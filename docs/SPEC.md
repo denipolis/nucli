@@ -659,7 +659,7 @@ Nucli Uplink is the phone app: a remote control for the computers running Nucli.
 - **Rows**: one line with the name, the control and a faint note. Hovering the name shows longer help. In a narrow panel the notes move into that tooltip.
   - A changed row has an accent bar on the left, an accent value and an icon that resets it; the icon's tooltip names the value it goes back to.
   - The row menu (the three dots, or a right click) has reset, the value in each workspace (a click goes there), copy the key and show it in `settings.json` at its line.
-  - Numbers show their unit, or a word for zero such as `Off`, and can be stepped or typed. A text field saves on `enter` or when it loses focus, and `esc` restores it. The Nucleus instructions save while typing.
+  - Numbers show their unit, or a word for zero such as `Off`, and can be stepped or typed. A text field saves on `enter`, when it loses focus and when Nucli quits, and `esc` restores it. The Nucleus instructions save while typing.
   - Removing an agent or a shell, and resetting a setting, shows what happened with Undo at the bottom for 10 seconds.
   - Keys: see `docs/KEYBINDINGS.md`.
 - **Search** lists the matching settings of every page, grouped under their page, with the same rows and controls as on the pages. A click on a group's title, the row menu's "Show on its page" or `⌘enter` opens the page at the row. Pages without a match go dim; a click on a page in the navigation leaves the search.

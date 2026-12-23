@@ -264,6 +264,13 @@ pub fn launch(cx: &mut App) {
     uplink::init(cx);
     crate::awake::restore(cx);
     cx.on_app_quit(|cx| {
+        let windows: Vec<_> = store::store(cx).read(cx).windows.values().copied().collect();
+        for window in windows {
+            let _ = window.update(cx, |view, _, cx| {
+                settings_view::commit_all(view, cx);
+                file_view::autosave_all(view, cx);
+            });
+        }
         let state = store::store(cx).read(cx).snapshot(true, cx);
         state.write();
         let sessions: Vec<_> = store::store(cx).read(cx).sessions.values().cloned().collect();

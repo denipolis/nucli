@@ -171,11 +171,13 @@ pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     }
 }
 
-pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+pub fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     let ids: Vec<SharedString> = view.settings.iter().flat_map(|page| page.fields.keys().cloned()).collect();
-    for id in ids {
-        commit(view, &id, cx);
-    }
+    ids.iter().for_each(|id| commit(view, id, cx));
+}
+
+pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    commit_all(view, cx);
     view.settings = None;
 }
 
