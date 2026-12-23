@@ -119,7 +119,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         content = content.child(section("new", cx));
     }
     if remote {
-        for (index, launcher) in crate::uplink::remote_actions::launchers(view, cx).into_iter().enumerate() {
+        for (index, launcher) in crate::uplink::remote_actions::launchers(&view.workspace, cx).into_iter().enumerate() {
             let (glyph, color) = if launcher.agent {
                 let (glyph, color) = icons::agent(&launcher.command);
                 (glyph, color.color(theme.dark))

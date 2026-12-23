@@ -62,18 +62,8 @@ pub fn nucleus_action(workspace: &str, action: NucleusAction, cx: &mut App) {
 }
 
 pub fn nucleus_agents(workspace: &str, cx: &App) -> Vec<(String, String)> {
-    host(workspace, cx)
-        .and_then(|key| catalog(&key, cx))
-        .filter(|catalog| catalog.control)
-        .map(|catalog| {
-            catalog
-                .launchers
-                .into_iter()
-                .filter(|launcher| launcher.agent)
-                .map(|launcher| (launcher.name, launcher.command))
-                .collect()
-        })
-        .unwrap_or_default()
+    let agents = launchers(workspace, cx).into_iter().filter(|launcher| launcher.agent);
+    agents.map(|launcher| (launcher.name, launcher.command)).collect()
 }
 
 pub fn tab_action(workspace: &str, id: &str, action: TabAction, cx: &mut App) {
@@ -101,19 +91,20 @@ pub fn launch_first(
     cx: &mut Context<WorkspaceView>,
 ) {
     let Some(key) = host(&view.workspace, cx) else { return };
-    let Some(catalog) = catalog(&key, cx).filter(|catalog| catalog.control) else { return };
-    let Some(launcher) = catalog.launchers.iter().find(|launcher| launcher.agent == agent) else {
+    if !control(&view.workspace, cx) {
+        return;
+    }
+    let Some(launcher) = launchers(&view.workspace, cx).into_iter().find(|launcher| launcher.agent == agent) else {
         return launch(view, project, Some(agent), window, cx);
     };
     open(view, key, project, &launcher.name, false, cx);
 }
 
-pub fn launchers(view: &WorkspaceView, cx: &App) -> Vec<super::protocol::RemoteLauncher> {
-    host(&view.workspace, cx)
-        .and_then(|key| catalog(&key, cx))
-        .filter(|catalog| catalog.control)
-        .map(|catalog| catalog.launchers)
-        .unwrap_or_default()
+pub fn launchers(workspace: &str, cx: &App) -> Vec<super::protocol::RemoteLauncher> {
+    let catalog = host(workspace, cx).and_then(|key| catalog(&key, cx)).filter(|catalog| catalog.control);
+    let state = store::store(cx).read(cx).workspace(workspace);
+    let listed = catalog.zip(state).map(|(catalog, state)| catalog.launchers(&state.name).cloned().collect());
+    listed.unwrap_or_default()
 }
 
 pub fn open_launcher(view: &mut WorkspaceView, project: &Path, launcher: &str, cx: &mut Context<WorkspaceView>) {
@@ -151,12 +142,13 @@ pub fn launch(
     cx: &mut Context<WorkspaceView>,
 ) {
     let Some(key) = host(&view.workspace, cx) else { return };
-    let Some(catalog) = catalog(&key, cx).filter(|catalog| catalog.control) else { return };
+    if !control(&view.workspace, cx) {
+        return;
+    }
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
     let theme = view.theme(cx);
-    let items: Vec<palette::Item> = catalog
-        .launchers
-        .iter()
+    let items: Vec<palette::Item> = launchers(&view.workspace, cx)
+        .into_iter()
         .filter(|launcher| agent.is_none_or(|agent| launcher.agent == agent))
         .map(|launcher| {
             let (path, launcher_name, workspace) =
@@ -763,7 +755,7 @@ pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<pale
     let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) else { return Vec::new() };
     let theme = view.theme(cx);
     let mut items = Vec::new();
-    for launcher in launchers(view, cx) {
+    for launcher in launchers(&view.workspace, cx) {
         let (path, name) = (project.to_path_buf(), launcher.name.clone());
         let pick = super::mirror_id(&key, &launcher.name);
         let item = palette::Item::new(

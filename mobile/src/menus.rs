@@ -495,7 +495,7 @@ impl Home {
             return Sheet::Menu { title: project.to_string(), items: Vec::new() };
         };
         let mut items = Vec::new();
-        for launcher in &catalog.launchers {
+        for launcher in catalog.launchers(&remote.workspace) {
             let (root, name, agent) = (project.to_string(), launcher.name.clone(), launcher.agent);
             items.push(action(format!("new {name}"), move |home, _, cx| home.launch(key, &root, "", &name, agent, cx)));
         }
@@ -547,7 +547,7 @@ impl Home {
 
     pub fn launcher_menu(&self, key: Key, project: &str, workspace: &str, agent: bool, cx: &Context<Self>) -> Sheet {
         let items = self
-            .launchers(key, agent, cx)
+            .launchers(key, workspace, agent, cx)
             .into_iter()
             .map(|name| {
                 let (root, space) = (project.to_string(), workspace.to_string());

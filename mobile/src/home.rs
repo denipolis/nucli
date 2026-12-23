@@ -472,16 +472,16 @@ impl Home {
     pub fn new_tab(&mut self, key: Key, project: &str, workspace: &str, agent: bool, cx: &mut Context<Self>) {
         let prefs = prefs::get(cx);
         let last = if agent { &prefs.agent } else { &prefs.shell };
-        let launchers = self.launchers(key, agent, cx);
+        let launchers = self.launchers(key, workspace, agent, cx);
         if let Some(launcher) = launchers.iter().find(|name| *name == last).or(launchers.first()).cloned() {
             self.launch(key, project, workspace, &launcher, agent, cx);
         }
     }
 
-    pub fn launchers(&self, key: Key, agent: bool, cx: &Context<Self>) -> Vec<String> {
-        let link = self.link.read(cx);
-        let launchers = link.online.get(&key).map(|online| online.catalog.launchers.as_slice()).unwrap_or_default();
-        launchers.iter().filter(|launcher| launcher.agent == agent).map(|launcher| launcher.name.clone()).collect()
+    pub fn launchers(&self, key: Key, workspace: &str, agent: bool, cx: &Context<Self>) -> Vec<String> {
+        let online = self.link.read(cx).online.get(&key);
+        let launchers = online.into_iter().flat_map(|online| online.catalog.launchers(workspace));
+        launchers.filter(|launcher| launcher.agent == agent).map(|launcher| launcher.name.clone()).collect()
     }
 
     pub fn launch(

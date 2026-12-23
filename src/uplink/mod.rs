@@ -1344,6 +1344,15 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
     }
 }
 
+fn agent_launchers(settings: &settings::Settings) -> Vec<RemoteLauncher> {
+    let launcher = |profile: &crate::agents::AgentProfile| RemoteLauncher {
+        name: profile.name.clone(),
+        agent: true,
+        command: crate::agents::command_name(&profile.executable),
+    };
+    settings.offered().map(launcher).collect()
+}
+
 fn catalog(device: &Device, cx: &App) -> Catalog {
     if device.blocked {
         return Catalog::default();
@@ -1365,6 +1374,8 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
             muted: !workspace.notifications.unwrap_or(true),
             nucleus: (!workspace.closed && workspace_shared(workspace, cx))
                 .then(|| nucleus::share(workspace, store, cx)),
+            agents: Some(agent_launchers(settings::of(cx, &workspace.id)))
+                .filter(|agents| catalog.control && *agents != agent_launchers(settings::get(cx))),
         })
         .collect();
     catalog.notices = Some(
@@ -1410,11 +1421,7 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
     }
     if catalog.control {
         let settings = settings::get(cx);
-        catalog.launchers.extend(settings.offered().map(|profile| RemoteLauncher {
-            name: profile.name.clone(),
-            agent: true,
-            command: crate::agents::command_name(&profile.executable),
-        }));
+        catalog.launchers = agent_launchers(settings);
         catalog.launchers.extend(settings.shells.iter().filter(|shell| shell.is_launchable()).map(|shell| {
             RemoteLauncher { name: shell.name.clone(), agent: false, command: crate::agents::command_name(&shell.path) }
         }));

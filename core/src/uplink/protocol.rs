@@ -98,6 +98,12 @@ impl Catalog {
         self.keep_awake.filter(|_| self.control).map(|enabled| Request::SetKeepAwake { enabled: !enabled })
     }
 
+    pub fn launchers(&self, workspace: &str) -> impl Iterator<Item = &RemoteLauncher> {
+        let own = self.workspaces.iter().find(|item| item.name == workspace).and_then(|item| item.agents.as_ref());
+        let shared = self.launchers.iter().filter(move |launcher| own.is_none() || !launcher.agent);
+        own.into_iter().flatten().chain(shared)
+    }
+
     pub fn tab(&self, id: &str) -> Option<&RemoteTab> {
         self.tabs.iter().find(|tab| tab.id == id).or_else(|| {
             self.workspaces
@@ -271,6 +277,8 @@ pub struct RemoteWorkspace {
     pub open: bool,
     pub muted: bool,
     pub nucleus: Option<RemoteNucleus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<RemoteLauncher>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -1175,6 +1183,20 @@ mod tests {
         assert!(matches!(picked, NucleusAction::Pick { pick: NotePick::Unknown, .. }));
         let older: RemoteWorkspace = serde_json::from_str(r#"{"name":"w","open":true}"#).unwrap();
         assert!(older.nucleus.is_none());
+    }
+
+    #[test]
+    fn a_workspace_can_offer_its_own_agents() {
+        let launcher = |name: &str, agent| RemoteLauncher { name: name.into(), agent, ..Default::default() };
+        let own = RemoteWorkspace { name: "own".into(), agents: Some(vec![launcher("b", true)]), ..Default::default() };
+        let catalog = Catalog {
+            launchers: vec![launcher("a", true), launcher("b", true), launcher("sh", false)],
+            workspaces: vec![own, RemoteWorkspace { name: "plain".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let names = |workspace| catalog.launchers(workspace).map(|item| item.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names("own"), ["b", "sh"]);
+        assert_eq!(names("plain"), ["a", "b", "sh"]);
     }
 
     #[test]

@@ -272,8 +272,11 @@ impl Home {
         if !control {
             return body.child(line("not running; this phone can only watch".into(), theme.faint)).into_any_element();
         }
-        let mut agents: Vec<String> =
-            catalog.launchers.iter().filter(|launcher| launcher.agent).map(|launcher| launcher.name.clone()).collect();
+        let mut agents: Vec<String> = catalog
+            .launchers(workspace)
+            .filter(|launcher| launcher.agent)
+            .map(|launcher| launcher.name.clone())
+            .collect();
         if let Some(at) = agents.iter().position(|name| Some(name) == nucleus.profile.as_ref()) {
             let remembered = agents.remove(at);
             agents.insert(0, remembered);
