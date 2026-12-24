@@ -1947,7 +1947,11 @@ impl Render for Editor {
                             })
                             .collect();
                         let at_cursor = index == cursor.row && editor.line_at(cursor) == line_index;
-                        let cursor_x = text_width(&row.text[..cursor.col.min(row.text.len())]) - base;
+                        let cursor_x = if at_cursor {
+                            text_width(&row.text[..cursor.col.min(row.text.len())]) - base
+                        } else {
+                            0.0
+                        };
                         let caret = (at_cursor && focused).then_some(cursor_x);
                         let mut spaces = if options.whitespace { edge_marks(&row.text) } else { Vec::new() };
                         spaces.retain(|(from, _)| *from >= base && *from < limit);
