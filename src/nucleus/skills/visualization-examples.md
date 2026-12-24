@@ -43,14 +43,12 @@ s -> u: Response
 
 ```viz
 ui
-size 320 180
-rect 10 10 300 160 surface
-text 20 20 Settings panel
-rect 20 60 120 30 accent
-text 30 65 Save changes
-line 20 105 300 105
-circle 40 130 8
-arrow 60 130 100 130
+# Settings panel
+Email | [_name@example.com]
+Theme | [Light] [*Dark]
+[x] Weekly summary
+---
+[*Save changes] [Cancel]
 ```
 
 Mixed report: the build passed. Preview and recording:

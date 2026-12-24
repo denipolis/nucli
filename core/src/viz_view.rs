@@ -1,52 +1,269 @@
 use crate::theme::Theme;
-use crate::viz::{Edge, Shape, Viz};
+use crate::viz::Viz;
+use crate::viz_draw::{self, Align, Drawing, FONT, Ink, LINE, Mark, Spot};
+use crate::viz_graph;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Styled, canvas, div, point, px, relative,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, Div, Element, ElementId, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder, Pixels, Point,
+    StatefulInteractiveElement, Style, Styled, Window, canvas, div, fill, outline, point, px, size,
 };
-use gpui::{InteractiveElement, StatefulInteractiveElement};
+use std::rc::Rc;
 
-fn stroke(window: &mut gpui::Window, points: &[(f32, f32)], color: Hsla, origin: gpui::Point<gpui::Pixels>) {
-    let mut path = PathBuilder::stroke(px(1.5));
-    for (i, &(x, y)) in points.iter().enumerate() {
-        let p = point(origin.x + px(x), origin.y + px(y));
-        if i == 0 {
-            path.move_to(p);
-        } else {
-            path.line_to(p);
+const NARROW: f32 = 160.;
+const TRACK: f32 = if cfg!(target_os = "ios") { 24. } else { 8. };
+
+struct Inks {
+    plain: [Hsla; 10],
+    series: [Hsla; 8],
+}
+
+impl Inks {
+    fn new(theme: &Theme) -> Self {
+        Self {
+            plain: [
+                theme.text,
+                theme.muted,
+                theme.faint,
+                theme.border,
+                theme.accent,
+                theme.on_accent,
+                theme.background,
+                theme.surface,
+                theme.elevated,
+                theme.red,
+            ],
+            series: [
+                theme.blue,
+                theme.green,
+                theme.orange,
+                theme.cyan,
+                theme.red,
+                theme.yellow,
+                theme.blue.blend(theme.red.opacity(0.5)),
+                theme.green.blend(theme.yellow.opacity(0.5)),
+            ],
         }
     }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+
+    fn color(&self, ink: Ink) -> Hsla {
+        match ink {
+            Ink::Text => self.plain[0],
+            Ink::Muted => self.plain[1],
+            Ink::Faint => self.plain[2],
+            Ink::Border => self.plain[3],
+            Ink::Accent => self.plain[4],
+            Ink::OnAccent => self.plain[5],
+            Ink::Background => self.plain[6],
+            Ink::Surface => self.plain[7],
+            Ink::Elevated => self.plain[8],
+            Ink::Red => self.plain[9],
+            Ink::Series(index) => self.series[index % self.series.len()],
+        }
     }
 }
 
-fn arrow(window: &mut gpui::Window, a: (f32, f32), b: (f32, f32), color: Hsla, origin: gpui::Point<gpui::Pixels>) {
-    stroke(window, &[a, b], color, origin);
-    let angle = (b.1 - a.1).atan2(b.0 - a.0);
-    stroke(
-        window,
-        &[
-            (b.0 - 7.0 * (angle - 0.5).cos(), b.1 - 7.0 * (angle - 0.5).sin()),
-            b,
-            (b.0 - 7.0 * (angle + 0.5).cos(), b.1 - 7.0 * (angle + 0.5).sin()),
-        ],
-        color,
-        origin,
-    );
+struct Brush {
+    origin: Point<Pixels>,
+    unit: f32,
+    pixel: f32,
 }
 
-fn palette(theme: &Theme) -> [Hsla; 8] {
-    [
-        theme.blue,
-        theme.green,
-        theme.orange,
-        theme.cyan,
-        theme.red,
-        theme.yellow,
-        theme.blue.blend(theme.red.opacity(0.5)),
-        theme.green.blend(theme.yellow.opacity(0.5)),
-    ]
+impl Brush {
+    fn at(&self, (x, y): Spot) -> Point<Pixels> {
+        point(self.origin.x + px(x * self.unit), self.origin.y + px(y * self.unit))
+    }
+
+    fn snap(&self, spot: Spot) -> Point<Pixels> {
+        let at = self.at(spot);
+        let round = |value: Pixels| px((f32::from(value) * self.pixel).round() / self.pixel);
+        point(round(at.x), round(at.y))
+    }
+
+    fn line(&self, width: f32) -> Pixels {
+        px((width * self.unit * self.pixel).round().max(1.) / self.pixel)
+    }
+
+    fn quad(&self, window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, color: Hsla) {
+        window.paint_quad(fill(Bounds::from_corners(from, to), color));
+    }
+
+    fn shape(&self, window: &mut Window, mut path: PathBuilder, points: &[Point<Pixels>], color: Hsla) {
+        path.move_to(points[0]);
+        points[1..].iter().for_each(|&at| path.line_to(at));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    fn mark(&self, window: &mut Window, mark: &Mark, inks: &Inks) {
+        match mark {
+            Mark::Fill { at, size, ink } => {
+                let end = (at.0 + size.0, at.1 + size.1);
+                self.quad(window, self.snap(*at), self.snap(end), inks.color(*ink));
+            }
+            Mark::Frame { at, size, ink } => {
+                let bounds = Bounds::from_corners(self.snap(*at), self.snap((at.0 + size.0, at.1 + size.1)));
+                window.paint_quad(outline(bounds, inks.color(*ink), BorderStyle::Solid).border_widths(self.line(1.)));
+            }
+            Mark::Path { points, width, ink } => {
+                let (color, line) = (inks.color(*ink), self.line(*width));
+                if points.windows(2).all(|pair| pair[0].0 == pair[1].0 || pair[0].1 == pair[1].1) {
+                    for pair in points.windows(2) {
+                        let (a, b) = (self.snap(pair[0]), self.snap(pair[1]));
+                        let end = point(a.x.max(b.x) + line, a.y.max(b.y) + line);
+                        self.quad(window, point(a.x.min(b.x), a.y.min(b.y)), end, color);
+                    }
+                } else {
+                    let points: Vec<_> = points.iter().map(|&spot| self.at(spot)).collect();
+                    self.shape(window, PathBuilder::stroke(line), &points, color);
+                }
+            }
+            Mark::Head { from, tip, ink } => {
+                let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+                let long = dx.hypot(dy).max(0.01);
+                let (dx, dy) = (dx / long, dy / long);
+                let base = (tip.0 - dx * 7., tip.1 - dy * 7.);
+                let half = self.line(1.) / 2.;
+                let corners = [*tip, (base.0 - dy * 4., base.1 + dx * 4.), (base.0 + dy * 4., base.1 - dx * 4.)]
+                    .map(|spot| self.at(spot) + point(half, half));
+                self.shape(window, PathBuilder::fill(), &corners, inks.color(*ink));
+            }
+        }
+    }
+}
+
+struct Preview {
+    id: String,
+    inks: Rc<Inks>,
+    draw: Rc<dyn Fn(f32) -> Drawing>,
+}
+
+impl Preview {
+    fn unit(window: &Window) -> f32 {
+        f32::from(window.text_style().font_size.to_pixels(window.rem_size())) / FONT
+    }
+
+    fn content(&self, drawing: Drawing, unit: f32) -> Div {
+        let Drawing { width, height, labels, marks } = drawing;
+        let inks = self.inks.clone();
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width * unit))
+            .h(px(height * unit))
+            .text_size(px(FONT * unit))
+            .line_height(px(LINE * unit))
+            .whitespace_nowrap()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let brush = Brush { origin: bounds.origin, unit, pixel: window.scale_factor() };
+                        marks.iter().for_each(|mark| brush.mark(window, mark, &inks));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(labels.into_iter().map(|label| {
+                let left = label.left();
+                div()
+                    .absolute()
+                    .left(px(left * unit))
+                    .top(px(label.at.1 * unit))
+                    .w(px(viz_draw::width(&label.text) * unit))
+                    .flex()
+                    .map(|this| match label.align {
+                        Align::Left => this,
+                        Align::Center => this.justify_center(),
+                        Align::Right => this.justify_end(),
+                    })
+                    .text_color(self.inks.color(label.ink))
+                    .when(label.bold, |this| this.font_weight(FontWeight::BOLD))
+                    .child(div().flex_none().child(label.text))
+            }))
+    }
+}
+
+impl IntoElement for Preview {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Preview {
+    type RequestLayoutState = f32;
+    type PrepaintState = AnyElement;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, f32) {
+        let unit = Self::unit(window);
+        let draw = self.draw.clone();
+        let layout = window.request_measured_layout(Style::default(), move |known, available, _, _| {
+            let room = known.width.map(f32::from).unwrap_or(match available.width {
+                AvailableSpace::Definite(width) => width.into(),
+                AvailableSpace::MinContent => NARROW * unit,
+                AvailableSpace::MaxContent => f32::MAX,
+            });
+            let drawing = draw(room / unit);
+            let track = if drawing.width * unit > room + 2. { TRACK } else { 0. };
+            size(px((drawing.width * unit).min(room)), px(drawing.height * unit + track))
+        });
+        (layout, unit)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        unit: &mut f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let room = f32::from(bounds.size.width);
+        let drawing = (self.draw)(room / *unit + 0.1);
+        let wide = drawing.width * *unit > room + 2.;
+        let content = self.content(drawing, *unit);
+        let mut element = if wide {
+            let (track, thumb) = (self.inks.color(Ink::Border), self.inks.color(Ink::Text));
+            let preview = HorizontalPreview { id: self.id.clone(), content, track, thumb };
+            div().w(bounds.size.width).flex().flex_col().child(preview).into_any_element()
+        } else {
+            content.into_any_element()
+        };
+        element.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
+        element
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut f32,
+        element: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
 }
 
 #[derive(IntoElement)]
@@ -67,7 +284,6 @@ impl gpui::RenderOnce for HorizontalPreview {
             .clone();
         let scroll = handle.clone();
         let click = handle.clone();
-        let track_height = if cfg!(target_os = "ios") { 24. } else { 8. };
         div()
             .min_w_0()
             .flex()
@@ -82,7 +298,7 @@ impl gpui::RenderOnce for HorizontalPreview {
             .child(
                 div()
                     .id(gpui::SharedString::from(format!("{}-scroll-track", self.id)))
-                    .h(px(track_height))
+                    .h(px(TRACK))
                     .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
                         let max = click.max_offset().x;
                         if max > px(0.) {
@@ -103,7 +319,7 @@ impl gpui::RenderOnce for HorizontalPreview {
                                     let total = width + max;
                                     let thumb_width = (width * (width / total)).max(px(12.)).min(width);
                                     let offset = (width - thumb_width) * (-scroll.offset().x / max);
-                                    let origin = point(bounds.left(), bounds.top() + px((track_height - 4.) / 2.));
+                                    let origin = point(bounds.left(), bounds.top() + px((TRACK - 4.) / 2.));
                                     window.paint_quad(gpui::fill(
                                         gpui::Bounds::new(origin, gpui::size(width, px(4.))),
                                         self.track,
@@ -160,280 +376,6 @@ fn table(rows: Vec<Vec<String>>, theme: &Theme, id: &str, font_scale: f32) -> gp
     div().child(HorizontalPreview { id: id.into(), content: grid, track: theme.border, thumb: theme.text })
 }
 
-fn graph(
-    nodes: Vec<(String, String)>,
-    edges: Vec<Edge>,
-    sequence: bool,
-    theme: &Theme,
-    id: &str,
-    font_scale: f32,
-) -> gpui::Div {
-    let complex = !sequence
-        && (nodes.len() > 8
-            || (nodes.len() > 5 && edges.len() > nodes.len() + 2)
-            || edges.len() > 12
-            || edges
-                .iter()
-                .any(|edge| edges.iter().filter(|other| other.from == edge.from && other.to == edge.to).count() > 3));
-    if complex {
-        let isolated: Vec<_> = nodes
-            .iter()
-            .filter(|(key, _)| !edges.iter().any(|edge| &edge.from == key || &edge.to == key))
-            .map(|(key, label)| format!("{key}: {label}"))
-            .collect();
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .children(edges.into_iter().enumerate().map(|(i, edge)| {
-                let from = nodes.iter().find(|(key, _)| key == &edge.from).map_or(&edge.from, |(_, label)| label);
-                let to = nodes.iter().find(|(key, _)| key == &edge.to).map_or(&edge.to, |(_, label)| label);
-                div()
-                    .flex()
-                    .flex_col()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(format!("{}.", i + 1))
-                            .child(
-                                div()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.elevated)
-                                    .px(px(4.))
-                                    .child(edge.from.clone()),
-                            )
-                            .child(div().text_color(theme.accent).child("→"))
-                            .child(
-                                div()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.elevated)
-                                    .px(px(4.))
-                                    .child(edge.to.clone()),
-                            ),
-                    )
-                    .when(from != &edge.from || to != &edge.to, |d| d.child(format!("{from} → {to}")))
-                    .when(!edge.label.is_empty(), |d| d.child(div().pl(px(16.)).child(edge.label)))
-            }))
-            .children(isolated.into_iter().map(|label| div().child(label)));
-    }
-    let count = nodes.len();
-    let color = theme.accent;
-    let border = theme.muted;
-    let width = if sequence { (count as f32 * 84. + 36.).max(248.) } else { (count as f32 * 75.).max(290.) };
-    let height = if sequence { 50. + edges.len() as f32 * 38. } else { (width - 60.).max(230.) };
-    let position = |i: usize| {
-        if sequence {
-            (60. + i as f32 * 84., 18.)
-        } else {
-            let angle = i as f32 * std::f32::consts::TAU / count.max(1) as f32 - std::f32::consts::FRAC_PI_2;
-            let radius = width / 2. - 68.;
-            (width / 2. + radius * angle.cos(), height / 2. + (height / 2. - 55.) * angle.sin())
-        }
-    };
-    let positions: Vec<_> = (0..count).map(position).collect();
-    let links: Vec<_> = edges
-        .iter()
-        .map(|edge| {
-            (
-                nodes.iter().position(|(id, _)| id == &edge.from).unwrap_or(0),
-                nodes.iter().position(|(id, _)| id == &edge.to).unwrap_or(0),
-            )
-        })
-        .collect();
-    let mut diagram = div()
-        .relative()
-        .flex_none()
-        .w_full()
-        .max_w(px(width * font_scale))
-        .min_w(px(width * 0.82 * font_scale))
-        .aspect_ratio(width / height)
-        .text_size(px(11. * font_scale));
-    let points = positions.clone();
-    let captions: Vec<_> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, (_, label))| {
-            if label.chars().count() <= 9
-                && (sequence || links.iter().filter(|&&(from, to)| from == i && to == i).count() < 2)
-            {
-                label.clone()
-            } else {
-                format!("#{}", i + 1)
-            }
-        })
-        .collect();
-    let half_widths: Vec<_> = captions
-        .iter()
-        .map(|label| {
-            let count = label.chars().count() as f32;
-            if sequence { (count * 3.8 + 5.).max(15.) } else { (count * 5. + 8.).max(15.) }
-        })
-        .collect();
-    let mut routes = Vec::new();
-    let mut markers = Vec::new();
-    for (i, &(from, to)) in links.iter().enumerate() {
-        let mut a = points[from];
-        let mut b = points[to];
-        if sequence {
-            a.1 = 36. + i as f32 * 38.;
-            b.1 = a.1;
-            markers.push((4., a.1 - 9.));
-            routes.push(if from == to {
-                vec![a, (a.0 + 25., a.1), (a.0 + 25., a.1 + 17.), (a.0, a.1 + 17.)]
-            } else {
-                vec![a, b]
-            });
-        } else if from == to {
-            let lane = links[..i].iter().filter(|&&link| link == (from, to)).count() as f32;
-            let x = a.0;
-            let y = a.1;
-            let side = if x < width / 2. { -1. } else { 1. };
-            let outer = x + side * (half_widths[from] + 12. + lane * 17.);
-            let top = y - 22. - lane * 8.;
-            let bottom = y + 22. + lane * 8.;
-            let port = x + side * half_widths[from];
-            routes.push(vec![(port, y - 6. - lane), (outer, top), (outer, bottom), (port, y + 6. + lane)]);
-            markers.push((outer - 8., (top + bottom) / 2. - 10.));
-        } else {
-            let dx = b.0 - a.0;
-            let dy = b.1 - a.1;
-            let distance = dx.hypot(dy);
-            let same = links[..i].iter().filter(|&&link| link == (from, to)).count();
-            let multiple = links.iter().filter(|&&link| link == (from, to) || link == (to, from)).count() > 1;
-            let shift = if multiple { 14. + same as f32 * 16. } else { 0. };
-            let normal = (-dy / distance, dx / distance);
-            let middle = ((a.0 + b.0) / 2. + normal.0 * shift, (a.1 + b.1) / 2. + normal.1 * shift);
-            let clip = |p: (f32, f32), other: (f32, f32), half: f32| {
-                let delta = (other.0 - p.0, other.1 - p.1);
-                if delta.0.abs() / half > delta.1.abs() / 10. {
-                    (p.0 + delta.0.signum() * half, p.1 + (normal.1 * shift * 0.5).clamp(-8., 8.))
-                } else {
-                    (p.0 + (normal.0 * shift * 0.85).clamp(-half + 3., half - 3.), p.1 + delta.1.signum() * 10.)
-                }
-            };
-            let source = a;
-            a = clip(source, b, half_widths[from]);
-            b = clip(b, source, half_widths[to]);
-            routes.push(vec![a, middle, b]);
-            markers.push((middle.0 - 8., middle.1 - 9.));
-        }
-    }
-    if !sequence {
-        let mut occupied: Vec<(f32, f32)> = Vec::new();
-        for (index, (marker, route)) in markers.iter_mut().zip(&routes).enumerate() {
-            let clear = |(x, y): (f32, f32)| {
-                x >= 0.
-                    && y >= 0.
-                    && x + 20. <= width
-                    && y + 20. <= height
-                    && occupied
-                        .iter()
-                        .all(|&(other_x, other_y)| (x - other_x).abs() >= 20. || (y - other_y).abs() >= 20.)
-                    && routes.iter().enumerate().filter(|(other, _)| *other != index).all(|(_, other)| {
-                        other.windows(2).all(|segment| {
-                            let (ax, ay) = segment[0];
-                            let (bx, by) = segment[1];
-                            let dx = bx - ax;
-                            let dy = by - ay;
-                            let t = (((x + 8. - ax) * dx + (y + 9. - ay) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-                            (x + 8. - ax - t * dx).hypot(y + 9. - ay - t * dy) >= 10.
-                        })
-                    })
-                    && positions.iter().zip(&half_widths).all(|(&(node_x, node_y), half)| {
-                        (x + 8. - node_x).abs() >= half + 12. || (y + 9. - node_y).abs() >= 22.
-                    })
-            };
-            if !clear(*marker) {
-                for candidate in route.windows(2).flat_map(|segment| {
-                    [0.5, 0.3, 0.7, 0.2, 0.8].map(|t| {
-                        (
-                            segment[0].0 + (segment[1].0 - segment[0].0) * t - 8.,
-                            segment[0].1 + (segment[1].1 - segment[0].1) * t - 9.,
-                        )
-                    })
-                }) {
-                    if clear(candidate) {
-                        *marker = candidate;
-                        break;
-                    }
-                }
-            }
-            occupied.push(*marker);
-        }
-    }
-    diagram = diagram.child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let scale: f32 = f32::from(bounds.size.width) / width;
-                let scaled = |(x, y): (f32, f32)| (x * scale, y * scale);
-                if sequence {
-                    for &(x, y) in &points {
-                        stroke(window, &[scaled((x, y)), scaled((x, height))], border, bounds.origin);
-                    }
-                }
-                for route in &routes {
-                    let end = route.len() - 1;
-                    stroke(window, &route[..end].iter().copied().map(scaled).collect::<Vec<_>>(), color, bounds.origin);
-                    arrow(window, scaled(route[end - 1]), scaled(route[end]), color, bounds.origin);
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full(),
-    );
-    for (i, &(x, y)) in positions.iter().enumerate() {
-        diagram = diagram.child(
-            div()
-                .absolute()
-                .left(relative((x - half_widths[i]) / width))
-                .top(relative((y - 10.) / height))
-                .w(relative(half_widths[i] * 2. / width))
-                .h(relative(20. / height))
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(theme.elevated)
-                .border_1()
-                .border_color(border)
-                .child(captions[i].clone()),
-        );
-    }
-    for (i, (x, y)) in markers.into_iter().enumerate() {
-        diagram = diagram.child(
-            div()
-                .absolute()
-                .left(relative(x / width))
-                .top(relative(y / height))
-                .bg(theme.background)
-                .text_color(theme.text)
-                .px(px(2.))
-                .child((i + 1).to_string()),
-        );
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(HorizontalPreview { id: id.into(), content: diagram, track: theme.border, thumb: theme.text })
-        .children(
-            nodes.into_iter().enumerate().map(|(i, (key, label))| div().child(format!("#{}  {key}: {label}", i + 1))),
-        )
-        .children(
-            edges.into_iter().enumerate().map(|(i, edge)| {
-                div().min_w_0().child(format!("{}  {} → {}  {}", i + 1, edge.from, edge.to, edge.label))
-            }),
-        )
-}
-
 pub fn render(
     viz: Viz,
     theme: &Theme,
@@ -441,382 +383,33 @@ pub fn render(
     font_scale: f32,
     media: impl FnOnce(bool, String, String, String) -> AnyElement,
 ) -> AnyElement {
-    let body = match viz {
-        Viz::Media { video, path, caption } => div().child(media(video, path, caption, id.clone())),
-        Viz::Table(rows) => table(rows, theme, &id, font_scale),
-        Viz::Bar(rows) => {
-            let min = rows.iter().map(|r| r.2).fold(0., f64::min);
-            let max = rows.iter().map(|r| r.2).fold(0., f64::max);
-            let scale = min.abs().max(max.abs()).max(f64::MIN_POSITIVE);
-            let span = max / scale - min / scale;
-            let zero = if span == 0. { 0. } else { -min / scale / span };
-            div().flex().flex_col().gap(px(4.)).when(rows.is_empty(), |d| d.child("No values")).children(
-                rows.into_iter().map(|(label, raw, value)| {
-                    let fraction = if span == 0. { 0. } else { value / scale / span };
-                    div().flex().flex_col().child(format!("{label}: {raw}")).child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(14.))
-                            .bg(theme.elevated)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(relative((zero + fraction.min(0.)) as f32))
-                                    .w(relative(fraction.abs() as f32))
-                                    .h_full()
-                                    .bg(if value < 0. { theme.red } else { theme.accent }),
-                            )
-                            .child(div().absolute().left(relative(zero as f32)).w(px(1.)).h_full().bg(theme.text)),
-                    )
-                }),
-            )
-        }
-        Viz::Pie(rows) => {
-            let colors = palette(theme);
-            let scale = rows.iter().map(|r| r.2).fold(0., f64::max);
-            let sum: f64 = if scale > 0. { rows.iter().map(|r| r.2 / scale).sum() } else { 0. };
-            let fractions: Vec<_> = rows.iter().map(|r| if sum > 0. { r.2 / scale / sum } else { 0. }).collect();
-            let bg = theme.elevated;
-            let separator = theme.background;
-            let mut start = -std::f64::consts::FRAC_PI_2;
-            let markers: Vec<_> = fractions
-                .iter()
-                .enumerate()
-                .filter_map(|(i, f)| {
-                    let sweep = f * std::f64::consts::TAU;
-                    let angle = start + sweep / 2.;
-                    start += sweep;
-                    let radius = if *f < 0.065 { 93. } else { 55. };
-                    (*f > 0. && (*f >= 0.025 || fractions.len() <= 8))
-                        .then(|| (i + 1, 104. + radius * angle.cos() as f32, 104. + radius * angle.sin() as f32))
-                })
-                .collect();
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div().flex().justify_center().child(
-                        div()
-                            .relative()
-                            .w(px(208.))
-                            .h(px(208.))
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        let width: f32 = bounds.size.width.into();
-                                        let radius = (width / 2. - 4.).clamp(0., 80.);
-                                        let center = (width / 2., 104.);
-                                        let mut start = -std::f64::consts::FRAC_PI_2;
-                                        let values = if sum == 0. { vec![1.] } else { fractions.clone() };
-                                        for (i, f) in values.into_iter().enumerate() {
-                                            if f == 0. {
-                                                continue;
-                                            }
-                                            let sweep = f * std::f64::consts::TAU;
-                                            let steps = (sweep * 32.).ceil() as usize;
-                                            let mut path = PathBuilder::fill();
-                                            let p = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-                                            path.move_to(p(center.0, center.1));
-                                            for step in 0..=steps {
-                                                let angle = start + sweep * step as f64 / steps as f64;
-                                                path.line_to(p(
-                                                    center.0 + radius * angle.cos() as f32,
-                                                    center.1 + radius * angle.sin() as f32,
-                                                ));
-                                            }
-                                            path.close();
-                                            if let Ok(path) = path.build() {
-                                                window.paint_path(
-                                                    path,
-                                                    if sum == 0. { bg } else { colors[i % colors.len()] },
-                                                );
-                                            }
-                                            if sum > 0. {
-                                                stroke(
-                                                    window,
-                                                    &[
-                                                        center,
-                                                        (
-                                                            center.0 + radius * start.cos() as f32,
-                                                            center.1 + radius * start.sin() as f32,
-                                                        ),
-                                                    ],
-                                                    separator,
-                                                    bounds.origin,
-                                                );
-                                            }
-                                            if sum > 0. && f < 0.065 {
-                                                let angle = start + sweep / 2.;
-                                                let (x, y) = (angle.cos() as f32, angle.sin() as f32);
-                                                stroke(
-                                                    window,
-                                                    &[
-                                                        (center.0 + x * 78., center.1 + y * 78.),
-                                                        (center.0 + x * 90., center.1 + y * 90.),
-                                                    ],
-                                                    separator,
-                                                    bounds.origin,
-                                                );
-                                            }
-                                            start += sweep;
-                                        }
-                                    },
-                                )
-                                .size_full(),
-                            )
-                            .children(markers.into_iter().map(|(i, x, y)| {
-                                div()
-                                    .absolute()
-                                    .left(px(x - 9.))
-                                    .top(px(y - 9.))
-                                    .bg(theme.background)
-                                    .text_color(theme.text)
-                                    .px(px(2.))
-                                    .child(i.to_string())
-                            })),
-                    ),
-                )
-                .when(sum == 0., |d| d.child("Total is zero"))
-                .when(sum > 0., |d| d.child("Clockwise from top"))
-                .children(rows.into_iter().enumerate().map(|(i, (label, raw, _))| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().w(px(10.)).h(px(10.)).bg(colors[i % colors.len()]))
-                        .child(format!("{}. {label}: {raw}", i + 1))
-                }))
-        }
-        Viz::Line(rows) => {
-            let colors = palette(theme);
-            let values: Vec<Vec<f64>> =
-                rows.iter().skip(1).map(|r| r[1..].iter().map(|v| v.trim().parse().unwrap_or(0.)).collect()).collect();
-            let min = values.iter().flatten().copied().fold(0., f64::min);
-            let max = values.iter().flatten().copied().fold(0., f64::max);
-            let scale = min.abs().max(max.abs()).max(f64::MIN_POSITIVE);
-            let span = max / scale - min / scale;
-            let border = theme.border;
-            let series = rows[0].len() - 1;
-            let x_labels: Vec<_> = rows.iter().skip(1).map(|row| row[0].clone()).collect();
-            let axis_label = |value: f64| {
-                if value != 0. && !(0.0001..1000000000.).contains(&value.abs()) {
-                    format!("{value:e}")
-                } else {
-                    value.to_string()
-                }
-            };
-            div()
-                .flex()
-                .flex_col()
-                .child(axis_label(max))
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            let w: f32 = bounds.size.width.into();
-                            let y = |v: f64| {
-                                if span == 0. {
-                                    80.
-                                } else {
-                                    4. + 152. * (1. - (v / scale - min / scale) / span) as f32
-                                }
-                            };
-                            stroke(window, &[(0., y(0.)), (w, y(0.))], border, bounds.origin);
-                            for i in 0..series {
-                                let points: Vec<_> = values
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(j, row)| {
-                                        (
-                                            4. + (w - 8.).max(0.) * j as f32
-                                                / values.len().saturating_sub(1).max(1) as f32,
-                                            y(row[i]),
-                                        )
-                                    })
-                                    .collect();
-                                if i == 0 {
-                                    stroke(window, &points, colors[0], bounds.origin);
-                                }
-                                for segment in points.windows(2).filter(|_| i != 0) {
-                                    let (a, b) = (segment[0], segment[1]);
-                                    let length = (b.0 - a.0).hypot(b.1 - a.1);
-                                    let dash = 3. + i as f32 * 2.;
-                                    let gap = if i == 0 { 0. } else { 4. };
-                                    let mut offset = 0.;
-                                    while offset < length {
-                                        let at = |distance: f32| {
-                                            let t = distance.min(length) / length;
-                                            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
-                                        };
-                                        stroke(
-                                            window,
-                                            &[at(offset), at(offset + dash)],
-                                            colors[i % colors.len()],
-                                            bounds.origin,
-                                        );
-                                        offset += dash + gap;
-                                    }
-                                }
-                                for (x, y) in points {
-                                    stroke(
-                                        window,
-                                        &[(x - 2., y), (x + 2., y)],
-                                        colors[i % colors.len()],
-                                        bounds.origin,
-                                    );
-                                }
-                            }
-                        },
-                    )
-                    .w_full()
-                    .h(px(162.)),
-                )
-                .child(axis_label(min))
-                .when(min < 0. && max > 0., |d| d.child("Horizontal baseline: 0"))
-                .when(x_labels.is_empty(), |d| d.child("No values"))
-                .when(x_labels.len() > 1, |d| {
-                    d.child(div().flex().justify_between().children(if x_labels.len() <= 3 {
-                        x_labels.clone()
-                    } else {
-                        vec![x_labels[0].clone(), x_labels[x_labels.len() - 1].clone()]
-                    }))
-                })
-                .when(x_labels.len() == 1, |d| d.child(x_labels[0].clone()))
-                .children(rows[0][1..].iter().enumerate().map(|(i, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div().flex_none().w(px(64.)).h(px(12.)).child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        let dash = 3. + i as f32 * 2.;
-                                        let gap = if i == 0 { 0. } else { 4. };
-                                        let mut x = 0.;
-                                        while x < 64. {
-                                            stroke(
-                                                window,
-                                                &[(x, 6.), ((x + dash).min(64.), 6.)],
-                                                colors[i % colors.len()],
-                                                bounds.origin,
-                                            );
-                                            x += dash + gap;
-                                        }
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                        )
-                        .child(label.clone())
-                }))
-                .child(table(rows, theme, &id, font_scale))
-        }
-        Viz::Graph(nodes, links) => graph(nodes, links, false, theme, &id, font_scale),
-        Viz::Sequence(nodes, links) => graph(nodes, links, true, theme, &id, font_scale),
-        Viz::Ui(w, h, shapes) => {
-            let color = theme.text;
-            let mut view = div()
-                .relative()
-                .w_full()
-                .max_w(px(w * font_scale))
-                .min_w(px(w * 0.8 * font_scale))
-                .aspect_ratio(w / h)
-                .text_size(px(11. * font_scale))
-                .overflow_hidden();
-            let mut rectangles = Vec::new();
-            for shape in shapes {
-                view = match shape {
-                    Shape::Rect(x, y, rw, rh, style) => {
-                        rectangles.push((x, y, rw, rh, style == "accent"));
-                        view.child(
-                            div()
-                                .absolute()
-                                .left(relative(x / w))
-                                .top(relative(y / h))
-                                .w(relative(rw / w))
-                                .h(relative(rh / h))
-                                .border_1()
-                                .border_color(theme.muted)
-                                .bg(match style.as_str() {
-                                    "accent" => theme.accent,
-                                    "surface" => theme.surface,
-                                    "muted" => theme.elevated,
-                                    _ => theme.background,
-                                }),
-                        )
-                    }
-                    Shape::Text(x, y, text) => {
-                        let on_accent = rectangles
-                            .iter()
-                            .rev()
-                            .find(|&&(rx, ry, rw, rh, _)| x >= rx && y >= ry && x < rx + rw && y < ry + rh)
-                            .is_some_and(|rect| rect.4);
-                        view.child(
-                            div()
-                                .absolute()
-                                .left(relative(x / w))
-                                .top(relative(y / h))
-                                .text_color(if on_accent { theme.on_accent } else { theme.text })
-                                .child(text),
-                        )
-                    }
-                    Shape::Line(x, y, x2, y2, head) => view.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |b, _, window, _| {
-                                let scale = f32::from(b.size.width) / w;
-                                if head {
-                                    arrow(window, (x * scale, y * scale), (x2 * scale, y2 * scale), color, b.origin)
-                                } else {
-                                    stroke(window, &[(x * scale, y * scale), (x2 * scale, y2 * scale)], color, b.origin)
-                                }
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    ),
-                    Shape::Circle(x, y, r) => view.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |b, _, window, _| {
-                                let scale = f32::from(b.size.width) / w;
-                                let points: Vec<_> = (0..=64)
-                                    .map(|i| {
-                                        let a = i as f32 * std::f32::consts::TAU / 64.;
-                                        ((x + r * a.cos()) * scale, (y + r * a.sin()) * scale)
-                                    })
-                                    .collect();
-                                stroke(window, &points, color, b.origin);
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    ),
-                };
-            }
-            div().child(HorizontalPreview { id, content: view.flex_none(), track: theme.border, thumb: theme.text })
-        }
+    let draw: Rc<dyn Fn(f32) -> Drawing> = match viz {
+        Viz::Media { video, path, caption } => return framed(media(video, path, caption, id)),
+        Viz::Table(rows) => return framed(table(rows, theme, &id, font_scale)),
+        Viz::Bar(rows) => Rc::new(move |room| viz_draw::bars(&rows, room)),
+        Viz::Pie(rows) => Rc::new(move |room| viz_draw::shares(&rows, room)),
+        Viz::Line(rows) => Rc::new(move |room| viz_draw::lines(&rows, room)),
+        Viz::Graph(nodes, edges) => Rc::new(move |room| viz_graph::graph(&nodes, &edges, room)),
+        Viz::Sequence(nodes, edges) => Rc::new(move |room| viz_draw::sequence(&nodes, &edges, room)),
+        Viz::Ui(width, _, shapes) => Rc::new(move |room| viz_draw::pixels(width, &shapes, room)),
+        Viz::Sketch(rows) => Rc::new(move |room| viz_draw::sketch(&rows, room)),
     };
-    div().py(px(2.)).min_w_0().w_full().child(body).into_any_element()
+    framed(Preview { id, inks: Rc::new(Inks::new(theme)), draw })
+}
+
+fn framed(body: impl IntoElement) -> AnyElement {
+    div().py(px(4.)).min_w_0().w_full().child(body).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn wide_series_table_keeps_first_and_last_values_visible_in_rows() {
-        let crate::viz::Viz::Line(rows) = crate::viz::parse(
-            "line\n|X|A|B|C|D|E|F|G|H|\n|Jan|1|2|3|4|5|6|7|8|\n|Feb|4|1|5|3|6|2|8|7|\n|Mar|2|3|4|5|6|7|8|9|",
+    fn wide_table_keeps_first_and_last_values_visible_in_rows() {
+        let crate::viz::Viz::Table(rows) = crate::viz::parse(
+            "table\n|X|A|B|C|D|E|F|G|H|\n|Jan|1|2|3|4|5|6|7|8|\n|Feb|4|1|5|3|6|2|8|7|\n|Mar|2|3|4|5|6|7|8|9|",
         )
         .unwrap() else {
-            panic!("expected line chart")
+            panic!("expected table")
         };
         let (compact, transposed) = super::table_rows(rows);
         assert!(transposed);

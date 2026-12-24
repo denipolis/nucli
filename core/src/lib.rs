@@ -14,6 +14,8 @@ pub mod theme;
 pub mod uplink;
 
 pub mod viz;
+pub mod viz_draw;
+pub mod viz_graph;
 pub mod viz_media;
 pub mod viz_view;
 pub mod working;

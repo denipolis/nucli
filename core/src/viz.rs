@@ -8,6 +8,22 @@ pub enum Viz {
     Graph(Vec<(String, String)>, Vec<Edge>),
     Sequence(Vec<(String, String)>, Vec<Edge>),
     Ui(f32, f32, Vec<Shape>),
+    Sketch(Vec<Row>),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Row {
+    Title(String),
+    Rule,
+    Cells(Vec<Vec<Part>>),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Part {
+    Text(String),
+    Button(String, bool),
+    Field(String),
+    Check(String, bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -42,6 +58,67 @@ fn cells(line: &str) -> Option<Vec<String>> {
         }
     }
     Some(result)
+}
+
+fn sketch_cells(line: &str) -> Vec<Vec<Part>> {
+    fn flush(text: &mut String, check: &mut Option<bool>, cell: &mut Vec<Part>) {
+        let word = std::mem::take(text).trim().to_string();
+        match check.take() {
+            Some(on) => cell.push(Part::Check(word, on)),
+            None if word.is_empty() => {}
+            None => cell.push(Part::Text(word)),
+        }
+    }
+    let mut row = vec![Vec::new()];
+    let mut text = String::new();
+    let mut check = None;
+    let mut chars = line.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let opens = c == '[' && line[..at].chars().next_back().is_none_or(|before| matches!(before, ' ' | '|' | ']'));
+        let close = opens.then(|| line[at..].find(']')).flatten();
+        match (c, close) {
+            ('\\', _) => text.extend(chars.next().map(|(_, c)| c)),
+            ('|', _) => {
+                flush(&mut text, &mut check, row.last_mut().unwrap());
+                row.push(Vec::new());
+            }
+            (_, Some(close)) => {
+                let cell = row.last_mut().unwrap();
+                flush(&mut text, &mut check, cell);
+                let inner = &line[at + 1..at + close];
+                match inner.trim() {
+                    "" => check = Some(false),
+                    "x" | "X" => check = Some(true),
+                    inner => cell.push(match (inner.strip_prefix('*'), inner.strip_prefix('_')) {
+                        (Some(label), _) => Part::Button(label.trim().into(), true),
+                        (_, Some(value)) => Part::Field(value.trim_end_matches('_').trim().into()),
+                        _ => Part::Button(inner.into(), false),
+                    }),
+                }
+                chars = line[..].char_indices();
+                chars.by_ref().take_while(|(index, _)| *index < at + close).for_each(drop);
+            }
+            _ => text.push(c),
+        }
+    }
+    flush(&mut text, &mut check, row.last_mut().unwrap());
+    row
+}
+
+fn sketch(body: &str) -> Option<Viz> {
+    let rows: Vec<_> = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.strip_prefix("# ") {
+            Some(title) => Row::Title(title.trim().into()),
+            None if line.len() >= 3 && line.chars().all(|c| c == '-') => Row::Rule,
+            None => Row::Cells(sketch_cells(line)),
+        })
+        .collect();
+    let fits = rows.iter().all(|row| !matches!(row, Row::Cells(cells) if cells.len() > 12));
+    (!rows.is_empty() && fits).then_some(Viz::Sketch(rows))
 }
 
 pub fn parse(body: &str) -> Option<Viz> {
@@ -122,6 +199,7 @@ pub fn parse(body: &str) -> Option<Viz> {
             }
             Some(if kind == "graph" { Viz::Graph(nodes, edges) } else { Viz::Sequence(nodes, edges) })
         }
+        "ui" if !lines.clone().next()?.starts_with("size ") => sketch(body),
         "ui" => {
             let mut size = lines.next()?.split_whitespace();
             if size.next()? != "size" {
@@ -239,6 +317,26 @@ mod tests {
             assert_eq!(edges[1], Edge { from: "b".into(), to: "a".into(), label: "reply".into() });
             assert_eq!(edges[2].from, edges[2].to);
         }
+    }
+
+    #[test]
+    fn reads_sketch_rows() {
+        let part = |text: &str| Part::Text(text.into());
+        assert_eq!(
+            parse(
+                "ui\n# Garden\nBed | [_North bed]\n\n[x] Every day [ ] Never\n---\n[*Water now] [Skip]\nlist[0] \\| all"
+            ),
+            Some(Viz::Sketch(vec![
+                Row::Title("Garden".into()),
+                Row::Cells(vec![vec![part("Bed")], vec![Part::Field("North bed".into())]]),
+                Row::Cells(vec![vec![Part::Check("Every day".into(), true), Part::Check("Never".into(), false)]]),
+                Row::Rule,
+                Row::Cells(vec![vec![Part::Button("Water now".into(), true), Part::Button("Skip".into(), false)]]),
+                Row::Cells(vec![vec![part("list[0] | all")]]),
+            ]))
+        );
+        assert_eq!(parse("ui"), None);
+        assert!(matches!(parse("ui\n[open | ü [é]"), Some(Viz::Sketch(_))));
     }
 
     #[test]
