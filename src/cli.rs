@@ -6,7 +6,7 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-pub(crate) const COMMANDS: [&str; 17] = [
+pub(crate) const COMMANDS: [&str; 18] = [
     "help",
     "tabs",
     "projects",
@@ -24,6 +24,7 @@ pub(crate) const COMMANDS: [&str; 17] = [
     "notes",
     "idea",
     crate::nucleus::visualization::STDIO_COMMAND,
+    crate::heartbeat::GUARD,
 ];
 
 pub enum Launch {
@@ -66,6 +67,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
                 crate::nucleus::visualization::serve(std::io::stdin().lock(), std::io::stdout().lock()).is_err(),
             );
         }
+        Some(crate::heartbeat::GUARD) => return crate::heartbeat::guard(&args[1..]),
         Some("--version" | "-V") => {
             println!("nucli {}", env!("CARGO_PKG_VERSION"));
             return 0;

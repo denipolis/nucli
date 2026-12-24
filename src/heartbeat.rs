@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
@@ -14,7 +14,13 @@ use crate::terminal::Launch;
 
 const MOST: u32 = 4;
 const MARGIN: Duration = Duration::from_secs(5);
-const ANSWER: Duration = Duration::from_secs(60);
+const ANSWER: Duration = Duration::from_secs(20);
+#[cfg(unix)]
+const GRACE: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x08000000;
+pub const GUARD: &str = "heartbeat-guard";
+const SETTINGS: &str = r#"{"disableAllHooks":true,"env":{"CLAUDE_CODE_MAX_OUTPUT_TOKENS":"1"}}"#;
 const PROMPT: &str = "Reply with one word: ok. Do not use tools.";
 
 pub struct Heartbeat {
@@ -63,7 +69,7 @@ impl Heartbeat {
 
     fn command(&self, conversation: String, model: String, effort: Option<String>) -> Option<Launch> {
         let settings = crate::paths::cache_dir().join("heartbeat.json");
-        crate::paths::write_atomic(&settings, br#"{"disableAllHooks":true}"#).ok()?;
+        crate::paths::write_atomic(&settings, SETTINGS.as_bytes()).ok()?;
         let mut spec = self.spec.clone();
         let configured = spec.model.take().or_else(|| spec.profile.as_ref().map(|profile| profile.model.clone()));
         spec.model = Some(configured.filter(|own| own.starts_with(&model)).unwrap_or(model));
@@ -102,19 +108,64 @@ fn read_tokens(line: &str) -> Option<u64> {
 
 fn stop(child: &mut Child) {
     #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGTERM);
+    {
+        let group = -(child.id() as i32);
+        unsafe { libc::kill(group, libc::SIGTERM) };
+        let asked = std::time::Instant::now();
+        while asked.elapsed() < GRACE && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        unsafe { libc::kill(group, libc::SIGKILL) };
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+        let mut command = Command::new("taskkill");
+        command.args(["/T", "/F", "/PID", &child.id().to_string()]);
+        std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
+        let _ = command.output();
     }
     let _ = child.wait();
 }
 
+fn isolate(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, NO_WINDOW);
+}
+
+fn watch(command: &mut Command, mut parent: impl Read + Send + 'static, limit: Duration) -> Option<u64> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    isolate(command);
+    let mut child = command.spawn().ok()?;
+    let output = child.stdout.take()?;
+    let (answer, answered) = mpsc::channel();
+    let gone = answer.clone();
+    std::thread::spawn(move || {
+        let read = BufReader::new(output).lines().map_while(Result::ok).find_map(|line| read_tokens(&line));
+        let _ = answer.send(read);
+    });
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut parent, &mut std::io::sink());
+        let _ = gone.send(None);
+    });
+    let read = answered.recv_timeout(limit).ok().flatten();
+    stop(&mut child);
+    read
+}
+
+pub fn guard(args: &[String]) -> i32 {
+    let Some((program, args)) = args.split_first() else { return 2 };
+    let read = watch(Command::new(program).args(args), std::io::stdin(), ANSWER);
+    if let Some(read) = read {
+        println!("{read}");
+    }
+    0
+}
+
 fn send(launch: Launch) -> Option<u64> {
-    let mut command = Command::new(&launch.program);
-    command.args(&launch.args).current_dir(&launch.cwd);
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.arg(GUARD).arg(&launch.program).args(&launch.args).current_dir(&launch.cwd);
     if launch.clear_env {
         command.env_clear();
     }
@@ -122,19 +173,13 @@ fn send(launch: Launch) -> Option<u64> {
         command.env_remove(key);
     }
     command.envs(launch.env.iter().map(|(key, value)| (key, value)));
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().ok()?;
-    let output = child.stdout.take()?;
-    let (answer, answered) = mpsc::channel();
-    std::thread::spawn(move || {
-        let read = BufReader::new(output).lines().map_while(Result::ok).find_map(|line| read_tokens(&line));
-        let _ = answer.send(read);
-    });
-    let read = answered.recv_timeout(ANSWER).ok().flatten();
-    stop(&mut child);
-    read
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    isolate(&mut command);
+    let mut guard = command.spawn().ok()?;
+    let alive = guard.stdin.take();
+    let output = guard.wait_with_output().ok()?;
+    drop(alive);
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
 impl Session {
@@ -246,6 +291,25 @@ mod tests {
             assert!(command.contains(part), "{part} in {command}");
         }
         assert!(launch.env.iter().any(|(name, value)| name == "CLAUDE_CODE_PROMPT_CACHE_TTL" && value == "1h"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_guarded_ping_ends_at_the_answer_when_nucli_is_gone_and_after_its_time() {
+        let run = |script: &str, parent: std::process::ChildStdout, limit: u64| {
+            let start = std::time::Instant::now();
+            let read = watch(Command::new("sh").args(["-c", script]), parent, Duration::from_secs(limit));
+            assert!(start.elapsed() < Duration::from_secs(10), "{script}");
+            read
+        };
+        let parent = |script: &str| {
+            Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap().stdout.unwrap()
+        };
+        let answer =
+            r#"echo '{"event":{"type":"message_start","message":{"usage":{"cache_read_input_tokens":7}}}}'; sleep 30"#;
+        assert_eq!(run(answer, parent("sleep 20"), 15), Some(7));
+        assert_eq!(run("sleep 30", parent("true"), 15), None);
+        assert_eq!(run("trap '' TERM; sleep 30", parent("sleep 20"), 1), None);
     }
 
     #[test]

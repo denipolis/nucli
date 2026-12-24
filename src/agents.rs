@@ -84,10 +84,10 @@ impl CacheTime {
 
     pub fn note(self) -> &'static str {
         match self {
-            CacheTime::Short => "Good when agents seldom wait",
-            CacheTime::ShortKept => "Cheapest: covers builds and tests of up to 20 minutes",
-            CacheTime::Long => "Good when agents often wait over 20 minutes",
-            CacheTime::LongKept => "Good for waits of one to four hours",
+            CacheTime::Short => "Agents seldom wait",
+            CacheTime::ShortKept => "Cheapest: waits up to 20 min",
+            CacheTime::Long => "Often waits over 20 min",
+            CacheTime::LongKept => "Waits of 1 to 4 hours",
         }
     }
 
