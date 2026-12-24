@@ -762,6 +762,7 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         visualization = crate::nucleus::visualization::arguments(profile, &spec.cwd, &executable, cache);
     }
     let log = spec.profile.as_ref().map(crate::antigravity::log_arguments).unwrap_or_default();
+    let own = |profile: &AgentProfile| [crate::pi::arguments(profile), crate::claude::arguments(profile)].concat();
     let extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| {
@@ -776,7 +777,7 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         .into_iter()
         .chain(visualization)
         .chain(log)
-        .chain(spec.profile.as_ref().filter(|_| spec.kind == Kind::Agent).map(crate::pi::arguments).unwrap_or_default())
+        .chain(spec.profile.as_ref().filter(|_| spec.kind == Kind::Agent).map(own).unwrap_or_default())
         .chain(model)
         .chain(extra)
         .chain(more.iter().cloned())
@@ -927,14 +928,15 @@ mod tests {
             assert!(
                 args[..3] == ["/C", "claude", "--allowedTools"]
                     && args[3].starts_with("Bash(nucli:*),Bash(")
-                    && args[4..] == ["--disallowedTools", "ListAgents", "--model", "opus", "--session-id", "id"],
+                    && args[4..7] == ["--disallowedTools", "ListAgents", "--settings"]
+                    && args[8..] == ["--model", "opus", "--session-id", "id"],
                 "{args:?}"
             );
         } else {
             assert!(
                 line.contains("exec 'claude' '--allowedTools' 'Bash(nucli:*),Bash(/")
-                    && line
-                        .ends_with(":*)' '--disallowedTools' 'ListAgents' '--model' 'opus' '--session-id' 'id' 'go'"),
+                    && line.contains(":*)' '--disallowedTools' 'ListAgents' '--settings' '/")
+                    && line.ends_with("claude-settings.json' '--model' 'opus' '--session-id' 'id' 'go'"),
                 "{line}"
             );
         }

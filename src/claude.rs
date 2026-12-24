@@ -8,7 +8,23 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use crate::agents::{AgentKind, AgentProfile};
 use crate::history;
+
+const SETTINGS: &str = r#"{"showThinkingSummaries":true}"#;
+
+pub fn arguments(profile: &AgentProfile) -> Vec<String> {
+    if profile.kind() != Some(AgentKind::Claude) || profile.arguments.contains("--settings") {
+        return Vec::new();
+    }
+    let path = crate::paths::cache_dir().join("claude-settings.json");
+    if fs::read_to_string(&path).ok().as_deref() != Some(SETTINGS)
+        && crate::paths::write_atomic(&path, SETTINGS.as_bytes()).is_err()
+    {
+        return Vec::new();
+    }
+    vec!["--settings".into(), path.to_string_lossy().into_owned()]
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaudeProcess {
@@ -259,6 +275,20 @@ mod tests {
         fs::write(path, text).unwrap();
         let file = File::options().write(true).open(path).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+
+    #[test]
+    fn asks_for_thoughts_unless_the_agent_has_its_own_settings() {
+        let profile = |executable: &str, arguments: &str| AgentProfile {
+            executable: executable.into(),
+            arguments: arguments.into(),
+            ..Default::default()
+        };
+        let asked = arguments(&profile("claude", "--verbose"));
+        assert_eq!(asked[0], "--settings");
+        assert_eq!(fs::read_to_string(&asked[1]).unwrap(), SETTINGS);
+        assert!(arguments(&profile("claude", "--settings mine.json")).is_empty());
+        assert!(arguments(&profile("codex", "")).is_empty());
     }
 
     #[test]
