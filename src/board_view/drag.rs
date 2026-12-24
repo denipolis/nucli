@@ -521,13 +521,13 @@ fn start(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Co
     let Some(state) = view.state(cx) else { return };
     let default = nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
     let mut profiles = nucleus::offered(&view.workspace, cx);
-    profiles.sort_by_key(|profile| Some(&profile.name) != default.as_ref());
+    profiles.sort_by_key(|profile| Some(&profile.id) != default.as_ref());
     let mut items = Vec::new();
     for project in state.all_projects().filter(|project| !project.is_scratch()) {
         for profile in &profiles {
             let (key, source) = (card.key.clone(), card.column);
             let path = project.path.to_string_lossy().to_string();
-            let profile_name = profile.name.clone();
+            let profile_name = format!("id:{}", profile.id);
             items.push(
                 palette::Item::new(
                     format!("Start {} in {}", profile.name, project.display_name()),

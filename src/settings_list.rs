@@ -302,7 +302,7 @@ pub fn reach(path: &str, layer: Layer) -> Reach {
 fn agents(first: &str, cx: &App) -> Vec<(String, Value)> {
     let profiles = settings::get(cx).offered();
     std::iter::once((first.to_string(), Value::Null))
-        .chain(profiles.map(|profile| (profile.name.clone(), Value::String(profile.name.clone()))))
+        .chain(profiles.map(|profile| (profile.name.clone(), Value::String(profile.id.clone()))))
         .collect()
 }
 

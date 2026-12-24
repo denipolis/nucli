@@ -1021,7 +1021,7 @@ impl Uplink {
         else {
             return;
         };
-        let launcher = match settings.agents.iter().find(|profile| profile.name == launcher) {
+        let launcher = match crate::agents::find(settings.agents.iter(), launcher) {
             _ if panel => Launcher::Terminal,
             Some(profile) => Launcher::Agent(profile.clone()),
             None => match settings.shells.iter().find(|shell| shell.name == launcher) {
@@ -1338,7 +1338,7 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         info: session.agent_info.clone(),
         limited: session.limited_until(),
         chat: session.chat.capable,
-        profile: session.profile.clone(),
+        profile: session.agent_label().map(String::from),
         nucleus: session.nucleus,
         supervised: session.supervised,
         parent: session.subagent.as_ref().map(|link| link.parent.clone()),

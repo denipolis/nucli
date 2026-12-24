@@ -3,7 +3,6 @@ use serde_json::{Map, Value};
 
 use crate::agents::AgentProfile;
 use crate::settings;
-use crate::store;
 
 const KEY: &str = "agents";
 
@@ -16,57 +15,59 @@ fn save(entries: Vec<Value>, cx: &mut App) -> bool {
     settings::set(None, &[KEY], Value::Array(entries), cx)
 }
 
-fn position(entries: &[Value], name: &str) -> Option<usize> {
-    entries.iter().position(|entry| entry["name"] == name)
+fn position(entries: &[Value], id: &str) -> Option<usize> {
+    entries.iter().position(|entry| entry["id"] == id)
 }
 
 pub fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     let base = if base.trim().is_empty() { "agent" } else { base.trim() };
-    let stem = match base.rsplit_once('-') {
+    let spaced = base.contains(|letter: char| letter == ' ' || letter.is_uppercase());
+    let separator = if spaced { ' ' } else { '-' };
+    let stem = match base.rsplit_once(separator) {
         Some((stem, number)) if !stem.is_empty() && number.parse::<u32>().is_ok() => stem,
         _ => base,
     };
     std::iter::once(base.to_string())
-        .chain((2..).map(|number| format!("{stem}-{number}")))
+        .chain((2..).map(|number| format!("{stem}{separator}{number}")))
         .find(|name| !taken(name))
         .unwrap_or_default()
 }
 
-pub fn name_error(agents: &[AgentProfile], own: &str, name: &str) -> Option<&'static str> {
+pub fn name_error(agents: &[AgentProfile], id: &str, name: &str) -> Option<&'static str> {
     let name = name.trim();
+    let own = |agent: &AgentProfile| agent.id == id;
     if name.is_empty() {
         Some("A name cannot be empty")
-    } else if name != own && agents.iter().any(|agent| agent.name == name) {
+    } else if !agents.iter().any(|agent| own(agent) && agent.name == name)
+        && agents.iter().any(|agent| !own(agent) && agent.name == name)
+    {
         Some("Another agent has this name")
     } else {
         None
     }
 }
 
-pub fn rename(from: &str, to: &str, cx: &mut App) -> bool {
+pub fn rename(id: &str, to: &str, cx: &mut App) -> bool {
     let to = to.trim();
-    if from == to || name_error(&settings::get(cx).agents, from, to).is_some() {
-        return false;
-    }
-    if !settings::rename_agent(from, to, cx) {
-        return false;
-    }
-    store::store(cx).update(cx, |store, cx| store.rename_agent(from, to, cx));
-    crate::usage_board::rename(from, to, cx);
-    true
+    let agents = &settings::get(cx).agents;
+    let same = agents.iter().any(|agent| agent.id == id && agent.name == to);
+    !same && name_error(agents, id, to).is_none() && change(id, "name", to.into(), cx)
 }
 
 pub fn add(mut entry: Map<String, Value>, at: usize, cx: &mut App) -> Option<String> {
     let mut entries = entries(cx);
     let name = free_name(entry.get("name").and_then(Value::as_str).unwrap_or_default(), |name| {
-        position(&entries, name).is_some()
+        entries.iter().any(|entry| entry["name"] == name)
     });
-    entry.insert("name".into(), name.clone().into());
+    entry.insert("name".into(), name.into());
+    let kept = entry.get("id").and_then(Value::as_str).filter(|id| position(&entries, id).is_none());
+    let id = kept.map(String::from).unwrap_or_else(crate::agents::new_id);
+    entry.insert("id".into(), id.clone().into());
     entries.insert(at.min(entries.len()), Value::Object(entry));
-    if settings::get(cx).hides(&name) {
-        set_hidden(None, &name, false, cx);
+    if settings::get(cx).hides(&id) {
+        set_hidden(None, &id, false, cx);
     }
-    save(entries, cx).then_some(name)
+    save(entries, cx).then_some(id)
 }
 
 pub fn append(profile: &AgentProfile, cx: &mut App) -> Option<String> {
@@ -74,22 +75,24 @@ pub fn append(profile: &AgentProfile, cx: &mut App) -> Option<String> {
     add(entry, usize::MAX, cx)
 }
 
-pub fn duplicate(name: &str, cx: &mut App) -> Option<String> {
+pub fn duplicate(id: &str, cx: &mut App) -> Option<String> {
     let entries = entries(cx);
-    let index = position(&entries, name)?;
-    add(entries[index].as_object()?.clone(), index + 1, cx)
+    let index = position(&entries, id)?;
+    let mut copy = entries[index].as_object()?.clone();
+    copy.shift_remove("id");
+    add(copy, index + 1, cx)
 }
 
-pub fn remove(name: &str, cx: &mut App) -> Option<(usize, Map<String, Value>)> {
+pub fn remove(id: &str, cx: &mut App) -> Option<(usize, Map<String, Value>)> {
     let mut entries = entries(cx);
-    let index = position(&entries, name)?;
+    let index = position(&entries, id)?;
     let entry = entries.remove(index).as_object()?.clone();
     save(entries, cx).then_some((index, entry))
 }
 
-pub fn change(name: &str, key: &str, value: Value, cx: &mut App) -> bool {
+pub fn change(id: &str, key: &str, value: Value, cx: &mut App) -> bool {
     let mut entries = entries(cx);
-    let entry = position(&entries, name).and_then(|index| entries[index].as_object_mut());
+    let entry = position(&entries, id).and_then(|index| entries[index].as_object_mut());
     let Some(entry) = entry else { return false };
     let empty = match &value {
         Value::Null => true,
@@ -105,30 +108,30 @@ pub fn change(name: &str, key: &str, value: Value, cx: &mut App) -> bool {
     save(entries, cx)
 }
 
-pub fn change_variables(name: &str, change: impl FnOnce(&mut Map<String, Value>), cx: &mut App) -> bool {
+pub fn change_variables(id: &str, change: impl FnOnce(&mut Map<String, Value>), cx: &mut App) -> bool {
     let entries = entries(cx);
-    let Some(entry) = position(&entries, name).map(|index| &entries[index]) else { return false };
+    let Some(entry) = position(&entries, id).map(|index| &entries[index]) else { return false };
     let mut variables = entry["env"].as_object().cloned().unwrap_or_default();
     change(&mut variables);
-    self::change(name, "env", Value::Object(variables), cx)
+    self::change(id, "env", Value::Object(variables), cx)
 }
 
-pub fn shift(name: &str, target: &str, after: bool, cx: &mut App) -> bool {
+pub fn shift(id: &str, target: &str, after: bool, cx: &mut App) -> bool {
     let mut entries = entries(cx);
-    let Some(from) = position(&entries, name).filter(|_| name != target) else { return false };
+    let Some(from) = position(&entries, id).filter(|_| id != target) else { return false };
     let entry = entries.remove(from);
     let Some(to) = position(&entries, target) else { return false };
     entries.insert(if after { to + 1 } else { to }, entry);
     save(entries, cx)
 }
 
-pub fn set_hidden(workspace: Option<&str>, name: &str, hidden: bool, cx: &mut App) {
+pub fn set_hidden(workspace: Option<&str>, id: &str, hidden: bool, cx: &mut App) {
     settings::refresh(cx);
     let settings = workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, workspace));
     let mut names = settings.hidden_agents.clone();
-    names.retain(|known| known != name && settings.agents.iter().any(|agent| agent.name == *known));
+    names.retain(|known| known != id && settings.agent(known).is_some());
     if hidden {
-        names.push(name.into());
+        names.push(id.into());
     }
     let shared = &settings::get(cx).hidden_agents;
     let same = names.len() == shared.len() && names.iter().all(|name| shared.contains(name));
@@ -150,6 +153,7 @@ mod tests {
 
     fn agent(name: &str, executable: &str, config_dir: &str) -> AgentProfile {
         AgentProfile {
+            id: name.into(),
             name: name.into(),
             executable: executable.into(),
             config_dir: config_dir.into(),
@@ -165,6 +169,7 @@ mod tests {
         assert_eq!(name("claude-2"), "claude-3");
         assert_eq!(name("claude-garden"), "claude-garden-2");
         assert_eq!(name("codex"), "codex");
+        assert_eq!(free_name("Claude Code", |name| name == "Claude Code"), "Claude Code 2");
         assert_eq!(name(" "), "agent");
     }
 

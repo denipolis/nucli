@@ -85,7 +85,7 @@ impl Agents {
         let nucleus = &settings.nucleus;
         let allowed: Vec<AgentProfile> = settings
             .offered()
-            .filter(|profile| nucleus.agents.as_ref().is_none_or(|names| names.contains(&profile.name)))
+            .filter(|profile| nucleus.agents.as_ref().is_none_or(|names| names.contains(&profile.id)))
             .cloned()
             .collect();
         let own = workspace.nucleus.profile.clone();
@@ -100,33 +100,33 @@ impl Agents {
     }
 
     pub fn default_profile(&self) -> Option<&AgentProfile> {
-        self.allowed.iter().find(|profile| Some(&profile.name) == self.default.as_ref())
+        self.allowed.iter().find(|profile| Some(&profile.id) == self.default.as_ref())
     }
 
-    pub fn allows(&self, name: &str) -> bool {
-        self.allowed.iter().any(|profile| profile.name == name)
+    pub fn allows(&self, id: &str) -> bool {
+        self.allowed.iter().any(|profile| profile.id == id)
     }
 
     pub fn names(&self) -> String {
         self.allowed.iter().map(|profile| profile.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 
-    pub fn models_of(&self, name: &str) -> Option<&Vec<String>> {
-        self.models.get(name)
+    pub fn models_of(&self, id: &str) -> Option<&Vec<String>> {
+        self.models.get(id)
     }
 
-    pub fn tags(&self, name: &str) -> Vec<String> {
+    pub fn tags(&self, id: &str) -> Vec<String> {
         let mut tags = Vec::new();
-        if !self.allows(name) {
+        if !self.allows(id) {
             tags.push("not allowed".to_string());
         }
-        if self.default.as_deref() == Some(name) {
+        if self.default.as_deref() == Some(id) {
             tags.push("default".to_string());
         }
-        if self.own.as_deref() == Some(name) {
+        if self.own.as_deref() == Some(id) {
             tags.push("runs the Nucleus".to_string());
         }
-        if let Some(models) = self.models_of(name).filter(|_| self.allows(name)) {
+        if let Some(models) = self.models_of(id).filter(|_| self.allows(id)) {
             tags.push(format!("models {}", models.join(", ")));
         }
         tags
@@ -137,9 +137,9 @@ fn pick_default(preferred: [Option<&str>; 2], allowed: &[AgentProfile]) -> Optio
     preferred
         .into_iter()
         .flatten()
-        .find_map(|name| allowed.iter().find(|profile| profile.name == name))
+        .find_map(|id| allowed.iter().find(|profile| profile.id == id))
         .or(allowed.first())
-        .map(|profile| profile.name.clone())
+        .map(|profile| profile.id.clone())
 }
 
 pub fn agents_of(workspace: &str, cx: &App) -> Option<Agents> {
@@ -242,11 +242,11 @@ impl Store {
         let id = uuid::Uuid::new_v4().to_string();
         target.nucleus.starting = true;
         target.nucleus.launch = Some(id.clone());
-        target.nucleus.profile = Some(profile.name.clone());
+        target.nucleus.profile = Some(profile.id.clone());
         let saved = target.nucleus.saved.clone();
         let legacy = saved.as_ref().and_then(|tab| {
             let name = tab.profile.as_ref()?;
-            Some((profiles.iter().find(|profile| &profile.name == name)?.clone(), tab.conversation.clone()?))
+            Some((profiles.iter().find(|profile| &profile.id == name)?.clone(), tab.conversation.clone()?))
         });
         let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
@@ -353,7 +353,7 @@ impl Store {
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
         let name = target.nucleus.profile.as_ref().or(settings::of(cx, workspace).nucleus.profile.as_ref());
-        let profile = settings::get(cx).agents.iter().find(|item| Some(&item.name) == name).cloned();
+        let profile = settings::get(cx).agents.iter().find(|item| Some(&item.id) == name).cloned();
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
         }
@@ -370,7 +370,7 @@ impl Store {
         let Some(workspace) = self.nucleus_of(tab) else { return };
         let (id, ideas) = (workspace.id.clone(), workspace.nucleus.ideas.clone());
         let name = workspace.nucleus.profile.clone();
-        let Some(profile) = settings::get(cx).agents.iter().find(|item| Some(&item.name) == name.as_ref()).cloned()
+        let Some(profile) = settings::get(cx).agents.iter().find(|item| Some(&item.id) == name.as_ref()).cloned()
         else {
             return;
         };
@@ -407,7 +407,7 @@ impl Store {
         }
         let Some(saved) = target.nucleus.saved.as_ref() else { return };
         let name = target.nucleus.profile.as_ref().or(saved.profile.as_ref());
-        if let Some(profile) = profiles(cx).into_iter().find(|item| Some(&item.name) == name) {
+        if let Some(profile) = profiles(cx).into_iter().find(|item| Some(&item.id) == name) {
             self.start_nucleus(workspace, profile, None, cx);
         }
     }
@@ -785,7 +785,7 @@ pub fn runs_on(state: &Workspace, cx: &App) -> Option<String> {
 pub fn runs_claude(workspace: &str, cx: &App) -> bool {
     let store = store::store(cx).read(cx);
     let name = store.workspace(workspace).and_then(|state| runs_on(state, cx));
-    profiles(cx).iter().any(|profile| Some(&profile.name) == name.as_ref() && profile.has_cache_choice())
+    profiles(cx).iter().any(|profile| Some(&profile.id) == name.as_ref() && profile.has_cache_choice())
 }
 
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -794,7 +794,7 @@ pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         return;
     }
     let remembered = runs_on(state, cx);
-    match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
+    match profiles(cx).into_iter().find(|profile| Some(&profile.id) == remembered.as_ref()) {
         Some(profile) => start(view, profile, None, cx),
         None => choose(view, window, cx),
     }
@@ -832,7 +832,7 @@ pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Works
             return;
         }
         let remembered = view.state(cx).and_then(|state| runs_on(state, cx));
-        match profiles(cx).into_iter().find(|profile| Some(&profile.name) == remembered.as_ref()) {
+        match profiles(cx).into_iter().find(|profile| Some(&profile.id) == remembered.as_ref()) {
             Some(profile) if view.state(cx).is_some_and(|state| !state.nucleus.starting) => {
                 start(view, profile, Some(text), cx);
                 set_shown(view, true, window, cx);
@@ -851,7 +851,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     let profiles = offered(&view.workspace, cx);
     let remembered = view.state(cx).and_then(|state| runs_on(state, cx));
     let last = remembered.or(view.store(cx).last_agent.clone());
-    let initial = profiles.iter().position(|profile| Some(&profile.name) == last.as_ref()).unwrap_or(0);
+    let initial = profiles.iter().position(|profile| Some(&profile.id) == last.as_ref()).unwrap_or(0);
     let items = profiles
         .into_iter()
         .enumerate()
@@ -861,7 +861,7 @@ pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
                 let profile = profile.clone();
                 move |view, window, cx| {
                     let id = view.workspace.clone();
-                    let _ = switch(&id, &profile.name, cx);
+                    let _ = switch(&id, &format!("id:{}", profile.id), cx);
                     view.focus_current(window, cx);
                 }
             })
@@ -982,15 +982,14 @@ pub fn add_note(workspace: &str, text: String, position: Option<[f32; 2]>, side:
 }
 
 pub fn switch(workspace: &str, profile: &str, cx: &mut App) -> Result<(), String> {
-    let profile = profiles(cx)
-        .into_iter()
-        .find(|item| item.name == profile)
+    let profile = crate::agents::find(profiles(cx).iter(), profile)
+        .cloned()
         .ok_or_else(|| format!("There is no agent named {profile}."))?;
     let running = store::store(cx).read(cx).workspace(workspace).and_then(|state| state.nucleus.tab.clone());
     store::store(cx).update(cx, |store, cx| {
         let current = running.as_ref().and_then(|tab| store.session(tab)).map(|session| {
             let session = session.read(cx);
-            (session.profile.as_ref() == Some(&profile.name), session.is_running())
+            (session.profile.as_ref() == Some(&profile.id), session.is_running())
         });
         match current {
             Some((true, true)) => {}
@@ -1199,8 +1198,12 @@ mod tests {
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("n"));
         nucleus.tabs.open(Tab::Session("a".into()));
         assert_eq!(nucleus.shown_tab().map(String::as_str), Some("a"));
-        let profile =
-            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        let profile = |name: &str| AgentProfile {
+            id: name.into(),
+            name: name.into(),
+            executable: "claude".into(),
+            ..Default::default()
+        };
         let mut work = Workspace::new("Work");
         work.nucleus.profile = Some("claude-work".into());
         let settings = settings::Settings {
@@ -1235,8 +1238,12 @@ mod tests {
 
     #[test]
     fn defaults_to_the_profile_the_nucleus_runs_on() {
-        let profile =
-            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        let profile = |name: &str| AgentProfile {
+            id: name.into(),
+            name: name.into(),
+            executable: "claude".into(),
+            ..Default::default()
+        };
         let allowed = [profile("claude-work"), profile("claude-personal")];
         assert_eq!(pick_default([None, Some("claude-personal")], &allowed).as_deref(), Some("claude-personal"));
         assert_eq!(pick_default([None, Some("gone")], &allowed).as_deref(), Some("claude-work"));

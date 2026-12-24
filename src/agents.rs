@@ -25,6 +25,8 @@ pub fn command_name(executable: &str) -> String {
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 pub struct AgentProfile {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub executable: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -424,8 +426,9 @@ pub fn detect_agents() -> Vec<AgentProfile> {
                 return Vec::new();
             };
             let executable = if in_path.contains(dir) { name.to_string() } else { file.to_string_lossy().into_owned() };
-            variants(name, &executable, agent.profile_markers)
+            variants(name, agent.name, &executable, agent.profile_markers)
         })
+        .map(|profile| AgentProfile { id: new_id(), ..profile })
         .collect()
 }
 
@@ -433,8 +436,36 @@ pub fn executable(name: &str) -> Option<PathBuf> {
     search_directories(&login_path()).iter().find_map(|dir| executable_in(dir, name))
 }
 
-fn variants(name: &str, executable: &str, markers: &[&str]) -> Vec<AgentProfile> {
-    let plain = AgentProfile { name: name.into(), executable: executable.into(), ..Default::default() };
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn slug(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase()
+}
+
+pub fn find<'a>(profiles: impl Iterator<Item = &'a AgentProfile> + Clone, key: &str) -> Option<&'a AgentProfile> {
+    let by_id = |id: &str| profiles.clone().find(|profile| profile.id == id);
+    if let Some(id) = key.strip_prefix("id:") {
+        return by_id(id);
+    }
+    profiles
+        .clone()
+        .find(|profile| profile.name.eq_ignore_ascii_case(key))
+        .or_else(|| by_id(key))
+        .or_else(|| profiles.clone().find(|profile| slug(&profile.name) == slug(key)))
+}
+
+fn title(words: &str) -> String {
+    let capital = |word: &str| {
+        let mut letters = word.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>())
+    };
+    words.split('-').filter_map(capital).collect::<Vec<_>>().join(" ")
+}
+
+fn variants(name: &str, shown: &str, executable: &str, markers: &[&str]) -> Vec<AgentProfile> {
+    let plain = AgentProfile { name: shown.into(), executable: executable.into(), ..Default::default() };
     if markers.is_empty() {
         return vec![plain];
     }
@@ -457,7 +488,7 @@ fn variants(name: &str, executable: &str, markers: &[&str]) -> Vec<AgentProfile>
         .iter()
         .filter(|dir| **dir != default_dir)
         .map(|dir| AgentProfile {
-            name: dir[1..].to_string(),
+            name: format!("{shown} {}", title(&dir[default_dir.len() + 1..])),
             executable: executable.into(),
             config_dir: format!("~/{dir}"),
             ..Default::default()
@@ -553,6 +584,20 @@ pub fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_an_agent_by_name_slug_or_id() {
+        let profile = |id: &str, name: &str| AgentProfile { id: id.into(), name: name.into(), ..Default::default() };
+        let agents = [profile("claude-garden", "Claude Work"), profile("b", "Claude Code Personal")];
+        let found = |key: &str| find(agents.iter(), key).map(|agent| agent.id.as_str());
+        assert_eq!(found("claude work"), Some("claude-garden"));
+        assert_eq!(found("claude-work"), Some("claude-garden"));
+        assert_eq!(found("claude-garden"), Some("claude-garden"));
+        assert_eq!(found("claude-code-personal"), Some("b"));
+        assert_eq!(found("id:b"), Some("b"));
+        assert_eq!(found("id:Claude Work"), None);
+        assert_eq!(title("garden-shed"), "Garden Shed");
+    }
 
     #[test]
     fn a_cache_time_of_the_profile_wins_over_the_old_switch() {

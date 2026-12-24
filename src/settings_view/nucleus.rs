@@ -131,7 +131,7 @@ fn inherited(workspace: Option<&str>, path: &[&str], cx: &App) -> Value {
 
 pub fn all_names(cx: &App) -> Vec<String> {
     let agents = &settings::get(cx).agents;
-    agents.iter().filter(|profile| profile.is_launchable()).map(|profile| profile.name.clone()).collect()
+    agents.iter().filter(|profile| profile.is_launchable()).map(|profile| profile.id.clone()).collect()
 }
 
 pub fn allow(workspace: Option<&str>, name: &str, on: bool, cx: &mut App) {
@@ -165,7 +165,7 @@ pub fn agents(view: &WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Workspac
     let default = settings::value(sheet.scope(), &DEFAULT, cx);
     let shared_default = inherited(sheet.scope(), &DEFAULT, cx);
     for profile in profiles {
-        let name = profile.name.clone();
+        let name = profile.id.clone();
         let on = allowed.contains(&name);
         let differs = on != shared.contains(&name);
         let models = ["nucleus", "models", name.as_str()];
@@ -212,17 +212,18 @@ pub fn agents(view: &WorkspaceView, sheet: &mut Sheet, cx: &mut Context<Workspac
                 vec![menu::action(label, move |_, _, cx| star(workspace.as_deref(), &name, cx))]
             }
         };
-        let mut line = Row::new(row.clone(), name.clone(), control).glyph(glyph, color.color(theme.dark)).act(act({
-            let (workspace, name, open) = (workspace.clone(), name.clone(), picker.map(Picker::opener));
-            move |press, view, window, cx| match press {
-                Press::Open => _ = open.as_ref().map(|open| open(view, window, cx)),
-                Press::Toggle => allow(workspace.as_deref(), &name, !on, cx),
-                Press::Less => allow(workspace.as_deref(), &name, false, cx),
-                Press::More => allow(workspace.as_deref(), &name, true, cx),
-            }
-        }));
+        let mut line =
+            Row::new(row.clone(), profile.name.clone(), control).glyph(glyph, color.color(theme.dark)).act(act({
+                let (workspace, name, open) = (workspace.clone(), name.clone(), picker.map(Picker::opener));
+                move |press, view, window, cx| match press {
+                    Press::Open => _ = open.as_ref().map(|open| open(view, window, cx)),
+                    Press::Toggle => allow(workspace.as_deref(), &name, !on, cx),
+                    Press::Less => allow(workspace.as_deref(), &name, false, cx),
+                    Press::More => allow(workspace.as_deref(), &name, true, cx),
+                }
+            }));
         if sheet.workspace.is_none() {
-            for (id, title) in sheet.names.iter().filter(|(id, _)| apart(id, &profile.name, &all, cx)) {
+            for (id, title) in sheet.names.iter().filter(|(id, _)| apart(id, &profile.id, &all, cx)) {
                 line = line.icon(own(id.clone(), title, format!("{title} has its own"), sheet));
             }
         }

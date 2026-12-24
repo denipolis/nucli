@@ -91,15 +91,12 @@ fn header(
     let save = {
         let slot = slot.clone();
         move |text: String, cx: &mut App| {
-            let from = slot.name();
-            if agent_list::rename(&from, &text, cx) {
-                *slot.name.borrow_mut() = text.trim().into();
-            }
+            agent_list::rename(&slot.name(), &text, cx);
         }
     };
     let input = field(view, sheet, blank, save, window, cx);
     let typed = input.as_ref().map(|input| input.read(cx).text.clone()).unwrap_or_default();
-    let error = agent_list::name_error(&settings::get(cx).agents, &agent.name, &typed);
+    let error = agent_list::name_error(&settings::get(cx).agents, &agent.id, &typed);
     sheet.lines.push(Line {
         id: row,
         act: act(move |press, view, window, cx| {
@@ -118,11 +115,11 @@ fn header(
         Some(false) => Some((icons::WARNING, theme.orange)),
         None => None,
     };
-    let hidden = settings::get(cx).hides(&agent.name);
-    let default = super::is_default(&agent.name, cx) && !hidden;
+    let hidden = settings::get(cx).hides(&agent.id);
+    let default = super::is_default(&agent.id, cx) && !hidden;
     type Run = fn(&mut WorkspaceView, &str, &mut Window, &mut Context<WorkspaceView>);
     let button = |id: &'static str, glyph: &'static str, tip: &'static str, on: bool, run: Run| {
-        let name = agent.name.clone();
+        let name = agent.id.clone();
         icon(id, glyph, tip, &theme)
             .px(px(if narrow { 5.0 } else { 7.0 }))
             .when(on, |this| this.text_color(theme.accent))
@@ -527,7 +524,7 @@ impl Details<'_> {
         let Some(kind) = agent.kind().map(|kind| kind.agent()) else { return };
         let Some(folder) = kind.config else { return };
         sheet.heading("Account", Vec::new());
-        let twin = settings::get(cx).agents.iter().find(|other| other.name != agent.name && other.same_account(agent));
+        let twin = settings::get(cx).agents.iter().find(|other| other.id != agent.id && other.same_account(agent));
         let twin = twin.map(|other| format!("Same account as {}", other.name));
         let fresh = agent.data_dir().is_some_and(|dir| programs::has_folder(&dir, cx) == Some(false));
         let fresh = fresh.then(|| "New folder: sign in when it starts".to_string());
@@ -686,7 +683,7 @@ impl Details<'_> {
         }
         sheet.heading("Nucleus", Vec::new());
         let allowed = nucleus::names(&settings::value(None, &["nucleus", "agents"], cx), &nucleus::all_names(cx));
-        let on = allowed.contains(&agent.name);
+        let on = allowed.contains(&agent.id);
         let slot = self.slot.clone();
         let store = move |on: bool, cx: &mut App| nucleus::allow(None, &slot.name(), on, cx);
         let toggle = switch("agents-nucleus", on, !on, sheet.grid, &theme).on_click({
@@ -698,7 +695,7 @@ impl Details<'_> {
             Press::More => store(true, cx),
             Press::Open | Press::Toggle => store(!on, cx),
         }));
-        let row = row.when(settings::get(cx).hides(&agent.name), |row| {
+        let row = row.when(settings::get(cx).hides(&agent.id), |row| {
             remark(row, "Not while the agent is off", theme.faint, sheet.grid)
         });
         sheet.push(row, cx);

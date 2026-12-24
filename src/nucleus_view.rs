@@ -922,7 +922,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                     .into_iter()
                     .map(|(name, _)| name)
                     .collect(),
-                false => nucleus::profiles(cx).into_iter().map(|item| item.name).collect(),
+                false => nucleus::profiles(cx).into_iter().map(|item| item.id).collect(),
             };
             let remembered = profile.filter(|name| known.contains(name));
             match remembered {
@@ -933,8 +933,11 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                     .flex()
                     .gap(px(12.0))
                     .child(
-                        button("nucleus-start", format!("{} start with {name}", icons::RUN))
-                            .on_click(cx.listener(|view, _, window, cx| nucleus::restart(view, true, window, cx))),
+                        button(
+                            "nucleus-start",
+                            format!("{} start with {}", icons::RUN, crate::settings::get(cx).agent_name(&name)),
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| nucleus::restart(view, true, window, cx))),
                     )
                     .child(
                         div()

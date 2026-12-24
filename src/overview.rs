@@ -146,7 +146,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     if remote {
         agents.clear();
     }
-    agents.sort_by_key(|profile| Some(&profile.name) != last.as_ref());
+    agents.sort_by_key(|profile| Some(&profile.id) != last.as_ref());
     let new_agent = commands::key_for("new_agent", cx);
     for (index, profile) in agents.into_iter().enumerate() {
         let detail = if index == 0 && !new_agent.is_empty() { new_agent.clone() } else { String::new() };
@@ -236,7 +236,8 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         Some(list) => {
             for (index, conversation) in list.into_iter().take(12).enumerate() {
                 let detail = if open.contains(&conversation.id) { "open" } else { "" };
-                let subtitle = format!("{} · {}", conversation.profile, relative_age(conversation.modified));
+                let subtitle =
+                    format!("{} · {}", settings.agent_name(&conversation.profile), relative_age(conversation.modified));
                 let target = project.path.clone();
                 let title = conversation.title.clone();
                 let (glyph, color) = icons::agent(conversation.kind.command());

@@ -354,14 +354,14 @@ fn pick_profile(
 ) {
     let default = crate::nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
     let mut profiles = crate::nucleus::offered(&view.workspace, cx);
-    profiles.sort_by_key(|profile| Some(&profile.name) != default.as_ref());
+    profiles.sort_by_key(|profile| Some(&profile.id) != default.as_ref());
     let items: Vec<palette::Item> = profiles
         .into_iter()
         .map(|profile| {
             let (idea, project) = (idea.clone(), project.clone());
-            let detail = if Some(&profile.name) == default.as_ref() { "default" } else { "" };
+            let detail = if Some(&profile.id) == default.as_ref() { "default" } else { "" };
             palette::Item::new(profile.name.clone(), move |view, _, cx| {
-                start(&view.workspace, &idea, project.clone(), profile.name.clone(), cx)
+                start(&view.workspace, &idea, project.clone(), format!("id:{}", profile.id), cx)
             })
             .glyph(icons::AGENT, None)
             .detail(detail)

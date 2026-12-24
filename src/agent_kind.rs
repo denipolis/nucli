@@ -514,7 +514,7 @@ const PI: Agent = Agent {
     kind: AgentKind::Pi,
     command: "pi",
     processes: &[],
-    name: "pi",
+    name: "Pi",
     titles: &["pi"],
     config: Some("~/.pi/agent"),
     config_variable: Some("PI_CODING_AGENT_DIR"),

@@ -105,7 +105,7 @@ pub(super) fn doing(session: &Session) -> Option<String> {
 }
 
 pub(super) fn agent_name(session: &Session) -> String {
-    let name = session.agent.map(|kind| kind.agent().name).or(session.profile.as_deref()).unwrap_or("The agent");
+    let name = session.agent.map(|kind| kind.agent().name).or(session.agent_label()).unwrap_or("The agent");
     name.split_whitespace().next().unwrap_or(name).to_string()
 }
 

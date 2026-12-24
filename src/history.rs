@@ -49,7 +49,7 @@ pub fn sources(profiles: &[AgentProfile]) -> Vec<Source> {
             continue;
         };
         if !sources.iter().any(|source| source.dir == dir) {
-            sources.push(Source { profile: profile.name.clone(), kind, dir });
+            sources.push(Source { profile: profile.id.clone(), kind, dir });
         }
     }
     sources
@@ -564,6 +564,7 @@ mod tests {
     #[test]
     fn deduplicates_sources() {
         let profile = |name: &str, executable: &str, config_dir: &str| AgentProfile {
+            id: name.into(),
             name: name.into(),
             executable: executable.into(),
             config_dir: config_dir.into(),

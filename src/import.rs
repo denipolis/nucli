@@ -37,6 +37,7 @@ fn profile(value: &Value) -> Option<AgentProfile> {
         })
         .unwrap_or_default();
     Some(AgentProfile {
+        id: crate::agents::new_id(),
         name: text(value, "name"),
         executable,
         arguments: text(value, "arguments"),

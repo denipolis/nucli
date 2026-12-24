@@ -253,9 +253,9 @@ pub fn open_setting(
         false => named("profile"),
     };
     let all = settings::get(cx).agents.iter().filter(|agent| takes_model(agent)).cloned().collect::<Vec<_>>();
-    let only: Vec<_> = all.iter().filter(|agent| Some(&agent.name) == name.as_ref()).cloned().collect();
+    let only: Vec<_> = all.iter().filter(|agent| Some(&agent.id) == name.as_ref()).cloned().collect();
     let within = match &only[..] {
-        [agent] if forks => text_of(&settings::value(scope, &["nucleus", "models", &agent.name], cx)),
+        [agent] if forks => text_of(&settings::value(scope, &["nucleus", "models", &agent.id], cx)),
         _ => Vec::new(),
     };
     let picker = Picker {
@@ -281,7 +281,7 @@ pub fn open_setting(
 }
 
 pub fn allowed(workspace: Option<String>, agent: &AgentProfile, row: SharedString) -> Picker {
-    let name = agent.name.clone();
+    let name = agent.id.clone();
     Picker {
         row,
         agents: vec![agent.clone()],

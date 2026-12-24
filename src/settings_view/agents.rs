@@ -96,6 +96,7 @@ impl State {
 
 #[derive(Clone)]
 struct DraggedAgent {
+    id: String,
     name: String,
     index: usize,
 }
@@ -144,18 +145,19 @@ fn add_known(view: &mut WorkspaceView, kind: AgentKind, window: &mut Window, cx:
     let found = programs::get(cx).and_then(|programs| programs.found.iter().find(|found| found.kind() == Some(kind)));
     let executable = found.map_or_else(|| command.to_string(), |found| found.executable.clone());
     let agents = settings::get(cx).agents.clone();
-    let name = agent_list::free_name(command, |name| agents.iter().any(|agent| agent.name == name));
+    let name = agent_list::free_name(kind.display_name(), |name| agents.iter().any(|agent| agent.name == name));
     let mut profile = AgentProfile { name: name.clone(), executable, ..Default::default() };
     let taken = agents.iter().any(|agent| agent.same_account(&profile));
     if taken
         && has_own_folder(&profile)
         && let Some(folder) = kind.agent().config
     {
-        profile.config_dir = format!("{folder}{}", name.strip_prefix(command).unwrap_or("-2"));
+        let number = name.strip_prefix(kind.display_name()).map(str::trim).filter(|number| !number.is_empty());
+        profile.config_dir = format!("{folder}-{}", number.unwrap_or("2"));
     }
     let field = if taken && has_own_folder(&profile) { "config_dir" } else { "name" };
-    let name = agent_list::append(&profile, cx);
-    open_new(view, name, field, window, cx);
+    let id = agent_list::append(&profile, cx);
+    open_new(view, id, field, window, cx);
 }
 
 fn add_found(view: &mut WorkspaceView, profile: &AgentProfile, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -193,7 +195,7 @@ fn add_menu(view: &mut WorkspaceView, at: Point<Pixels>, window: &mut Window, cx
 
 fn start(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     commit_all(view, cx);
-    let Some(profile) = settings::get(cx).agents.iter().find(|agent| agent.name == name).cloned() else { return };
+    let Some(profile) = settings::get(cx).agents.iter().find(|agent| agent.id == name).cloned() else { return };
     super::close(view, window, cx);
     let target = crate::actions::current_target(view, cx);
     crate::actions::launch(view, &target, Launcher::Agent(profile), window, cx);
@@ -217,13 +219,14 @@ fn toggle_offered(name: &str, cx: &mut App) {
 }
 
 fn duplicate(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let own_folder = settings::get(cx).agents.iter().any(|agent| agent.name == name && has_own_folder(agent));
+    let own_folder = settings::get(cx).agents.iter().any(|agent| agent.id == name && has_own_folder(agent));
     let copy = agent_list::duplicate(name, cx);
     open_new(view, copy, if own_folder { "config_dir" } else { "name" }, window, cx);
 }
 
 fn remove(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let hidden = settings::get(cx).hides(name);
+    let shown = settings::get(cx).agent_name(name).to_string();
     let sessions = store::store(cx).read(cx).sessions.values();
     let own = |session: &crate::session::Session| {
         session.is_running() && session.remote.is_none() && session.profile.as_deref() == Some(name)
@@ -231,7 +234,7 @@ fn remove(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Co
     let running = sessions.filter(|session| own(session.read(cx))).count();
     let Some((index, entry)) = agent_list::remove(name, cx) else { return };
     let agents = &settings::get(cx).agents;
-    let next = agents.get(index).or(agents.last()).map(|agent| agent.name.clone());
+    let next = agents.get(index).or(agents.last()).map(|agent| agent.id.clone());
     if let Some(page) = &mut view.settings {
         page.selected = None;
         page.agents.removed = page.agents.chosen.take();
@@ -251,17 +254,17 @@ fn remove(view: &mut WorkspaceView, name: &str, window: &mut Window, cx: &mut Co
             agent_list::set_hidden(None, &name, true, cx);
         }
     };
-    offer_undo(view, format!("Removed {name}{tabs}"), undo, cx);
+    offer_undo(view, format!("Removed {shown}{tabs}"), undo, cx);
 }
 
 fn shift(name: &str, up: bool, cx: &mut App) {
     let settings = settings::get(cx);
     let hidden = settings.hides(name);
     let group: Vec<&AgentProfile> =
-        settings.agents.iter().filter(|agent| settings.hides(&agent.name) == hidden).collect();
-    let Some(index) = group.iter().position(|agent| agent.name == name) else { return };
+        settings.agents.iter().filter(|agent| settings.hides(&agent.id) == hidden).collect();
+    let Some(index) = group.iter().position(|agent| agent.id == name) else { return };
     let target = if up { index.checked_sub(1) } else { Some(index + 1) };
-    if let Some(target) = target.and_then(|target| group.get(target)).map(|agent| agent.name.clone()) {
+    if let Some(target) = target.and_then(|target| group.get(target)).map(|agent| agent.id.clone()) {
         agent_list::shift(name, &target, !up, cx);
     }
 }
@@ -319,40 +322,40 @@ pub fn page(
     let Some(page) = &mut view.settings else { return div().into_any_element() };
     let selected = page.selected.clone().unwrap_or_default();
     let state = &mut page.agents;
-    if let Some(name) = selected.strip_prefix("agent:").filter(|name| agents.iter().any(|agent| agent.name == *name)) {
+    if let Some(name) = selected.strip_prefix("agent:").filter(|name| agents.iter().any(|agent| agent.id == *name)) {
         state.choose(name);
         state.open = false;
     }
-    if let Some(back) = state.removed.take_if(|slot| agents.iter().any(|agent| agent.name == slot.name())) {
+    if let Some(back) = state.removed.take_if(|slot| agents.iter().any(|agent| agent.id == slot.name())) {
         state.choose(&back.name());
     }
     let chosen = state.chosen.as_ref().map(Slot::name);
-    let chosen = agents.iter().find(|agent| Some(&agent.name) == chosen.as_ref()).or(agents.first()).cloned();
-    let slot = chosen.as_ref().map(|agent| state.choose(&agent.name));
+    let chosen = agents.iter().find(|agent| Some(&agent.id) == chosen.as_ref()).or(agents.first()).cloned();
+    let slot = chosen.as_ref().map(|agent| state.choose(&agent.id));
     let in_details = selected.starts_with("agents.");
     state.open |= in_details;
     let details_open = state.open && chosen.is_some();
     let entry = |(index, agent): (usize, &AgentProfile)| {
-        let off = settings::get(cx).hides(&agent.name);
+        let off = settings::get(cx).hides(&agent.id);
         Entry { agent: agent.clone(), index, off }
     };
     let (off, mut entries): (Vec<_>, Vec<_>) = agents.iter().enumerate().map(entry).partition(|entry| entry.off);
     entries.extend(off);
-    let entries = state.trail.follow(&entries, |a, b| a.agent.name == b.agent.name, window, cx);
+    let entries = state.trail.follow(&entries, |a, b| a.agent.id == b.agent.id, window, cx);
     let (list_scroll, details_scroll) = (state.list.clone(), state.details.clone());
     let mut panes = div().flex().size_full();
     if !narrow || !details_open {
         sheet.scroll = list_scroll;
-        let shown = chosen.as_ref().map(|agent| agent.name.as_str());
+        let shown = chosen.as_ref().map(|agent| agent.id.as_str());
         let list = list(sheet, &agents, entries, shown.filter(|_| !narrow), cx);
         panes = panes.child(
             list.map(|this| if narrow { this.flex_1() } else { this.flex_none().w(px(char * LIST)).border_r_1() }),
         );
     }
     if in_details {
-        sheet.lines.retain(|line| Some(line.id.clone()) == chosen.as_ref().map(|agent| row(&agent.name)));
+        sheet.lines.retain(|line| Some(line.id.clone()) == chosen.as_ref().map(|agent| row(&agent.id)));
         if let Some(agent) = chosen.as_ref().filter(|_| sheet.lines.is_empty()) {
-            sheet.lines.push(Line { id: row(&agent.name), act: None, reset: None });
+            sheet.lines.push(Line { id: row(&agent.id), act: None, reset: None });
         }
     }
     let list_lines = std::mem::take(&mut sheet.lines);
@@ -452,7 +455,7 @@ fn list(
     };
     let mut headed = false;
     for (known, leaving) in entries {
-        let name = &known.agent.name;
+        let name = &known.agent.id;
         if known.off && leaving.is_none() && !std::mem::replace(&mut headed, true) {
             body = body.child(sheet.lane.item("off", title("Off")));
         }
@@ -525,7 +528,7 @@ fn entry(
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = sheet.theme.clone();
-    let id = row(&agent.name);
+    let id = row(&agent.id);
     let selected = sheet.selected.as_ref() == Some(&id);
     let (glyph, color) = agent.icon();
     let color = match (active, off) {
@@ -534,9 +537,9 @@ fn entry(
         _ => color.color(theme.dark),
     };
     let missing = programs::missing(&agent.executable, cx);
-    let star = is_default(&agent.name, cx) && !off;
-    let dragged = DraggedAgent { name: agent.name.clone(), index };
-    let name = agent.name.clone();
+    let star = is_default(&agent.id, cx) && !off;
+    let dragged = DraggedAgent { id: agent.id.clone(), name: agent.name.clone(), index };
+    let name = agent.id.clone();
     let accent = theme.accent;
     let line = cells(sheet, glyph, color, &agent.name, account(agent))
         .id(id.clone())
@@ -579,8 +582,8 @@ fn entry(
         .on_drop(cx.listener({
             let name = name.clone();
             move |_, drag: &DraggedAgent, _, cx| {
-                agent_list::shift(&drag.name, &name, drag.index < index, cx);
-                agent_list::set_hidden(None, &drag.name, off, cx);
+                agent_list::shift(&drag.id, &name, drag.index < index, cx);
+                agent_list::set_hidden(None, &drag.id, off, cx);
                 cx.notify();
             }
         }))
@@ -628,11 +631,11 @@ pub fn offered(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
     for agent in agents {
         let workspace = sheet.workspace.clone();
         let own = workspace.as_deref().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
-        let on = !own.hides(&agent.name);
-        let differs = workspace.is_some() && on == settings::get(cx).hides(&agent.name);
-        let id = SharedString::from(format!("hidden_agents.{}", agent.name));
+        let on = !own.hides(&agent.id);
+        let differs = workspace.is_some() && on == settings::get(cx).hides(&agent.id);
+        let id = SharedString::from(format!("hidden_agents.{}", agent.id));
         let set = {
-            let (workspace, name) = (workspace.clone(), agent.name.clone());
+            let (workspace, name) = (workspace.clone(), agent.id.clone());
             Rc::new(move |on: bool, cx: &mut App| agent_list::set_hidden(workspace.as_deref(), &name, !on, cx))
         };
         let toggle = switch(format!("{id}-switch"), on, differs, sheet.grid, &theme).on_click({

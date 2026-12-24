@@ -21,7 +21,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         .map(|session| super::remote_tab(store, session.read(cx), &workspace.name, cx));
     RemoteNucleus {
         tab,
-        profile: nucleus.profile.clone(),
+        profile: nucleus.profile.as_deref().map(|id| crate::settings::get(cx).agent_name(id).into()),
         starting: nucleus.starting,
         ideas: Some(nucleus.ideas.iter().map(idea_out).collect()),
         notes: nucleus.notes.iter().map(|note| note_out(note, workspace, store, cx)).collect(),

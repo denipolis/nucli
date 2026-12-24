@@ -99,7 +99,7 @@ fn launch_profile(
     let agents = nucleus::Agents::of(workspace, settings);
     let config = &settings.nucleus;
     let profile = match config.fork_profile.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => agents.allowed.iter().find(|profile| profile.name == name),
+        Some(name) => agents.allowed.iter().find(|profile| profile.id == name),
         None => agents.default_profile(),
     }
     .ok_or("Choose an allowed profile for idea chat in Nucleus settings.")?;
@@ -107,7 +107,7 @@ fn launch_profile(
         .kind()
         .filter(|_| crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some());
     let Some(kind) = kind else { return Err("Idea chat requires a profile with a readable transcript.".into()) };
-    let allowed = agents.models_of(&profile.name);
+    let allowed = agents.models_of(&profile.id);
     let override_model = config.fork_model.as_deref().map(str::trim).filter(|model| !model.is_empty());
     let model = match (kind.model_flag(), override_model, allowed) {
         (None, None, None) => None,
@@ -162,7 +162,7 @@ impl Store {
             && session.read(cx).is_running()
         {
             let current = session.read(cx);
-            if current.profile.as_deref() != Some(&profile.name) || current.model != model {
+            if current.profile.as_deref() != Some(&profile.id) || current.model != model {
                 return Err("Stop the idea chat before applying its new profile or model.".into());
             }
             session.update(cx, |session, _| session.inbox.push(text));
@@ -181,7 +181,7 @@ impl Store {
         fork.error = None;
         fork.queued.push(text);
         let key = fork.id.clone();
-        let conversation = (fork.profile == profile.name).then(|| fork.conversation.clone()).flatten();
+        let conversation = (fork.profile == profile.id).then(|| fork.conversation.clone()).flatten();
         let dir = nucleus::folder(workspace).join("ideas").join(&key);
         let instructions = instructions(idea);
         let (workspace, idea) = (workspace.to_owned(), idea.to_owned());
@@ -214,7 +214,7 @@ impl Store {
                 };
                 let (resume, profile, model, conversation) = (
                     spec.resume,
-                    spec.profile.as_ref().map(|profile| profile.name.clone()).unwrap_or_default(),
+                    spec.profile.as_ref().map(|profile| profile.id.clone()).unwrap_or_default(),
                     spec.model.clone(),
                     spec.conversation.clone(),
                 );
@@ -370,8 +370,12 @@ mod tests {
     fn launches_only_an_allowed_profile_and_model() {
         let workspace = Workspace::new("Sample");
         let mut settings = settings::Settings::default();
-        let profile =
-            |name: &str| AgentProfile { name: name.into(), executable: "claude".into(), ..Default::default() };
+        let profile = |name: &str| AgentProfile {
+            id: name.into(),
+            name: name.into(),
+            executable: "claude".into(),
+            ..Default::default()
+        };
         settings.agents = vec![profile("open"), profile("closed")];
         settings.nucleus.agents = Some(vec!["open".into()]);
         settings.nucleus.models.insert("open".into(), vec!["opus".into(), "haiku".into()]);

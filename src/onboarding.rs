@@ -174,7 +174,9 @@ impl Onboarding {
                 view.detecting = false;
                 let fresh = again || view.import.is_none();
                 if fresh || view.agents.is_empty() {
-                    merge(&mut view.agents, found_agents, |profile: &AgentProfile| profile.name.as_str());
+                    let known: Vec<AgentProfile> = view.agents.iter().map(|(profile, _)| profile.clone()).collect();
+                    let new: Vec<_> = crate::agent_list::unknown(&found_agents, &known).cloned().collect();
+                    view.agents.extend(new.into_iter().map(|profile| (profile, true)));
                 }
                 if fresh || view.shells.is_empty() {
                     merge(&mut view.shells, found_shells, |shell: &ShellProfile| shell.path.as_str());

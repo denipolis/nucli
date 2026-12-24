@@ -59,6 +59,7 @@ pub struct Session {
     pub id: String,
     pub kind: Kind,
     pub profile: Option<String>,
+    label: Option<String>,
     pub agent: Option<AgentKind>,
     pub shell: Option<String>,
     pub shell_name: Option<String>,
@@ -217,7 +218,8 @@ impl Session {
             terminal.feed(format!("\x1b[2m{body}\x1b[0m\r\n\x1b[2m{mark}\x1b[0m\r\n").as_bytes());
         }
         Ok(Session::create(id, spec.kind, Some(spec.workspace.clone()), terminal, events, cx, |session| {
-            session.profile = spec.profile.as_ref().map(|profile| profile.name.clone());
+            session.profile = spec.profile.as_ref().map(|profile| profile.id.clone());
+            session.label = spec.profile.as_ref().map(|profile| profile.name.clone());
             session.agent = spec.profile.as_ref().and_then(AgentProfile::kind);
             session.shell = spec.shell.clone();
             session.shell_name = spec.shell_name.clone();
@@ -344,6 +346,7 @@ impl Session {
                 ping: None,
                 cache: None,
                 heartbeat: None,
+                label: None,
                 chat: Default::default(),
                 _events: task,
             };
@@ -493,11 +496,11 @@ impl Session {
         }
         let agent = self.kind == Kind::Agent || self.running_agent.is_some();
         let title = self.title.as_deref().map(|title| if agent { agent_title(title) } else { title.trim() });
-        if let Some(title) = pick_title(title, self.task.as_deref(), self.profile.as_deref()) {
+        if let Some(title) = pick_title(title, self.task.as_deref(), self.agent_label()) {
             return title;
         }
         match self.kind {
-            Kind::Agent => self.profile.clone().unwrap_or_else(|| "agent".into()),
+            Kind::Agent => self.agent_label().unwrap_or("agent").into(),
             _ => self.shell.as_deref().map(agents::command_name).unwrap_or_else(|| "shell".into()),
         }
     }
@@ -561,6 +564,9 @@ impl Session {
         self.view.theme = own;
         self.view.blinks = settings.blinks();
         self.view.cursor_hidden &= self.view.blinks;
+        if let Some(profile) = self.own_profile(crate::settings::get(cx)) {
+            self.label = Some(profile.name.clone());
+        }
         self.limit_grace = settings.limits.grace();
         self.tint = self.own_profile(settings).and_then(|profile| profile.color);
         self.terminal.set_cursor(terminal::cursor_style(settings.cursor, settings.blinks()));
@@ -573,7 +579,11 @@ impl Session {
 
     fn own_profile<'a>(&self, settings: &'a settings::Settings) -> Option<&'a AgentProfile> {
         let name = self.profile.as_ref().filter(|_| self.remote.is_none())?;
-        settings.agents.iter().find(|profile| &profile.name == name)
+        settings.agent(name)
+    }
+
+    pub fn agent_label(&self) -> Option<&str> {
+        self.label.as_deref().or(self.profile.as_deref())
     }
 
     pub fn saved_tab(&self) -> crate::persist::SavedTab {
@@ -891,7 +901,8 @@ mod tests {
 
     #[test]
     fn puts_the_prompt_after_an_option() {
-        let profile = AgentProfile { name: "c".into(), executable: "claude".into(), ..Default::default() };
+        let profile =
+            AgentProfile { id: "c".into(), name: "c".into(), executable: "claude".into(), ..Default::default() };
         let spec = Spec {
             workspace: String::new(),
             project: None,

@@ -103,7 +103,11 @@ fn confined(root: &Path, relative: &str) -> bool {
     }
 }
 
-fn conversation(item: history::Conversation, shared: &[(PathBuf, String)]) -> Option<RemoteConversation> {
+fn conversation(
+    item: history::Conversation,
+    shared: &[(PathBuf, String)],
+    settings: &crate::settings::Settings,
+) -> Option<RemoteConversation> {
     let (root, _) =
         shared.iter().filter(|(root, _)| item.cwd.starts_with(root)).max_by_key(|(root, _)| root.as_os_str().len())?;
     Some(RemoteConversation {
@@ -111,7 +115,7 @@ fn conversation(item: history::Conversation, shared: &[(PathBuf, String)]) -> Op
         title: item.title,
         modified: item.modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()),
         agent: item.kind.command().to_string(),
-        profile: item.profile,
+        profile: settings.agent_name(&item.profile).to_string(),
         cwd: item.cwd.to_string_lossy().into_owned(),
         project: project_key(root),
     })
@@ -329,11 +333,12 @@ impl Uplink {
         match request {
             Request::History => {
                 let sources = history::sources(&settings::get(cx).agents);
+                let settings = settings::get(cx).clone();
                 cx.background_executor()
                     .spawn(async move {
                         let conversations = history::all(&sources, HISTORY_LIMIT)
                             .into_iter()
-                            .filter_map(|item| conversation(item, &shared))
+                            .filter_map(|item| conversation(item, &shared, &settings))
                             .collect();
                         reply(&outbox, Response::History { conversations });
                     })

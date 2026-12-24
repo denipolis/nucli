@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -870,10 +870,37 @@ fn plain(settings: &Settings) -> Value {
 
 fn read_document() -> Result<Option<Document>, String> {
     match std::fs::read_to_string(paths::settings_file()) {
-        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| format!("settings.json: {error}")),
+        Ok(text) => {
+            let mut document = serde_json::from_str(&text).map_err(|error| format!("settings.json: {error}"))?;
+            if identify(&mut document)
+                && let Err(error) = write_document(&document)
+            {
+                eprintln!("{error}");
+            }
+            Ok(Some(document))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("settings.json: {error}")),
     }
+}
+
+fn identify(document: &mut Document) -> bool {
+    let Some(agents) = document.get_mut("agents").and_then(Value::as_array_mut) else { return false };
+    let unnumbered = agents.iter().all(|agent| agent.get("id").is_none());
+    let mut taken = HashSet::new();
+    let mut changed = false;
+    for agent in agents.iter_mut().filter_map(Value::as_object_mut) {
+        let free = |value: Option<&Value>| {
+            value.and_then(Value::as_str).filter(|id| !id.is_empty() && !taken.contains(*id)).map(String::from)
+        };
+        let id = free(agent.get("id")).unwrap_or_else(|| {
+            changed = true;
+            free(agent.get("name").filter(|_| unnumbered)).unwrap_or_else(crate::agents::new_id)
+        });
+        agent.insert("id".into(), id.clone().into());
+        taken.insert(id);
+    }
+    changed
 }
 
 fn write_document(document: &Document) -> Result<(), String> {
@@ -985,6 +1012,14 @@ impl Settings {
     pub fn default_shell(&self) -> Option<&ShellProfile> {
         let name = self.tabs.default_shell.as_ref()?;
         self.shells.iter().find(|shell| shell.name == *name && shell.is_launchable())
+    }
+
+    pub fn agent(&self, id: &str) -> Option<&AgentProfile> {
+        self.agents.iter().find(|profile| profile.id == id)
+    }
+
+    pub fn agent_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.agent(id).map_or(id, |profile| &profile.name)
     }
 
     pub fn hides(&self, agent: &str) -> bool {
@@ -1556,52 +1591,6 @@ pub fn reset(workspace: Option<&str>, path: &[&str], cx: &mut App) -> bool {
     edit(cx, |document| change_layer(document, workspace, None, |layer| forget_value(layer, path, true)))
 }
 
-fn rename_in(list: &mut Value, from: &str, to: &str) {
-    let Some(names) = list.as_array_mut() else { return };
-    names.retain(|name| name != to);
-    names.iter_mut().filter(|name| **name == from).for_each(|name| *name = to.into());
-}
-
-fn rename_references(layer: &mut Document, from: &str, to: &str) {
-    for path in [&["hidden_agents"][..], &["nucleus", "agents"]] {
-        if let Some(list) = find_mut(layer, path) {
-            rename_in(list, from, to);
-        }
-    }
-    let single =
-        [["tabs", "default_agent"], ["nucleus", "profile"], ["nucleus", "default_agent"], ["nucleus", "fork_profile"]];
-    for path in single {
-        if let Some(name) = find_mut(layer, &path).filter(|name| **name == from) {
-            *name = to.into();
-        }
-    }
-    if let Some(models) = find_mut(layer, &["nucleus", "models"]).and_then(Value::as_object_mut) {
-        models.shift_remove(to);
-        if let Some(own) = models.shift_remove(from) {
-            models.insert(to.into(), own);
-        }
-    }
-}
-
-fn rename_everywhere(document: &mut Document, from: &str, to: &str) {
-    for agent in document.get_mut("agents").and_then(Value::as_array_mut).into_iter().flatten() {
-        if agent["name"] == from {
-            agent["name"] = to.into();
-        }
-    }
-    rename_references(document, from, to);
-    for kind in [Layer::Workspace, Layer::Project] {
-        let layers = document.get_mut(kind.key()).and_then(Value::as_object_mut);
-        for layer in layers.into_iter().flat_map(Map::values_mut).filter_map(Value::as_object_mut) {
-            rename_references(layer, from, to);
-        }
-    }
-}
-
-pub fn rename_agent(from: &str, to: &str, cx: &mut App) -> bool {
-    edit(cx, |document| rename_everywhere(document, from, to))
-}
-
 pub fn rename_shell(from: &str, to: &str, cx: &mut App) -> bool {
     edit(cx, |document| rename_shell_in(document, from, to))
 }
@@ -1686,9 +1675,6 @@ mod tests {
         assert_eq!(settings.limits.high(), 100);
         assert_eq!(settings.nucleus.decide_after().as_secs(), 30);
         assert_eq!(NucleusSettings::default().decide_after().as_secs(), 120);
-        let mut renamed = document(json!({ "agents": [{ "name": "old" }], "nucleus": { "profile": "old" } }));
-        rename_everywhere(&mut renamed, "old", "new");
-        assert_eq!(renamed["nucleus"]["profile"], "new");
     }
 
     #[test]
@@ -1873,57 +1859,23 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_reaches_every_reference() {
-        let mut file = document(json!({
-            "agents": [
-                {"name": "work", "executable": "claude", "later": 1},
-                {"name": "spare", "executable": "codex"},
-            ],
-            "hidden_agents": ["gone", "spare"],
-            "tabs": {"default_agent": "work"},
-            "nucleus": {
-                "agents": ["work", "spare", "gone"],
-                "default_agent": "work",
-                "fork_profile": "spare",
-                "models": {"gone": ["old"], "work": ["opus"]},
-            },
-            "projects": {"/p": {"tabs": {"default_agent": "work"}}},
-            "workspaces": {"w": {
-                "hidden_agents": ["work"],
-                "tabs": {"default_agent": "spare"},
-                "nucleus": {"agents": ["work"], "models": {"work": ["sonnet"]}, "fork_profile": "work"},
-            }},
-        }));
-        rename_everywhere(&mut file, "work", "gone");
-        assert_eq!(
-            Value::Object(file),
-            json!({
-                "agents": [
-                    {"name": "gone", "executable": "claude", "later": 1},
-                    {"name": "spare", "executable": "codex"},
-                ],
-                "hidden_agents": ["spare"],
-                "tabs": {"default_agent": "gone"},
-                "nucleus": {
-                    "agents": ["gone", "spare"],
-                    "default_agent": "gone",
-                    "fork_profile": "spare",
-                    "models": {"gone": ["opus"]},
-                },
-                "projects": {"/p": {"tabs": {"default_agent": "gone"}}},
-                "workspaces": {"w": {
-                    "hidden_agents": ["gone"],
-                    "tabs": {"default_agent": "spare"},
-                    "nucleus": {"agents": ["gone"], "models": {"gone": ["sonnet"]}, "fork_profile": "gone"},
-                }},
-            })
-        );
+    fn numbers_old_agents_by_their_names_once() {
+        let mut old = document(json!({ "agents": [{"name": "work"}, {"name": "work"}, {"name": "spare"}] }));
+        assert!(identify(&mut old));
+        assert_eq!((&old["agents"][0]["id"], &old["agents"][2]["id"]), (&json!("work"), &json!("spare")));
+        assert_ne!(old["agents"][1]["id"], json!("work"));
+        assert!(!identify(&mut old));
+
+        let mut later = document(json!({ "agents": [{"id": "x", "name": "a"}, {"name": "gone"}, {"id": "x"}] }));
+        assert!(identify(&mut later));
+        assert_ne!(later["agents"][1]["id"], json!("gone"));
+        assert_ne!(later["agents"][2]["id"], json!("x"));
     }
 
     #[test]
     fn a_workspace_hides_its_own_agents() {
         let settings = read(json!({
-            "agents": [{"name": "a", "executable": "claude"}, {"name": "b", "executable": "codex"}],
+            "agents": [{"id": "a", "name": "a", "executable": "claude"}, {"id": "b", "name": "b", "executable": "codex"}],
             "hidden_agents": ["a"],
             "workspaces": {"w": {"hidden_agents": ["b"]}},
         }));

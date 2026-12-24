@@ -226,7 +226,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             })
             .subtitle(profile.summary())
             .glyph(glyph, Some(color.color(theme.dark)))
-            .kind(Kind::Agent, format!("agent:{}", profile.name))
+            .kind(Kind::Agent, format!("agent:{}", profile.id))
             .keywords([command.to_lowercase(), "agent".to_string()])
             .rank(4),
         );
@@ -247,11 +247,11 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
     if let Some(list) = store.conversations_for(&target) {
         for conversation in list.iter().cloned() {
             let (target, title) = (target.clone(), conversation.title.clone());
-            let subtitle =
-                format!("{} · {}", conversation.profile, crate::history::relative_age(conversation.modified));
+            let name = crate::settings::get(cx).agent_name(&conversation.profile).to_string();
+            let subtitle = format!("{name} · {}", crate::history::relative_age(conversation.modified));
             let (glyph, color) = icons::agent(conversation.kind.command());
             let key = format!("conversation:{}", conversation.id);
-            let profile = conversation.profile.to_lowercase();
+            let profile = name.to_lowercase();
             let launcher = Launcher::Resume(conversation);
             items.push(
                 Item::new(title, move |view, window, cx| {

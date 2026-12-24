@@ -161,10 +161,9 @@ pub fn named(sheet: &mut Sheet, setting: &'static Setting, cx: &Context<Workspac
     let agents = settings::get(cx).agents.clone();
     for (index, name) in rows.into_iter().enumerate() {
         let agent = agents.iter().find(|agent| setting.key == "agents" && agent.name == name);
-        let id =
-            agent.map_or_else(|| format!("{}-found-{index}", setting.key).into(), |agent| agents::row(&agent.name));
+        let id = agent.map_or_else(|| format!("{}-found-{index}", setting.key).into(), |agent| agents::row(&agent.id));
         let icon = agent.map(|agent| agent.icon());
-        let agent = agent.map(|agent| agent.name.clone());
+        let agent = agent.map(|agent| agent.id.clone());
         let open = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
             go(view, setting.page, None, window, cx);
             if let Some(agent) = &agent {

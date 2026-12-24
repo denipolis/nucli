@@ -336,8 +336,7 @@ impl Store {
                 if session.exit.is_some() {
                     return None;
                 }
-                let own =
-                    session.profile.as_ref().and_then(|name| profiles.iter().find(|profile| &profile.name == name));
+                let own = session.profile.as_ref().and_then(|name| profiles.iter().find(|profile| &profile.id == name));
                 Some(Job {
                     id: session.id.clone(),
                     pid: session.terminal.foreground_pid()?,

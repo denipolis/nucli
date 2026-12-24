@@ -69,7 +69,7 @@ pub fn row(
 ) -> Row {
     let info = session.agent_info.as_ref().filter(|_| !compact);
     let mode = mode.filter(|_| !compact);
-    let agent = session.profile.clone().filter(|_| session.nucleus && !compact).map(|profile| {
+    let agent = session.agent_label().map(String::from).filter(|_| session.nucleus && !compact).map(|profile| {
         let (glyph, color) = profile_glyph(session, cx);
         (glyph, color.color(theme.dark), profile)
     });

@@ -35,6 +35,7 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
+    pub id: String,
     pub name: String,
     pub kind: String,
     pub state: State,
@@ -111,6 +112,7 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
         State::NotReported
     };
     Row {
+        id: profile.id.clone(),
         name: profile.name.clone(),
         kind: kind.map(|kind| kind.display_name().to_string()).unwrap_or_else(|| profile.executable.clone()),
         state,
@@ -122,7 +124,7 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
 }
 
 pub fn alert(rows: &[Row], active: &HashSet<String>, high: u64, now: SystemTime) -> Option<Alert> {
-    let own = || rows.iter().filter(|row| active.contains(&row.name));
+    let own = || rows.iter().filter(|row| active.contains(&row.id));
     if let Some(row) = own().filter(|row| row.limited_until.is_some()).min_by_key(|row| row.limited_until) {
         return Some(Alert::Limited { name: row.name.clone(), until: row.limited_until? });
     }
@@ -189,7 +191,7 @@ impl Board {
         profiles
             .iter()
             .filter(|profile| profile.is_launchable())
-            .map(|profile| row(profile, self.snapshots.get(&profile.name), self.failing.contains(&profile.name), now))
+            .map(|profile| row(profile, self.snapshots.get(&profile.id), self.failing.contains(&profile.id), now))
             .collect()
     }
 
@@ -198,8 +200,8 @@ impl Board {
         let mut asked: HashSet<(String, PathBuf)> = HashSet::new();
         for profile in profiles.iter().filter(|profile| profile.is_launchable()) {
             let Some(kind) = profile.kind().filter(|kind| kind.agent().limits.is_some()) else { continue };
-            let own: Vec<&Tab> = tabs.iter().filter(|tab| tab.profile == profile.name).collect();
-            let before = self.snapshots.get(&profile.name).cloned();
+            let own: Vec<&Tab> = tabs.iter().filter(|tab| tab.profile == profile.id).collect();
+            let before = self.snapshots.get(&profile.id).cloned();
             let mut snapshot = before.clone().unwrap_or_default();
             if let Some(tab) = own.iter().find(|tab| tab.model.is_some() || tab.provider.is_some()) {
                 snapshot.model = tab.model.clone().or(snapshot.model);
@@ -215,16 +217,16 @@ impl Board {
                     snapshot.limits = tab.limits.clone();
                     snapshot.seen = tab.seen;
                 }
-                changed |= self.failing.remove(&profile.name);
+                changed |= self.failing.remove(&profile.id);
             } else if background(kind) && !(kind == AgentKind::Claude && crate::usage::other_api(&profile.env)) {
-                let key = (profile.name.clone(), profile.data_dir().unwrap_or_default());
+                let key = (profile.id.clone(), profile.data_dir().unwrap_or_default());
                 if asked.insert(key)
                     && let Some(reading) = fetch(profile, &snapshot)
                 {
                     changed |= if reading.failing {
-                        self.failing.insert(profile.name.clone())
+                        self.failing.insert(profile.id.clone())
                     } else {
-                        self.failing.remove(&profile.name)
+                        self.failing.remove(&profile.id)
                     };
                     if !reading.limits.is_empty() && reading.seen > snapshot.seen {
                         snapshot.limits = reading.limits;
@@ -235,7 +237,7 @@ impl Board {
             }
             changed |= before.as_ref().is_some_and(|before| before.limited_until != snapshot.limited_until);
             if before.as_ref() != Some(&snapshot) && (before.is_some() || snapshot != Snapshot::default()) {
-                self.snapshots.insert(profile.name.clone(), snapshot);
+                self.snapshots.insert(profile.id.clone(), snapshot);
                 self.dirty = true;
             }
         }
@@ -296,23 +298,6 @@ pub fn refresh(tabs: Vec<Tab>, cx: &mut App) -> bool {
     changed
 }
 
-pub fn rename(from: &str, to: &str, cx: &mut App) {
-    if !cx.has_global::<Board>() {
-        return;
-    }
-    cx.update_global::<Board, _>(|board, _| {
-        board.snapshots.remove(to);
-        if let Some(snapshot) = board.snapshots.remove(from) {
-            board.snapshots.insert(to.into(), snapshot);
-        }
-        if board.failing.remove(from) {
-            board.failing.insert(to.into());
-        }
-        board.dirty = true;
-        board.saved = None;
-    });
-}
-
 pub fn board(cx: &App) -> Option<&Board> {
     cx.try_global::<Board>()
 }
@@ -329,6 +314,7 @@ mod tests {
 
     fn profile(name: &str, executable: &str) -> AgentProfile {
         AgentProfile {
+            id: name.into(),
             name: name.into(),
             executable: executable.into(),
             config_dir: format!("/fake/{name}"),
@@ -454,7 +440,7 @@ mod tests {
         let asked = Cell::new(0);
         let fetch = |profile: &AgentProfile, _: &Snapshot| {
             asked.set(asked.get() + 1);
-            assert_ne!(profile.name, "cx");
+            assert_ne!(profile.id, "cx");
             Some(Reading { limits: vec![limit(10080, 20, None)], seen: Some(at(9900)), failing: false })
         };
         let mut board = Board::default();

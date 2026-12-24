@@ -107,7 +107,7 @@ pub fn matches(query: &str, texts: &[&str]) -> bool {
 
 fn tab_texts(session: &Session) -> Vec<String> {
     let mut texts = vec![session.display_title(), session.working_dir().to_string_lossy().into_owned()];
-    texts.extend(session.profile.clone());
+    texts.extend(session.agent_label().map(String::from));
     texts
 }
 
@@ -710,13 +710,10 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
                         .child(div().text_color(color.color(theme.dark)).child(glyph))
                         .child(div().flex_1().truncate().child(conversation.title.clone())),
                 )
-                .child(
-                    div()
-                        .pl(px(20.0))
-                        .truncate()
-                        .text_color(theme.faint)
-                        .child(format!("{} · {age} · {folder}", conversation.profile)),
-                )
+                .child(div().pl(px(20.0)).truncate().text_color(theme.faint).child(format!(
+                    "{} · {age} · {folder}",
+                    crate::settings::get(cx).agent_name(&conversation.profile)
+                )))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     crate::actions::resume_anywhere(view, item.clone(), window, cx)
                 }))

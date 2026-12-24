@@ -2053,7 +2053,7 @@ impl Session {
         } else if self.subagent.is_some() {
             "this goes to the parent agent, which relays it".to_string()
         } else {
-            format!("message {}", self.profile.as_deref().unwrap_or("the agent"))
+            format!("message {}", self.agent_label().unwrap_or("the agent"))
         };
         let draft = self.chat.draft.clone();
         let composer = cx.new(|cx| {
@@ -3681,7 +3681,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> O
 fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
     let agents = &crate::settings::get(cx).agents;
     let own = session.profile.as_ref().filter(|_| session.remote.is_none());
-    match own.and_then(|name| agents.iter().find(|agent| &agent.name == name)) {
+    match own.and_then(|name| agents.iter().find(|agent| &agent.id == name)) {
         Some(profile) => profile.icon(),
         None => icons::agent(&crate::agents::command_name(session.running_agent.as_deref().unwrap_or_default())),
     }

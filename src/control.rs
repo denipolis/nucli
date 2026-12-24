@@ -491,7 +491,7 @@ fn program(session: &Session) -> String {
     session
         .running_agent
         .clone()
-        .or(session.profile.clone())
+        .or(session.agent_label().map(String::from))
         .or(session.foreground.clone())
         .or(session.shell.as_deref().map(agents::command_name))
         .unwrap_or_default()
@@ -528,7 +528,7 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
                     short(&session.id),
                     kind_label(session),
                     program(session),
-                    session.profile.as_deref().unwrap_or("-"),
+                    session.agent_label().unwrap_or("-"),
                     status(session),
                     session.display_title()
                 )
@@ -621,7 +621,7 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
         .offered()
         .map(|profile| {
             let tabs = store.sessions.values().map(|session| session.read(cx)).filter(|session| {
-                session.profile.as_deref() == Some(profile.name.as_str())
+                session.profile.as_deref() == Some(profile.id.as_str())
                     && (!nucleus_caller || (session.remote.is_none() && session.is_running()))
             });
             let limits = tabs
@@ -635,14 +635,14 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
                     format!(" · {label}{}", text.join(" "))
                 })
                 .unwrap_or_default();
-            let tags = nucleus.as_ref().map(|agents| agents.tags(&profile.name)).unwrap_or_default();
+            let tags = nucleus.as_ref().map(|agents| agents.tags(&profile.id)).unwrap_or_default();
             let mut line = agent_line(profile, &tags, &limits);
-            if let Some(agents) = nucleus.as_ref().filter(|agents| agents.allows(&profile.name)) {
+            if let Some(agents) = nucleus.as_ref().filter(|agents| agents.allows(&profile.id)) {
                 if let Some(at) = tabs.clone().filter_map(Session::limited_until).max() {
                     line.push_str(&format!(" · tab {}", crate::limit::status(at)));
                 }
                 if profile.kind().and_then(|kind| kind.model_flag()).is_some() {
-                    let allowed = agents.models_of(&profile.name);
+                    let allowed = agents.models_of(&profile.id);
                     let listed = crate::models::entries(crate::models::of(profile, cx), allowed.is_none());
                     let running = || tabs.filter_map(|session| session.agent_info.as_ref()).map(|info| &info.models);
                     let listed = if listed.is_empty() {
@@ -657,6 +657,7 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
         })
         .collect();
     if let Some(default) = nucleus.as_ref().and_then(|agents| agents.default.as_ref()) {
+        let default = settings::get(cx).agent_name(default);
         lines.push(format!("Default when no profile is specified: {default}."));
     }
     let most = nucleus_settings(caller, cx).map_or(0, |nucleus| nucleus.max_agents);
@@ -886,8 +887,7 @@ fn press(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, 
 fn profile_named(name: &str, cx: &App) -> Result<AgentProfile, String> {
     let profiles = &settings::get(cx).agents;
     let launchable = || profiles.iter().filter(|profile| profile.is_launchable());
-    launchable()
-        .find(|profile| profile.name.eq_ignore_ascii_case(name))
+    agents::find(launchable(), name)
         .or_else(|| launchable().find(|profile| agents::command_name(&profile.executable) == name.to_lowercase()))
         .cloned()
         .ok_or_else(|| format!("No agent profile \"{name}\". These exist:\n{}", profiles_list(cx)))
@@ -1046,26 +1046,26 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .ok_or("There is no agent profile to start: the user adds one in Settings › Agents or allows one in Settings › Nucleus.")?,
         (None, None) => return Err("Name an agent profile: run `nucli agents`.".into()),
     };
-    if settings_for(caller, cx).hides(&profile.name) {
+    if settings_for(caller, cx).hides(&profile.id) {
         return Err(turned_off(&profile.name));
     }
-    if let Some(agents) = nucleus.as_ref().filter(|agents| !agents.allows(&profile.name)) {
+    if let Some(agents) = nucleus.as_ref().filter(|agents| !agents.allows(&profile.id)) {
         return Err(format!(
             "{} is not an agent the Nucleus may start (Settings › Nucleus). Allowed: {}; the default is {}.",
             profile.name,
             agents.names(),
-            agents.default.as_deref().unwrap_or("none")
+            agents.default.as_deref().map_or("none", |id| settings::get(cx).agent_name(id))
         ));
     }
-    let model = pick_model(&profile, model, nucleus.as_ref().and_then(|agents| agents.models_of(&profile.name)))?;
+    let model = pick_model(&profile, model, nucleus.as_ref().and_then(|agents| agents.models_of(&profile.id)))?;
     let other = nucleus
         .as_ref()
         .and_then(|agents| agents.default.clone())
-        .filter(|default| *default != profile.name)
-        .map(|default| format!(", not the default {default}"))
+        .filter(|default| *default != profile.id)
+        .map(|default| format!(", not the default {}", settings::get(cx).agent_name(&default)))
         .unwrap_or_default();
     let (workspace, path) = target_project(caller, project.as_deref(), cx)?;
-    if settings::of(cx, &workspace).hides(&profile.name) {
+    if settings::of(cx, &workspace).hides(&profile.id) {
         return Err(turned_off(&profile.name));
     }
     let own = settings::of_project(cx, &workspace, &path);
@@ -1803,8 +1803,12 @@ mod tests {
 
     #[test]
     fn marks_the_default_agent() {
-        let profile =
-            AgentProfile { name: "claude-personal".into(), executable: "claude".into(), ..Default::default() };
+        let profile = AgentProfile {
+            id: "claude-personal".into(),
+            name: "claude-personal".into(),
+            executable: "claude".into(),
+            ..Default::default()
+        };
         assert_eq!(
             agent_line(&profile, &["default".into(), "runs the Nucleus".into()], " · 5h 10%"),
             "claude-personal  claude · default, runs the Nucleus · 5h 10%"

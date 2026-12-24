@@ -815,7 +815,7 @@ pub fn described(
     let status_time = status_time(&moment);
     let info = session.agent_info.as_ref();
     let program = session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string()));
-    let profile = session.profile.clone().or(program);
+    let profile = session.agent_label().map(String::from).or(program);
     let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
     let project = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
     let branch = session.worktree.as_ref().map(|tree| tree.branch.clone());

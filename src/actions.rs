@@ -83,7 +83,7 @@ pub fn last_launcher(view: &WorkspaceView, project: &Path, cx: &App) -> Option<L
         store.last_launcher.clone(),
     ];
     for name in names.into_iter().flatten() {
-        if let Some(profile) = settings.offered().find(|profile| profile.name == name) {
+        if let Some(profile) = settings.offered().find(|profile| profile.id == name) {
             return Some(Launcher::Agent(profile.clone()));
         }
         if let Some(shell) = settings.shells.iter().find(|shell| shell.name == name && shell.is_launchable()) {
@@ -108,7 +108,7 @@ fn last_agent(view: &WorkspaceView, project: &Path, cx: &App) -> Option<agents::
     ]
     .into_iter()
     .flatten()
-    .find_map(|name| settings.offered().find(|profile| profile.name == name))
+    .find_map(|name| settings.offered().find(|profile| profile.id == name))
     .or_else(|| settings.offered().next())
     .cloned()
 }
@@ -183,7 +183,7 @@ fn pick(
     let settings = settings::of(cx, &view.workspace).clone();
     let theme = view.theme(cx);
     let last = match only {
-        Some(Launch::Agent) => last_agent(view, project, cx).map(|profile| profile.name),
+        Some(Launch::Agent) => last_agent(view, project, cx).map(|profile| profile.id),
         Some(Launch::Shell) => last_shell(view, cx).map(|shell| shell.name),
         None => view
             .state(cx)
@@ -197,7 +197,7 @@ fn pick(
     let mut initial = 0;
     for profile in settings.offered().filter(|_| with_agents) {
         digit += 1;
-        if Some(&profile.name) == last.as_ref() {
+        if Some(&profile.id) == last.as_ref() {
             initial = items.len();
         }
         let target = project.to_path_buf();
@@ -215,8 +215,7 @@ fn pick(
     }
     for shell in settings.shells.iter().filter(|shell| with_shells && shell.is_launchable()) {
         digit += 1;
-        if Some(&shell.name) == last.as_ref() && !settings.offered().any(|profile| Some(&profile.name) == last.as_ref())
-        {
+        if Some(&shell.name) == last.as_ref() && !settings.offered().any(|profile| Some(&profile.id) == last.as_ref()) {
             initial = items.len();
         }
         let target = project.to_path_buf();
@@ -248,7 +247,7 @@ fn pick(
             let target = project.to_path_buf();
             let detail = format!(
                 "{} · {}{}",
-                conversation.profile,
+                settings.agent_name(&conversation.profile),
                 crate::history::relative_age(conversation.modified),
                 if open.contains(&conversation.id) { " · open" } else { "" }
             );
