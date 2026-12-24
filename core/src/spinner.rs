@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString, Styled, TransformationMatrix, Window, canvas,
-    div, point, px, radians, size,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString, Styled, TextAlign, TransformationMatrix, Window,
+    canvas, div, point, px, radians, size,
 };
 
 use crate::icons;
@@ -269,11 +269,23 @@ impl Element for Spinner {
 
 fn ring(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
     let scale = window.scale_factor();
-    let em = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let em = f32::from(font_size);
+    let font = window.text_system().resolve_font(&style.font());
+    let cell = window.text_system().ch_advance(font, font_size).unwrap_or(bounds.size.width);
     let half = (em * (RING + LINE) * scale).ceil() / scale;
     let snap = |at: Pixels| px((f32::from(at) * scale).round() / scale);
-    let center = point(snap(bounds.center().x), snap(bounds.center().y));
+    let center = point(snap(middle(bounds, cell, style.text_align)), snap(bounds.center().y));
     Bounds::new(center - point(px(half), px(half)), size(px(half * 2.0), px(half * 2.0)))
+}
+
+fn middle(bounds: Bounds<Pixels>, cell: Pixels, align: TextAlign) -> Pixels {
+    match align {
+        TextAlign::Left => bounds.left() + cell / 2.0,
+        TextAlign::Center => bounds.center().x,
+        TextAlign::Right => bounds.right() - cell / 2.0,
+    }
 }
 
 fn turned() -> f32 {
@@ -492,6 +504,14 @@ mod tests {
         assert_eq!(next(false, true, false), Next::Drop);
         assert_eq!(next(true, true, false), Next::Lift);
         assert_eq!(next(false, false, false), Next::Keep);
+    }
+
+    #[test]
+    fn a_spinner_in_a_wide_slot_sits_where_a_glyph_would() {
+        let slot = Bounds::new(point(px(10.0), px(0.0)), size(px(20.0), px(16.0)));
+        assert_eq!(middle(slot, px(8.0), TextAlign::Left), px(14.0));
+        assert_eq!(middle(slot, px(8.0), TextAlign::Center), px(20.0));
+        assert_eq!(middle(slot, px(8.0), TextAlign::Right), px(26.0));
     }
 
     #[test]
