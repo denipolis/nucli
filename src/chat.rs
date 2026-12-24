@@ -4286,7 +4286,7 @@ fn composer_box(
                 .map(|list| crate::motion::born(div(), completion_born, crate::motion::FAST, px(0.0)).child(list)),
         )
         .child(div().px(px(12.0)).pt(px(10.0)).pb(px(12.0)).child(composer))
-        .child(div().px(px(10.0)).pb(px(10.0)).text_color(theme.faint).child(row))
+        .child(div().px(px(7.0)).pb(px(7.0)).text_color(theme.muted).child(row))
         .into_any_element()
 }
 

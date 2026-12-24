@@ -715,7 +715,7 @@ fn agent_chips(
                          event: &gpui::ClickEvent,
                          _: &mut Window,
                          cx: &mut Context<WorkspaceView>| {
-            view.open_menu(event.position(), context_menu(&context, session.clone()), cx)
+            view.open_menu(event.position(), context_menu(&context, None, session.clone()), cx)
         };
         chips.push((Chip::Context, element.on_click(cx.listener(menu)).into_any_element()));
     }
@@ -777,7 +777,7 @@ pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
     items
 }
 
-pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu::Item> {
+pub fn context_menu(info: &AgentInfo, limits: Option<u64>, session: WeakEntity<Session>) -> Vec<menu::Item> {
     let mut items = vec![menu::Item::Header(match &info.model {
         Some(model) => format!("context · {model}").into(),
         None => "context".into(),
@@ -798,6 +798,10 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu:
     if info.compactions > 0 {
         let times = if info.compactions == 1 { "once".to_string() } else { format!("{} times", info.compactions) };
         items.push(menu::Item::Header(format!("compacted {times}").into()));
+    }
+    if let Some(high) = limits.filter(|_| !info.limits.is_empty()) {
+        items.push(menu::Item::Separator);
+        items.extend(limits_menu(info, high));
     }
     let compact = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().compact);
     if let Some(command) = compact.filter(|_| !info.compacting) {

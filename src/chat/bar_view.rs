@@ -1,12 +1,15 @@
+use std::f32::consts::{FRAC_PI_2, TAU};
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Div, Element, ElementId, Entity, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString,
-    Size, Stateful, StatefulInteractiveElement, Style, Styled, TextRun, Window, div, px, relative, size,
+    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder, Pixels, Point,
+    SharedString, Stateful, StatefulInteractiveElement, Style, StyleRefinement, Styled, TextRun, Window, canvas, div,
+    point, px, relative, size,
 };
-use nucli_core::chips::{level, level_from, tokens};
+use nucli_core::chips::{AgentInfo, level, tokens};
 
-use super::bar::{Content, PADDING, Plan, SPACE};
+use super::bar::{Content, GAP, Gauge, PADDING, Part, Plan, SPACE, Who};
 use super::profile_glyph;
 use crate::session::{Session, SessionEvent};
 use crate::settings::ChatSend;
@@ -14,40 +17,46 @@ use crate::statusbar::Chip;
 use crate::theme::Theme;
 use crate::{icons, spinner, ui};
 
-const LINE_GAP: f32 = 4.0;
-
-struct Tips {
-    agent: String,
-    model: String,
-    mode: String,
-    limits: String,
-    send: String,
-    now: String,
-}
+const ICON: f32 = 1.15;
 
 #[derive(Clone, Copy)]
 struct Colors {
     text: Hsla,
     muted: Hsla,
+    faint: Hsla,
     accent: Hsla,
     on_accent: Hsla,
     red: Hsla,
     hover: Hsla,
-    border: Hsla,
+    track: Hsla,
 }
 
 struct Look {
     colors: Colors,
     session: Entity<Session>,
     id: String,
-    tips: Tips,
-    agent_color: Hsla,
+    who_tip: String,
+    model_tip: Option<String>,
+    mode_tip: String,
+    gauge_tip: String,
+    limits_tip: String,
+    who_color: Hsla,
     mode_color: Hsla,
-    context_color: Hsla,
-    limit_colors: Vec<Hsla>,
-    compacting: bool,
-    stop: bool,
-    now: bool,
+    gauge_color: Hsla,
+    buttons: Vec<Button>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Stop,
+    SendNow,
+    Send,
+}
+
+struct Button {
+    action: Action,
+    glyph: &'static str,
+    tip: String,
     ready: bool,
 }
 
@@ -69,42 +78,60 @@ pub fn row(
 ) -> Row {
     let info = session.agent_info.as_ref().filter(|_| !compact);
     let mode = mode.filter(|_| !compact);
-    let agent = session.agent_label().map(String::from).filter(|_| session.nucleus && !compact).map(|profile| {
-        let (glyph, color) = profile_glyph(session, cx);
-        (glyph, color.color(theme.dark), profile)
-    });
-    let model =
-        info.filter(|_| Chip::Model.shown(cx)).and_then(|info| Some((info.model.clone()?, info.effort.clone())));
-    let compacting = info.is_some_and(|info| info.compacting);
-    let mut context_color = theme.muted;
-    let context = info.filter(|_| Chip::Context.shown(cx)).and_then(|info| {
-        let value = match (info.tokens, info.window.filter(|window| *window > 0)) {
-            (Some(used), Some(window)) => {
-                let percent = used * 100 / window;
-                context_color = level(percent, theme);
-                Some(format!("{percent}%"))
-            }
-            (Some(used), None) => Some(tokens(used)),
-            (None, _) => None,
-        };
-        match info.compacting {
-            true => Some(
-                [Some(format!("{} compacting", spinner::MARK)), value]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-            false => value,
+    let (glyph, who_color) = profile_glyph(session, cx);
+    let profile = session.agent_label().filter(|_| session.nucleus && !compact);
+    let model = info.filter(|_| Chip::Model.shown(cx)).and_then(|info| Some((info, info.model.as_deref()?)));
+    let who = match (model, profile) {
+        (Some((info, model)), _) => {
+            Some(Who { glyph, name: shown_name(info, model), effort: info.effort.clone(), switch: profile.is_some() })
         }
+        (None, Some(profile)) => Some(Who { glyph, name: profile.to_string(), ..Default::default() }),
+        (None, None) => None,
+    };
+    let model_tip = model.map(|(info, model)| {
+        let full = [Some(model), info.effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        format!("{full} · Switch the model or the effort")
     });
-    let limits: Vec<(String, u64)> = info
+    let who_tip = profile.map(|name| format!("{name} · Switch the agent that runs the Nucleus")).unwrap_or_default();
+    let high = crate::settings::get(cx).limits.high();
+    let usage: Vec<(String, u64)> = info
         .filter(|_| Chip::Usage.shown(cx))
         .map(|info| info.limits.iter().map(|limit| (limit.label(), limit.current())).collect())
         .unwrap_or_default();
-    let high = crate::settings::get(cx).limits.high();
-    let limit_colors = limits.iter().map(|(_, percent)| level_from(*percent, high, theme)).collect();
-    let stop = !compact && working && session.chat.limit_wait.is_none() && session.subagent.is_none();
+    let usage_text: Vec<String> = usage.iter().map(|(label, percent)| format!("{label} {percent}%")).collect();
+    let limits: Vec<(String, u64)> = usage.iter().filter(|(_, percent)| *percent >= high).cloned().collect();
+    let context = info.filter(|_| Chip::Context.shown(cx));
+    let mut gauge_color = theme.muted;
+    let mut gauge = context.and_then(|info| match (info.tokens, info.window.filter(|window| *window > 0)) {
+        _ if info.compacting => {
+            gauge_color = theme.accent;
+            Some(Gauge::Text(spinner::MARK.to_string()))
+        }
+        (Some(used), Some(window)) => {
+            gauge_color = level(used * 100 / window, theme);
+            Some(Gauge::Ring((used as f32 / window as f32).min(1.0)))
+        }
+        (Some(used), None) => Some(Gauge::Text(tokens(used))),
+        (None, _) => None,
+    });
+    if gauge.is_none() && limits.is_empty() && !usage.is_empty() {
+        gauge = Some(Gauge::Text(icons::LIMITS.to_string()));
+    }
+    let context_text = context.and_then(|info| {
+        let used = info.tokens?;
+        Some(match info.window.filter(|window| *window > 0) {
+            Some(window) => format!("Context {}% · {} of {}", used * 100 / window, tokens(used), tokens(window)),
+            None => format!("Context {}", tokens(used)),
+        })
+    });
+    let gauge_tip = context
+        .filter(|info| info.compacting)
+        .map(|_| "Compacting the conversation".to_string())
+        .into_iter()
+        .chain(context_text)
+        .chain(usage_text.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
     let shift = if cfg!(target_os = "macos") { icons::KEY_SHIFT } else { "shift " };
     let enter = icons::KEY_ENTER;
@@ -113,80 +140,96 @@ pub fn row(
         ChatSend::ModifierEnter => (format!("{primary}{enter}"), format!("{primary}{shift}{enter}")),
     };
     let mut buttons = Vec::new();
-    if stop {
-        buttons.push((icons::STOP, String::new()));
+    if !compact && working && session.chat.limit_wait.is_none() && session.subagent.is_none() {
+        buttons.push(Button {
+            action: Action::Stop,
+            glyph: icons::STOP,
+            tip: format!("Interrupt the agent {}", icons::KEY_ESC),
+            ready,
+        });
     }
     if now {
-        buttons.push((icons::SEND_NOW, "send now".to_string()));
+        buttons.push(Button {
+            action: Action::SendNow,
+            glyph: icons::SEND_NOW,
+            tip: format!("Send now instead of after the agent's turn {now_key}"),
+            ready,
+        });
     }
-    let send = if working && session.subagent.is_none() { "queue" } else { "send" };
-    buttons.push((icons::SEND, send.to_string()));
-    let tips = Tips {
-        agent: agent
-            .as_ref()
-            .map(|(_, _, name)| format!("{name} · Switch the agent that runs the Nucleus"))
-            .unwrap_or_default(),
-        model: model
-            .as_ref()
-            .map(|(name, effort)| {
-                let full = [Some(name.as_str()), effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-                format!("{full} · Switch the model or the effort")
-            })
-            .unwrap_or_default(),
-        mode: mode
-            .as_ref()
-            .map(|mode| format!("{mode} · Next permission mode (shift+tab in the terminal)"))
-            .unwrap_or_default(),
-        limits: format!(
-            "{} · Usage limits",
-            limits.iter().map(|(label, percent)| format!("{label} {percent}%")).collect::<Vec<_>>().join(" ")
-        ),
-        send: match working {
+    buttons.push(Button {
+        action: Action::Send,
+        glyph: if working && session.subagent.is_none() { icons::QUEUE } else { icons::SEND },
+        tip: match working {
             true => format!("Queue the message for after the agent's turn {send_key}"),
             false => format!("Send the message {send_key}"),
         },
-        now: format!("Send now instead of after the agent's turn {now_key}"),
-    };
-    let mode_color = match mode.as_deref() {
-        Some("plan mode") => theme.blue,
-        Some("accept edits") => theme.yellow,
-        Some("bypass permissions") => theme.red,
-        Some("auto mode") => theme.green,
-        _ => theme.muted,
-    };
+        ready,
+    });
+    let count = buttons.len();
     Row {
         look: Look {
             colors: Colors {
                 text: theme.text,
                 muted: theme.muted,
+                faint: theme.faint,
                 accent: theme.accent,
                 on_accent: theme.on_accent,
                 red: theme.red,
                 hover: theme.hover,
-                border: theme.border,
+                track: theme.border,
             },
             session: cx.entity(),
             id: session.id.clone(),
-            tips,
-            agent_color: agent.as_ref().map_or(theme.muted, |(_, color, _)| *color),
-            mode_color,
-            context_color,
-            limit_colors,
-            compacting,
-            stop,
-            now,
-            ready,
-        },
-        content: Content {
-            attach: !compact,
-            mode,
-            agent: agent.map(|(glyph, _, name)| (glyph, name)),
-            model,
-            context,
-            limits,
+            who_tip,
+            model_tip,
+            mode_tip: mode
+                .as_ref()
+                .map(|mode| format!("{mode} · Next permission mode (shift+tab in the terminal)"))
+                .unwrap_or_default(),
+            gauge_tip,
+            limits_tip: format!("{} · Usage limits", usage_text.join(" · ")),
+            who_color: who_color.color(theme.dark),
+            mode_color: match mode.as_deref() {
+                Some("plan mode") => theme.blue,
+                Some("accept edits") => theme.yellow,
+                Some("bypass permissions") => theme.red,
+                Some("auto mode") => theme.green,
+                _ => theme.muted,
+            },
+            gauge_color,
             buttons,
         },
+        content: Content { attach: !compact, who, mode, limits, gauge, buttons: count },
     }
+}
+
+fn shown_name(info: &AgentInfo, model: &str) -> String {
+    let entry = info.models.iter().find(|entry| entry.name == model && !entry.detail.is_empty());
+    entry.map_or(model, |entry| &entry.detail).to_string()
+}
+
+fn ring(part: f32, color: Hsla, track: Hsla, side: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let line = f32::from(side) / 7.0;
+            let radius = (f32::from(side) - line) / 2.0;
+            let center = bounds.center();
+            for (part, color) in [(1.0, track), (part, color)] {
+                let steps = (part * 48.0).ceil() as usize;
+                let mut path = PathBuilder::stroke(px(line));
+                for step in 0..=steps {
+                    let angle = part * TAU * step as f32 / steps.max(1) as f32 - FRAC_PI_2;
+                    let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+                    if step == 0 { path.move_to(at) } else { path.line_to(at) }
+                }
+                if let Some(path) = (steps > 0).then(|| path.build().ok()).flatten() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .size(side)
 }
 
 fn measure(window: &Window) -> impl Fn(&str) -> f32 + use<> {
@@ -207,178 +250,183 @@ fn measure(window: &Window) -> impl Fn(&str) -> f32 + use<> {
     }
 }
 
+fn square(window: &Window) -> Pixels {
+    (window.line_height() + px(6.0)).round()
+}
+
 impl Look {
-    fn chip(&self, name: &str) -> Stateful<Div> {
+    fn cell(&self, name: &str, side: Pixels) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("chat-{name}-{}", self.id)))
             .flex_none()
+            .h(side)
             .flex()
             .items_center()
-            .gap(px(SPACE))
-            .px(px(PADDING / 2.0))
             .whitespace_nowrap()
     }
 
-    fn menu(&self, name: &str, tip: &str, event: fn(Point<Pixels>) -> SessionEvent) -> Stateful<Div> {
-        let session = self.session.clone();
+    fn chip(&self, name: &str, side: Pixels) -> Stateful<Div> {
         let hover = self.colors.hover;
-        self.chip(name).hover(move |style| style.bg(hover)).tooltip(ui::tooltip(tip.to_string())).on_click(
-            move |click: &ClickEvent, _, cx| {
-                session.update(cx, |_, cx| cx.emit(event(click.position())));
-            },
-        )
+        self.cell(name, side).gap(px(SPACE)).px(px(PADDING)).hover(move |style| style.bg(hover))
     }
 
-    fn left(&self, content: &Content, plan: &Plan) -> Vec<AnyElement> {
+    fn icon(&self, name: &str, glyph: &'static str, side: Pixels, size: Pixels) -> Stateful<Div> {
+        self.cell(name, side).w(side).justify_center().child(div().text_size(size).child(glyph))
+    }
+
+    fn opens(&self, event: fn(Point<Pixels>) -> SessionEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+        let session = self.session.clone();
+        move |click, _, cx| session.update(cx, |_, cx| cx.emit(event(click.position())))
+    }
+
+    fn who(&self, who: &Who, plan: &Plan, side: Pixels) -> AnyElement {
         let theme = self.colors;
-        let (hover, accent) = (theme.hover, theme.accent);
-        let session = &self.session;
+        let glyph = div().text_color(self.who_color).child(who.glyph);
+        let choose = |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
+        };
+        let words = |chip: Stateful<Div>| {
+            chip.children(plan.name(who).map(|name| div().text_color(theme.text).child(name)))
+                .children(plan.effort(who).map(|effort| div().text_color(theme.faint).child(effort.to_string())))
+        };
+        match &self.model_tip {
+            Some(tip) if who.switch => div()
+                .flex_none()
+                .flex()
+                .child(
+                    self.chip("agent", side)
+                        .pr(px(SPACE / 2.0))
+                        .child(glyph)
+                        .tooltip(ui::tooltip(self.who_tip.clone()))
+                        .on_click(choose),
+                )
+                .child(
+                    words(self.chip("model", side).pl(px(SPACE / 2.0)))
+                        .tooltip(ui::tooltip(tip.clone()))
+                        .on_click(self.opens(SessionEvent::ModelMenu)),
+                )
+                .into_any_element(),
+            Some(tip) => words(self.chip("model", side).child(glyph))
+                .tooltip(ui::tooltip(tip.clone()))
+                .on_click(self.opens(SessionEvent::ModelMenu))
+                .into_any_element(),
+            None => words(self.chip("agent", side).child(glyph))
+                .tooltip(ui::tooltip(self.who_tip.clone()))
+                .on_click(choose)
+                .into_any_element(),
+        }
+    }
+
+    fn left(&self, content: &Content, plan: &Plan, side: Pixels, size: Pixels) -> Vec<AnyElement> {
+        let theme = self.colors;
         let mut left = Vec::new();
-        if content.attach {
-            let session = session.clone();
+        if content.attach && plan.shows(Part::Attach) {
+            let session = self.session.clone();
             left.push(
-                div()
-                    .id(SharedString::from(format!("chat-attach-{}", self.id)))
-                    .flex_none()
-                    .px(px(PADDING / 2.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_color(theme.text)
-                    .hover(move |style| style.bg(hover).text_color(accent))
-                    .child("+")
+                self.icon("attach", icons::ADD, side, size)
+                    .text_color(theme.muted)
+                    .hover(move |style| style.bg(theme.hover).text_color(theme.accent))
                     .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
                     .on_click(move |_, _, cx| session.update(cx, |session, cx| session.pick_attachments(cx)))
                     .into_any_element(),
             );
         }
-        if content.mode.is_some() {
+        if let Some(who) = content.who.as_ref().filter(|_| plan.shows(Part::Who)) {
+            left.push(self.who(who, plan, side));
+        }
+        if let Some(mode) = content.mode.as_ref().filter(|_| plan.shows(Part::Mode)) {
             let session = self.session.clone();
             left.push(
-                self.chip("mode")
+                self.chip("mode", side)
                     .text_color(self.mode_color)
-                    .hover(move |style| style.bg(hover))
                     .child(icons::CHEVRON_RIGHT)
-                    .children(plan.mode.clone())
-                    .tooltip(ui::tooltip(self.tips.mode.clone()))
+                    .children(plan.shows(Part::ModeName).then(|| mode.clone()))
+                    .tooltip(ui::tooltip(self.mode_tip.clone()))
                     .on_click(move |_, _, cx| session.update(cx, |session, _| session.terminal.write(b"\x1b[Z")))
-                    .into_any_element(),
-            );
-        }
-        if let Some((glyph, _)) = &content.agent {
-            left.push(
-                self.chip("agent")
-                    .text_color(theme.muted)
-                    .hover(move |style| style.bg(hover).text_color(accent))
-                    .child(div().text_color(self.agent_color).child(*glyph))
-                    .children(plan.agent.clone())
-                    .tooltip(ui::tooltip(self.tips.agent.clone()))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx))
-                    .into_any_element(),
-            );
-        }
-        if let Some((_, effort)) = &content.model {
-            left.push(
-                self.menu("model", &self.tips.model, SessionEvent::ModelMenu)
-                    .child(icons::MODEL)
-                    .children(plan.model.clone().map(|name| div().text_color(theme.muted).child(name)))
-                    .children(effort.clone().filter(|_| plan.model.is_some() && plan.effort))
-                    .into_any_element(),
-            );
-        }
-        if let Some(value) = &content.context {
-            left.push(
-                self.menu("context", "Context details", SessionEvent::ContextMenu)
-                    .child(icons::GAUGE)
-                    .when(plan.context, |this| {
-                        let color = if self.compacting { theme.accent } else { self.context_color };
-                        this.child(div().text_color(color).child(spinner::text(value.clone())))
-                    })
-                    .into_any_element(),
-            );
-        }
-        if !content.limits.is_empty() {
-            left.push(
-                self.menu("limits", &self.tips.limits, SessionEvent::LimitsMenu)
-                    .child(icons::LIMITS)
-                    .children(plan.limits.iter().flat_map(|&index| {
-                        let (label, percent) = &content.limits[index];
-                        [
-                            div().text_color(theme.muted).child(label.clone()),
-                            div().text_color(self.limit_colors[index]).child(format!("{percent}%")),
-                        ]
-                    }))
                     .into_any_element(),
             );
         }
         left
     }
 
-    fn buttons(&self, content: &Content, plan: &Plan) -> Vec<AnyElement> {
+    fn right(&self, content: &Content, plan: &Plan, side: Pixels, size: Pixels) -> Vec<AnyElement> {
         let theme = self.colors;
-        let hover = theme.hover;
-        content
-            .buttons
-            .iter()
-            .zip(&plan.labels)
-            .enumerate()
-            .map(|(index, ((glyph, label), shown))| {
-                let text = match *shown && !label.is_empty() {
-                    true => format!("{glyph} {label}"),
-                    false => glyph.to_string(),
-                };
-                let session = self.session.clone();
-                if self.stop && index == 0 {
-                    self.chip("stop")
-                        .text_color(theme.red)
-                        .hover(move |style| style.bg(hover))
-                        .child(text)
-                        .tooltip(ui::tooltip(format!("Interrupt the agent {}", icons::KEY_ESC)))
-                        .on_click(move |_, _, cx| session.update(cx, |session, _| session.terminal.write(b"\x1b")))
-                } else if self.now && index + 2 == content.buttons.len() {
-                    self.chip("send-now")
-                        .text_color(theme.accent)
-                        .hover(move |style| style.bg(hover))
-                        .child(text)
-                        .tooltip(ui::tooltip(self.tips.now.clone()))
-                        .on_click(move |_, _, cx| session.update(cx, |session, cx| session.send_now(cx)))
-                } else {
-                    self.chip("send")
-                        .when(self.ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                        .child(text)
-                        .tooltip(ui::tooltip(self.tips.send.clone()))
-                        .on_click(move |_, _, cx| session.update(cx, |session, cx| session.send_chat(cx)))
+        let mut right = Vec::new();
+        for (index, (label, percent)) in content.limits.iter().enumerate() {
+            if plan.shows(Part::Limit(index)) {
+                right.push(
+                    self.chip(&format!("limit-{index}"), side)
+                        .child(div().text_color(theme.muted).child(label.clone()))
+                        .child(div().text_color(theme.red).child(format!("{percent}%")))
+                        .tooltip(ui::tooltip(self.limits_tip.clone()))
+                        .on_click(self.opens(SessionEvent::LimitsMenu))
+                        .into_any_element(),
+                );
+            }
+        }
+        if let Some(gauge) = content.gauge.as_ref().filter(|_| plan.shows(Part::Gauge)) {
+            let chip = match gauge {
+                Gauge::Ring(part) => self
+                    .cell("context", side)
+                    .w(side)
+                    .justify_center()
+                    .hover(move |style| style.bg(theme.hover))
+                    .child(ring(*part, self.gauge_color, theme.track, (side * 0.54).round())),
+                Gauge::Text(text) => {
+                    self.chip("context", side).text_color(self.gauge_color).child(spinner::text(text.clone()))
                 }
-                .into_any_element()
-            })
-            .collect()
+            };
+            right.push(
+                chip.tooltip(ui::tooltip(self.gauge_tip.clone()))
+                    .on_click(self.opens(SessionEvent::ContextMenu))
+                    .into_any_element(),
+            );
+        }
+        right.extend(self.buttons.iter().map(|button| self.button(button, side, size)));
+        right
+    }
+
+    fn button(&self, button: &Button, side: Pixels, size: Pixels) -> AnyElement {
+        let theme = self.colors;
+        let session = self.session.clone();
+        let hover = move |style: StyleRefinement| style.bg(theme.hover);
+        let cell = |name| self.icon(name, button.glyph, side, size).tooltip(ui::tooltip(button.tip.clone()));
+        match button.action {
+            Action::Stop => cell("stop")
+                .text_color(theme.red)
+                .hover(hover)
+                .on_click(move |_, _, cx| session.update(cx, |session, _| session.terminal.write(b"\x1b"))),
+            Action::SendNow => cell("send-now")
+                .text_color(theme.accent)
+                .hover(hover)
+                .on_click(move |_, _, cx| session.update(cx, |session, cx| session.send_now(cx))),
+            Action::Send => cell("send")
+                .map(|this| match button.ready {
+                    true => this.bg(theme.accent).text_color(theme.on_accent),
+                    false => this.bg(theme.hover).text_color(theme.faint),
+                })
+                .on_click(move |_, _, cx| session.update(cx, |session, cx| session.send_chat(cx))),
+        }
+        .into_any_element()
     }
 }
 
 impl Row {
-    fn build(&self, plan: &Plan, width: Pixels, height: Pixels) -> AnyElement {
-        let left = self.look.left(&self.content, plan);
-        let buttons = self.look.buttons(&self.content, plan);
-        let line = || div().flex().items_center().gap_x(px(plan.gap)).gap_y(px(LINE_GAP)).min_h(height);
-        match plan.wrapped {
-            false => line()
-                .w(width)
-                .children(left)
-                .child(div().ml_auto().flex().gap_x(px(plan.gap)).children(buttons))
-                .into_any_element(),
-            true => div()
-                .w(width)
-                .flex()
-                .flex_col()
-                .gap(px(LINE_GAP))
-                .when(!left.is_empty(), |this| this.child(line().flex_wrap().children(left)))
-                .child(line().flex_wrap().justify_end().children(buttons))
-                .into_any_element(),
-        }
+    fn build(&self, width: Pixels, window: &Window) -> AnyElement {
+        let count = self.content.buttons.max(1) as f32;
+        let side = square(window).min((width - px(GAP * (count - 1.0))) / count);
+        let size = window.text_style().font_size.to_pixels(window.rem_size()) * ICON;
+        let plan = self.content.plan(f32::from(width), f32::from(side), measure(window));
+        div()
+            .w(width)
+            .h(side)
+            .flex()
+            .items_center()
+            .gap(px(GAP))
+            .children(self.look.left(&self.content, &plan, side, size))
+            .child(div().ml_auto().flex().gap(px(GAP)).children(self.look.right(&self.content, &plan, side, size)))
+            .into_any_element()
     }
-}
-
-fn row_height(window: &Window) -> Pixels {
-    window.line_height() + px(2.0)
 }
 
 impl IntoElement for Row {
@@ -406,22 +454,12 @@ impl Element for Row {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let height = row_height(window);
-        let content = self.content.clone();
-        let measure = measure(window);
-        let layout = window.request_measured_layout(style, move |known, available, _, _| {
-            let width = known.width.or(match available.width {
-                AvailableSpace::Definite(width) => Some(width),
-                _ => None,
-            });
-            let lines = width.map_or(1, |width| content.plan(f32::from(width), &measure).lines);
-            Size { width: width.unwrap_or_default(), height: height * lines as f32 + px(LINE_GAP) * (lines - 1) as f32 }
-        });
-        (layout, ())
+        style.size.height = square(window).into();
+        (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(
@@ -433,8 +471,7 @@ impl Element for Row {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let plan = self.content.plan(f32::from(bounds.size.width), measure(window));
-        let mut element = self.build(&plan, bounds.size.width, row_height(window));
+        let mut element = self.build(bounds.size.width, window);
         let available = size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MinContent);
         element.layout_as_root(available, window, cx);
         element.prepaint_at(bounds.origin, window, cx);
