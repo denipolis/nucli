@@ -1,7 +1,11 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, IntoElement, ListState, ParentElement, Pixels, Point, Styled, Window, div, px};
+use gpui::{
+    AnyElement, App, Div, IntoElement, ListState, ParentElement, Pixels, Point, Styled, Window, canvas, div, px,
+};
 
 use crate::motion;
 
@@ -151,6 +155,39 @@ impl Entering {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct Thought {
+    text: Option<String>,
+    height: Rc<Cell<Pixels>>,
+    from: Pixels,
+    born: Option<Instant>,
+}
+
+impl Thought {
+    pub fn follow(&mut self, text: Option<String>, born: Option<Instant>) {
+        if self.text != text {
+            self.from = self.height.take();
+            self.text = text;
+        }
+        self.born = born;
+    }
+
+    pub fn show(&self) -> Option<Div> {
+        let text = self.text.clone()?;
+        let height = self.height.clone();
+        let left = self.born.map_or(0.0, |born| motion::slide(born.elapsed()));
+        let measure = canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {});
+        let shown = motion::born(div(), self.born, motion::SLOW, px(0.0)).child(text);
+        Some(
+            div()
+                .relative()
+                .min_h(self.from * left)
+                .child(measure.absolute().top_0().left_0().size_full())
+                .child(shown),
+        )
+    }
+}
+
 fn distance(list: &ListState) -> Pixels {
     let behind = list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y;
     behind.min(list.viewport_bounds().size.height * 0.5).max(px(0.0))
@@ -163,6 +200,21 @@ fn running(born: Option<Instant>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_thought_starts_at_the_height_of_the_one_it_replaces() {
+        let mut thought = Thought::default();
+        thought.follow(Some("long".into()), None);
+        thought.height.set(px(80.0));
+        thought.follow(Some("long".into()), None);
+        assert_eq!(thought.from, px(0.0));
+        thought.follow(Some("short".into()), None);
+        assert_eq!(thought.from, px(80.0));
+        thought.follow(None, None);
+        assert!(thought.show().is_none());
+        thought.follow(Some("next".into()), None);
+        assert_eq!(thought.from, px(0.0));
+    }
 
     #[test]
     fn animates_only_what_appears_after_the_chat_loaded() {

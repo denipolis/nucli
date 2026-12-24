@@ -304,6 +304,7 @@ pub struct Chat {
     listed_outgoing: usize,
     arrived: Option<(std::ops::Range<usize>, std::time::Instant)>,
     pub(crate) entering: enter::Entering,
+    thought: enter::Thought,
     composer: Option<Entity<TextInput>>,
 }
 
@@ -3677,10 +3678,10 @@ enum Status {
     Working(Working),
 }
 
-fn working(messages: &[Message], lines: &[String]) -> Working {
+fn working(messages: &[Message], lines: &[String], codex: bool) -> Working {
     let calls = messages.iter().rev().map_while(|message| message.call.as_ref());
     let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
-    let mut working = Working::read(lines, doing, crate::messages::thought(messages));
+    let mut working = Working::read(lines, doing, crate::messages::thought(messages), codex);
     working.numbers = working.numbers.or_else(|| {
         let asked = messages.iter().rev().find(|message| message.role == Role::User)?.at?;
         Some(nucli_core::chips::running(asked))
@@ -3702,7 +3703,7 @@ fn working_line(
     };
     let word = fresh("word", &working.word).flex_none().child(spinner::lit(working.word, theme.background));
     let note = working.note.unwrap_or_default();
-    let note = fresh("note", &note).flex_1().min_w_0().truncate().italic().text_color(theme.muted).child(note);
+    let note = fresh("note", &note).flex_1().min_w_0().truncate().text_color(theme.muted).child(note);
     div()
         .flex()
         .gap(px(8.0))
@@ -3712,7 +3713,12 @@ fn working_line(
         .children(working.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers)))
 }
 
-fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> Option<(Status, gpui::Hsla)> {
+fn status(
+    session: &Session,
+    lines: &[String],
+    working: Option<Working>,
+    theme: &crate::theme::Theme,
+) -> Option<(Status, gpui::Hsla)> {
     let (text, color) = match (session.exit, session.activity) {
         (Some(_), _) if session.subagent.is_some() => Some(("finished".into(), theme.faint)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
@@ -3731,7 +3737,7 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> O
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => match crate::strip::activity(lines).filter(|text| crate::strip::retrying(text)) {
             Some(text) => Some((format!("{} {text}", spinner::MARK), theme.red)),
-            None => return Some((Status::Working(working(&session.chat.messages, lines)), theme.accent)),
+            None => return working.map(|working| (Status::Working(working), theme.accent)),
         },
         _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
@@ -4522,6 +4528,13 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
+    let working = matches!(session.activity, Activity::Working | Activity::Waiting)
+        .then(|| working(&messages, &lines, session.is_codex()));
+    let thought = working.as_ref().and_then(|working| working.thought.clone());
+    let scope = SharedString::from(format!("chat-thought-{id}"));
+    let thought_born = crate::motion::changed(scope, thought.clone().unwrap_or_default(), window, cx);
+    session.chat.thought.follow(thought, thought_born);
+    let thought = session.chat.thought.clone();
     let arrived = session.chat.arrived.clone();
     let entering = std::rc::Rc::new(session.chat.entering.clone());
     let items = list(list_state.clone(), move |index, window, cx| {
@@ -4570,16 +4583,23 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 None => div().into_any_element(),
             },
         };
-        match &arrived {
+        let row = match &arrived {
             Some((range, born)) if range.contains(&index) => {
                 crate::motion::since(div(), *born, crate::motion::FAR, window, cx).child(row).into_any_element()
             }
             _ => row,
+        };
+        match (index + 1 == rows.len()).then(|| thought.show()).flatten() {
+            Some(thought) => {
+                let thought = thought.max_w(relative(0.85)).px(px(26.0)).pt(px(12.0));
+                div().child(row).child(thought.italic().text_color(item_theme.muted)).into_any_element()
+            }
+            None => row,
         }
     })
     .flex_1()
     .min_h_0();
-    let status = status(session, &lines, &theme);
+    let status = status(session, &lines, working, &theme);
     let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
     let latest = behind.then_some(unseen);
     let latest = session.chat.entering.latest.follow(latest.as_ref(), |_, _| true, window, cx);

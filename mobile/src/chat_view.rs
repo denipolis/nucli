@@ -61,12 +61,12 @@ fn joined(text: &str, more: &str) -> String {
     }
 }
 
-fn doing(lines: &[String], shown: &[Shown]) -> Working {
+fn doing(lines: &[String], shown: &[Shown], codex: bool) -> Working {
     let calls = shown.iter().rev().map_while(|shown| shown.message.call.as_ref());
     let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
     let end = shown.iter().rposition(|shown| shown.message.role != ChatRole::Tool).unwrap_or(0);
     let thought = shown[end..].iter().rev().find_map(|shown| shown.message.thought.as_deref());
-    Working::read(lines, doing, thought)
+    Working::read(lines, doing, thought, codex)
 }
 
 impl Home {
@@ -121,7 +121,15 @@ impl Home {
             self.say("not delivered: back in the input");
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
-        let messages = self.messages(key, &tab, state, working, cx);
+        let doing = {
+            let chat = self.link.read(cx).chats.get(&(key, tab.clone()));
+            let shown = chat.map(|chat| chat.messages.as_slice()).unwrap_or_default();
+            let codex = remote.as_ref().is_some_and(|remote| remote.agent.as_deref() == Some("codex"));
+            doing(&grid.lines, shown, codex)
+        };
+        let active = remote.as_ref().is_some_and(|remote| remote.running && remote.activity != Activity::Idle);
+        let thought = doing.thought.clone().filter(|_| active);
+        let messages = self.messages(key, &tab, state, working, thought, cx);
         let chat = self.link.read(cx).chats.get(&(key, tab.clone()));
         let agent = chat.and_then(|chat| chat.agent.clone());
         let subagents = chat.filter(|chat| chat.agent.is_none()).map(|chat| chat.subagents.clone()).unwrap_or_default();
@@ -155,8 +163,7 @@ impl Home {
         });
         let working_line = working.then(|| {
             let retry = strip::activity(&grid.lines).filter(|text| strip::retrying(text));
-            let shown = chat.map(|chat| chat.messages.as_slice()).unwrap_or_default();
-            let line = doing(&grid.lines, shown);
+            let line = doing;
             div()
                 .flex()
                 .items_center()
@@ -172,7 +179,7 @@ impl Home {
                         .child(
                             div().flex_none().text_color(theme.accent).child(spinner::lit(line.word, theme.background)),
                         )
-                        .child(div().flex_1().min_w_0().truncate().italic().child(line.note.unwrap_or_default()))
+                        .child(div().flex_1().min_w_0().truncate().child(line.note.unwrap_or_default()))
                         .children(line.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers))),
                 })
                 .when(control, |this| {
@@ -229,6 +236,7 @@ impl Home {
         tab: &str,
         state: gpui::ListState,
         working: bool,
+        thought: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let weak = cx.entity().downgrade();
@@ -296,7 +304,15 @@ impl Home {
                     None => div().into_any_element(),
                 },
             };
-            div().when(index == 0, |this| this.pt(px(12.0))).pb(px(10.0)).child(content).into_any_element()
+            let thought = thought.clone().filter(|_| chat.agent.is_none() && index + 1 == shown.len());
+            div()
+                .when(index == 0, |this| this.pt(px(12.0)))
+                .pb(px(10.0))
+                .child(content)
+                .children(
+                    thought.map(|text| div().px(px(12.0)).pt(px(10.0)).italic().text_color(theme.muted).child(text)),
+                )
+                .into_any_element()
         })
         .flex_1()
         .min_h_0()

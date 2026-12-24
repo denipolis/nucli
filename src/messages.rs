@@ -1865,7 +1865,7 @@ mod tests {
         assert_eq!(after(Format::Claude, &[claude, call, text]), None);
         assert_eq!(after(Format::Claude, &[text, claude, text]), None);
         let codex = r#"{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"**Counting beds**\n\nThree."}]}}"#;
-        assert_eq!(after(Format::Codex, &[codex]).as_deref(), Some("Counting beds"));
+        assert_eq!(after(Format::Codex, &[codex]).as_deref(), Some("Counting beds\nThree."));
         let pi = r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Dry soil."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"ls"}}]}}"#;
         assert_eq!(after(Format::Pi, &[pi]).as_deref(), Some("Dry soil."));
         let gemini = r#"{"type":"gemini","content":"","thoughts":[{"subject":"Soil","description":"Dry."}]}"#;

@@ -1,16 +1,18 @@
 use crate::strip;
 
-const LONGEST: usize = 240;
+const LONGEST: usize = 480;
+const LINES: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Working {
     pub word: String,
     pub note: Option<String>,
+    pub thought: Option<String>,
     pub numbers: Option<String>,
 }
 
 impl Working {
-    pub fn read(lines: &[String], doing: Option<&str>, thought: Option<&str>) -> Working {
+    pub fn read(lines: &[String], doing: Option<&str>, thought: Option<&str>, reasons: bool) -> Working {
         let line = strip::activity(lines).unwrap_or_default();
         let (subject, numbers) = match line.rsplit_once('(') {
             Some((subject, rest)) if !rest.trim_end().trim_end_matches(')').contains(')') => (subject, numbers(rest)),
@@ -18,16 +20,23 @@ impl Working {
         };
         let subject = subject.trim().trim_end_matches(['…', '.']).trim_end();
         if subject.to_lowercase().contains("compacting") {
-            return Working { word: format!("{subject}…"), note: None, numbers };
+            return Working { word: format!("{subject}…"), note: None, thought: None, numbers };
         }
         let doing = doing.unwrap_or("reasoning");
         let mut letters = doing.chars();
         let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
-        let note = Some(subject.to_string())
-            .filter(|subject| subject.contains(' '))
-            .or_else(|| thought.map(String::from))
-            .filter(|note| !note.eq_ignore_ascii_case(doing));
-        Working { word: format!("{first}{}…", letters.as_str()), note, numbers }
+        let subject = Some(subject).filter(|subject| subject.contains(' ') && !subject.eq_ignore_ascii_case(doing));
+        let (note, heading) = if reasons { (None, subject) } else { (subject, None) };
+        let thought = match (heading, thought) {
+            (Some(heading), Some(thought)) if thought.starts_with(heading) => Some(thought),
+            (heading, thought) => heading.or(thought),
+        };
+        Working {
+            word: format!("{first}{}…", letters.as_str()),
+            note: note.map(String::from),
+            thought: thought.map(String::from),
+            numbers,
+        }
     }
 }
 
@@ -43,11 +52,25 @@ fn numbers(text: &str) -> Option<String> {
 }
 
 pub fn gist(thought: &str) -> Option<String> {
-    let lines = || thought.lines().rev().map(str::trim).filter(|line| line.chars().any(char::is_alphanumeric));
     let heading = |line: &&str| line.len() > 4 && line.starts_with("**") && line.ends_with("**");
-    let line = lines().find(heading).or_else(|| lines().next())?;
-    let line = line.trim_start_matches(['#', '-', '>', ' ']).replace("**", "").replace('`', "");
-    Some(line.chars().take(LONGEST).collect())
+    let lines: Vec<&str> =
+        thought.lines().map(str::trim).filter(|line| line.chars().any(char::is_alphanumeric)).collect();
+    let section = &lines[lines.iter().rposition(heading).unwrap_or(0)..];
+    let mut room = LONGEST;
+    let kept = section.iter().rev().take(LINES).take_while(|line| {
+        let fits = room == LONGEST || line.chars().count() <= room;
+        room = room.saturating_sub(line.chars().count());
+        fits
+    });
+    let text = section[section.len() - kept.count()..]
+        .iter()
+        .map(|line| line.trim_start_matches(['#', '>', ' ']).replace("**", "").replace('`', ""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => Some(format!("{}…", text[..end].trim_end())),
+        None => Some(text).filter(|text| !text.is_empty()),
+    }
 }
 
 pub fn command_phrase(command: &str) -> &'static str {
@@ -90,7 +113,8 @@ mod tests {
     use super::*;
 
     fn read(line: &str, doing: Option<&str>, thought: Option<&str>) -> (String, Option<String>, Option<String>) {
-        let working = Working::read(&[line.to_string()], doing, thought);
+        let working = Working::read(&[line.to_string()], doing, thought, false);
+        assert_eq!(working.thought.as_deref(), thought.filter(|_| !working.word.starts_with("Compacting")));
         (working.word, working.note, working.numbers)
     }
 
@@ -104,7 +128,7 @@ mod tests {
         assert_eq!(read(line, None, None), shown("Reasoning…", None, Some("6m 27s · 25.1k tokens")));
         assert_eq!(
             read(line, Some("running tests"), Some("Let me count the beds.")),
-            shown("Running tests…", Some("Let me count the beds."), Some("6m 27s · 25.1k tokens"))
+            shown("Running tests…", None, Some("6m 27s · 25.1k tokens"))
         );
         assert_eq!(read("✻ Building… (esc to interrupt)", None, None), shown("Reasoning…", None, None));
         assert_eq!(read(" ⠙ Working", None, None), shown("Reasoning…", None, None));
@@ -112,11 +136,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_subject_an_agent_gives_its_work() {
-        let subject = shown("Reasoning…", Some("Watering the beds"), Some("12s"));
-        assert_eq!(read("• Watering the beds (12s • esc to interrupt)", None, Some("older")), subject);
+    fn keeps_the_to_do_an_agent_works_on() {
+        let line = "✻ Watering the beds (north)… (12s)";
         assert_eq!(
-            read("✻ Watering the beds (north)… (12s)", None, None),
+            read(line, None, Some("Dry soil.")),
             shown("Reasoning…", Some("Watering the beds (north)"), Some("12s"))
         );
         assert_eq!(
@@ -130,10 +153,25 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_heading_or_the_last_line_of_a_thought() {
-        assert_eq!(gist("**Counting beds**\n\nThere are three.").as_deref(), Some("Counting beds"));
-        assert_eq!(gist("First.\n- Then `water` them.\n```").as_deref(), Some("Then water them."));
+    fn takes_a_subject_that_heads_the_reasoning_as_the_thought() {
+        let read = |thought| {
+            let line = "• Counting beds (12s • esc to interrupt)".to_string();
+            let working = Working::read(&[line], None, thought, true);
+            assert_eq!((working.word.as_str(), working.note), ("Reasoning…", None));
+            working.thought
+        };
+        assert_eq!(read(None).as_deref(), Some("Counting beds"));
+        assert_eq!(read(Some("Watering\nDry.")).as_deref(), Some("Counting beds"));
+        assert_eq!(read(Some("Counting beds\nThree.")).as_deref(), Some("Counting beds\nThree."));
+    }
+
+    #[test]
+    fn takes_the_end_of_a_thought() {
+        assert_eq!(gist("**Soil**\n\nDry.\n\n**Counting beds**\n\nThree.").as_deref(), Some("Counting beds\nThree."));
+        assert_eq!(gist("First.\n- Then `water` them.\n```").as_deref(), Some("First.\n- Then water them."));
+        assert_eq!(gist("1\n2\n3\n4\n5\n6\n7\n8").as_deref(), Some("3\n4\n5\n6\n7\n8"));
+        assert_eq!(gist(&format!("{}\nDry.", "a".repeat(LONGEST))).as_deref(), Some("Dry."));
         assert_eq!(gist("  \n"), None);
-        assert_eq!(gist(&"ё".repeat(900)).map(|line| line.chars().count()), Some(LONGEST));
+        assert_eq!(gist(&"ё".repeat(900)).map(|line| line.chars().count()), Some(LONGEST + 1));
     }
 }
