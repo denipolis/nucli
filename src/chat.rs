@@ -2304,7 +2304,6 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
                     div()
                         .group(group)
                         .relative()
-                        .py(px(4.))
                         .child(viz::render(visual, theme, format!("viz-{index}-{start}"), index, paint.session.clone()))
                         .child(buttons),
                 );

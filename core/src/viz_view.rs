@@ -726,7 +726,6 @@ pub fn render(
                 .min_w(px(w * 0.8 * font_scale))
                 .aspect_ratio(w / h)
                 .text_size(px(11. * font_scale))
-                .bg(theme.background)
                 .overflow_hidden();
             let mut rectangles = Vec::new();
             for shape in shapes {
@@ -806,7 +805,7 @@ pub fn render(
             div().child(HorizontalPreview { id, content: view.flex_none(), track: theme.border, thumb: theme.text })
         }
     };
-    div().my(px(4.)).p(px(6.)).min_w_0().w_full().border_1().border_color(theme.border).child(body).into_any_element()
+    div().py(px(2.)).min_w_0().w_full().child(body).into_any_element()
 }
 
 #[cfg(test)]
