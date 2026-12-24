@@ -11,11 +11,12 @@ use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{ChatLink, NucleusAction, RemoteProject, RemoteTab, Response};
+use nucli_core::uplink::protocol::{ChatLink, ChatRole, NucleusAction, RemoteProject, RemoteTab, Response};
 use nucli_core::uplink::wire::Key;
+use nucli_core::working::{Working, tool_phrase};
 
 use crate::bubbles::{self, Look};
-use crate::chat::clear_input;
+use crate::chat::{Shown, clear_input};
 use crate::home::{Home, Screen};
 use crate::mirror::{Grid, Mirror};
 use crate::ui;
@@ -58,6 +59,14 @@ fn joined(text: &str, more: &str) -> String {
         "" => more.to_string(),
         text => format!("{text} {more}"),
     }
+}
+
+fn doing(lines: &[String], shown: &[Shown]) -> Working {
+    let calls = shown.iter().rev().map_while(|shown| shown.message.call.as_ref());
+    let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
+    let end = shown.iter().rposition(|shown| shown.message.role != ChatRole::Tool).unwrap_or(0);
+    let thought = shown[end..].iter().rev().find_map(|shown| shown.message.thought.as_deref());
+    Working::read(lines, doing, thought)
 }
 
 impl Home {
@@ -145,7 +154,9 @@ impl Home {
                 }))
         });
         let working_line = working.then(|| {
-            let activity = strip::activity(&grid.lines).unwrap_or_else(|| "working".into());
+            let retry = strip::activity(&grid.lines).filter(|text| strip::retrying(text));
+            let shown = chat.map(|chat| chat.messages.as_slice()).unwrap_or_default();
+            let line = doing(&grid.lines, shown);
             div()
                 .flex()
                 .items_center()
@@ -155,7 +166,15 @@ impl Home {
                 .text_size(px(ui::SMALL))
                 .text_color(theme.muted)
                 .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
-                .child(div().flex_1().min_w_0().truncate().child(activity))
+                .map(|this| match retry {
+                    Some(retry) => this.child(div().flex_1().min_w_0().truncate().text_color(theme.red).child(retry)),
+                    None => this
+                        .child(
+                            div().flex_none().text_color(theme.accent).child(spinner::lit(line.word, theme.background)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().italic().child(line.note.unwrap_or_default()))
+                        .children(line.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers))),
+                })
                 .when(control, |this| {
                     this.child(ui::key("stop", icons::STOP, theme).text_color(theme.red).on_click(cx.listener(
                         |home, _, _, cx| {

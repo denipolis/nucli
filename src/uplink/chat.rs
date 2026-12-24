@@ -121,6 +121,7 @@ pub fn outgoing(message: &Message) -> ChatMessage {
         task: message.task.as_ref().map(task_out),
         resets: message.resets.map(millis),
         output: crate::messages::plain(&message.output),
+        thought: message.thought.as_deref().map(String::from),
     }
 }
 
@@ -162,6 +163,7 @@ pub fn incoming(message: ChatMessage) -> Message {
         task: message.task.map(task_in),
         resets: message.resets.and_then(time),
         output: Arc::from(message.output),
+        thought: message.thought.map(Arc::from),
     }
 }
 
@@ -454,6 +456,7 @@ mod tests {
     fn messages_cross_the_wire_unchanged() {
         let mut message = said("look");
         message.at = Some(UNIX_EPOCH + Duration::from_millis(1700000000123));
+        message.thought = Some(Arc::from("hm"));
         message.call =
             Some(Call { name: "Edit".into(), input: Arc::from("in"), diff: vec!["+a".into()], ..Default::default() });
         message.task = Some(Task {

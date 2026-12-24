@@ -219,6 +219,7 @@ pub struct ChatMessage {
     pub task: Option<ChatTask>,
     pub resets: Option<u64>,
     pub output: String,
+    pub thought: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

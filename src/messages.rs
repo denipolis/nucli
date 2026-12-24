@@ -133,6 +133,7 @@ pub struct Message {
     pub task: Option<Task>,
     pub resets: Option<std::time::SystemTime>,
     pub output: Arc<str>,
+    pub thought: Option<Arc<str>>,
 }
 
 impl Message {
@@ -148,8 +149,14 @@ impl Message {
             task: None,
             resets: None,
             output: Arc::from(""),
+            thought: None,
         }
     }
+}
+
+pub fn thought(messages: &[Message]) -> Option<&str> {
+    let end = messages.iter().rposition(|message| message.role != Role::Tool).unwrap_or(0);
+    messages[end..].iter().rev().find_map(|message| message.thought.as_deref())
 }
 
 #[derive(Default)]
@@ -626,8 +633,15 @@ impl Log {
             Some(last) if last.role == role && role == Role::Assistant && !last.error && !marker(&last.text) => {
                 last.text.push('\n');
                 last.text.push_str(&text);
+                last.thought = None;
             }
             _ => self.messages.push(Message { at: self.time, ..Message::new(role, text) }),
+        }
+    }
+
+    fn think(&mut self, text: &str) {
+        if let Some((last, thought)) = self.messages.last_mut().zip(nucli_core::working::gist(text)) {
+            last.thought = Some(thought.into());
         }
     }
 
@@ -1169,6 +1183,7 @@ fn claude(json: &Value, log: &mut Log) {
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
+                    Some("thinking") => log.think(block["thinking"].as_str().unwrap_or_default()),
                     Some("tool_use") if block["name"] == "ToolSearch" => {}
                     Some("tool_use") if block["name"] == "SubagentHandback" => {
                         log.say(Role::Assistant, block["input"]["message"].as_str().unwrap_or_default());
@@ -1438,6 +1453,10 @@ fn codex(json: &Value, log: &mut Log) {
         (Some("message"), Some("assistant")) => {
             codex_message(log, Role::Assistant, &text_of(&payload["content"]), id, CodexSource::Response);
         }
+        (Some("reasoning"), _) => {
+            let parts = payload["summary"].as_array().into_iter().flatten();
+            log.think(&parts.filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n\n"));
+        }
         (Some("function_call"), _) if payload["name"] == "update_plan" => {
             let arguments: Value =
                 payload["arguments"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
@@ -1528,6 +1547,7 @@ fn pi(json: &Value, log: &mut Log) {
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("text") => log.say(Role::Assistant, block["text"].as_str().unwrap_or_default()),
+                    Some("thinking") => log.think(block["thinking"].as_str().unwrap_or_default()),
                     Some("toolCall") => {
                         let arguments = &block["arguments"];
                         let call = log.call(block["id"].as_str(), block["name"].as_str().unwrap_or("tool"), arguments);
@@ -1617,6 +1637,9 @@ fn gemini(json: &Value, log: &mut Log) {
         Some("gemini") => Role::Assistant,
         _ => return,
     };
+    if let Some(thought) = json["thoughts"].as_array().and_then(|thoughts| thoughts.last()) {
+        log.think(thought["subject"].as_str().or(thought["description"].as_str()).unwrap_or_default());
+    }
     log.say(role, &text_of(&json["content"]));
     for call in json["toolCalls"].as_array().into_iter().flatten() {
         let Some(name) = call["name"].as_str() else { continue };
@@ -1647,6 +1670,7 @@ fn antigravity(json: &Value, log: &mut Log) {
             log.say(Role::User, tag(content, "USER_REQUEST").unwrap_or_default());
         }
         Some("PLANNER_RESPONSE") => {
+            log.think(json["thinking"].as_str().unwrap_or_default());
             let last = log.messages.last().and_then(|last| last.text.lines().last());
             let notified = !content.is_empty() && std::mem::take(&mut log.notified);
             match notified || last.is_some_and(|line| line.starts_with(['✓', '▸', '○'])) {
@@ -1823,6 +1847,31 @@ mod tests {
             log.line(format, line);
         }
         log.messages
+    }
+
+    #[test]
+    fn keeps_the_last_thought_until_the_agent_speaks() {
+        let after = |format, lines: &[&str]| {
+            let mut log = Log::default();
+            log.messages.push(Message::new(Role::User, "water the beds"));
+            lines.iter().for_each(|line| log.line(format, line));
+            thought(&log.messages).map(String::from)
+        };
+        let claude = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Beds first."}]}}"#;
+        let empty = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""}]}}"#;
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#;
+        assert_eq!(after(Format::Claude, &[claude, call, empty]).as_deref(), Some("Beds first."));
+        assert_eq!(after(Format::Claude, &[claude, call, text]), None);
+        assert_eq!(after(Format::Claude, &[text, claude, text]), None);
+        let codex = r#"{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"**Counting beds**\n\nThree."}]}}"#;
+        assert_eq!(after(Format::Codex, &[codex]).as_deref(), Some("Counting beds"));
+        let pi = r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Dry soil."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"ls"}}]}}"#;
+        assert_eq!(after(Format::Pi, &[pi]).as_deref(), Some("Dry soil."));
+        let gemini = r#"{"type":"gemini","content":"","thoughts":[{"subject":"Soil","description":"Dry."}]}"#;
+        assert_eq!(after(Format::Gemini, &[gemini]).as_deref(), Some("Soil"));
+        let antigravity = r#"{"type":"PLANNER_RESPONSE","step_index":1,"thinking":"Rain soon.","content":""}"#;
+        assert_eq!(after(Format::Antigravity, &[antigravity]).as_deref(), Some("Rain soon."));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use nucli_core::working::{command_phrase, tool_phrase};
+
 use crate::ideas::Need;
 use crate::messages::{Message, Role};
 use crate::session::Session;
@@ -40,41 +42,6 @@ pub(super) fn state_of(session: &Session) -> WorkerState {
         (false, _) => WorkerState::Closed,
         (true, true) => WorkerState::Working,
         (true, false) => WorkerState::Idle,
-    }
-}
-
-fn command_phrase(command: &str) -> &'static str {
-    let words: Vec<_> = command
-        .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '&' | '|' | '(' | ')' | '='))
-        .collect();
-    if words.iter().any(|word| matches!(*word, "test" | "tests" | "pytest" | "jest" | "vitest" | "cargo-nextest")) {
-        "running tests"
-    } else if words.iter().any(|word| matches!(*word, "build" | "compile")) {
-        "building"
-    } else if words.iter().any(|word| matches!(*word, "clippy" | "lint" | "check" | "fmt")) {
-        "checking code"
-    } else if words.contains(&"gh") && words.contains(&"run") {
-        "checking CI"
-    } else if words.contains(&"git") {
-        "checking changes"
-    } else if words.iter().any(|word| matches!(*word, "rg" | "grep" | "find")) {
-        "searching files"
-    } else {
-        "running a command"
-    }
-}
-
-fn tool_phrase(tool: &str, detail: &str) -> &'static str {
-    match tool.to_ascii_lowercase().as_str() {
-        "apply_patch" | "edit" | "multiedit" | "notebookedit" | "edit_file" | "replace" => "editing files",
-        "write" | "write_file" | "write_to_file" => "writing files",
-        "read" | "read_file" => "reading files",
-        "bash" | "exec" | "exec_command" | "shell" | "run_shell_command" | "run_command" => command_phrase(detail),
-        "grep" | "glob" | "search" => "searching files",
-        "webfetch" | "websearch" | "web_search" | "search_web" | "web.run" => "browsing",
-        "task" | "agent" | "spawn_agent" | "invoke_subagent" => "delegating work",
-        "update_plan" | "todowrite" => "updating the plan",
-        _ => "using a tool",
     }
 }
 

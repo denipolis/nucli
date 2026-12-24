@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use nucli_core::working::{Working, tool_phrase};
+
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::hover_card::HoverCard;
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
@@ -3671,9 +3673,48 @@ fn actions(message: &Message, index: usize, reply: bool, group: SharedString, lo
         .into_any_element()
 }
 
-fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> Option<(String, gpui::Hsla)> {
-    let spinner = spinner::MARK;
-    match (session.exit, session.activity) {
+enum Status {
+    Text(String),
+    Working(Working),
+}
+
+fn working(messages: &[Message], lines: &[String]) -> Working {
+    let calls = messages.iter().rev().map_while(|message| message.call.as_ref());
+    let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
+    let mut working = Working::read(lines, doing, crate::messages::thought(messages));
+    working.numbers = working.numbers.or_else(|| {
+        let asked = messages.iter().rev().find(|message| message.role == Role::User)?.at?;
+        Some(nucli_core::chips::running(asked))
+    });
+    working
+}
+
+fn working_line(
+    id: &str,
+    working: Working,
+    theme: &crate::theme::Theme,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let mut fresh = |part: &str, text: &str| {
+        let scope = SharedString::from(format!("chat-working-{part}-{id}"));
+        let born = crate::motion::changed(scope, text.to_string(), window, cx);
+        crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
+    };
+    let word = fresh("word", &working.word).flex_none().child(spinner::lit(working.word, theme.background));
+    let note = working.note.unwrap_or_default();
+    let note = fresh("note", &note).flex_1().min_w_0().truncate().italic().text_color(theme.muted).child(note);
+    div()
+        .flex()
+        .gap(px(8.0))
+        .child(div().flex_none().child(spinner::spinner()))
+        .child(word)
+        .child(note)
+        .children(working.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers)))
+}
+
+fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> Option<(Status, gpui::Hsla)> {
+    let (text, color) = match (session.exit, session.activity) {
         (Some(_), _) if session.subagent.is_some() => Some(("finished".into(), theme.faint)),
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
@@ -3689,14 +3730,14 @@ fn status(session: &Session, lines: &[String], theme: &crate::theme::Theme) -> O
         _ if session.chat.codex_error.is_some() => session.chat.codex_error.clone().map(|error| (error, theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
-        (_, Activity::Working) => Some(match crate::strip::activity(lines) {
-            Some(text) if crate::strip::retrying(&text) => (format!("{spinner} {text}"), theme.red),
-            Some(text) => (format!("{spinner} {text}"), theme.accent),
-            None => (format!("{spinner} working"), theme.accent),
-        }),
+        (_, Activity::Working) => match crate::strip::activity(lines).filter(|text| crate::strip::retrying(text)) {
+            Some(text) => Some((format!("{} {text}", spinner::MARK), theme.red)),
+            None => return Some((Status::Working(working(&session.chat.messages, lines)), theme.accent)),
+        },
         _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
         _ => None,
-    }
+    }?;
+    Some((Status::Text(text), color))
 }
 
 fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
@@ -4619,9 +4660,13 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .gap(px(8.0))
         .px(px(14.0))
         .py(px(2.0))
-        .children(status.map(|(text, color)| {
+        .children(status.map(|(status, color)| {
             let line = crate::motion::born(div(), status_born, crate::motion::FAST, px(0.0));
-            line.flex_1().ml(px(-2.0)).pl(px(2.0)).min_w_0().truncate().text_color(color).child(spinner::text(text))
+            let line = line.flex_1().ml(px(-2.0)).pl(px(2.0)).min_w_0().truncate().text_color(color);
+            match status {
+                Status::Text(text) => line.child(spinner::text(text)),
+                Status::Working(working) => line.child(working_line(&id, working, &theme, window, cx)),
+            }
         }))
         .when(nucleus && session.exit.is_some(), |this| {
             this.child(

@@ -344,10 +344,12 @@ fn working_line(line: &str) -> bool {
 }
 
 fn timed(text: &str) -> bool {
-    text.split('(').skip(1).any(|part| {
-        let unit = part.trim_start_matches(|character: char| character.is_ascii_digit());
-        unit.len() < part.len() && unit.starts_with(['h', 'm', 's'])
-    })
+    text.split('(').skip(1).any(elapsed)
+}
+
+pub fn elapsed(text: &str) -> bool {
+    let unit = text.trim_start_matches(|character: char| character.is_ascii_digit());
+    unit.len() < text.len() && unit.starts_with(['h', 'm', 's'])
 }
 
 fn retry_line(line: &str) -> bool {
