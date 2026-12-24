@@ -21,8 +21,8 @@ static LEARNED: std::sync::Mutex<Vec<(AgentKind, Item)>> = std::sync::Mutex::new
 
 pub fn token(text: &str, cursor: usize) -> Option<(usize, bool, &str)> {
     let before = text.get(..cursor)?;
-    let start = before.rfind(char::is_whitespace).map_or(0, |index| index + 1);
-    let word = &before[start..];
+    let word = before.rsplit(char::is_whitespace).next()?;
+    let start = before.len() - word.len();
     if let Some(query) = word.strip_prefix('@') {
         return Some((start, true, query));
     }
@@ -141,6 +141,10 @@ mod tests {
         assert_eq!(token("say /comp", 9), None);
         assert_eq!(token("plain words", 11), None);
         assert_eq!(token("@a b", 4), None);
+        for space in ['\u{a0}', '\u{202f}', '\u{2028}', '\u{3000}'] {
+            let text = format!("(edited){space}@src");
+            assert_eq!(token(&text, text.len()), Some((8 + space.len_utf8(), true, "src")));
+        }
     }
 
     #[test]
