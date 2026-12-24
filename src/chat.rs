@@ -15,11 +15,13 @@ use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::hover_card::HoverCard;
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
 use crate::nucleus_menu::NucleusMenu;
-use crate::session::{Activity, Session, SessionEvent};
+use crate::session::{Activity, Session};
 use crate::settings::{ChatSend, ChatSettings};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, spinner, ui};
 
+mod bar;
+mod bar_view;
 pub(crate) mod codex;
 mod enter;
 pub(crate) mod media;
@@ -4192,108 +4194,6 @@ pub fn model_menu(
     items
 }
 
-const NAME_SHRINK: f32 = 1e12;
-const LIMITS_SHRINK: f32 = 1e8;
-const MODE_SHRINK: f32 = 1e4;
-
-fn text_size(cx: &App) -> f32 {
-    let settings = crate::settings::here(cx);
-    settings.ui_font_size() * settings.chat.scale()
-}
-
-fn shrinkable(chip: gpui::Stateful<gpui::Div>, size: f32, shrink: f32) -> gpui::Stateful<gpui::Div> {
-    chip.flex().gap(px(6.0)).px(px(6.0)).flex_shrink(shrink).min_w(px(size * 0.75 + 12.0)).overflow_hidden()
-}
-
-fn glyph_cell(glyph: &'static str) -> gpui::Div {
-    div().flex_none().child(glyph)
-}
-
-fn label(text: impl IntoElement) -> gpui::Div {
-    div().min_w_0().truncate().child(text)
-}
-
-fn agent_bar(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Vec<AnyElement> {
-    use nucli_core::chips::{level, level_from, tokens};
-    let Some(info) = session.agent_info.as_ref() else { return Vec::new() };
-    let id = session.id.clone();
-    let hover = theme.hover;
-    let size = text_size(cx);
-    let chip = |name: &str,
-                shrink: f32,
-                glyph: &'static str,
-                tip: String,
-                event: fn(gpui::Point<gpui::Pixels>) -> SessionEvent| {
-        shrinkable(div().id(SharedString::from(format!("chat-{name}-{id}"))), size, shrink)
-            .text_color(theme.faint)
-            .hover(move |style| style.bg(hover))
-            .child(glyph_cell(glyph))
-            .tooltip(ui::tooltip(tip))
-            .on_click(cx.listener(move |_, click: &gpui::ClickEvent, _, cx| cx.emit(event(click.position()))))
-    };
-    let mut chips = Vec::new();
-    use crate::statusbar::Chip;
-    if let Some(model) = info.model.clone().filter(|_| Chip::Model.shown(cx)) {
-        let full = [Some(model.as_str()), info.effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let tip = format!("{full} · Switch the model or the effort");
-        chips.push(
-            chip("model", NAME_SHRINK, icons::MODEL, tip, SessionEvent::ModelMenu)
-                .child(label(model).text_color(theme.muted))
-                .children(
-                    info.effort.clone().map(|effort| label(effort).flex_shrink(NAME_SHRINK).text_color(theme.faint)),
-                )
-                .into_any_element(),
-        );
-    }
-    if (info.tokens.is_some() || info.compacting) && Chip::Context.shown(cx) {
-        let tip = "Context details".to_string();
-        let mut element =
-            chip("context", 1.0, icons::GAUGE, tip, SessionEvent::ContextMenu).flex_wrap().h(px((size * 1.6).round()));
-        if info.compacting {
-            element = element.child(
-                div()
-                    .flex_none()
-                    .text_color(theme.accent)
-                    .child(spinner::text(format!("{} compacting", spinner::MARK))),
-            );
-        }
-        match (info.tokens, info.window.filter(|window| *window > 0)) {
-            (Some(used), Some(window)) => {
-                let percent = used * 100 / window;
-                element =
-                    element.child(div().flex_none().text_color(level(percent, theme)).child(format!("{percent}%")));
-            }
-            (Some(used), None) => {
-                element = element.child(div().flex_none().text_color(theme.muted).child(tokens(used)))
-            }
-            (None, _) => {}
-        }
-        chips.push(element.into_any_element());
-    }
-    if !info.limits.is_empty() && Chip::Usage.shown(cx) {
-        let full: Vec<String> =
-            info.limits.iter().map(|limit| format!("{} {}%", limit.label(), limit.current())).collect();
-        let tip = format!("{} · Usage limits", full.join(" "));
-        let mut element = chip("limits", LIMITS_SHRINK, icons::LIMITS, tip, SessionEvent::LimitsMenu)
-            .flex_wrap()
-            .h(px((size * 1.6).round()));
-        let high = crate::settings::get(cx).limits.high();
-        for limit in &info.limits {
-            let percent = limit.current();
-            element = element.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(px(6.0))
-                    .child(div().text_color(theme.muted).child(limit.label()))
-                    .child(div().text_color(level_from(percent, high, theme)).child(format!("{percent}%"))),
-            );
-        }
-        chips.push(element.into_any_element());
-    }
-    chips
-}
-
 fn composer_box(
     session: &Session,
     composer: Entity<TextInput>,
@@ -4317,24 +4217,11 @@ fn composer_box(
         .map(|(index, (path, label))| attachment(&path, index, label, theme, cx))
         .collect();
     let working = session.activity == Activity::Working;
-    let agent = session.profile.clone().filter(|_| session.nucleus).map(|profile| {
-        let (glyph, color) = profile_glyph(session, cx);
-        (glyph, color.color(theme.dark), profile)
-    });
-    let info = agent_bar(session, theme, cx);
-    let (hover, accent) = (theme.hover, theme.accent);
-    let size = text_size(cx);
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
         || session.chat.reply.is_some();
     let now = session.can_send_now(cx);
-    let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
-    let shift = if cfg!(target_os = "macos") { icons::KEY_SHIFT } else { "shift " };
-    let enter = icons::KEY_ENTER;
-    let (send_key, now_key) = match session.chat_settings(cx).send {
-        ChatSend::Enter => (enter.to_string(), format!("{primary}{enter}")),
-        ChatSend::ModifierEnter => (format!("{primary}{enter}"), format!("{primary}{shift}{enter}")),
-    };
+    let row = bar_view::row(session, mode, compact, working, ready, now, theme, cx);
     div()
         .flex_none()
         .flex()
@@ -4399,148 +4286,7 @@ fn composer_box(
                 .map(|list| crate::motion::born(div(), completion_born, crate::motion::FAST, px(0.0)).child(list)),
         )
         .child(div().px(px(12.0)).pt(px(10.0)).pb(px(12.0)).child(composer))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap_x(px(12.0))
-                .gap_y(px(4.0))
-                .px(px(10.0))
-                .pb(px(10.0))
-                .text_color(theme.faint)
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .gap_x(px(12.0))
-                        .overflow_hidden()
-                        .min_w_0()
-                        .when(!compact, |this| this.flex_basis(px(size * 18.0)))
-                        .when(!compact, |bar| {
-                            bar.child(
-                                div()
-                                    .id(SharedString::from(format!("chat-attach-{id}")))
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_color(theme.text)
-                                    .hover(|style| style.bg(theme.hover).text_color(theme.accent))
-                                    .child("+")
-                                    .tooltip(ui::tooltip("Attach files or folders (drop or paste them too)"))
-                                    .on_click(cx.listener(|session, _, _, cx| session.pick_attachments(cx))),
-                            )
-                            .children(mode.map(|mode| {
-                                let color = match mode.as_str() {
-                                    "plan mode" => theme.blue,
-                                    "accept edits" => theme.yellow,
-                                    "bypass permissions" => theme.red,
-                                    "auto mode" => theme.green,
-                                    _ => theme.muted,
-                                };
-                                shrinkable(div().id(SharedString::from(format!("chat-mode-{id}"))), size, MODE_SHRINK)
-                                    .text_color(color)
-                                    .hover(|style| style.bg(theme.hover))
-                                    .child(glyph_cell(icons::CHEVRON_RIGHT))
-                                    .tooltip(ui::tooltip(format!(
-                                        "{mode} · Next permission mode (shift+tab in the terminal)"
-                                    )))
-                                    .child(label(mode))
-                                    .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b[Z")))
-                            }))
-                            .when_some(agent, |this, (glyph, color, profile)| {
-                                this.child(
-                                    shrinkable(
-                                        div().id(SharedString::from(format!("chat-agent-{id}"))),
-                                        size,
-                                        NAME_SHRINK,
-                                    )
-                                    .text_color(theme.muted)
-                                    .hover(move |style| style.bg(hover).text_color(accent))
-                                    .child(div().flex_none().text_color(color).child(glyph))
-                                    .tooltip(ui::tooltip(format!("{profile} · Switch the agent that runs the Nucleus")))
-                                    .child(label(profile))
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(crate::commands::ChooseNucleusAgent), cx)
-                                    }),
-                                )
-                            })
-                        })
-                        .child(div().flex_1())
-                        .when(!compact, |this| this.children(info)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_end()
-                        .max_w_full()
-                        .gap_x(px(12.0))
-                        .gap_y(px(4.0))
-                        .when(
-                            !compact && working && session.chat.limit_wait.is_none() && session.subagent.is_none(),
-                            |this| {
-                                this.child(
-                                    div()
-                                        .id(SharedString::from(format!("chat-stop-{id}")))
-                                        .flex_none()
-                                        .max_w_full()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .px(px(6.0))
-                                        .text_color(theme.red)
-                                        .hover(|style| style.bg(theme.hover))
-                                        .child(icons::STOP)
-                                        .tooltip(ui::tooltip(format!("Interrupt the agent {}", icons::KEY_ESC)))
-                                        .on_click(cx.listener(|session, _, _, _| session.terminal.write(b"\x1b"))),
-                                )
-                            },
-                        )
-                        .when(now, |this| {
-                            this.child(
-                                div()
-                                    .id(SharedString::from(format!("chat-send-now-{id}")))
-                                    .flex_none()
-                                    .max_w_full()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .px(px(6.0))
-                                    .text_color(theme.accent)
-                                    .hover(|style| style.bg(theme.hover))
-                                    .child(format!("{} send now", icons::SEND_NOW))
-                                    .tooltip(ui::tooltip(format!(
-                                        "Send now instead of after the agent's turn {now_key}"
-                                    )))
-                                    .on_click(cx.listener(|session, _, _, cx| session.send_now(cx))),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("chat-send-{id}")))
-                                .flex_none()
-                                .max_w_full()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .px(px(6.0))
-                                .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                                .when(!ready, |this| this.text_color(theme.faint))
-                                .child(format!(
-                                    "{} {}",
-                                    icons::SEND,
-                                    if working && session.subagent.is_none() { "queue" } else { "send" }
-                                ))
-                                .tooltip(ui::tooltip(match working {
-                                    true => format!("Queue the message for after the agent's turn {send_key}"),
-                                    false => format!("Send the message {send_key}"),
-                                }))
-                                .on_click(cx.listener(|session, _, _, cx| session.send_chat(cx))),
-                        ),
-                ),
-        )
+        .child(div().px(px(10.0)).pb(px(10.0)).text_color(theme.faint).child(row))
         .into_any_element()
 }
 
