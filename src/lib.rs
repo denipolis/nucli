@@ -65,6 +65,7 @@ mod overview;
 mod palette;
 mod palettes;
 mod panel;
+mod panic_log;
 mod paths;
 mod persist;
 mod pi;
@@ -333,6 +334,7 @@ pub fn run() {
     if let cli::Launch::Command(args) = cli::launch() {
         std::process::exit(cli::run(args));
     }
+    panic_log::install();
     match instance::acquire(&folder_arguments()) {
         Ok(true) => {}
         Ok(false) => std::process::exit(0),

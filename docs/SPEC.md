@@ -774,9 +774,12 @@ Nucli Uplink is the phone app: a remote control for the computers running Nucli.
 | State, restored terminal output | `~/Library/Application Support/Nucli` | `$XDG_DATA_HOME/nucli` | `%LOCALAPPDATA%\Nucli` |
 | Conversation cache, model lists (`models.json`) | `~/Library/Caches/Nucli` | `$XDG_CACHE_HOME/nucli` | `%LOCALAPPDATA%\Nucli\cache` |
 | Last release check and update downloads (`update`) | `~/Library/Caches/Nucli` | `$XDG_CACHE_HOME/nucli` | `%LOCALAPPDATA%\Nucli\cache` |
+| Panic log (`panic.log`) | `~/Library/Application Support/Nucli` | `$XDG_DATA_HOME/nucli` | `%LOCALAPPDATA%\Nucli` |
 | Uplink key and paired devices (`uplink.json`) | `~/Library/Application Support/Nucli` | `$XDG_DATA_HOME/nucli` | `%LOCALAPPDATA%\Nucli` |
 
 The development build uses `nucli-dev` / `Nucli Dev` instead.
+
+Every panic of the app appends one entry to `panic.log`: time, version, thread, message and source line. A panic message can contain text of the user, so the file is readable only by the user and is never sent anywhere. The file starts over once it is larger than 1 MB.
 
 ## Import from Nucli 1
 
