@@ -5,7 +5,7 @@ use futures::StreamExt;
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Size, Task};
 use nucli_core::notice;
 
-use crate::agents::{self, AgentKind, AgentProfile, ShellProfile};
+use crate::agents::{self, AgentKind, AgentProfile, CacheTime, ShellProfile};
 use crate::settings;
 use crate::terminal::{self, Event, GridSize, Launch, Terminal};
 use crate::theme::ItemColor;
@@ -35,6 +35,7 @@ pub struct Link {
     pub kind: AgentKind,
 }
 
+#[derive(Clone)]
 pub struct Spec {
     pub workspace: String,
     pub project: Option<PathBuf>,
@@ -50,7 +51,7 @@ pub struct Spec {
     pub prompt: Option<String>,
     pub nucleus: bool,
     pub idea_fork: bool,
-    pub short_cache: bool,
+    pub cache: Option<CacheTime>,
     pub model: Option<String>,
 }
 
@@ -109,6 +110,8 @@ pub struct Session {
     pub limit: Option<crate::limit::Limited>,
     pub limit_grace: std::time::Duration,
     pub ping: Option<crate::limit::Ping>,
+    pub cache: Option<CacheTime>,
+    pub heartbeat: Option<crate::heartbeat::Heartbeat>,
     pub chat: crate::chat::Chat,
     _events: Task<()>,
 }
@@ -180,7 +183,7 @@ impl Session {
         let visuals = chat && own.chat.visuals;
         let executor = cx.background_executor();
         let (spec, (program, args, mut profile_env)) = futures::executor::block_on(executor.spawn(async move {
-            let command = command(&spec, visuals);
+            let command = command(&spec, visuals, &[]);
             (spec, command)
         }));
         let settings = settings::of(cx, &spec.workspace);
@@ -197,6 +200,9 @@ impl Session {
         let env = &settings::of_project(cx, &spec.workspace, project).env;
         profile_env = variables(env).chain(own.into_iter().flat_map(variables)).chain(profile_env).collect();
         let options = settings.terminal.clone();
+        let cache =
+            spec.cache.filter(|_| profile_env.iter().any(|(name, _)| crate::agent_kind::is_cache_variable(name)));
+        let heartbeat = crate::heartbeat::Heartbeat::new(&spec, profile_env.clone(), visuals);
         profile_env.extend(crate::control::variables(&id, cx));
         let launch = environment(program, args, profile_env, spec.cwd.clone());
         let settings = settings::of(cx, &spec.workspace);
@@ -221,6 +227,8 @@ impl Session {
             session.argument = spec.prompt.clone().filter(|_| prompt_argument(&spec));
             session.nucleus = spec.nucleus;
             session.idea_fork = spec.idea_fork;
+            session.cache = cache;
+            session.heartbeat = heartbeat;
             session.model = spec.model.clone();
             session.task = spec.prompt.clone();
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
@@ -334,6 +342,8 @@ impl Session {
                 limit: None,
                 limit_grace: nucli_core::chips::LIMIT_GRACE,
                 ping: None,
+                cache: None,
+                heartbeat: None,
                 chat: Default::default(),
                 _events: task,
             };
@@ -713,7 +723,7 @@ fn with_nucli(path: &std::ffi::OsStr) -> String {
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
 }
 
-fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, String)>) {
+pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<String>, Vec<(String, String)>) {
     let extra: Vec<String> = match (&spec.profile, &spec.conversation) {
         (Some(profile), Some(id)) => match profile.kind() {
             Some(kind) if spec.resume => kind.resume_arguments(id),
@@ -759,14 +769,15 @@ fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, Str
         .chain(spec.profile.as_ref().filter(|_| spec.kind == Kind::Agent).map(crate::pi::arguments).unwrap_or_default())
         .chain(model)
         .chain(extra)
+        .chain(more.iter().cloned())
         .chain(prompt.into_iter().flatten())
         .collect();
     let own_model = spec.model.is_none();
-    let short_cache = spec.profile.as_ref().filter(|_| spec.short_cache).and_then(AgentProfile::short_cache);
+    let cache = spec.profile.as_ref().zip(spec.cache).and_then(|(profile, choice)| profile.cache_variable(choice));
     match (&spec.profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {
-                let env = short_cache
+                let env = cache
                     .into_iter()
                     .chain(profile.environment())
                     .map(|(key, value)| (key, crate::paths::expand(&value).to_string_lossy().into_owned()))
@@ -779,7 +790,7 @@ fn command(spec: &Spec, visuals: bool) -> (String, Vec<String>, Vec<(String, Str
                     .map(|dir| format!("PATH={}:\"$PATH\" ", agents::quote(&dir.to_string_lossy())))
                     .unwrap_or_default();
                 let (command, mut env) = profile.shell_command(own_model, &extra);
-                env.extend(short_cache);
+                env.extend(cache);
                 let command = format!("{path}{command}");
                 (agents::login_shell(), vec!["-l".into(), "-i".into(), "-c".into(), command], env)
             }
@@ -833,7 +844,7 @@ pub fn setup_launch(
     environment(program, args, variables(env).chain([project]).collect(), folder.to_path_buf())
 }
 
-fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>, cwd: PathBuf) -> Launch {
+pub fn environment(program: String, args: Vec<String>, extra: Vec<(String, String)>, cwd: PathBuf) -> Launch {
     let mut env: Vec<(String, String)> = Vec::new();
     let clear_env = cfg!(target_os = "macos");
     if clear_env {
@@ -896,10 +907,10 @@ mod tests {
             prompt: Some("go".into()),
             nucleus: true,
             idea_fork: false,
-            short_cache: false,
+            cache: None,
             model: Some("opus".into()),
         };
-        let (_, args, _) = command(&spec, true);
+        let (_, args, _) = command(&spec, true, &[]);
         let line = args.last().unwrap();
         if cfg!(windows) {
             assert!(
@@ -927,7 +938,7 @@ mod tests {
             config_dir: root.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let passed = |profile: &AgentProfile, short_cache: bool| {
+        let passed = |profile: &AgentProfile, started: bool| {
             let spec = Spec {
                 workspace: String::new(),
                 project: None,
@@ -943,10 +954,10 @@ mod tests {
                 prompt: None,
                 nucleus: false,
                 idea_fork: false,
-                short_cache,
+                cache: started.then_some(CacheTime::ShortKept),
                 model: None,
             };
-            let (_, _, env) = command(&spec, false);
+            let (_, _, env) = command(&spec, false, &[]);
             env.contains(&("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "5m".into()))
         };
         assert!(passed(&profile, true) && !passed(&profile, false));
@@ -981,7 +992,7 @@ mod tests {
             prompt: Some("caller prompt".into()),
             nucleus: false,
             idea_fork: false,
-            short_cache: false,
+            cache: None,
             model: Some("model-name".into()),
         };
         let marker = "nucli_chat_visualization";
@@ -998,7 +1009,7 @@ mod tests {
             });
             for resume in [false, true] {
                 spec.resume = resume;
-                let (_, args, _) = command(&spec, true);
+                let (_, args, _) = command(&spec, true, &[]);
                 let line = args.join(" ");
                 assert!(line.contains(flag), "{agent}: {line}");
                 assert!(line.contains("model-name"));
@@ -1009,22 +1020,22 @@ mod tests {
                     assert!(line.ends_with("'caller prompt'"), "{agent}: {line}");
                     assert_eq!(line.contains("'--prompt-interactive' 'caller prompt'"), agent == "agy", "{line}");
                 }
-                let (_, args, _) = command(&spec, false);
+                let (_, args, _) = command(&spec, false, &[]);
                 assert!(!args.join(" ").contains(flag));
             }
         }
         spec.profile = Some(AgentProfile { executable: "gemini".into(), ..Default::default() });
         for resume in [false, true] {
             spec.resume = resume;
-            let (_, args, env) = command(&spec, true);
-            let (_, off_args, off_env) = command(&spec, false);
+            let (_, args, env) = command(&spec, true, &[]);
+            let (_, off_args, off_env) = command(&spec, false, &[]);
             assert!(args.join(" ").contains("--include-directories"));
             assert!(args.join(" ").contains("model-name"));
             assert!(!off_args.join(" ").contains("--include-directories"));
             assert_eq!(env, off_env);
         }
         spec.profile = Some(AgentProfile { executable: "opencode".into(), ..Default::default() });
-        assert_eq!(command(&spec, true), command(&spec, false));
+        assert_eq!(command(&spec, true, &[]), command(&spec, false, &[]));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

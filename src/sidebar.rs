@@ -60,6 +60,7 @@ pub struct TabInfo {
     pub watched: bool,
     pub supervised: bool,
     pub parent: Option<(String, String)>,
+    pub cache: Option<String>,
 }
 
 impl TabInfo {
@@ -93,6 +94,7 @@ impl TabInfo {
             indent: 26.0,
             watched: false,
             supervised: session.supervised,
+            cache: ui::cache_line(session.agent_info.as_ref()),
             parent: None,
         }
     }
@@ -474,6 +476,7 @@ fn tab_row(
         .flex()
         .child(gutter(link, true, info.gutter, &theme))
         .child(inner)
+        .when_some(info.cache.clone(), |this, cache| this.tooltip(ui::tooltip(cache)))
         .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
             if event.modifiers().secondary(cx) {
                 crate::splits_view::toggle(view, &click_id, window, cx);

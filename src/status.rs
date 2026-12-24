@@ -433,6 +433,7 @@ impl Store {
                 store.settle(cx);
                 store.refresh_forks(cx);
                 store.autoping(cx);
+                store.heartbeat(cx);
                 store.remind(cx);
                 store.deliver(cx);
                 cx.notify();
@@ -584,7 +585,11 @@ impl Session {
             self.trusted = true;
             self.terminal.write(&keys);
         }
-        let mut info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, ..info });
+        let kept = self.heartbeat.as_ref().and_then(|heartbeat| heartbeat.kept);
+        let mut info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, kept, ..info });
+        if let Some(info) = info.as_mut() {
+            info.cache_mode = self.cache_mode(info, std::time::SystemTime::now());
+        }
         if let Some((old, new)) = self.agent_info.as_ref().zip(info.as_mut()) {
             agent_info::keep_model(old, new);
         }

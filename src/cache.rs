@@ -22,7 +22,12 @@ impl Expired {
 pub fn expired(info: &AgentInfo, now: SystemTime) -> Option<Expired> {
     let used = info.tokens.filter(|used| *used > 0)?;
     let ttl = info.cache_ttl.unwrap_or(HOUR);
-    let ago = now.duration_since(info.replied?).ok()?.as_secs().checked_sub(ttl).filter(|ago| *ago > 0)?;
+    let ago = now
+        .duration_since(info.replied?.max(info.kept.unwrap_or(SystemTime::UNIX_EPOCH)))
+        .ok()?
+        .as_secs()
+        .checked_sub(ttl)
+        .filter(|ago| *ago > 0)?;
     Some(Expired { ago, ttl, tokens: used })
 }
 
@@ -76,6 +81,15 @@ mod tests {
             expired(&info, replied + Duration::from_secs(seconds))
         };
         assert_eq!(after(290, 200000), None);
+        let kept = AgentInfo {
+            tokens: Some(200000),
+            replied: Some(replied),
+            kept: Some(replied + Duration::from_secs(1080)),
+            cache_ttl: Some(300),
+            ..Default::default()
+        };
+        assert_eq!(expired(&kept, replied + Duration::from_secs(1370)), None);
+        assert_eq!(expired(&kept, replied + Duration::from_secs(1440)).map(|late| late.ago), Some(60));
         let small = after(360, 60000).unwrap();
         assert_eq!(small, Expired { ago: 60, ttl: 300, tokens: 60000 });
         assert!(!small.worth_asking(false));

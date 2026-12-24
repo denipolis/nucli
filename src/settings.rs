@@ -547,7 +547,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 10] = [
         Feature::AnswerQuestions,
         Feature::DecideUnanswered,
         Feature::OpenProjects,
@@ -558,7 +558,6 @@ impl Feature {
         Feature::Plan,
         Feature::TaskNotes,
         Feature::VerifyChecks,
-        Feature::ShortCache,
     ];
 
     pub const fn path(self) -> &'static str {

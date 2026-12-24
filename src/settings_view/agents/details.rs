@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use super::{Slot, environment, pick_path};
 use crate::agent_kind::Start;
-use crate::agents::{AgentProfile, Part, StartField, command_name};
+use crate::agents::{AgentProfile, CacheTime, Part, StartField, command_name};
 use crate::palette::{Item, Palette};
+use crate::settings::Feature;
 use crate::settings_list::Page;
 use crate::settings_view::models::{self, Picker};
 use crate::settings_view::row::{self, Grid, Line, Press, Row, Sheet, act, icon, link, segments, switch};
@@ -20,6 +21,10 @@ use crate::window::WorkspaceView;
 use crate::{agent_list, icons, limit, paths, programs, settings, ui, usage_board};
 
 const UNCHECKED: [&str; 3] = ["bypassPermissions", "skip", "yolo"];
+
+fn short_cache(cx: &App) -> Option<bool> {
+    settings::get(cx).nucleus.features.get(&Feature::ShortCache).copied()
+}
 
 struct Details<'a> {
     agent: &'a AgentProfile,
@@ -261,7 +266,7 @@ type Choice = (String, Value);
 
 fn choose(
     view: &mut WorkspaceView,
-    (row, title): (&'static str, &str),
+    (row, title, notes): (&'static str, &str, &[&'static str]),
     choices: &[Choice],
     current: &Value,
     store: impl Fn(Value, &mut App) + Clone + 'static,
@@ -275,8 +280,9 @@ fn choose(
         .enumerate()
         .map(|(index, (label, value))| {
             let store = store.clone();
-            Item::new(label, move |_, _, cx| store(value.clone(), cx))
-                .glyph(if index == initial { icons::CHECK } else { "" }, None)
+            let mut item = Item::new(label, move |_, _, cx| store(value.clone(), cx));
+            item.subtitle = notes.get(index).copied().unwrap_or_default().into();
+            item.glyph(if index == initial { icons::CHECK } else { "" }, None)
         })
         .collect();
     let spot = view.settings.as_ref().and_then(|page| page.spots.borrow().get(row).copied()).unwrap_or_default();
@@ -329,7 +335,7 @@ impl Details<'_> {
         sheet: &Sheet,
         (row, key, name): (&'static str, &'static str, &'static str),
         choices: Vec<Choice>,
-        current: &str,
+        (current, notes): (&str, Vec<&'static str>),
         cx: &Context<WorkspaceView>,
     ) -> Row {
         let theme = sheet.theme.clone();
@@ -342,7 +348,7 @@ impl Details<'_> {
         let open = Rc::new({
             let (choices, current, store) = (choices.clone(), current.clone(), store.clone());
             move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
-                choose(view, (row, name), &choices, &current, store.clone(), window, cx)
+                choose(view, (row, name, &notes), &choices, &current, store.clone(), window, cx)
             }
         });
         let spots = view.settings.as_ref().map(|page| page.spots.clone()).unwrap_or_default();
@@ -447,13 +453,13 @@ impl Details<'_> {
         };
         if let Some(start) = kind.and_then(|kind| kind.start_effort.as_ref()) {
             let labels = ("agents.effort", "effort", "Effort");
-            let row = self.select(view, sheet, labels, choices(start), &agent.effort, cx);
+            let row = self.select(view, sheet, labels, choices(start), (&agent.effort, Vec::new()), cx);
             let row = self.clearable(row, "effort", !agent.effort.is_empty());
             sheet.push(self.start_row(row, StartField::Effort, sheet), cx);
         }
         if let Some(start) = kind.and_then(|kind| kind.start_permissions.as_ref()) {
             let labels = ("agents.permissions", "permissions", "Permissions");
-            let row = self.select(view, sheet, labels, choices(start), &agent.permissions, cx);
+            let row = self.select(view, sheet, labels, choices(start), (&agent.permissions, Vec::new()), cx);
             let row = self.clearable(row, "permissions", !agent.permissions.is_empty()).when(
                 UNCHECKED.contains(&agent.permissions.as_str()),
                 |row| {
@@ -466,6 +472,19 @@ impl Details<'_> {
         let labels = ("agents.arguments", "arguments", "More arguments");
         let row = self.text(view, sheet, labels, (&agent.arguments, "None", None), window, cx);
         sheet.push(self.clearable(row, "arguments", !agent.arguments.is_empty()), cx);
+        if agent.has_cache_choice() {
+            let choice = agent.cache_choice(short_cache(cx));
+            let choices = CacheTime::ALL.map(|choice| (choice.label().to_string(), Value::from(choice.key())));
+            let notes = CacheTime::ALL.map(CacheTime::note);
+            let labels = ("agents.cache", "cache", "Cache time");
+            let row = self.select(view, sheet, labels, choices.to_vec(), (choice.key(), notes.to_vec()), cx);
+            let row = row.help("For agents the Nucleus starts. Your own tabs and the Nucleus keep the CLI's time");
+            let slot = self.slot.clone();
+            let row = row.when(!agent.cache.is_empty(), |row| {
+                row.clear("Use the default", move |_, _, cx| write(&slot, "cache", Value::Null, cx))
+            });
+            sheet.push(remark(row, choice.note(), theme.faint, sheet.grid), cx);
+        }
         if crate::agent_info::format(&command_name(&agent.executable)).is_some() {
             let own = !agent.view.is_empty();
             let chat = if own { agent.view == "chat" } else { settings::get(cx).agent_chat };
@@ -643,7 +662,14 @@ impl Details<'_> {
         let choices = std::iter::once(("Same as the app".to_string(), Value::from("")))
             .chain(themes.into_iter().map(|(id, name)| (name.to_string(), Value::from(id.as_ref()))))
             .collect();
-        let row = self.select(view, sheet, ("agents.theme", "theme", "Terminal theme"), choices, &agent.theme, cx);
+        let row = self.select(
+            view,
+            sheet,
+            ("agents.theme", "theme", "Terminal theme"),
+            choices,
+            (&agent.theme, Vec::new()),
+            cx,
+        );
         let slot = self.slot.clone();
         let row = row.when(!agent.theme.is_empty(), |row| {
             row.clear("Same as the app", move |_, _, cx| write(&slot, "theme", Value::Null, cx))

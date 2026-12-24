@@ -113,6 +113,7 @@ fn header(
     let dragged = DraggedTab { id: id.to_string(), title: info.title.clone() };
     div()
         .id(SharedString::from(format!("pane-header-{id}")))
+        .when_some(info.cache.clone(), |this, cache| this.tooltip(ui::tooltip(cache)))
         .flex()
         .flex_none()
         .items_center()

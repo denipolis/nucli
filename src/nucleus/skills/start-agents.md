@@ -22,6 +22,7 @@
 `nucli new [<agent>] -p <project> --title '<idea>' [--model <model>] '<task>'`
 {{/}}
 
+- Add `--cache 1h+heartbeat` only when a Claude agent will wait long: builds or tests over 20 minutes, answers from the user, or a chat the user comes back to later.
 - Use the project that holds the code or data; for several, the main one, and name the others.
 {{open_projects}}
 - Add a folder that is not a project yet with `nucli open <folder>`.

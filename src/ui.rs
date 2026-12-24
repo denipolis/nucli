@@ -91,6 +91,10 @@ impl Render for Tooltip {
     }
 }
 
+pub fn cache_line(info: Option<&crate::agent_info::AgentInfo>) -> Option<String> {
+    info?.cache_mode.as_ref().map(|mode| format!("Cache: {mode}"))
+}
+
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tooltip(text.clone())).into()

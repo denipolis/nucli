@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WindowHandle};
 use nucli_core::notice::Event;
 
-use crate::agents::{AgentProfile, ShellProfile};
+use crate::agents::{AgentProfile, CacheTime, ShellProfile};
 use crate::history::Conversation;
 use crate::paths;
 use crate::persist::{
@@ -557,7 +557,7 @@ pub enum Launcher {
         id: Option<String>,
         cwd: Option<PathBuf>,
         model: Option<String>,
-        short_cache: bool,
+        cache: Option<CacheTime>,
     },
     Shell(ShellProfile),
     Resume(Conversation),
@@ -793,12 +793,12 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, id, cwd, model, short_cache, .. } = &launcher {
+                if let Launcher::Task { prompt, id, cwd, model, cache, .. } = &launcher {
                     spec.prompt = prompt.clone();
                     spec.id = id.clone();
                     spec.cwd = cwd.clone().unwrap_or(spec.cwd);
                     spec.model = model.clone();
-                    spec.short_cache = *short_cache;
+                    spec.cache = *cache;
                 }
                 (spec, false)
             }
@@ -1543,7 +1543,7 @@ pub fn spec(
         prompt: None,
         nucleus: false,
         idea_fork: false,
-        short_cache: false,
+        cache: None,
         model: None,
     }
 }

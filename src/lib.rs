@@ -34,6 +34,7 @@ mod find;
 mod font_picker;
 mod fuzzy;
 mod git;
+mod heartbeat;
 mod highlight;
 mod history;
 mod hold;

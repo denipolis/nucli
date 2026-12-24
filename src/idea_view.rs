@@ -843,6 +843,7 @@ pub fn described(
         ("started", Some(crate::limit::until(started))),
         ("context", context),
         ("usage", usage),
+        ("Cache", info.and_then(|info| info.cache_mode.clone())),
     ]
     .into_iter()
     .filter_map(|(label, value)| value.map(|value| format!("{label}: {value}")))

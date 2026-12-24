@@ -10,7 +10,7 @@ use gpui::{App, AsyncApp, Global, Keystroke};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::{self, AgentProfile};
+use crate::agents::{self, AgentProfile, CacheTime};
 use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
@@ -344,7 +344,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           limits a running tab of the profile reports (for the
                                           Nucleus also its default, allowlists and reported models)
   nucli new [<agent>] [-p <project>] [--title <title>] [--idea <idea>] [--worktree] [--model <model>]
-            [prompt]
+            [--cache <time>] [prompt]
                                           start an agent tab, with a first prompt if given; without
                                           <agent> the Nucleus starts its default agent
                                           (- reads the prompt from stdin); --title titles its
@@ -352,7 +352,9 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           instead of a new one; --worktree starts it in a
                                           new git worktree in <project>/.worktrees, on a new branch
                                           named after the title (or the tab id); --model picks the
-                                          agent's model where its CLI takes one
+                                          agent's model where its CLI takes one; --cache 1h+heartbeat
+                                          keeps a Claude agent's cache over long waits, unless the
+                                          user chose a cache time (the Nucleus only)
   nucli land <tab>                        put the commits of a --worktree tab on the project's
                                           current branch (rebased, as a merge or squashed, as the
                                           user chose in Settings), then close the tab and remove
@@ -933,6 +935,7 @@ struct NewTab {
     worktree: bool,
     model: Option<String>,
     idea: Option<String>,
+    cache: Option<CacheTime>,
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
@@ -940,6 +943,7 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let profile = rest.next_if(|first| !first.starts_with('-')).cloned();
     let (mut project, mut title, mut worktree, mut model, mut words) = (None, None, false, None, Vec::new());
     let mut idea = None;
+    let mut cache = None;
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
@@ -950,6 +954,12 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
             "--idea" if idea.is_none() && words.is_empty() => {
                 idea = Some(rest.next().cloned().ok_or("--idea needs a value.")?)
             }
+            "--cache" if cache.is_none() && words.is_empty() => {
+                let value = rest.next().ok_or("--cache needs a value.")?;
+                let choice = CacheTime::ALL.into_iter().find(|choice| choice.key() == value);
+                let keys = CacheTime::ALL.map(CacheTime::key).join(", ");
+                cache = Some(choice.ok_or_else(|| format!("--cache takes one of: {keys}."))?);
+            }
             "--model" if model.is_none() && words.is_empty() => {
                 model = Some(rest.next().cloned().ok_or("--model needs a value.")?)
             }
@@ -957,7 +967,7 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt, worktree, model, idea })
+    Ok(NewTab { profile, project, title, prompt, worktree, model, idea, cache })
 }
 
 fn pick_model(
@@ -1012,7 +1022,7 @@ fn check_room(nucleus: &NucleusSettings, running: &[String], starting: usize) ->
 }
 
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let NewTab { profile, project, title, prompt, worktree, model, idea } = new_tab(args)?;
+    let NewTab { profile, project, title, prompt, worktree, model, idea, cache: asked } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
     if title.is_some() && !supervised {
         return Err("--title titles the task idea, which only the Nucleus gets.".into());
@@ -1065,7 +1075,16 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         && options.isolate == Isolate::Every
         && !path.as_os_str().is_empty()
         && limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Worktrees));
-    let short_cache = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::ShortCache));
+    let chosen =
+        limits.as_ref().map(|nucleus| profile.cache_choice(nucleus.features.get(&Feature::ShortCache).copied()));
+    let (cache, kept_choice) = match chosen.zip(asked) {
+        Some(_) if !profile.has_cache_choice() => (chosen, " It has no cache time to choose.".to_string()),
+        Some((chosen, asked)) if chosen != CacheTime::ShortKept && chosen != asked => {
+            (Some(chosen), format!(" Its cache stays {}, the user's choice.", chosen.label()))
+        }
+        Some((_, asked)) => (Some(asked), String::new()),
+        None => (chosen, String::new()),
+    };
     let lands = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Land));
     if let Some(nucleus) = &limits {
         let starting = store::store(cx).read(cx).starting_agents.get(&workspace).copied().unwrap_or_default();
@@ -1094,8 +1113,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
         let model_name = model.clone();
-        let launcher =
-            Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model_name, short_cache };
+        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model_name, cache };
         let store = store::store(cx);
         let Some(id) = store.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx)) else {
             return Err(match worktree {
@@ -1157,7 +1175,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .unwrap_or_default();
         let note = task.map(|task| format!(", on the idea {task}")).unwrap_or_default();
         let model = model.as_ref().map(|model| format!(", model {model}")).unwrap_or_default();
-        Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.", short(&id), profile.name))
+        Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.{kept_choice}", short(&id), profile.name))
     };
     if !worktree && !every {
         return Ok(done(start(None, cx)));
@@ -1728,6 +1746,7 @@ mod tests {
                 worktree: false,
                 model: None,
                 idea: None,
+                cache: None,
             }
         );
         let isolated = new_tab(&args("claude --worktree -p app fix --worktree")).unwrap();
@@ -1743,6 +1762,9 @@ mod tests {
         assert_eq!(default.profile, None);
         assert_eq!((default.project.as_deref(), default.prompt.as_deref()), (Some("app"), Some("fix the search")));
         assert_eq!(new_tab(&args("--worktree -p app fix")).unwrap().profile, None);
+        let cached = new_tab(&args("claude --cache 1h+heartbeat go")).unwrap();
+        assert_eq!((cached.cache, cached.prompt.as_deref()), (Some(CacheTime::LongKept), Some("go")));
+        assert!(new_tab(&args("claude --cache forever go")).is_err());
         let model = new_tab(&args("codex --model gpt-5 -p app go")).unwrap();
         assert_eq!((model.model.as_deref(), model.prompt.as_deref()), (Some("gpt-5"), Some("go")));
         assert!(new_tab(&args("codex --model")).is_err());

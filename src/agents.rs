@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -46,8 +47,64 @@ pub struct AgentProfile {
     pub color: Option<ItemColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cache: String,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CacheTime {
+    Short,
+    ShortKept,
+    Long,
+    LongKept,
+}
+
+impl CacheTime {
+    pub const ALL: [CacheTime; 4] = [CacheTime::Short, CacheTime::ShortKept, CacheTime::Long, CacheTime::LongKept];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            CacheTime::Short => "5m",
+            CacheTime::ShortKept => "5m+heartbeat",
+            CacheTime::Long => "1h",
+            CacheTime::LongKept => "1h+heartbeat",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CacheTime::Short => "5 minutes",
+            CacheTime::ShortKept => "5 minutes + heartbeat",
+            CacheTime::Long => "1 hour",
+            CacheTime::LongKept => "1 hour + heartbeat",
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            CacheTime::Short => "Good when agents seldom wait",
+            CacheTime::ShortKept => "Cheapest: covers builds and tests of up to 20 minutes",
+            CacheTime::Long => "Good when agents often wait over 20 minutes",
+            CacheTime::LongKept => "Good for waits of one to four hours",
+        }
+    }
+
+    pub fn ttl(self) -> Duration {
+        match self {
+            CacheTime::Short | CacheTime::ShortKept => Duration::from_secs(300),
+            CacheTime::Long | CacheTime::LongKept => Duration::from_secs(3600),
+        }
+    }
+
+    pub fn every(self) -> Option<Duration> {
+        match self {
+            CacheTime::ShortKept => Some(Duration::from_secs(270)),
+            CacheTime::LongKept => Some(Duration::from_secs(3300)),
+            CacheTime::Short | CacheTime::Long => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,15 +168,27 @@ impl AgentProfile {
         !self.executable.trim().is_empty()
     }
 
-    pub fn short_cache(&self) -> Option<(String, String)> {
-        let cache = self.kind()?.agent().short_cache.as_ref()?;
+    pub fn has_cache_choice(&self) -> bool {
+        self.kind().is_some_and(|kind| kind.agent().cache.is_some())
+    }
+
+    pub fn cache_choice(&self, short: Option<bool>) -> CacheTime {
+        CacheTime::ALL.into_iter().find(|choice| choice.key() == self.cache).unwrap_or(match short {
+            Some(true) => CacheTime::Short,
+            Some(false) => CacheTime::Long,
+            None => CacheTime::ShortKept,
+        })
+    }
+
+    pub fn cache_variable(&self, choice: CacheTime) -> Option<(String, String)> {
+        let cache = self.kind()?.agent().cache.as_ref()?;
         let chosen = |text: &str| cache.chosen.iter().any(|word| text.contains(word));
         let settings = self.data_dir().and_then(|dir| std::fs::read_to_string(dir.join(cache.settings)).ok());
         let own = self.env.keys().any(|key| chosen(key))
             || chosen(&self.arguments)
             || settings.is_some_and(|settings| chosen(&settings));
-        let (name, value) = cache.variable;
-        (!own).then(|| (name.into(), value.into()))
+        let value = if choice.ttl() < Duration::from_secs(3600) { "5m" } else { "1h" };
+        (!own).then(|| (cache.variable.into(), value.into()))
     }
 
     pub fn data_dir(&self) -> Option<PathBuf> {
@@ -484,6 +553,16 @@ pub fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_time_of_the_profile_wins_over_the_old_switch() {
+        let mut profile = AgentProfile { executable: "claude".into(), ..Default::default() };
+        assert_eq!(profile.cache_choice(None), CacheTime::ShortKept);
+        assert_eq!(profile.cache_choice(Some(true)), CacheTime::Short);
+        assert_eq!(profile.cache_choice(Some(false)), CacheTime::Long);
+        profile.cache = "1h+heartbeat".into();
+        assert_eq!(profile.cache_choice(Some(true)), CacheTime::LongKept);
+    }
 
     #[test]
     fn command_line() {
