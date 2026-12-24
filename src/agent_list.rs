@@ -54,16 +54,27 @@ pub fn rename(id: &str, to: &str, cx: &mut App) -> bool {
     !same && name_error(agents, id, to).is_none() && change(id, "name", to.into(), cx)
 }
 
-pub fn add(mut entry: Map<String, Value>, at: usize, cx: &mut App) -> Option<String> {
-    let mut entries = entries(cx);
+fn insert(entries: &mut Vec<Value>, mut entry: Map<String, Value>, at: usize) -> String {
     let name = free_name(entry.get("name").and_then(Value::as_str).unwrap_or_default(), |name| {
         entries.iter().any(|entry| entry["name"] == name)
     });
     entry.insert("name".into(), name.into());
-    let kept = entry.get("id").and_then(Value::as_str).filter(|id| position(&entries, id).is_none());
+    let kept = entry.get("id").and_then(Value::as_str).filter(|id| position(entries, id).is_none());
     let id = kept.map(String::from).unwrap_or_else(crate::agents::new_id);
     entry.insert("id".into(), id.clone().into());
     entries.insert(at.min(entries.len()), Value::Object(entry));
+    id
+}
+
+fn unnumbered(profile: &AgentProfile) -> Option<Map<String, Value>> {
+    let mut entry = serde_json::to_value(profile).ok()?.as_object()?.clone();
+    entry.shift_remove("id");
+    Some(entry)
+}
+
+pub fn add(entry: Map<String, Value>, at: usize, cx: &mut App) -> Option<String> {
+    let mut entries = entries(cx);
+    let id = insert(&mut entries, entry, at);
     if settings::get(cx).hides(&id) {
         set_hidden(None, &id, false, cx);
     }
@@ -71,8 +82,7 @@ pub fn add(mut entry: Map<String, Value>, at: usize, cx: &mut App) -> Option<Str
 }
 
 pub fn append(profile: &AgentProfile, cx: &mut App) -> Option<String> {
-    let entry = serde_json::to_value(profile).ok()?.as_object().cloned()?;
-    add(entry, usize::MAX, cx)
+    add(unnumbered(profile)?, usize::MAX, cx)
 }
 
 pub fn duplicate(id: &str, cx: &mut App) -> Option<String> {
@@ -159,6 +169,17 @@ mod tests {
             config_dir: config_dir.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_profile_added_again_gets_a_new_id() {
+        let detected = agent("claude-personal", "claude", "");
+        let mut entries = Vec::new();
+        let id = insert(&mut entries, unnumbered(&detected).unwrap(), 0);
+        assert_eq!(entries[0]["name"], "claude-personal");
+        assert_ne!(id, "claude-personal");
+        entries.clear();
+        assert_ne!(insert(&mut entries, unnumbered(&detected).unwrap(), 0), id);
     }
 
     #[test]

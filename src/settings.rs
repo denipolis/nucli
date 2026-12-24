@@ -884,11 +884,17 @@ fn read_document() -> Result<Option<Document>, String> {
     }
 }
 
+const NUMBERED: &str = "agent_ids";
+
 fn identify(document: &mut Document) -> bool {
-    let Some(agents) = document.get_mut("agents").and_then(Value::as_array_mut) else { return false };
-    let unnumbered = agents.iter().all(|agent| agent.get("id").is_none());
+    let marked = document.contains_key(NUMBERED);
+    if !marked {
+        document.insert(NUMBERED.into(), true.into());
+    }
+    let mut changed = !marked;
+    let Some(agents) = document.get_mut("agents").and_then(Value::as_array_mut) else { return changed };
+    let unnumbered = !marked && agents.iter().all(|agent| agent.get("id").is_none());
     let mut taken = HashSet::new();
-    let mut changed = false;
     for agent in agents.iter_mut().filter_map(Value::as_object_mut) {
         let free = |value: Option<&Value>| {
             value.and_then(Value::as_str).filter(|id| !id.is_empty() && !taken.contains(*id)).map(String::from)
@@ -1856,6 +1862,19 @@ mod tests {
         assert!(overwrites(&faults[1], &before, &overwritten));
         assert!(!overwrites(&faults[1], &before, &Document::new()));
         assert!(!overwrites(&faults[1], &before, &before));
+    }
+
+    #[test]
+    fn a_removed_name_grants_nothing_to_a_later_profile() {
+        let allowed = json!(["claude-personal"]);
+        for removed in [json!({ "agents": [] }), json!({}), json!({ "agents": [{"name": "spare"}] })] {
+            let mut file = document(removed);
+            file.insert("nucleus".into(), json!({ "agents": allowed }));
+            identify(&mut file);
+            file.insert("agents".into(), json!([{"name": "claude-personal"}]));
+            assert!(identify(&mut file));
+            assert_ne!(file["agents"][0]["id"], json!("claude-personal"));
+        }
     }
 
     #[test]
