@@ -161,8 +161,6 @@ fn frame(path: &Path, time: f64, alive: &AtomicBool) -> Option<Arc<gpui::Image>>
     (!bytes.is_empty()).then(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
 }
 
-use nucli_core::viz_media::picture;
-
 struct Player {
     path: Option<PathBuf>,
     image: Option<Arc<gpui::Image>>,
@@ -439,6 +437,30 @@ pub(crate) fn record_origins(
     }
 }
 
+fn label(caption: &str, path: &str) -> SharedString {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    SharedString::from(if caption.is_empty() { name } else { caption }.to_string())
+}
+
+fn link(
+    label: SharedString,
+    path: PathBuf,
+    session: gpui::WeakEntity<crate::session::Session>,
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("picture-link")
+        .cursor_pointer()
+        .text_color(theme.accent)
+        .underline()
+        .text_decoration_color(theme.accent.opacity(0.6))
+        .child(label)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            let _ = session.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None)));
+        })
+}
+
 impl Media {
     fn render_remote(self, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
         let theme = crate::ui::theme(cx);
@@ -478,13 +500,18 @@ impl Media {
             remote_file: None,
         });
         let relative = origin.as_ref().and_then(|(origin, _)| relative_media(&origin.project, &self.path));
+        let text = label(&self.caption, &self.path);
         let mut card = div().id(key).flex().flex_col().gap(px(4.)).child(self.path).child(self.caption);
         let (Some((origin, message)), Some(relative)) = (origin, relative) else {
             return card.child(div().text_color(theme.faint).child("Media unavailable in the paired project."));
         };
         let extension =
             Path::new(&relative).extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-        if video && !matches!(extension.as_str(), "mp4" | "mov" | "m4v" | "webm") {
+        if !video {
+            let path = Path::new(&origin.project).join(relative);
+            return div().id("picture").flex().child(link(text, path, self.session, &theme));
+        }
+        if !matches!(extension.as_str(), "mp4" | "mov" | "m4v" | "webm") {
             return card.child(div().text_color(theme.faint).child("Unsupported video format."));
         }
         let player = entity.read(cx);
@@ -502,7 +529,7 @@ impl Media {
                 .border_1()
                 .border_color(theme.border)
                 .px(px(6.))
-                .child(if video { "Load video" } else { "Load image" })
+                .child("Load video")
                 .on_click(move |_, _, cx| {
                     if !origin.active(&session, &message, cx) {
                         return;
@@ -511,16 +538,11 @@ impl Media {
                     if entity.read(cx).loading || entity.read(cx).path.is_some() {
                         return;
                     }
-                    let name = if video { format!("video.{extension}") } else { "image".into() };
-                    let target = std::env::temp_dir().join(format!("nucli-media-{}", uuid::Uuid::new_v4())).join(name);
+                    let target = std::env::temp_dir()
+                        .join(format!("nucli-media-{}", uuid::Uuid::new_v4()))
+                        .join(format!("video.{extension}"));
                     let (request, mut received) = uplink.update(cx, |uplink, cx| {
-                        uplink.download_bounded(
-                            origin.key,
-                            &origin.project,
-                            &relative,
-                            (target, if video { 512 * 1024 * 1024 } else { 16 * 1024 * 1024 }),
-                            cx,
-                        )
+                        uplink.download_bounded(origin.key, &origin.project, &relative, (target, 512 * 1024 * 1024), cx)
                     });
                     let origin = origin.clone();
                     let session = session.clone();
@@ -557,12 +579,8 @@ impl Media {
                                 let (image, length) = cx
                                     .background_executor()
                                     .spawn(async move {
-                                        if video {
-                                            let length = duration(&worker.0, &alive).unwrap_or_default();
-                                            (if length > 0. { frame(&worker.0, 0., &alive) } else { None }, length)
-                                        } else {
-                                            (picture(&worker.0), 0.)
-                                        }
+                                        let length = duration(&worker.0, &alive).unwrap_or_default();
+                                        (if length > 0. { frame(&worker.0, 0., &alive) } else { None }, length)
                                     })
                                     .await;
                                 let _ = this.update(cx, |player, cx| {
@@ -630,6 +648,30 @@ impl RenderOnce for Media {
         let session_id = self.session.read_with(cx, |session, _| session.id.clone()).unwrap_or_default();
         let key = SharedString::from(format!("{session_id}-{}-{}-{}-{roots:?}", self.id, self.video, self.path));
         let path = self.path.clone();
+        if !self.video {
+            let found = window.use_keyed_state(key.clone(), cx, move |_, cx| {
+                cx.spawn(async move |this, cx| {
+                    let found = cx.background_executor().spawn(async move { resolve(&path, &roots) }).await;
+                    let _ = this.update(cx, |this: &mut Option<Option<PathBuf>>, cx| {
+                        *this = Some(found);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                None
+            });
+            let theme = crate::ui::theme(cx);
+            let text = label(&self.caption, &self.path);
+            let line = div().id(key).flex();
+            return match found.read(cx).clone() {
+                Some(Some(file)) => line.child(
+                    link(text, file.clone(), self.session, &theme)
+                        .tooltip(move |_, cx| crate::chat_preview::file(file.clone(), None, cx)),
+                ),
+                Some(None) => line.text_color(theme.faint).child(format!("{text}: file unavailable ({})", self.path)),
+                None => line.text_color(theme.muted).child(text),
+            };
+        }
         let video = self.video;
         let entity = window.use_keyed_state(key.clone(), cx, move |_, cx| {
             let alive = Arc::new(AtomicBool::new(true));
@@ -639,18 +681,9 @@ impl RenderOnce for Media {
                     .background_executor()
                     .spawn(async move {
                         let path = resolve(&path, &roots);
-                        let duration = if video {
-                            path.as_deref().and_then(|path| duration(path, &worker_alive)).unwrap_or(0.)
-                        } else {
-                            0.
-                        };
-                        let image = path.as_deref().and_then(|path| {
-                            if video {
-                                if duration > 0. { frame(path, 0., &worker_alive) } else { None }
-                            } else {
-                                picture(path)
-                            }
-                        });
+                        let duration = path.as_deref().and_then(|path| duration(path, &worker_alive)).unwrap_or(0.);
+                        let image =
+                            path.as_deref().filter(|_| duration > 0.).and_then(|path| frame(path, 0., &worker_alive));
                         (path, image, duration)
                     })
                     .await;
@@ -787,6 +820,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nucli_core::viz_media::picture;
 
     #[test]
     fn paired_media_paths_and_streamed_origins() {

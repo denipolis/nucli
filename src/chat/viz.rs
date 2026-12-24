@@ -9,9 +9,13 @@ pub fn render(
     index: usize,
     session: gpui::WeakEntity<crate::session::Session>,
 ) -> AnyElement {
-    nucli_core::viz_view::render(viz, theme, id, 1., |video, path, caption, id| {
-        super::media::Media { index, video, path, caption, id, session }.into_any_element()
-    })
+    let media = |video, path, caption, id| super::media::Media { index, video, path, caption, id, session };
+    match viz {
+        Viz::Media { video: false, path, caption } => media(false, path, caption, id).into_any_element(),
+        viz => nucli_core::viz_view::render(viz, theme, id, 1., |video, path, caption, id| {
+            media(video, path, caption, id).into_any_element()
+        }),
+    }
 }
 
 #[cfg(test)]

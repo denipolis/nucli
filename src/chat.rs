@@ -2249,7 +2249,10 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
                     .id(SharedString::from(format!("viz-toggle-{index}-{start}")))
                     .hover(|style| style.text_color(theme.accent))
                     .cursor_pointer()
-                    .child(if show_source { "show preview" } else { "show source" })
+                    .map(|toggle| match show_source {
+                        true => toggle.child("show preview"),
+                        false => toggle.child(icons::CODE).tooltip(ui::tooltip("Show source")),
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = session.update(cx, |session, cx| {
@@ -2261,29 +2264,47 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
             let has_preview = visual.is_some();
             if !show_source && let Some(visual) = visual {
                 let source = raw_source.unwrap_or_default().to_string();
+                let group = SharedString::from(format!("viz-group-{index}-{start}"));
+                if matches!(visual, nucli_core::viz::Viz::Media { video: false, .. }) {
+                    column = column.child(viz::render(
+                        visual,
+                        theme,
+                        format!("viz-{index}-{start}"),
+                        index,
+                        paint.session.clone(),
+                    ));
+                    at += 1;
+                    continue;
+                }
+                let buttons = div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .flex()
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .bg(theme.surface)
+                    .text_color(theme.muted)
+                    .invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+                    .children(toggle)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("viz-copy-{index}-{start}")))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.accent))
+                            .child(icons::COPY)
+                            .tooltip(ui::tooltip("Copy source"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))),
+                    );
                 column = column.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div().flex().justify_end().gap(px(8.)).text_color(theme.text).children(toggle).child(
-                                div()
-                                    .id(SharedString::from(format!("viz-copy-{index}-{start}")))
-                                    .cursor_pointer()
-                                    .hover(|style| style.text_color(theme.accent))
-                                    .child(format!("{} copy source", icons::COPY))
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))
-                                    }),
-                            ),
-                        )
-                        .child(viz::render(
-                            visual,
-                            theme,
-                            format!("viz-{index}-{start}"),
-                            index,
-                            paint.session.clone(),
-                        )),
+                        .group(group)
+                        .relative()
+                        .py(px(4.))
+                        .child(viz::render(visual, theme, format!("viz-{index}-{start}"), index, paint.session.clone()))
+                        .child(buttons),
                 );
                 at += 1;
                 continue;
