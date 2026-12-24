@@ -500,6 +500,7 @@ pub struct NucleusSettings {
     pub model: String,
     pub fork_profile: Option<String>,
     pub fork_model: Option<String>,
+    pub heartbeat: bool,
 }
 
 impl Default for NucleusSettings {
@@ -516,6 +517,7 @@ impl Default for NucleusSettings {
             model: String::new(),
             fork_profile: None,
             fork_model: None,
+            heartbeat: true,
         }
     }
 }

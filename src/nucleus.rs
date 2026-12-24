@@ -782,6 +782,12 @@ pub fn runs_on(state: &Workspace, cx: &App) -> Option<String> {
     state.nucleus.profile.clone().or_else(chosen)
 }
 
+pub fn runs_claude(workspace: &str, cx: &App) -> bool {
+    let store = store::store(cx).read(cx);
+    let name = store.workspace(workspace).and_then(|state| runs_on(state, cx));
+    profiles(cx).iter().any(|profile| Some(&profile.name) == name.as_ref() && profile.has_cache_choice())
+}
+
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.nucleus.shown && state.host.is_none()) else { return };
     if state.nucleus.tab.is_some() || state.nucleus.starting {

@@ -479,7 +479,7 @@ impl Details<'_> {
             let notes = CacheTime::ALL.map(CacheTime::note);
             let labels = ("agents.cache", "cache", "Cache time");
             let row = self.select(view, sheet, labels, choices.to_vec(), (choice.key(), notes.to_vec()), cx);
-            let row = row.help("For agents the Nucleus starts. Your own tabs and the Nucleus keep the CLI's time");
+            let row = row.help("For agents the Nucleus starts. Your own tabs and the Nucleus keep the CLI's time, the Nucleus chat has its own switch on the Nucleus page");
             let slot = self.slot.clone();
             let row = row.when(!agent.cache.is_empty(), |row| {
                 row.clear("Use the default", move |_, _, cx| write(&slot, "cache", Value::Null, cx))

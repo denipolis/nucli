@@ -323,6 +323,12 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
     let status = crate::nucleus_view::nucleus_glyph(view, cx);
     let working = status.is_some();
     let attention = crate::nucleus::session(view, cx).is_some_and(|session| session.read(cx).attention);
+    let cache = crate::nucleus::session(view, cx).and_then(|session| {
+        let session = session.read(cx);
+        ui::cache_line(session.agent_info.as_ref())
+    });
+    let tip = "Recommended: one agent coordinates the workspace";
+    let tip = cache.map_or_else(|| tip.to_string(), |cache| format!("{tip}\n{cache}"));
     let segment = |id: &'static str, active: bool| {
         div()
             .id(id)
@@ -364,7 +370,7 @@ fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<Work
                                 .child(reviews.to_string()),
                         )
                     })
-                    .tooltip(ui::tooltip("Recommended: one agent coordinates the workspace"))
+                    .tooltip(ui::tooltip(tip))
                     .on_click(cx.listener(|view, _, window, cx| crate::nucleus::show(view, window, cx))),
             )
             .child(

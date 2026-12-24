@@ -654,6 +654,11 @@ pub static SETTINGS: &[Setting] = &[
         .note("From its next start")
         .words("opus sonnet")
         .scope(Scope::Workspace),
+    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.heartbeat", "Keep the chat cached", Control::Switch)
+        .note("Pays if you return within 4 hours")
+        .help("After an hour Claude Code stores this chat again, at twice the price of new input. A ping is a small paid request that keeps it cached. Only for chats over 80k tokens. The cache time on the Agents page is for the agents the Nucleus starts, not for this chat.")
+        .words("prompt cache ttl heartbeat ping cost price tokens saving")
+        .scope(Scope::Workspace),
     Setting::new(Page::Nucleus, "The Nucleus", "nucleus.prompt", "Your instructions", Control::Custom)
         .words("prompt rules")
         .scope(Scope::Workspace),

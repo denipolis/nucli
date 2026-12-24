@@ -13,6 +13,8 @@ use crate::store::Store;
 use crate::terminal::Launch;
 
 const MOST: u32 = 4;
+const CHAT_MOST: u32 = 3;
+const CHAT_LEAST: u64 = 80000;
 const MARGIN: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(20);
 #[cfg(unix)]
@@ -29,6 +31,10 @@ pub struct Heartbeat {
     visuals: bool,
     every: Duration,
     ttl: Duration,
+    most: u32,
+    least: u64,
+    finished: bool,
+    pub on: bool,
     replied: Option<SystemTime>,
     touched: SystemTime,
     sent: u32,
@@ -39,15 +45,28 @@ pub struct Heartbeat {
 
 impl Heartbeat {
     pub fn new(spec: &Spec, env: Vec<(String, String)>, visuals: bool) -> Option<Heartbeat> {
-        let choice = spec.cache?;
         let profile = spec.profile.as_ref()?;
-        profile.cache_variable(choice)?;
+        let (every, ttl, most, least) = if spec.nucleus {
+            if !profile.has_cache_choice() {
+                return None;
+            }
+            let choice = CacheTime::LongKept;
+            (choice.every()?, choice.ttl(), CHAT_MOST, CHAT_LEAST)
+        } else {
+            let choice = spec.cache?;
+            profile.cache_variable(choice)?;
+            (choice.every()?, choice.ttl(), MOST, 0)
+        };
         Some(Heartbeat {
             spec: spec.clone(),
             env,
             visuals,
-            every: choice.every()?,
-            ttl: choice.ttl(),
+            every,
+            ttl,
+            most,
+            least,
+            finished: spec.nucleus,
+            on: !spec.nucleus,
             replied: None,
             touched: SystemTime::UNIX_EPOCH,
             sent: 0,
@@ -64,7 +83,7 @@ impl Heartbeat {
             self.sent = 0;
         }
         let idle = now.duration_since(self.touched).unwrap_or_default();
-        !self.off && self.sent < MOST && idle >= self.every && idle + MARGIN < self.ttl
+        !self.off && self.sent < self.most && idle >= self.every && idle + MARGIN < self.ttl
     }
 
     fn command(&self, conversation: String, model: String, effort: Option<String>) -> Option<Launch> {
@@ -183,9 +202,14 @@ fn send(launch: Launch) -> Option<u64> {
 }
 
 impl Session {
-    fn heartbeat(&mut self, now: SystemTime, cx: &mut Context<Self>) {
+    fn heartbeat(&mut self, now: SystemTime, allowed: bool, cx: &mut Context<Self>) {
         let waits = self.activity != Activity::Idle || self.background;
-        if !waits || !self.is_running() || self.limit.is_some() {
+        let ttl = self.agent_info.as_ref().and_then(|info| info.cache_ttl);
+        if let Some(heartbeat) = self.heartbeat.as_mut().filter(|heartbeat| heartbeat.finished) {
+            heartbeat.on = allowed && ttl.is_some_and(|ttl| ttl >= heartbeat.ttl.as_secs());
+        }
+        let wanted = self.heartbeat.as_ref().is_some_and(|heartbeat| heartbeat.on && (heartbeat.finished || waits));
+        if !wanted || !self.is_running() || self.limit.is_some() {
             return;
         }
         let Some(info) = self.agent_info.as_ref() else { return };
@@ -198,7 +222,7 @@ impl Session {
         let conversation = conversation.to_string_lossy().into_owned();
         let effort = info.effort.clone();
         let Some(heartbeat) = self.heartbeat.as_mut() else { return };
-        if !heartbeat.due(replied, now) {
+        if tokens < heartbeat.least || !heartbeat.due(replied, now) {
             return;
         }
         heartbeat.sent += 1;
@@ -212,7 +236,7 @@ impl Session {
                 match read {
                     Some(read) if read * 5 >= tokens * 4 => heartbeat.kept = Some(now),
                     Some(_) => heartbeat.off = true,
-                    None => heartbeat.sent = MOST,
+                    None => heartbeat.sent = heartbeat.most,
                 }
                 if let Some(info) = session.agent_info.as_mut() {
                     info.kept = heartbeat.kept;
@@ -226,7 +250,8 @@ impl Session {
 impl Session {
     pub fn cache_mode(&self, info: &AgentInfo, now: SystemTime) -> Option<String> {
         AgentKind::from_executable(&info.agent)?.agent().cache.as_ref()?;
-        let Some(choice) = self.cache else {
+        let chat = self.heartbeat.as_ref().filter(|heartbeat| heartbeat.finished && heartbeat.on);
+        let Some(choice) = self.cache.or(chat.map(|_| CacheTime::LongKept)) else {
             let short = info.cache_ttl? < 3600;
             let choice = if short { CacheTime::Short } else { CacheTime::Long };
             return Some(choice.label().into());
@@ -243,10 +268,19 @@ impl Session {
 impl Store {
     pub fn heartbeat(&mut self, cx: &mut Context<Self>) {
         let now = SystemTime::now();
-        let sessions: Vec<_> =
-            self.sessions.values().filter(|session| session.read(cx).heartbeat.is_some()).cloned().collect();
-        for session in sessions {
-            session.update(cx, |session, cx| session.heartbeat(now, cx));
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.read(cx).heartbeat.is_some())
+            .map(|(id, session)| {
+                let allowed = self
+                    .workspace_of(id)
+                    .is_none_or(|workspace| crate::settings::of(cx, &workspace.id).nucleus.heartbeat);
+                (session.clone(), allowed)
+            })
+            .collect();
+        for (session, allowed) in sessions {
+            session.update(cx, |session, cx| session.heartbeat(now, allowed, cx));
         }
     }
 }
@@ -279,6 +313,23 @@ mod tests {
         assert!(!beat.due(at(3000), at(3000 + 600)));
         beat.off = true;
         assert!(!beat.due(at(4000), at(4270)));
+    }
+
+    #[test]
+    fn the_nucleus_chat_is_pinged_three_times_after_its_last_reply() {
+        let profile = AgentProfile { executable: "claude".into(), config_dir: "/nowhere".into(), ..Default::default() };
+        let mut spec = crate::store::spec(crate::session::Kind::Agent, Some(profile), None, None, false, "/".into());
+        spec.nucleus = true;
+        let mut beat = Heartbeat::new(&spec, Vec::new(), false).unwrap();
+        assert!(beat.finished && !beat.on && beat.least == 80000);
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1000000);
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        for n in 1..=3 {
+            assert!(beat.due(start, at(3300 * n)));
+            (beat.sent, beat.touched) = (beat.sent + 1, at(3300 * n));
+        }
+        assert!(!beat.due(start, at(3300 * 4)));
+        assert!(!beat.due(at(20000), at(20000 + 3600)));
     }
 
     #[test]

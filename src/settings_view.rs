@@ -778,6 +778,10 @@ fn setting_row(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    let id = sheet.workspace.as_ref().unwrap_or(&view.workspace);
+    if setting.key == "nucleus.heartbeat" && !crate::nucleus::runs_claude(id, cx) {
+        return;
+    }
     let theme = sheet.theme.clone();
     let row = row_id(setting, sheet.scope());
     let workspace = sheet.workspace.clone();
