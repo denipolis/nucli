@@ -38,6 +38,7 @@ mod heartbeat;
 mod highlight;
 mod history;
 mod hold;
+mod hover_card;
 mod idea_fork;
 mod idea_view;
 mod ideas;

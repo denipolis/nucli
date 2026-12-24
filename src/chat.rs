@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
+use crate::hover_card::HoverCard;
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session, SessionEvent};
@@ -2731,74 +2732,75 @@ fn file_diff(messages: &[Message], file: &str) -> Vec<String> {
         .join(&" ⋯".to_string())
 }
 
-#[derive(Clone)]
-struct DiffPreview {
-    lines: std::rc::Rc<[String]>,
-    path: String,
+fn diff_card(
+    session: &Session,
+    file: &str,
     title: String,
-    session: gpui::WeakEntity<Session>,
-    links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
-    code: std::rc::Rc<crate::chat_text::Code>,
-}
-
-impl gpui::Render for DiffPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = ui::theme(cx);
-        let size = crate::settings::here(cx).ui_font_size();
-        let runs = crate::chat_text::Runs::default();
-        let tabs = crate::chat_text::Tabs::default();
-        let paint = Paint {
-            theme: &theme,
-            range: None,
-            runs: &runs,
-            links: &self.links,
-            tabs: &tabs,
-            size,
-            session: self.session.clone(),
-            query: "",
-            current: None,
-            code: &self.code,
-            images: &[],
-        };
-        div()
-            .occlude()
-            .font_family(crate::settings::FONT)
-            .text_size(px(size))
-            .line_height(px((size * 1.5).round()))
-            .min_w(px(360.0))
-            .max_w(px(720.0))
-            .flex()
-            .flex_col()
-            .bg(theme.elevated)
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .px(px(6.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().min_w_0().truncate().text_color(theme.muted).child(self.title.clone()))
-                    .child(div().flex_1())
-                    .child(div().flex_none().text_color(theme.faint).child(format!(
-                        "{} open {}",
-                        icons::OPEN,
-                        icons::secondary_click()
-                    ))),
-            )
-            .child(
-                div()
-                    .id("chat-diff-preview")
-                    .max_h(px(400.0))
-                    .overflow_y_scroll()
-                    .py(px(4.0))
-                    .when(self.lines.is_empty(), |this| {
-                        this.child(div().px(px(6.0)).text_color(theme.faint).child("no diff recorded"))
-                    })
-                    .children(diff_lines(&self.lines, &self.path, &paint)),
-            )
-    }
+    peek: &Entity<HoverCard>,
+    window: &Window,
+    cx: &mut Context<Session>,
+) -> gpui::Div {
+    let theme = ui::theme(cx);
+    let size = crate::settings::here(cx).ui_font_size();
+    let lines = file_diff(&session.chat.messages, file);
+    let runs = crate::chat_text::Runs::default();
+    let tabs = crate::chat_text::Tabs::default();
+    let paint = Paint {
+        theme: &theme,
+        range: None,
+        runs: &runs,
+        links: &session.chat.links,
+        tabs: &tabs,
+        size,
+        session: cx.entity().downgrade(),
+        query: "",
+        current: None,
+        code: &session.chat.code,
+        images: &[],
+    };
+    let (path, peek) = (PathBuf::from(file), peek.clone());
+    div()
+        .font_family(crate::settings::FONT)
+        .text_size(px(size))
+        .line_height(px((size * 1.5).round()))
+        .flex()
+        .flex_col()
+        .bg(theme.elevated)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .gap(px(8.0))
+                .px(px(6.0))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().min_w_0().truncate().text_color(theme.muted).child(title))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("chat-diff-open")
+                        .flex_none()
+                        .text_color(theme.faint)
+                        .hover(|style| style.text_color(theme.accent))
+                        .child(format!("{} open", icons::OPEN))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            peek.update(cx, |peek, cx| peek.close(cx));
+                            cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-diff-{file}")))
+                .max_h((window.viewport_size().height * 0.5).min(px(400.0)))
+                .overflow_y_scroll()
+                .py(px(4.0))
+                .when(lines.is_empty(), |this| {
+                    this.child(div().px(px(6.0)).text_color(theme.faint).child("no diff recorded"))
+                })
+                .children(diff_lines(&lines, file, &paint)),
+        )
 }
 
 fn nucleus_tabs(session: &Session, cx: &App) -> crate::chat_text::Tabs {
@@ -3008,7 +3010,12 @@ impl gpui::Render for ChatPreview {
     }
 }
 
-fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
+fn edits_strip(
+    session: &Session,
+    theme: &crate::theme::Theme,
+    window: &mut Window,
+    cx: &mut Context<Session>,
+) -> Option<AnyElement> {
     let keep = in_git(session, cx);
     let files: Edits = edited(&session.chat.messages).into_iter().filter(|(file, _, _)| keep(file)).collect();
     if files.is_empty() {
@@ -3053,6 +3060,17 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             cx.notify();
         }));
     let born = session.chat.entering.born(enter::Part::EditList);
+    let key = SharedString::from(format!("chat-edits-peek-{id}"));
+    let peek = window.use_keyed_state(key, cx, |window, _| HoverCard::new(window));
+    let shown = peek.read(cx).shown().cloned();
+    let shown = shown.filter(|file| open && files.iter().any(|(path, _, _)| *path == file.as_ref()));
+    if shown.is_none() && peek.read(cx).shown().is_some() {
+        peek.update(cx, |peek, cx| peek.close(cx));
+    }
+    let card = shown.map(|file| {
+        let title = file.strip_prefix(&project).unwrap_or(&file).to_string();
+        crate::hover_card::card(&peek, diff_card(session, &file, title, &peek, window, cx))
+    });
     let rows = open.then(|| {
         let list = crate::motion::born(div(), born, crate::motion::BASE, px(0.0));
         list.id(SharedString::from(format!("chat-edits-list-{id}"))).max_h(px(160.0)).overflow_y_scroll().children(
@@ -3060,14 +3078,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                 let path = PathBuf::from(&file);
                 let shown = file.strip_prefix(&project).unwrap_or(&file).to_string();
                 let (glyph, color) = icons::file(&shown);
-                let preview = DiffPreview {
-                    lines: file_diff(&session.chat.messages, &file).into(),
-                    path: file.clone(),
-                    title: shown.clone(),
-                    session: cx.entity().downgrade(),
-                    links: session.chat.links.clone(),
-                    code: session.chat.code.clone(),
-                };
+                let (key, peek) = (SharedString::from(file), peek.clone());
                 div()
                     .id(SharedString::from(format!("chat-edit-{id}-{index}")))
                     .flex()
@@ -3078,8 +3089,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
                     .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
                     .child(div().min_w_0().truncate().child(shown))
                     .children(counts(added, removed, theme))
-                    .hoverable_tooltip(move |_, cx| cx.new(|_| preview.clone()).into())
-                    .tooltip_show_delay(std::time::Duration::ZERO)
+                    .on_hover(move |inside, _, cx| peek.update(cx, |peek, cx| peek.over_row(key.clone(), *inside, cx)))
                     .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                         if event.modifiers().secondary(cx) {
                             cx.emit(crate::session::SessionEvent::OpenPath(path.clone(), None))
@@ -3090,6 +3100,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
     });
     Some(
         div()
+            .relative()
             .flex_none()
             .mx(px(10.0))
             .mt(px(4.0))
@@ -3099,6 +3110,7 @@ fn edits_strip(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<
             .bg(theme.surface)
             .child(header)
             .children(rows)
+            .children(card)
             .into_any_element(),
     )
 }
@@ -4779,7 +4791,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     session.chat.entering.show(enter::Part::TaskList, listing);
     let filing = session.chat.files_open && asked.is_none();
     session.chat.entering.show(enter::Part::EditList, filing);
-    let edits = (asked.is_none() && options.edited_files).then(|| edits_strip(session, &theme, cx)).flatten();
+    let edits = (asked.is_none() && options.edited_files).then(|| edits_strip(session, &theme, window, cx)).flatten();
     let tasks = asked.is_none().then(|| crate::chat_tasks::strip(session, &theme, cx)).flatten();
     let blocked = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy);
     let approval = blocked.then(|| crate::strip::antigravity_approval(&lines)).flatten();
