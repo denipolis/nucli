@@ -642,6 +642,9 @@ pub enum NucleusAction {
         item: String,
         pick: NotePick,
     },
+    Finish {
+        idea: String,
+    },
     IdeaEvent {
         idea: String,
         event: crate::ideas::Event,

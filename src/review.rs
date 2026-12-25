@@ -290,7 +290,7 @@ pub fn sync(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Work
     }
 }
 
-fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+pub(crate) fn approve_dialog(view: &mut WorkspaceView, id: u64, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     if crate::nucleus::watch_only(view, cx) {
         return;
     }

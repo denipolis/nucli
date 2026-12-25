@@ -603,6 +603,34 @@ fn idea_item_menu(
     crate::nucleus_menu::sections([acts, vec![menu::copy("Copy Text", text)]])
 }
 
+fn review_row(state: &Workspace, idea: &Idea, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = ui::theme(cx);
+    let id = SharedString::from(format!("idea-review-{}", idea.id));
+    let reply = Reply::new(state, &idea.id, "review of the result".to_owned(), cx);
+    let button = reply.as_ref().map(|reply| reply.button(format!("reply-{id}"), cx));
+    let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
+    let target = idea.id.clone();
+    let approve = note_ui::icon_action(format!("approve-{id}"), icons::CHECK, "Approve", &theme)
+        .cursor_pointer()
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            crate::board_view::approve(view, &target, window, cx);
+        }));
+    let row = note_ui::row(id, &theme)
+        .gap(px(note_ui::ACTION_GAP))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .gap(px(note_ui::GAP))
+                .child(note_ui::mark(icons::EYE, theme.cyan))
+                .child(div().text_color(theme.cyan).child("Ready for review")),
+        )
+        .children(button)
+        .child(approve);
+    div().flex().flex_col().child(row).children(sent).into_any_element()
+}
+
 pub fn rows_top(
     view: &WorkspaceView,
     state: &Workspace,
@@ -614,6 +642,9 @@ pub fn rows_top(
     let theme = ui::theme(cx);
     let family = own(state, idea);
     let plan = idea.id == crate::ideas::PLAN;
+    if !plan && crate::board_view::awaiting_review(view, state, &idea.id, cx) {
+        rows.push(review_row(state, idea, cx));
+    }
     if !plan {
         rows.extend(
             summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()),
@@ -1046,10 +1077,10 @@ pub(crate) fn card_mark(
         CardState::Limited(at) => (icons::LIMITS, theme.orange, crate::limit::status(at)),
         CardState::Working => (spinner::MARK, theme.accent, "working".into()),
         CardState::Done => ("✓", theme.green, "done".into()),
+        CardState::Idle if idea.status == Planned::Review => (icons::EYE, theme.cyan, "ready for review".into()),
         CardState::Idle => {
             let words = match idea.status {
                 Planned::Todo => "to do",
-                Planned::Review => "ready for review",
                 _ => "idle",
             };
             ("○", theme.muted, words.into())

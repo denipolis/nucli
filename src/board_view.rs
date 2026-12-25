@@ -308,6 +308,33 @@ fn live_cards(view: &WorkspaceView, state: &Workspace, cx: &App) -> Vec<Card> {
     cards_live(state, |id| agent_status(view, state, id, cx), latest)
 }
 
+pub(crate) fn awaiting_review(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> bool {
+    let editable = match state.host.is_some() {
+        true => crate::uplink::remote_actions::control(&state.id, cx),
+        false => !crate::nucleus::watch_only(view, cx),
+    };
+    editable
+        && crate::ideas::work(&state.nucleus.ideas).into_iter().find(|idea| idea.id == id).is_some_and(|idea| {
+            card(state, idea, &|tab| agent_status(view, state, tab, cx), &|_| None).column == Column::Review
+        })
+}
+
+pub(crate) fn approve(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    if state.host.is_none() {
+        drag::transition(view, &format!("idea:{id}"), Column::Review, Column::Done, window, cx);
+        return;
+    }
+    let tab = state.nucleus.ideas.iter().find(|idea| idea.id == id).and_then(|idea| idea.tab.clone());
+    match tab.and_then(|tab| crate::review::for_agent(view, state, &tab, cx)) {
+        Some(review) => crate::review::approve_dialog(view, review, window, cx),
+        None => {
+            let action = crate::uplink::protocol::NucleusAction::Finish { idea: id.to_owned() };
+            crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+        }
+    }
+}
+
 pub fn needing_user(view: &WorkspaceView, cx: &App) -> usize {
     let Some(state) = view.state(cx) else { return 0 };
     live_cards(view, state, cx).iter().filter(|card| card.column == Column::NeedsYou).count()

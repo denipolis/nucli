@@ -246,6 +246,7 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
             };
             pick_item(&id, &note, &item, pick, cx)
         }
+        NucleusAction::Finish { idea } => return finish(&id, &idea, cx),
         NucleusAction::IdeaEvent { idea, event } => {
             use crate::ideas::{Actor, Event};
             if !matches!(event, Event::Done { .. } | Event::Unblocked { .. } | Event::Answer { .. }) {
@@ -261,6 +262,22 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
         NucleusAction::Decline { review, reason } => return crate::review::decline_with(&id, review, &reason, cx),
         NucleusAction::Unknown => return Err("Unsupported action.".into()),
     }
+    Ok(())
+}
+
+fn finish(workspace: &str, idea: &str, cx: &mut App) -> Result<(), String> {
+    let store = store::store(cx).read(cx);
+    let state = store.workspace(workspace).ok_or("The workspace is closed.")?;
+    let idea = state.nucleus.ideas.iter().find(|known| known.id == idea).cloned().ok_or("The idea is gone.")?;
+    let branch = idea
+        .tab
+        .as_deref()
+        .and_then(|tab| store.session(tab))
+        .is_some_and(|session| session.read(cx).worktree.is_some());
+    if branch {
+        return Err("Its branch has not landed.".into());
+    }
+    crate::nucleus_actions::move_item(workspace, &idea, crate::ideas::Status::Done, cx);
     Ok(())
 }
 
