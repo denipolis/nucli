@@ -59,6 +59,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Next / previous search result (file view and Search) | `next_search_result` / `previous_search_result` | `f4` / `shift-f4` | `f4` / `shift-f4` |
 | Full screen | `toggle_full_screen` | `ctrl-cmd-f` | `f11` |
 | Font bigger / smaller / reset | `font_bigger` … | `cmd-=` / `cmd--` / `cmd-0` | `ctrl-=` / `ctrl--` / `ctrl-0` |
+| Image zoom in / out / fit (focused image view) | `font_bigger` … | `cmd-=` / `cmd--` / `cmd-0` | `ctrl-=` / `ctrl--` / `ctrl-0` |
 | Clear terminal and scrollback | `clear` | `cmd-k` | `ctrl-shift-k` |
 | Find / next / previous | `find` / `find_next` / `find_previous` | `cmd-f` / `cmd-g` / `cmd-shift-g` | `ctrl-f` / `f3` / `shift-f3` |
 | Replace in the file view | `replace` | `cmd-r` | `ctrl-r` |

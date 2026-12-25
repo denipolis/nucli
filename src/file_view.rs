@@ -3,9 +3,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task,
-    Window, canvas, div, fill, img, point, px, size,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, point, px,
 };
 
 use crate::editor::{Content, Editor, EditorEvent};
@@ -1429,65 +1428,6 @@ fn path_bar(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl In
         })
 }
 
-pub fn image_details(full: &Path) -> String {
-    let bytes = std::fs::metadata(full).map(|meta| meta.len()).unwrap_or(0);
-    let pixels = image::image_dimensions(full).ok().map(|(w, h)| format!("{w}×{h}  ")).unwrap_or_default();
-    format!("{pixels}{}", human_size(bytes))
-}
-
-pub fn image_view(full: PathBuf, details: String, theme: &crate::theme::Theme) -> AnyElement {
-    let faint = theme.faint;
-    let (dark, light) = if theme.dark {
-        (gpui::rgb(0x1A1A1A), gpui::rgb(0x262626))
-    } else {
-        (gpui::rgb(0xE8E8E8), gpui::rgb(0xFFFFFF))
-    };
-    div()
-        .flex()
-        .flex_col()
-        .size_full()
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds: Bounds<gpui::Pixels>, _, window, _| {
-                            window.paint_quad(fill(bounds, dark));
-                            let square = 12.0;
-                            let columns = (f32::from(bounds.size.width) / square) as usize + 1;
-                            let rows = (f32::from(bounds.size.height) / square) as usize + 1;
-                            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                                for row in 0..rows {
-                                    for column in 0..columns {
-                                        if (row + column) % 2 == 0 {
-                                            let origin = point(
-                                                bounds.origin.x + px(column as f32 * square),
-                                                bounds.origin.y + px(row as f32 * square),
-                                            );
-                                            window.paint_quad(fill(
-                                                Bounds::new(origin, size(px(square), px(square))),
-                                                light,
-                                            ));
-                                        }
-                                    }
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .child(img(full).absolute().size_full().object_fit(ObjectFit::ScaleDown).with_fallback(move || {
-                    div().p(px(12.0)).text_color(faint).child("could not display image").into_any_element()
-                })),
-        )
-        .child(div().px(px(10.0)).border_t_1().border_color(theme.border).text_color(theme.muted).child(details))
-        .into_any_element()
-}
-
 pub fn human_size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
@@ -1502,7 +1442,11 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
     let full = editor.read(cx).full.clone();
     let local = !editor.read(cx).backend.is_remote();
     match content {
-        Content::Image => image_view(full.clone(), image_details(&full), &theme),
+        Content::Image => {
+            let viewer = editor.read(cx).viewer.clone();
+            viewer.update(cx, |viewer, _| viewer.show(&full));
+            viewer.into_any_element()
+        }
         Content::Binary(bytes) => div()
             .id("binary")
             .size_full()
@@ -1643,7 +1587,7 @@ fn group_view(
     };
     let focused = project.focused_index().is_some_and(|index| project.groups[index].id == id);
     let editor = editor_for(view, &project.path, &active, cx);
-    let is_text = editor.read(cx).content == Content::Text;
+    let tracks_itself = matches!(editor.read(cx).content, Content::Text | Content::Image);
     let focus = editor.read(cx).focus.clone();
     let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::file_row(&editor, window, cx)).flatten();
     let (drop_project, drop_group, move_group, focus_id) =
@@ -1659,7 +1603,7 @@ fn group_view(
         .min_w_0()
         .min_h_0()
         .size_full()
-        .when(!is_text, |this| this.track_focus(&focus))
+        .when(!tracks_itself, |this| this.track_focus(&focus))
         .capture_any_mouse_down(cx.listener(move |view, _, window, cx| {
             if !focused {
                 let id = focus_id.clone();

@@ -1029,7 +1029,9 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
         Tab::File(project, file) | Tab::Diff(project, file) => {
             let editor = crate::file_view::editor_for(view, project, file, cx);
             let data = editor.read(cx);
-            let fallback_focus = (!matches!(data.content, crate::editor::Content::Text)).then(|| data.focus.clone());
+            let fallback_focus =
+                (!matches!(data.content, crate::editor::Content::Text | crate::editor::Content::Image))
+                    .then(|| data.focus.clone());
             div()
                 .id("nucleus-file-body")
                 .size_full()

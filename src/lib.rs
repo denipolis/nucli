@@ -43,6 +43,7 @@ mod hover_card;
 mod idea_fork;
 mod idea_view;
 mod ideas;
+mod image_view;
 #[cfg(target_os = "macos")]
 mod import;
 mod instance;

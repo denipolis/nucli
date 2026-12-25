@@ -39,6 +39,7 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `drag_out.rs` | Hands a file dragged past the window edge to the system: `NSDraggingSession` on macOS, `SHDoDragDrop` on Windows, XDND on X11. |
 | `file_ops.rs` | File operations of the Files tree: create, rename, move, duplicate, cut, copy, paste, delete, drag and drop, and its context menu. |
 | `file_view.rs` | File tabs, path bar with breadcrumbs and their folder and symbol lists, navigation results, back and forward history, images, Open With, close and save prompts. |
+| `image_view.rs` | Image view of a file: fit, zoom and pan, painted on a canvas that records its size for the zoom math. The font size actions are handled on its focused element, so they zoom the image and leave the font alone. |
 | `editor.rs` | Text view: diff rows, highlighting, outline, editing, undo, IME, `⌘`-hover links and go to definition. |
 | `editor/wrap.rs` | Line wrapping: the screen lines of each row and the column under a point. |
 | `editor/find_bar.rs` | Find and replace bar of the text view: fields, toggles, hits and edits. |

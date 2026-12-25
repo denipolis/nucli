@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Axis, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyBinding, ListHorizontalSizingBehavior, MouseButton,
-    ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, StyledText, Task, TextRun,
+    AnyElement, App, AppContext, Axis, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyBinding, ListHorizontalSizingBehavior,
+    MouseButton, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, StyledText, Task, TextRun,
     UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, point, px, size, uniform_list,
 };
 
@@ -17,6 +17,7 @@ use crate::commands::{self, NextChange, PreviousChange, Save};
 use crate::find::Hit;
 use crate::git::{self, LineKind};
 use crate::highlight::{self, Token};
+use crate::image_view::ImageView;
 use crate::navigate::{self, Outcome};
 use crate::settings::{self, IndentWith};
 use crate::terminal::view::{cell_for, font};
@@ -539,6 +540,7 @@ pub struct Editor {
     generation: u64,
     pub full: PathBuf,
     pub focus: FocusHandle,
+    pub viewer: Entity<ImageView>,
     pub content: Content,
     pub rows: Vec<Row>,
     tokens: Vec<Vec<(Range<usize>, Token)>>,
@@ -599,6 +601,8 @@ impl Editor {
     ) -> Self {
         let full = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { project.join(&path) };
         let writable = writable(&backend, &path, cx);
+        let focus = cx.focus_handle();
+        let viewer = cx.new(|_| ImageView::new(focus.clone()));
         let mut editor = Editor {
             find: None,
             find_left: None,
@@ -610,7 +614,8 @@ impl Editor {
             path,
             commit,
             full,
-            focus: cx.focus_handle(),
+            focus,
+            viewer,
             content: Content::Loading,
             rows: Vec::new(),
             tokens: Vec::new(),
