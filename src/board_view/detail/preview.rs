@@ -78,7 +78,7 @@ pub(super) fn render(
             },
         )));
     }
-    let title = member.map_or_else(|| shown.title.as_str(), Idea::title);
+    let title = member.map_or(shown.title.as_str(), Idea::title);
     let heading = note_ui::agent_head(shown.glyph, shown.color, title.to_owned(), tools);
     let activity = match asked {
         true => Some("Question in Needs you".to_owned()),
