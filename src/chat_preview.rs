@@ -4,26 +4,50 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, Styled,
-    StyledImage, Window, div, img, px,
+    StyledImage, Task, WeakEntity, Window, div, img, px,
 };
 
 use crate::chat_text::{Code, Paint, Runs, Tabs, code_tokens, colored};
 use crate::messages::Picture;
+use crate::session::Session;
+use crate::uplink::files;
+use crate::uplink::protocol::{Request, Response};
+use crate::uplink::wire::Key;
 use crate::{icons, ui};
 
 const LINES: usize = 16;
 const BEFORE: usize = 3;
 const IMAGE_WIDTH: f32 = 480.0;
 const IMAGE_HEIGHT: f32 = 360.0;
+const IMAGE_LIMIT: u64 = 33554432;
 
-pub fn file(path: PathBuf, line: Option<usize>, cx: &mut App) -> AnyView {
+type Excerpt = Result<(usize, Vec<String>), String>;
+
+pub fn host(session: &WeakEntity<Session>, cx: &App) -> Option<Key> {
+    session.read_with(cx, |session, _| session.remote.as_ref().map(|remote| remote.key)).ok()?
+}
+
+pub fn file(path: PathBuf, line: Option<usize>, remote: Option<Key>, cx: &mut App) -> AnyView {
     if crate::editor::is_image(&path) {
-        return image(path, cx);
+        let read = match remote {
+            Some(key) => remote_picture(key, &path, cx),
+            None => local_picture(path.clone(), cx),
+        };
+        return image_preview(path, read, cx);
     }
+    let read = match remote {
+        Some(key) => remote_excerpt(key, &path, line, cx),
+        None => {
+            let path = path.clone();
+            cx.background_executor().spawn(async move {
+                let file = std::fs::File::open(path).map_err(|_| "file not found".to_string())?;
+                excerpt(std::io::BufReader::new(file), line).ok_or_else(|| "not a text file".to_string())
+            })
+        }
+    };
     cx.new(|cx: &mut Context<FilePreview>| {
-        let (target, at) = (path.clone(), line);
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { excerpt(&target, at) }).await;
+            let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.lines = Some(read);
                 cx.notify();
@@ -36,10 +60,14 @@ pub fn file(path: PathBuf, line: Option<usize>, cx: &mut App) -> AnyView {
 }
 
 pub fn image(path: PathBuf, cx: &mut App) -> AnyView {
+    let read = local_picture(path.clone(), cx);
+    image_preview(path, read, cx)
+}
+
+fn image_preview(path: PathBuf, read: Task<Result<Picture, String>>, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<ImagePreview>| {
-        let target = path.clone();
         cx.spawn(async move |this, cx| {
-            let picture = cx.background_executor().spawn(async move { crate::messages::picture_file(&target) }).await;
+            let picture = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.picture = Some(picture);
                 cx.notify();
@@ -51,13 +79,50 @@ pub fn image(path: PathBuf, cx: &mut App) -> AnyView {
     .into()
 }
 
-pub fn picture(picture: Picture, cx: &mut App) -> AnyView {
-    cx.new(|_| ImagePreview { path: None, picture: Some(Some(picture)) }).into()
+fn local_picture(path: PathBuf, cx: &App) -> Task<Result<Picture, String>> {
+    cx.background_executor()
+        .spawn(async move { crate::messages::picture_file(&path).ok_or_else(|| "not an image".to_string()) })
 }
 
-fn excerpt(path: &Path, line: Option<usize>) -> Option<(usize, Vec<String>)> {
+fn remote_picture(key: Key, path: &Path, cx: &mut App) -> Task<Result<Picture, String>> {
+    let Some((project, relative)) = files::shared_place(&key, &path.to_string_lossy(), cx) else {
+        return Task::ready(Err(files::OUTSIDE.into()));
+    };
+    let fetched = files::download_image(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
+    cx.background_executor().spawn(async move {
+        let file = fetched.await.ok_or("could not load the image")?;
+        let picture = crate::messages::picture_file(&file);
+        let _ = std::fs::remove_file(&file);
+        let _ = file.parent().map(std::fs::remove_dir);
+        picture.ok_or_else(|| "not an image".to_string())
+    })
+}
+
+fn remote_excerpt(key: Key, path: &Path, line: Option<usize>, cx: &mut App) -> Task<Excerpt> {
+    let Some((project, path)) = files::shared_place(&key, &path.to_string_lossy(), cx) else {
+        return Task::ready(Err(files::OUTSIDE.into()));
+    };
+    let Some(uplink) = crate::uplink::uplink(cx) else { return Task::ready(Err("Uplink is off.".into())) };
+    let answered = uplink.update(cx, |uplink, _| uplink.ask(key, Request::File { project, path }));
+    cx.background_executor().spawn(async move {
+        match answered.await {
+            Ok(Response::File { binary: true, .. }) => Err("not a text file".into()),
+            Ok(Response::File { text, truncated, .. }) => match excerpt(text.as_bytes(), line) {
+                Some((_, lines)) if truncated && lines.is_empty() => Err("too large to preview".into()),
+                found => found.ok_or_else(|| "not a text file".to_string()),
+            },
+            Ok(Response::Failed { reason }) => Err(reason),
+            _ => Err("The other computer did not answer.".into()),
+        }
+    })
+}
+
+pub fn picture(picture: Picture, cx: &mut App) -> AnyView {
+    cx.new(|_| ImagePreview { path: None, picture: Some(Ok(picture)) }).into()
+}
+
+fn excerpt(reader: impl BufRead, line: Option<usize>) -> Option<(usize, Vec<String>)> {
     let first = line.map_or(1, |line| line.saturating_sub(BEFORE).max(1));
-    let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let lines: Vec<String> = reader
         .split(b'\n')
         .skip(first - 1)
@@ -114,7 +179,7 @@ fn header(path: &Path, line: Option<usize>, cx: &App) -> gpui::Div {
 pub struct FilePreview {
     path: PathBuf,
     line: Option<usize>,
-    lines: Option<Option<(usize, Vec<String>)>>,
+    lines: Option<Excerpt>,
     code: Code,
 }
 
@@ -138,11 +203,11 @@ impl Render for FilePreview {
         };
         let body = match &self.lines {
             None => vec![div().px(px(6.0)).text_color(theme.faint).child("reading…")],
-            Some(None) => vec![div().px(px(6.0)).text_color(theme.faint).child("not a text file")],
-            Some(Some((_, lines))) if lines.is_empty() => {
+            Some(Err(reason)) => vec![div().px(px(6.0)).text_color(theme.faint).child(reason.clone())],
+            Some(Ok((_, lines))) if lines.is_empty() => {
                 vec![div().px(px(6.0)).text_color(theme.faint).child("empty")]
             }
-            Some(Some((first, lines))) => {
+            Some(Ok((first, lines))) => {
                 let rows: Vec<&str> = lines.iter().map(String::as_str).collect();
                 let syntax = self
                     .path
@@ -181,21 +246,25 @@ impl Render for FilePreview {
 
 pub struct ImagePreview {
     path: Option<PathBuf>,
-    picture: Option<Option<Picture>>,
+    picture: Option<Result<Picture, String>>,
 }
 
 impl Render for ImagePreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let body = match &self.picture {
-            Some(Some(picture)) => {
+            Some(Ok(picture)) => {
                 let (width, height) = fit(picture.width, picture.height);
                 img(picture.image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain).into_any_element()
             }
-            Some(None) => div().text_color(theme.faint).child("not an image").into_any_element(),
+            Some(Err(reason)) => div().text_color(theme.faint).child(reason.clone()).into_any_element(),
             None => div().w(px(IMAGE_WIDTH)).h(px(IMAGE_HEIGHT)).into_any_element(),
         };
-        let size = self.picture.as_ref().and_then(Option::as_ref).map(|picture| (picture.width, picture.height));
+        let size = self
+            .picture
+            .as_ref()
+            .and_then(|picture| picture.as_ref().ok())
+            .map(|picture| (picture.width, picture.height));
         let width = size.map_or(IMAGE_WIDTH, |(width, height)| fit(width, height).0).max(IMAGE_WIDTH / 2.0);
         frame(cx)
             .w(px(width + 14.0))
@@ -220,14 +289,14 @@ mod tests {
 
     #[test]
     fn reads_the_lines_around_a_line() {
-        let path = std::env::temp_dir().join(format!("nucli-preview-{}.txt", std::process::id()));
         let text: String = (1..=40).map(|line| format!("line {line}\n")).collect();
-        std::fs::write(&path, text).unwrap();
-        let (first, lines) = excerpt(&path, Some(10)).unwrap();
+        let (first, lines) = excerpt(text.as_bytes(), Some(10)).unwrap();
         assert_eq!((first, lines.len(), lines[0].as_str()), (7, LINES, "line 7"));
-        assert_eq!(excerpt(&path, None).unwrap().1[0], "line 1");
-        assert_eq!(excerpt(&path, Some(39)).unwrap().1, vec!["line 36", "line 37", "line 38", "line 39", "line 40"]);
-        std::fs::remove_file(&path).unwrap();
+        assert_eq!(excerpt(text.as_bytes(), None).unwrap().1[0], "line 1");
+        assert_eq!(
+            excerpt(text.as_bytes(), Some(39)).unwrap().1,
+            vec!["line 36", "line 37", "line 38", "line 39", "line 40"]
+        );
         assert_eq!(fit(960, 540), (480.0, 270.0));
         assert_eq!(fit(100, 50), (100.0, 50.0));
     }

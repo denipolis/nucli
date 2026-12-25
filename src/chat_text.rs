@@ -736,6 +736,7 @@ fn draw(
         let (ranges, targets): (Vec<Range<usize>>, Vec<Hit>) = targets.into_iter().unzip();
         let targets = Rc::new(targets);
         let tips = targets.clone();
+        let hovered = session.clone();
         let spans = ranges.clone();
         deferred(move |window| {
             InteractiveText::new(id, styled(styled_text, text, highlights, &plain, window))
@@ -763,7 +764,10 @@ fn draw(
                 .tooltip(move |at, _, cx| {
                     let index = spans.iter().position(|range| range.contains(&at))?;
                     match &tips[index] {
-                        Hit::Link(Target::File(path, line)) => Some(crate::chat_preview::file(path.clone(), *line, cx)),
+                        Hit::Link(Target::File(path, line)) => {
+                            let remote = crate::chat_preview::host(&hovered, cx);
+                            Some(crate::chat_preview::file(path.clone(), *line, remote, cx))
+                        }
                         Hit::Image(Some(picture)) => Some(crate::chat_preview::picture(picture.clone(), cx)),
                         Hit::Tab(_, tab) => Some(crate::chat::preview(tab, cx)),
                         _ => None,

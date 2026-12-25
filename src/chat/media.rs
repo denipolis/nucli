@@ -282,7 +282,7 @@ impl Drop for Downloaded {
     }
 }
 
-fn relative_media(project: &str, path: &str) -> Option<String> {
+pub(crate) fn relative_media(project: &str, path: &str) -> Option<String> {
     if project.is_empty() || path.contains("://") || path.starts_with("//") || path.starts_with('\\') {
         return None;
     }
@@ -666,7 +666,7 @@ impl RenderOnce for Media {
             return match found.read(cx).clone() {
                 Some(Some(file)) => line.child(
                     link(text, file.clone(), self.session, &theme)
-                        .tooltip(move |_, cx| crate::chat_preview::file(file.clone(), None, cx)),
+                        .tooltip(move |_, cx| crate::chat_preview::file(file.clone(), None, None, cx)),
                 ),
                 Some(None) => line.text_color(theme.faint).child(format!("{text}: file unavailable ({})", self.path)),
                 None => line.text_color(theme.muted).child(text),

@@ -139,6 +139,8 @@ pub enum Content {
     Image,
     Binary(u64),
     Missing,
+    #[serde(skip)]
+    Refused(String),
 }
 
 #[derive(Clone)]
@@ -1135,12 +1137,16 @@ impl Editor {
         let quiet = commit.is_none() && settings::get(cx).diff.ignore_whitespace;
         self.writable = self.backend.writable(cx);
         let remote = self.backend.is_remote().then(|| {
-            self.backend.ask::<Loaded>(crate::backend::Query::Load { path: path.clone(), commit: commit.clone() }, cx)
+            if crate::uplink::files::absolute(&path) {
+                return Task::ready(Err(crate::uplink::files::OUTSIDE.to_string()));
+            }
+            let query = crate::backend::Query::Load { path: path.clone(), commit: commit.clone() };
+            self.backend.answered::<Loaded>(query, cx)
         });
         cx.spawn(async move |this, cx| {
             let remote = match remote {
-                Some(asked) => Some(asked.await.unwrap_or_else(|| Loaded {
-                    content: Content::Missing,
+                Some(asked) => Some(asked.await.unwrap_or_else(|reason| Loaded {
+                    content: Content::Refused(reason),
                     rows: Vec::new(),
                     text: String::new(),
                     trailing_newline: false,
@@ -1185,7 +1191,7 @@ impl Editor {
         if self.full.starts_with(&cache) {
             return;
         }
-        let fetched = crate::uplink::files::download_image(key, &root, &self.path, cx);
+        let fetched = crate::uplink::files::download_image(key, &root, &self.path, u64::MAX, cx);
         cx.spawn(async move |this, cx| {
             if let Some(file) = fetched.await {
                 let _ = this.update(cx, |editor, cx| {

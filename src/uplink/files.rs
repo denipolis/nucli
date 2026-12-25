@@ -9,16 +9,41 @@ use crate::session::Session;
 use crate::window::WorkspaceView;
 use crate::{actions, icons, store};
 
+pub const OUTSIDE: &str = "This file is outside the projects that the other computer shares.";
+
+pub fn absolute(path: &str) -> bool {
+    path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':')
+}
+
+pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Option<(String, String)> {
+    if !absolute(path) {
+        return None;
+    }
+    let owned = |root: &str| Some((root.to_string(), crate::chat::media::relative_media(root, path)?));
+    roots.into_iter().filter_map(|root| owned(root.as_ref())).max_by_key(|(root, _)| root.len())
+}
+
+pub fn shared_place(key: &Key, path: &str, cx: &App) -> Option<(String, String)> {
+    let catalog = super::remote_actions::catalog(key, cx)?;
+    place(catalog.projects.iter().map(|project| &project.path), path)
+}
+
 fn name_of(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-pub fn download_image(key: Key, project: &std::path::Path, path: &str, cx: &mut App) -> Task<Option<PathBuf>> {
+pub fn download_image(
+    key: Key,
+    project: &std::path::Path,
+    path: &str,
+    limit: u64,
+    cx: &mut App,
+) -> Task<Option<PathBuf>> {
     let Some(uplink) = super::uplink(cx) else { return Task::ready(None) };
     let name = std::path::Path::new(path).file_name().unwrap_or_default();
     let target = crate::paths::cache_dir().join("remote").join(uuid::Uuid::new_v4().to_string()).join(name);
     let project = project.to_string_lossy();
-    let fetched = uplink.update(cx, |uplink, cx| uplink.download(key, &project, path, target, cx));
+    let fetched = uplink.update(cx, |uplink, cx| uplink.download_bounded(key, &project, path, (target, limit), cx).1);
     cx.background_executor().spawn(async move { fetched.await.ok()?.ok() })
 }
 
@@ -188,4 +213,22 @@ pub fn pick_download(
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_paths_of_the_other_system_in_shared_projects() {
+        let place = |path: &str| place(["/Users/sam/shop", "/Users/sam/shop/web", "C:\\work\\shop"], path);
+        let found = |root: &str, path: &str| Some((root.to_string(), path.to_string()));
+        assert_eq!(place("/Users/sam/shop/docs/plan.png"), found("/Users/sam/shop", "docs/plan.png"));
+        assert_eq!(place("/Users/sam/shop/web/a.ts"), found("/Users/sam/shop/web", "a.ts"));
+        assert_eq!(place("C:\\work\\shop\\src\\a.rs"), found("C:\\work\\shop", "src/a.rs"));
+        assert_eq!(place("/Users/sam/shopping/a.ts"), None);
+        assert_eq!(place("/Users/sam/shop/../secret.txt"), None);
+        assert_eq!(place("/Users/sam/Documents/plan.png"), None);
+        assert_eq!(place("docs/plan.png"), None);
+    }
 }

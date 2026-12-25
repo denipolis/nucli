@@ -181,7 +181,7 @@ fn answer(request: Request, root: PathBuf) -> Response {
         },
         Request::File { path, .. } => match resolved(&root, &path) {
             Some(path) => read_file(&path),
-            None => failed("This file is outside the project."),
+            None => failed("This file was not found in the project."),
         },
         Request::Changes { .. } => match git::status(&root) {
             Some(status) => {

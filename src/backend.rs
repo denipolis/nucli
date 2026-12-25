@@ -89,7 +89,7 @@ pub fn compute(root: &Path, query: Query) -> Result<Value, String> {
         Query::Search { request } => json(crate::search::search(root, &request, &|| false)),
         Query::Load { path, commit } => {
             if Path::new(&path).is_absolute() || crate::uplink::host::inside(root, &path).is_none() {
-                return Err("This file is outside the project.".into());
+                return Err("This file was not found in the project.".into());
             }
             let commit = commit.map(|text| hash(&text).map(String::from)).transpose()?;
             json(crate::editor::load(root, &path, commit.as_deref()))
@@ -209,25 +209,45 @@ impl Backend {
     }
 
     pub fn ask<T: DeserializeOwned + Send + 'static>(&self, query: Query, cx: &mut App) -> Task<Option<T>> {
+        let answered = self.answered(query, cx);
+        cx.background_executor().spawn(async move { answered.await.ok() })
+    }
+
+    pub fn answered<T: DeserializeOwned + Send + 'static>(
+        &self,
+        query: Query,
+        cx: &mut App,
+    ) -> Task<Result<T, String>> {
         match self {
             Backend::Local(root) => {
                 let root = root.clone();
                 cx.background_executor().spawn(async move {
-                    compute(&root, query).ok().and_then(|value| serde_json::from_value(value).ok())
+                    serde_json::from_value(compute(&root, query)?).map_err(|error| error.to_string())
                 })
             }
             Backend::Remote { key, root } => {
-                let Some(uplink) = crate::uplink::uplink(cx) else { return Task::ready(None) };
-                if uplink.read(cx).protocol(key) < QUERY_PROTOCOL {
-                    return Task::ready(None);
+                let Some(uplink) = crate::uplink::uplink(cx) else {
+                    return Task::ready(Err("Uplink is off.".into()));
+                };
+                if !uplink.read(cx).links.contains_key(key) {
+                    return Task::ready(Err("The computer is offline.".into()));
                 }
-                let Ok(query) = serde_json::to_value(&query) else { return Task::ready(None) };
+                if uplink.read(cx).protocol(key) < QUERY_PROTOCOL {
+                    return Task::ready(Err("Update Nucli on the other computer.".into()));
+                }
+                let query = match serde_json::to_value(&query) {
+                    Ok(query) => query,
+                    Err(error) => return Task::ready(Err(error.to_string())),
+                };
                 let project = root.to_string_lossy().into_owned();
                 let answered = uplink.update(cx, |uplink, _| uplink.ask(*key, Request::Query { project, query }));
                 cx.background_executor().spawn(async move {
                     match answered.await {
-                        Ok(Response::Answer { value }) => serde_json::from_value(value).ok(),
-                        _ => None,
+                        Ok(Response::Answer { value }) => {
+                            serde_json::from_value(value).map_err(|error| error.to_string())
+                        }
+                        Ok(Response::Failed { reason }) => Err(reason),
+                        _ => Err("The other computer did not answer.".into()),
                     }
                 })
             }

@@ -666,6 +666,15 @@ pub fn open_path(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
+    if view.state(cx).is_some_and(|state| state.host.is_some())
+        && let Some((project, relative)) = view.state(cx).and_then(|state| {
+            let roots = state.projects.iter().map(|project| project.path.to_string_lossy());
+            crate::uplink::files::place(roots, &path.to_string_lossy())
+        })
+    {
+        open_file(view, Path::new(&project), &relative, line, window, cx);
+        return;
+    }
     let nucleus = crate::nucleus::shown(view, cx);
     let owner = view.state(cx).filter(|state| nucleus || state.host.is_some()).and_then(|state| {
         state
@@ -1523,6 +1532,14 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
             .justify_center()
             .text_color(theme.faint)
             .child("file not found")
+            .into_any_element(),
+        Content::Refused(reason) => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.faint)
+            .child(reason)
             .into_any_element(),
         Content::Loading => div()
             .size_full()

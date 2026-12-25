@@ -993,10 +993,11 @@ impl Session {
                 (inside, token.starts_with('@'), self.chat.links.get(token))
             {
                 let (label, path, line) = (crate::chat_text::file_label(token, path), path.clone(), *line);
+                let remote = self.remote.as_ref().map(|remote| remote.key);
                 atoms.push(crate::text_input::Atom {
                     range,
                     label: label.into(),
-                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::file(path.clone(), line, cx)),
+                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::file(path.clone(), line, remote, cx)),
                 });
             }
         }
@@ -2500,7 +2501,11 @@ fn title(call: &Call, look: &Look) -> gpui::Div {
                     .text_color(look.theme.muted)
                     .child(format!("({detail})"))
                     .when_some(file, |this, (path, line)| {
-                        this.tooltip(move |_, cx| crate::chat_preview::file(path.clone(), line, cx))
+                        let session = look.paint.session.clone();
+                        this.tooltip(move |_, cx| {
+                            let remote = crate::chat_preview::host(&session, cx);
+                            crate::chat_preview::file(path.clone(), line, remote, cx)
+                        })
                     }),
             )
         },
@@ -4108,7 +4113,7 @@ fn attachment(
         .gap(px(6.0))
         .px(px(6.0))
         .max_w(px(260.0))
-        .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, cx))
+        .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, None, cx))
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
