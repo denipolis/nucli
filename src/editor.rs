@@ -12,6 +12,7 @@ use gpui::{
     UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, point, px, size, uniform_list,
 };
 
+use crate::backend::Backend;
 use crate::commands::{self, NextChange, PreviousChange, Save};
 use crate::find::Hit;
 use crate::git::{self, LineKind};
@@ -177,6 +178,20 @@ pub fn is_image(path: &Path) -> bool {
     IMAGES.contains(&extension.as_str())
 }
 
+fn writable(backend: &Backend, path: &str, cx: &App) -> bool {
+    !(backend.is_remote() && crate::uplink::files::outside(path)) && backend.writable(cx)
+}
+
+fn source(backend: &Backend, path: &str, cx: &App) -> Result<(Backend, String), String> {
+    match backend {
+        Backend::Remote { key, .. } if crate::uplink::files::outside(path) => {
+            let (root, path) = crate::uplink::files::source(key, path, cx)?;
+            Ok((Backend::Remote { key: *key, root: root.into() }, path))
+        }
+        _ => Ok((backend.clone(), path.to_string())),
+    }
+}
+
 pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
     let full = if Path::new(path).is_absolute() { PathBuf::from(path) } else { project.join(path) };
     let meta = std::fs::metadata(&full).ok();
@@ -211,8 +226,11 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
             .collect(),
         None => {
             let Some(meta) = meta.filter(|meta| meta.is_file()) else { return empty(Content::Missing) };
+            if meta.len() > 4000000 {
+                return empty(Content::Binary(meta.len()));
+            }
             let Ok(bytes) = std::fs::read(&full) else { return empty(Content::Binary(meta.len())) };
-            if bytes.len() > 4000000 || bytes.contains(&0) {
+            if bytes.contains(&0) {
                 return empty(Content::Binary(meta.len()));
             }
             as_is(&String::from_utf8_lossy(&bytes))
@@ -563,7 +581,7 @@ pub struct Editor {
     pub added: usize,
     pub removed: usize,
     pub language: Option<&'static str>,
-    pub backend: crate::backend::Backend,
+    pub backend: Backend,
     writable: bool,
 }
 
@@ -576,11 +594,11 @@ impl Editor {
         commit: Option<String>,
         plain: bool,
         language: Option<&'static str>,
-        backend: crate::backend::Backend,
+        backend: Backend,
         cx: &mut Context<Self>,
     ) -> Self {
         let full = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { project.join(&path) };
-        let writable = backend.writable(cx);
+        let writable = writable(&backend, &path, cx);
         let mut editor = Editor {
             find: None,
             find_left: None,
@@ -1135,13 +1153,13 @@ impl Editor {
         let generation = self.generation;
         let language = self.current_language();
         let quiet = commit.is_none() && settings::get(cx).diff.ignore_whitespace;
-        self.writable = self.backend.writable(cx);
+        self.writable = writable(&self.backend, &self.path, cx);
         let remote = self.backend.is_remote().then(|| {
-            if crate::uplink::files::absolute(&path) {
-                return Task::ready(Err(crate::uplink::files::OUTSIDE.to_string()));
-            }
-            let query = crate::backend::Query::Load { path: path.clone(), commit: commit.clone() };
-            self.backend.answered::<Loaded>(query, cx)
+            let (backend, path) = match source(&self.backend, &path, cx) {
+                Ok(source) => source,
+                Err(reason) => return Task::ready(Err(reason)),
+            };
+            backend.answered::<Loaded>(crate::backend::Query::Load { path, commit: commit.clone() }, cx)
         });
         cx.spawn(async move |this, cx| {
             let remote = match remote {
@@ -1186,12 +1204,14 @@ impl Editor {
     }
 
     fn fetch_image(&mut self, cx: &mut Context<Self>) {
-        let crate::backend::Backend::Remote { key, root } = self.backend.clone() else { return };
+        let Ok((Backend::Remote { key, root }, path)) = source(&self.backend, &self.path, cx) else {
+            return;
+        };
         let cache = crate::paths::cache_dir().join("remote");
         if self.full.starts_with(&cache) {
             return;
         }
-        let fetched = crate::uplink::files::download_image(key, &root, &self.path, u64::MAX, cx);
+        let fetched = crate::uplink::files::download_image(key, &root, &path, u64::MAX, cx);
         cx.spawn(async move |this, cx| {
             if let Some(file) = fetched.await {
                 let _ = this.update(cx, |editor, cx| {

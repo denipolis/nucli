@@ -85,8 +85,9 @@ fn local_picture(path: PathBuf, cx: &App) -> Task<Result<Picture, String>> {
 }
 
 fn remote_picture(key: Key, path: &Path, cx: &mut App) -> Task<Result<Picture, String>> {
-    let Some((project, relative)) = files::shared_place(&key, &path.to_string_lossy(), cx) else {
-        return Task::ready(Err(files::OUTSIDE.into()));
+    let (project, relative) = match files::source(&key, &path.to_string_lossy(), cx) {
+        Ok(source) => source,
+        Err(reason) => return Task::ready(Err(reason)),
     };
     let fetched = files::download_image(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
     cx.background_executor().spawn(async move {
@@ -99,8 +100,9 @@ fn remote_picture(key: Key, path: &Path, cx: &mut App) -> Task<Result<Picture, S
 }
 
 fn remote_excerpt(key: Key, path: &Path, line: Option<usize>, cx: &mut App) -> Task<Excerpt> {
-    let Some((project, path)) = files::shared_place(&key, &path.to_string_lossy(), cx) else {
-        return Task::ready(Err(files::OUTSIDE.into()));
+    let (project, path) = match files::source(&key, &path.to_string_lossy(), cx) {
+        Ok(source) => source,
+        Err(reason) => return Task::ready(Err(reason)),
     };
     let Some(uplink) = crate::uplink::uplink(cx) else { return Task::ready(Err("Uplink is off.".into())) };
     let answered = uplink.update(cx, |uplink, _| uplink.ask(key, Request::File { project, path }));

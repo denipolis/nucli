@@ -188,6 +188,9 @@ pub(crate) fn inline(
             let _ = weak.update(cx, |view, cx| {
                 if let Some(Target::File(path, line)) = path {
                     view.open_path(&path, line, window, cx);
+                } else if remote && token.starts_with("~/") {
+                    let (path, line) = links::split_position(token);
+                    view.open_path(std::path::Path::new(path), line, window, cx);
                 } else if remote {
                     if let Some(Target::File(path, line)) = links::find(token, &cwd, &project, &|_| true) {
                         view.open_path(&path, line, window, cx);

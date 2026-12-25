@@ -78,7 +78,7 @@ pub fn might_be_target(token: &str) -> bool {
     (path.contains('/') && path.len() > 1 && !path.contains("://")) || named
 }
 
-fn split_position(token: &str) -> (&str, Option<usize>) {
+pub fn split_position(token: &str) -> (&str, Option<usize>) {
     let mut path = token;
     let mut numbers = Vec::new();
     while let Some((head, tail)) = path.rsplit_once(':') {

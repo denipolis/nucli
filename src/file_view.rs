@@ -1296,7 +1296,7 @@ fn crumbs(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
     let full = data.full.clone();
     let local = !data.backend.is_remote();
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-    if Path::new(&data.path).is_absolute() {
+    if local && Path::new(&data.path).is_absolute() {
         let home = dirs::home_dir();
         for dir in full.parent().into_iter().flat_map(Path::ancestors) {
             let at_home = home.as_deref() == Some(dir);
@@ -1313,7 +1313,7 @@ fn crumbs(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
         dirs.reverse();
     } else {
         let mut dir = data.project.clone();
-        let parts: Vec<&str> = data.path.split('/').collect();
+        let parts: Vec<&str> = data.path.split('/').filter(|part| !part.is_empty()).collect();
         for part in &parts[..parts.len().saturating_sub(1)] {
             dir = dir.join(part);
             dirs.push((part.to_string(), dir.clone()));

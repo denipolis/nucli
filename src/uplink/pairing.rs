@@ -580,7 +580,7 @@ fn permissions(key: Key, name: &str, device: Option<&Device>, theme: &Theme) -> 
                 choice(
                     "pairing-control",
                     "control",
-                    "also type into tabs, start agents, change files and git",
+                    "also type into tabs, start agents, change files and git, open any file",
                     access == Access::Control,
                     theme,
                 )

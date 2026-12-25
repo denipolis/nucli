@@ -12,6 +12,7 @@ use super::protocol::{
 };
 use super::wire::Key;
 use super::{Uplink, project_key};
+use crate::backend::Query;
 use crate::git::{self, GitRef};
 use crate::{actions, history, settings, store};
 
@@ -248,6 +249,32 @@ fn answer(request: Request, root: PathBuf) -> Response {
     }
 }
 
+fn any_file(path: &str) -> Option<PathBuf> {
+    let path = crate::paths::expand(path);
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+fn answer_any_file(request: Request) -> Response {
+    let missing = || failed("This file was not found.");
+    match request {
+        Request::File { path, .. } => any_file(&path).map_or_else(missing, |path| read_file(&path)),
+        Request::Query { query, .. } => match serde_json::from_value(query) {
+            Ok(Query::Load { path, commit: None }) => any_file(&path).map_or_else(missing, |path| {
+                match serde_json::to_value(crate::editor::load(Path::new(""), &path.to_string_lossy(), None)) {
+                    Ok(value) => Response::Answer { value },
+                    Err(error) => failed(error.to_string()),
+                }
+            }),
+            _ => failed("This project is not shared."),
+        },
+        _ => failed("This project is not shared."),
+    }
+}
+
+fn shares_something(cx: &App) -> bool {
+    !shared_projects(cx).is_empty() || store::store(cx).read(cx).sessions.keys().any(|tab| super::shared(tab, cx))
+}
+
 fn project_of(request: &Request) -> Option<&str> {
     match request {
         Request::Files { project, .. }
@@ -298,6 +325,16 @@ impl Uplink {
                 (Path::new(project).file_name().is_some_and(|name| name == "nucli-uplink")).then(|| upload_root.clone())
             })
         };
+        if project_of(&request) == Some("") {
+            if !control || !shares_something(cx) {
+                reply(&outbox, failed(super::files::OUTSIDE));
+            } else if let Request::Download { path, .. } = request {
+                super::transfers::serve(outbox, id, move || any_file(&path), cx);
+            } else {
+                cx.background_executor().spawn(async move { reply(&outbox, answer_any_file(request)) }).detach();
+            }
+            return;
+        }
         if let Some(project) = project_of(&request) {
             let Some(root) = root_of(project) else {
                 reply(&outbox, failed("This project is not shared."));
@@ -316,7 +353,7 @@ impl Uplink {
                 return;
             }
             if let Request::Download { path, .. } = request {
-                super::transfers::serve(outbox, id, root, path, cx);
+                super::transfers::serve(outbox, id, move || resolved(&root, &path), cx);
                 return;
             }
             if let Request::Upload { .. } = request {
@@ -480,6 +517,28 @@ mod tests {
             assert_eq!(enabled, desired);
         }
         assert!(matches!(set_keep_awake(true, true, |_| false), Response::Failed { .. }));
+    }
+
+    #[test]
+    fn reads_one_file_anywhere_and_nothing_else() {
+        let base = std::env::temp_dir().join(format!("nucli-any-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("notes.md"), "one").unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let query = |query: serde_json::Value| Request::Query { project: String::new(), query };
+        let file = |path: String| Request::File { project: String::new(), path };
+        let failed = |request: Request| matches!(answer_any_file(request), Response::Failed { .. });
+        let notes = text(&base.join("notes.md"));
+        assert!(matches!(answer_any_file(file(notes.clone())), Response::File { text, .. } if text == "one"));
+        let load = serde_json::json!({ "query": "load", "path": notes, "commit": null });
+        assert!(matches!(answer_any_file(query(load)), Response::Answer { value } if value["text"] == "one"));
+        assert!(failed(file(text(&base))));
+        assert!(failed(file("notes.md".into())));
+        assert!(failed(file(text(&base.join("gone.md")))));
+        assert!(failed(query(serde_json::json!({ "query": "load", "path": notes, "commit": "abc" }))));
+        assert!(failed(query(serde_json::json!({ "query": "files" }))));
+        assert!(failed(Request::Files { project: String::new(), folder: text(&base) }));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

@@ -81,12 +81,12 @@ pub fn tree(root: &Path) -> Vec<String> {
     files
 }
 
-pub fn serve(outbox: Outbox, id: u64, root: PathBuf, path: String, cx: &mut App) {
+pub fn serve(outbox: Outbox, id: u64, find: impl FnOnce() -> Option<PathBuf> + Send + 'static, cx: &mut App) {
     let executor = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {
-            let Some(file) = resolved(&root, &path).filter(|file| file.is_file()) else {
-                reply(&outbox, id, failed("This file was not found in the project."));
+            let Some(file) = find().filter(|file| file.is_file()) else {
+                reply(&outbox, id, failed("This file was not found."));
                 return;
             };
             let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);

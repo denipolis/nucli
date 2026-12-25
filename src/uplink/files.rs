@@ -9,10 +9,15 @@ use crate::session::Session;
 use crate::window::WorkspaceView;
 use crate::{actions, icons, store};
 
+const ANY_FILE_PROTOCOL: u32 = 8;
 pub const OUTSIDE: &str = "This file is outside the projects that the other computer shares.";
 
-pub fn absolute(path: &str) -> bool {
+fn absolute(path: &str) -> bool {
     path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':')
+}
+
+pub fn outside(path: &str) -> bool {
+    absolute(path) || path.starts_with("~/")
 }
 
 pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Option<(String, String)> {
@@ -23,9 +28,18 @@ pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Op
     roots.into_iter().filter_map(|root| owned(root.as_ref())).max_by_key(|(root, _)| root.len())
 }
 
-pub fn shared_place(key: &Key, path: &str, cx: &App) -> Option<(String, String)> {
-    let catalog = super::remote_actions::catalog(key, cx)?;
-    place(catalog.projects.iter().map(|project| &project.path), path)
+pub fn source(key: &Key, path: &str, cx: &App) -> Result<(String, String), String> {
+    let catalog = super::remote_actions::catalog(key, cx).ok_or("The computer is offline.")?;
+    if let Some(place) = place(catalog.projects.iter().map(|project| &project.path), path) {
+        return Ok(place);
+    }
+    if !catalog.control {
+        return Err(OUTSIDE.into());
+    }
+    if super::uplink(cx).is_none_or(|uplink| uplink.read(cx).protocol(key) < ANY_FILE_PROTOCOL) {
+        return Err("Update Nucli on the other computer to open files outside its projects.".into());
+    }
+    Ok((String::new(), path.to_string()))
 }
 
 fn name_of(path: &str) -> String {
@@ -230,5 +244,7 @@ mod tests {
         assert_eq!(place("/Users/sam/shop/../secret.txt"), None);
         assert_eq!(place("/Users/sam/Documents/plan.png"), None);
         assert_eq!(place("docs/plan.png"), None);
+        assert_eq!(place("~/shop/plan.png"), None);
+        assert!(outside("~/plan.png") && outside("/a/b") && outside("C:\\a") && !outside("docs/plan.png"));
     }
 }
