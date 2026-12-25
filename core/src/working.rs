@@ -2,6 +2,7 @@ use crate::strip;
 
 const LONGEST: usize = 480;
 const LINES: usize = 6;
+const REASONING: &str = "Reasoning…";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Working {
@@ -9,9 +10,18 @@ pub struct Working {
     pub note: Option<String>,
     pub thought: Option<String>,
     pub numbers: Option<String>,
+    spun: Option<String>,
 }
 
 impl Working {
+    pub fn hold<T: PartialEq>(&mut self, turn: T, held: &mut Option<(T, String)>) {
+        if let Some(word) = self.spun.clone() {
+            *held = Some((turn, word));
+        } else if self.word == REASONING {
+            self.word = held.as_ref().filter(|(of, _)| *of == turn).map(|(_, word)| word.clone()).unwrap_or_default();
+        }
+    }
+
     pub fn read(lines: &[String], doing: Option<&str>, thought: Option<&str>, reasons: bool) -> Working {
         let line = strip::activity(lines).unwrap_or_default();
         let (subject, numbers) = match line.rsplit_once('(') {
@@ -20,12 +30,11 @@ impl Working {
         };
         let subject = subject.trim().trim_end_matches(['…', '.']).trim_end();
         if subject.to_lowercase().contains("compacting") {
-            return Working { word: format!("{subject}…"), note: None, thought: None, numbers };
+            return Working { word: format!("{subject}…"), note: None, thought: None, numbers, spun: None };
         }
-        let own = doing.is_none() && !subject.is_empty() && strip::claude_spins(lines);
-        let doing = if own { subject } else { doing.unwrap_or("reasoning") };
-        let mut letters = doing.chars();
-        let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+        let spun = (!subject.is_empty() && strip::claude_spins(lines)).then(|| format!("{}…", capital(subject)));
+        let tool = doing;
+        let doing = doing.unwrap_or("reasoning");
         let subject = Some(subject).filter(|subject| subject.contains(' ') && !subject.eq_ignore_ascii_case(doing));
         let (note, heading) = if reasons { (None, subject) } else { (subject, None) };
         let thought = match (heading, thought) {
@@ -33,12 +42,19 @@ impl Working {
             (heading, thought) => heading.or(thought),
         };
         Working {
-            word: format!("{first}{}…", letters.as_str()),
-            note: note.map(String::from),
+            word: spun.clone().filter(|_| tool.is_none()).unwrap_or_else(|| format!("{}…", capital(doing))),
+            note: note.filter(|_| tool.is_some() || spun.is_none()).map(String::from),
             thought: thought.map(String::from),
             numbers,
+            spun,
         }
     }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}", letters.as_str())
 }
 
 fn numbers(text: &str) -> Option<String> {
@@ -152,6 +168,23 @@ mod tests {
             read("✻ Compacting conversation… (3s)", Some("running tests"), Some("older")),
             shown("Compacting conversation…", None, Some("3s"))
         );
+    }
+
+    #[test]
+    fn holds_the_word_of_claude_for_the_turn() {
+        let mut held = None;
+        let mut word = |line: &str, doing: Option<&str>, turn: u8| {
+            let mut working = Working::read(&[line.to_string()], doing, None, false);
+            working.hold(turn, &mut held);
+            working.word
+        };
+        assert_eq!(word("", None, 1), "");
+        assert_eq!(word("✻ Pondering… (3s)", None, 1), "Pondering…");
+        assert_eq!(word("", None, 1), "Pondering…");
+        assert_eq!(word("", Some("reading files"), 1), "Reading files…");
+        assert_eq!(word("✻ Sprouting… (4s)", Some("reading files"), 1), "Reading files…");
+        assert_eq!(word("", None, 1), "Sprouting…");
+        assert_eq!(word("", None, 2), "");
     }
 
     #[test]

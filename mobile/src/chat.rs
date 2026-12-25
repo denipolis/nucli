@@ -30,6 +30,7 @@ pub struct Chat {
     pub agent_messages: Vec<Shown>,
     pub sent: Vec<Sent>,
     pub expanded: HashSet<usize>,
+    pub word: Option<(Option<u64>, String)>,
     pub media: HashMap<String, crate::viz_media::MediaState>,
     list: Option<ListState>,
 }

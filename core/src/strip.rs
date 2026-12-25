@@ -301,11 +301,10 @@ fn activity_line(lines: &[String]) -> Option<&String> {
     let lines = input_rows(lines).map_or(lines, |(top, _)| &lines[..=top]);
     let last = lines.iter().rposition(|line| !blank(line))?;
     let recent = || lines[last.saturating_sub(15)..=last].iter().rev();
-    let line = recent()
+    recent()
         .find(|line| retry_line(line))
         .or_else(|| recent().find(|line| working_line(line)))
-        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)));
-    line
+        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)))
 }
 
 pub fn claude_spins(lines: &[String]) -> bool {

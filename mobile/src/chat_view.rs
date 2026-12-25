@@ -61,12 +61,22 @@ fn joined(text: &str, more: &str) -> String {
     }
 }
 
-fn doing(lines: &[String], shown: &[Shown], codex: bool) -> Working {
+fn doing(
+    lines: &[String],
+    shown: &[Shown],
+    codex: bool,
+    claude: Option<&mut Option<(Option<u64>, String)>>,
+) -> Working {
     let calls = shown.iter().rev().map_while(|shown| shown.message.call.as_ref());
     let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
     let end = shown.iter().rposition(|shown| shown.message.role != ChatRole::Tool).unwrap_or(0);
     let thought = shown[end..].iter().rev().find_map(|shown| shown.message.thought.as_deref());
-    Working::read(lines, doing, thought, codex)
+    let mut working = Working::read(lines, doing, thought, codex);
+    if let Some(held) = claude {
+        let asked = shown.iter().rev().find(|shown| shown.message.role == ChatRole::User);
+        working.hold(asked.and_then(|shown| shown.message.at), held);
+    }
+    working
 }
 
 impl Home {
@@ -121,12 +131,12 @@ impl Home {
             self.say("not delivered: back in the input");
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
-        let doing = {
-            let chat = self.link.read(cx).chats.get(&(key, tab.clone()));
-            let shown = chat.map(|chat| chat.messages.as_slice()).unwrap_or_default();
-            let codex = remote.as_ref().is_some_and(|remote| remote.agent.as_deref() == Some("codex"));
-            doing(&grid.lines, shown, codex)
-        };
+        let agent = remote.as_ref().and_then(|remote| remote.agent.as_deref());
+        let doing = self.link.update(cx, |link, _| {
+            let chat = link.chats.entry((key, tab.clone())).or_default();
+            let claude = (agent == Some("claude")).then_some(&mut chat.word);
+            doing(&grid.lines, &chat.messages, agent == Some("codex"), claude)
+        });
         let active = remote.as_ref().is_some_and(|remote| remote.running && remote.activity != Activity::Idle);
         let thought = doing.thought.clone().filter(|_| active);
         let messages = self.messages(key, &tab, state, working, thought, cx);

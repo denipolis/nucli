@@ -251,6 +251,7 @@ impl CacheChoice {
 pub struct Chat {
     pub(crate) remote_media_origins: std::collections::HashMap<Option<String>, Vec<media::RecordedOrigin>>,
     pub capable: bool,
+    word: Option<(Option<std::time::SystemTime>, String)>,
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: std::rc::Rc<Vec<Message>>,
@@ -3678,14 +3679,20 @@ enum Status {
     Working(Working),
 }
 
-fn working(messages: &[Message], lines: &[String], codex: bool) -> Working {
+fn working(
+    messages: &[Message],
+    lines: &[String],
+    codex: bool,
+    claude: Option<&mut Option<(Option<std::time::SystemTime>, String)>>,
+) -> Working {
     let calls = messages.iter().rev().map_while(|message| message.call.as_ref());
     let doing = calls.into_iter().find(|call| call.done < call.count).map(|call| tool_phrase(&call.name, &call.detail));
     let mut working = Working::read(lines, doing, crate::messages::thought(messages), codex);
-    working.numbers = working.numbers.or_else(|| {
-        let asked = messages.iter().rev().find(|message| message.role == Role::User)?.at?;
-        Some(nucli_core::chips::running(asked))
-    });
+    let asked = messages.iter().rev().find(|message| message.role == Role::User).and_then(|message| message.at);
+    if let Some(held) = claude {
+        working.hold(asked, held);
+    }
+    working.numbers = working.numbers.or_else(|| asked.map(nucli_core::chips::running));
     working
 }
 
@@ -4530,8 +4537,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
     let edits = turn_edits(&messages, in_git(session, cx));
+    let codex = session.is_codex();
+    let claude = session.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Claude));
     let working = matches!(session.activity, Activity::Working | Activity::Waiting)
-        .then(|| working(&messages, &lines, session.is_codex()));
+        .then(|| working(&messages, &lines, codex, claude.then_some(&mut session.chat.word)));
     let thought = working.as_ref().and_then(|working| working.thought.clone());
     let scope = SharedString::from(format!("chat-thought-{id}"));
     let thought_born = crate::motion::changed(scope, thought.clone().unwrap_or_default(), window, cx);
