@@ -381,7 +381,11 @@ fn codex_parent(path: &Path, before: u64, log: &mut Log) {
 static TAILS: Mutex<Option<HashMap<PathBuf, Tail>>> = Mutex::new(None);
 
 pub fn read(path: &Path, format: Format) -> Vec<Message> {
-    let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
+    with_tail(path, format, |tail, _| tail.log.messages.clone()).unwrap_or_default()
+}
+
+fn with_tail<T>(path: &Path, format: Format, take: impl FnOnce(&mut Tail, &std::fs::File) -> T) -> Option<T> {
+    let file = std::fs::File::open(path).ok()?;
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
     let tails = guard.get_or_insert_with(HashMap::new);
@@ -422,20 +426,19 @@ pub fn read(path: &Path, format: Format) -> Vec<Message> {
             tail.log = tail.tree.replay(&file, format, tail.log.sidechain);
         }
     }
-    tail.log.messages.clone()
+    Some(take(tail, &file))
 }
 
 pub fn branch(path: &Path, branch: &nucli_core::chips::Branch) -> bool {
-    read(path, Format::Pi);
-    let mut guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(tail) = guard.as_mut().and_then(|tails| tails.get_mut(path)) else { return false };
-    let Ok(file) = std::fs::File::open(path) else { return false };
-    if tail.tree.tip == branch.leaf || file.metadata().map(|meta| meta.len()).ok() != Some(branch.size) {
-        return false;
-    }
-    tail.tree.tip = branch.leaf.clone();
-    tail.log = tail.tree.replay(&file, Format::Pi, tail.log.sidechain);
-    true
+    with_tail(path, Format::Pi, |tail, file| {
+        if tail.tree.tip == branch.leaf || file.metadata().map(|meta| meta.len()).ok() != Some(branch.size) {
+            return false;
+        }
+        tail.tree.tip = branch.leaf.clone();
+        tail.log = tail.tree.replay(file, Format::Pi, tail.log.sidechain);
+        true
+    })
+    .unwrap_or_default()
 }
 
 fn note_notices(line: &str, notices: &mut HashMap<String, Option<std::time::SystemTime>>) {
@@ -463,15 +466,11 @@ fn note_notices(line: &str, notices: &mut HashMap<String, Option<std::time::Syst
 }
 
 pub fn agent_calls(path: &Path) -> HashMap<String, Option<std::time::SystemTime>> {
-    read(path, Format::Claude);
-    let guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.as_ref().and_then(|tails| tails.get(path)).map(|tail| tail.agents.done.clone()).unwrap_or_default()
+    with_tail(path, Format::Claude, |tail, _| tail.agents.done.clone()).unwrap_or_default()
 }
 
 pub fn notices(path: &Path) -> HashMap<String, Option<std::time::SystemTime>> {
-    read(path, Format::Claude);
-    let guard = TAILS.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.as_ref().and_then(|tails| tails.get(path)).map(|tail| tail.notices.clone()).unwrap_or_default()
+    with_tail(path, Format::Claude, |tail, _| tail.notices.clone()).unwrap_or_default()
 }
 
 fn wanted(format: Format, line: &str) -> bool {
@@ -2911,5 +2910,38 @@ mod tests {
         let command = messages[1].call.as_ref().unwrap();
         assert_eq!((&*command.output, command.failed), ("a\nb", false));
         assert!(messages[2].call.as_ref().unwrap().failed);
+    }
+
+    #[test]
+    fn keeps_what_it_read_while_other_threads_fill_the_cache() {
+        let folder = std::env::temp_dir().join(format!("nucli-messages-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("parent.jsonl");
+        let lines = [
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"call","name":"Agent","input":{}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"done"}]}}"#,
+            r#"{"type":"user","message":{"content":"<task-notification><task-id>task</task-id><status>completed</status></task-notification>"}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let others: Vec<PathBuf> = (0..200).map(|index| folder.join(format!("{index}.jsonl"))).collect();
+        others.iter().for_each(|other| std::fs::write(other, "{}\n").unwrap());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let lost = std::thread::scope(|scope| {
+            for others in others.chunks(50) {
+                let stop = &stop;
+                scope.spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        others.iter().for_each(|other| drop(read(other, Format::Claude)));
+                    }
+                });
+            }
+            let lost = (0..500)
+                .filter(|_| !agent_calls(&path).contains_key("call") || !notices(&path).contains_key("task"))
+                .count();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            lost
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(lost, 0);
     }
 }
