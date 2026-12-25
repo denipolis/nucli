@@ -212,7 +212,12 @@ impl WorkspaceView {
                         store.last_workspace = Some(id);
                         for tab in shown {
                             if let Some(session) = store.sessions.get(&tab) {
-                                session.update(cx, |session, cx| session.mark_seen(cx));
+                                session.update(cx, |session, cx| {
+                                    if session.terminal.claim() {
+                                        cx.notify();
+                                    }
+                                    session.mark_seen(cx);
+                                });
                             }
                         }
                         store.update_badge(cx);

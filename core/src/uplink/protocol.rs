@@ -447,6 +447,8 @@ pub enum Message {
         tab: String,
         cols: u16,
         rows: u16,
+        #[serde(default)]
+        used: bool,
     },
     Hide {
         tab: String,

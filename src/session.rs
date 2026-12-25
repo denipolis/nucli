@@ -244,7 +244,7 @@ impl Session {
         id: String,
         remote: Remote,
         tab: &crate::uplink::protocol::RemoteTab,
-        requests: Box<dyn Fn(terminal::Request) + Send>,
+        requests: terminal::Requests,
         cx: &mut App,
     ) -> (Entity<Session>, std::sync::mpsc::Sender<terminal::Feed>) {
         let settings = settings::get(cx);
@@ -368,7 +368,7 @@ impl Session {
     ) -> Entity<Session> {
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.blinks());
-        let (terminal, events, _feeds) = Terminal::mirror(default_size(settings), cursor, Box::new(|_| {}));
+        let (terminal, events, _feeds) = Terminal::mirror(default_size(settings), cursor, Box::new(|_| true));
         let (profile, agent, project, running_agent) = inherited;
         let description = description.to_string();
         Session::create(link.id.clone(), Kind::Agent, None, terminal, events, cx, move |session| {

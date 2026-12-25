@@ -124,25 +124,28 @@ impl Element for TerminalElement {
         let global_theme = ui::theme(cx);
         let options = self.session.read(cx).options(cx);
         let (contrast, at_bottom) = (options.minimum_contrast.ratio(), options.prompt_at_bottom);
+        let active = window.is_window_active();
         let (lift, scale, rows, pan) = self.session.update(cx, |session, _| {
             let shell_in_front =
                 session.kind != Kind::Agent && session.running_agent.is_none() && session.remote.is_none();
             session.terminal.set_prompt_at_bottom(at_bottom, shell_in_front);
-            session.terminal.resize(grid);
-            let lift = cell.height * session.terminal.prompt_lift() as f32;
-            if session.remote.is_some() {
+            session.terminal.resize(grid, active);
+            let own = session.terminal.size();
+            if session.remote.is_some() || (own.cols, own.rows) != (cols, rows) {
                 let term = session.terminal.term.lock();
                 let remote = (term.columns(), term.screen_lines());
                 let scale = viewport::scale(f32::from(font_size), (cols, rows), remote);
                 let visible = (
-                    (bounds.size.width / (cell.width * scale)).floor().max(1.0) as usize,
+                    ((bounds.size.width + px(gliding)) / (cell.width * scale)).floor().max(1.0) as usize,
                     (bounds.size.height / (cell.height * scale)).floor().max(1.0) as usize,
                 );
                 let viewport = &mut session.view.viewport;
                 viewport.update(remote, visible, term.grid().cursor.point, term.grid().display_offset());
                 let pan = point(cell.width * scale * viewport.left as f32, cell.height * scale * viewport.top as f32);
-                (lift, scale, visible.1.max(remote.1), pan)
+                (px(0.0), scale, visible.1.max(remote.1), pan)
             } else {
+                session.view.viewport = Viewport::default();
+                let lift = cell.height * session.terminal.prompt_lift() as f32;
                 (lift, 1.0, rows, point(px(0.0), px(0.0)))
             }
         });
@@ -307,6 +310,7 @@ impl Session {
         self.view.cursor_hidden = false;
         self.view.viewport.follow_cursor();
         self.typed = Some(std::time::Instant::now());
+        self.terminal.claim();
         self.terminal.write(bytes);
         cx.notify();
     }
@@ -544,6 +548,10 @@ impl Session {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.terminal.claim() {
+            cx.notify();
+            return;
+        }
         let wants_link = event.button == MouseButton::Right || event.modifiers.secondary(cx);
         let files = if wants_link { self.remote_files(cx) } else { None };
         if event.button == MouseButton::Left
@@ -661,7 +669,7 @@ impl Session {
             ScrollDelta::Pixels(delta) => (delta.x / cell.width, delta.y / cell.height),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
         };
-        if self.remote.is_some() {
+        if self.remote.is_some() || self.view.viewport.overflows() {
             let viewport = &mut self.view.viewport;
             if event.modifiers.shift {
                 if viewport.horizontal_overflow() {
@@ -683,10 +691,8 @@ impl Session {
         }
         self.view.scroll -= whole as f32;
         let mode = self.terminal.mode();
-        let local_scroll = self.remote.as_ref().is_some_and(|remote| {
-            !remote.control
-                || (self.view.viewport.vertical_overflow() && (event.modifiers.alt || event.modifiers.shift))
-        });
+        let local_scroll = self.remote.as_ref().is_some_and(|remote| !remote.control)
+            || (self.view.viewport.vertical_overflow() && (event.modifiers.alt || event.modifiers.shift));
         if !local_scroll && reports_mouse(self, &event.modifiers) {
             let code = if whole > 0 { 64 } else { 65 };
             for _ in 0..whole.unsigned_abs().min(10) {
@@ -703,7 +709,7 @@ impl Session {
             };
             self.terminal.write(&key.repeat(whole.unsigned_abs() as usize));
         } else {
-            if self.remote.is_some() {
+            if self.remote.is_some() || self.view.viewport.overflows() {
                 let mut term = self.terminal.term.lock();
                 let history = term.grid().display_offset();
                 let remaining = self.view.viewport.scroll_vertical(whole, history);

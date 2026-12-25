@@ -159,12 +159,15 @@ pub fn now_ms() -> u64 {
 }
 
 pub use nucli_core::terminal::Feed;
+use nucli_core::uplink::wire::Key;
 
 pub type Tap = Box<dyn FnMut(&Feed) -> bool + Send>;
 
+pub type Requests = Box<dyn Fn(Request) -> bool + Send>;
+
 pub enum Request {
     Input(Vec<u8>),
-    Resize { cols: usize, rows: usize },
+    Resize { cols: usize, rows: usize, used: bool },
     Hide,
     Clear,
 }
@@ -204,11 +207,13 @@ enum Backend {
         work: std::sync::mpsc::Sender<Work>,
         taps: Taps,
         local: Option<GridSize>,
-        votes: Vec<(usize, usize)>,
+        votes: Vec<(Key, (usize, usize))>,
+        user: Option<Key>,
     },
     Mirror {
-        requests: Box<dyn Fn(Request) + Send>,
+        requests: Requests,
         requested: Option<(usize, usize)>,
+        claimed: bool,
     },
 }
 
@@ -275,7 +280,15 @@ impl Terminal {
             Terminal {
                 term,
                 listener,
-                backend: Backend::Pty { master: pair.master, killer, work, taps, local: None, votes: Vec::new() },
+                backend: Backend::Pty {
+                    master: pair.master,
+                    killer,
+                    work,
+                    taps,
+                    local: None,
+                    votes: Vec::new(),
+                    user: None,
+                },
                 pid,
                 anchor,
                 at_bottom: true,
@@ -292,7 +305,7 @@ impl Terminal {
     pub fn mirror(
         size: GridSize,
         cursor: CursorStyle,
-        requests: Box<dyn Fn(Request) + Send>,
+        requests: Requests,
     ) -> (Terminal, UnboundedReceiver<Event>, std::sync::mpsc::Sender<Feed>) {
         let (sender, receiver) = unbounded();
         let listener = Listener {
@@ -308,7 +321,7 @@ impl Terminal {
         let terminal = Terminal {
             term,
             listener,
-            backend: Backend::Mirror { requests, requested: None },
+            backend: Backend::Mirror { requests, requested: None, claimed: false },
             pid: None,
             anchor: Arc::new(AtomicBool::new(false)),
             at_bottom: true,
@@ -403,27 +416,67 @@ impl Terminal {
         self.listener.pending.store(false, Ordering::Release);
     }
 
-    pub fn resize(&mut self, size: GridSize) {
+    pub fn resize(&mut self, size: GridSize, active: bool) {
         match &mut self.backend {
-            Backend::Mirror { requests, requested } => {
+            Backend::Mirror { requests, requested, claimed } => {
                 self.size = size;
-                if *requested != Some((size.cols, size.rows)) && size.cols >= 2 && size.rows >= 1 {
+                let used = active && !*claimed;
+                if (used || *requested != Some((size.cols, size.rows)))
+                    && size.cols >= 2
+                    && size.rows >= 1
+                    && requests(Request::Resize { cols: size.cols, rows: size.rows, used })
+                {
                     *requested = Some((size.cols, size.rows));
-                    requests(Request::Resize { cols: size.cols, rows: size.rows });
+                    *claimed |= used;
                 }
             }
-            Backend::Pty { local, .. } => {
-                *local = Some(size);
+            Backend::Pty { local, user, .. } => {
+                if local.replace(size).is_none() && active {
+                    *user = None;
+                }
                 self.agree();
             }
         }
     }
 
-    pub fn set_votes(&mut self, sizes: Vec<(usize, usize)>) {
+    pub fn set_votes(&mut self, sizes: Vec<(Key, (usize, usize))>) {
         if let Backend::Pty { votes, .. } = &mut self.backend {
-            *votes = sizes.into_iter().map(|(cols, rows)| (cols.clamp(2, 500), rows.clamp(1, 200))).collect();
+            *votes =
+                sizes.into_iter().map(|(key, (cols, rows))| (key, (cols.clamp(2, 500), rows.clamp(1, 200)))).collect();
         }
         self.agree();
+    }
+
+    pub fn claim(&mut self) -> bool {
+        let before = self.size();
+        match &mut self.backend {
+            Backend::Mirror { requests, requested: Some((cols, rows)), .. } => {
+                let grid = {
+                    let term = self.term.lock();
+                    (term.columns(), term.screen_lines())
+                };
+                if grid != (*cols, *rows) {
+                    requests(Request::Resize { cols: *cols, rows: *rows, used: true });
+                }
+                false
+            }
+            Backend::Pty { local: Some(_), user, .. } if user.is_some() => {
+                *user = None;
+                self.agree();
+                self.size() != before
+            }
+            _ => false,
+        }
+    }
+
+    pub fn claim_for(&mut self, key: Key) {
+        if let Backend::Pty { votes, user, .. } = &mut self.backend
+            && *user != Some(key)
+            && votes.iter().any(|(voter, _)| *voter == key)
+        {
+            *user = Some(key);
+            self.agree();
+        }
     }
 
     pub fn hide(&mut self) {
@@ -433,7 +486,8 @@ impl Terminal {
                     self.agree();
                 }
             }
-            Backend::Mirror { requests, requested } => {
+            Backend::Mirror { requests, requested, claimed } => {
+                *claimed = false;
                 if requested.take().is_some() {
                     requests(Request::Hide);
                 }
@@ -448,11 +502,11 @@ impl Terminal {
     }
 
     fn agree(&mut self) {
-        let Backend::Pty { local, votes, .. } = &self.backend else { return };
-        if let Some(size) = local.or_else(|| {
-            let (cols, rows) = votes.iter().copied().reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))?;
-            Some(GridSize { cols, rows, ..self.size })
-        }) {
+        let Backend::Pty { local, votes, user, .. } = &self.backend else { return };
+        let remote = |(cols, rows): (usize, usize)| GridSize { cols, rows, ..self.size };
+        let used = votes.iter().find(|(key, _)| Some(*key) == *user).map(|(_, size)| remote(*size));
+        let smallest = || votes.iter().map(|(_, size)| *size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).map(remote);
+        if let Some(size) = used.or(*local).or_else(smallest) {
             self.apply_size(size);
         }
     }
@@ -864,7 +918,7 @@ mod tests {
     #[test]
     fn a_shell_resized_while_starting_still_shows_output() {
         let (mut terminal, _events) = if cfg!(windows) { run("cmd.exe", &[]) } else { run("/bin/sh", &[]) };
-        terminal.resize(GridSize { cols: 160, rows: 45, cell_width: 8.0, cell_height: 16.0 });
+        terminal.resize(GridSize { cols: 160, rows: 45, cell_width: 8.0, cell_height: 16.0 }, true);
         terminal.write(b"echo nucli-resized\r\n");
         wait_for(&terminal, "nucli-resized");
         terminal.kill();
@@ -876,7 +930,7 @@ mod tests {
         let (mut terminal, _events) = run("/bin/sh", &["-c", "sleep 30"]);
         let size = |terminal: &Terminal| (terminal.size().cols, terminal.size().rows);
         let local = GridSize { cols: 120, rows: 40, cell_width: 8.0, cell_height: 16.0 };
-        terminal.resize(local);
+        terminal.resize(local, true);
         terminal.feed(&b"scrollback\r\n".repeat(100));
         terminal.scroll(Scroll::Delta(10));
         let (sent, received) = channel();
@@ -886,7 +940,8 @@ mod tests {
             Feed::Start { cols: 120, rows: 40 }
         ));
         assert!(matches!(received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Feed::Bytes { .. }));
-        for votes in [vec![(80, 20)], Vec::new(), vec![(90, 50), (100, 25)]] {
+        let (phone, desktop) = ([1; 32], [2; 32]);
+        for votes in [vec![(phone, (80, 20))], Vec::new(), vec![(phone, (90, 50)), (desktop, (100, 25))]] {
             terminal.set_votes(votes);
             assert_eq!(size(&terminal), (120, 40));
             assert_eq!(terminal.term.lock().grid().display_offset(), 10);
@@ -896,11 +951,72 @@ mod tests {
         assert_eq!(size(&terminal), (90, 25));
         terminal.set_votes(Vec::new());
         assert_eq!(size(&terminal), (90, 25));
-        terminal.set_votes(vec![(80, 50)]);
+        terminal.set_votes(vec![(phone, (80, 50))]);
         assert_eq!(size(&terminal), (80, 50));
-        terminal.resize(local);
+        terminal.resize(local, true);
         assert_eq!(size(&terminal), (120, 40));
         terminal.kill();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_computer_used_last_sets_the_size() {
+        let (mut terminal, _events) = run("/bin/sh", &["-c", "sleep 30"]);
+        let size = |terminal: &Terminal| (terminal.size().cols, terminal.size().rows);
+        let local = GridSize { cols: 120, rows: 40, cell_width: 8.0, cell_height: 16.0 };
+        let (phone, desktop) = ([1; 32], [2; 32]);
+        terminal.resize(local, true);
+        terminal.claim_for(desktop);
+        terminal.set_votes(vec![(phone, (45, 30)), (desktop, (300, 12))]);
+        assert_eq!(size(&terminal), (120, 40));
+        terminal.claim_for(desktop);
+        assert_eq!(size(&terminal), (300, 12));
+        terminal.resize(GridSize { cols: 110, ..local }, true);
+        assert_eq!(size(&terminal), (300, 12));
+        assert!(terminal.claim());
+        assert!(!terminal.claim());
+        assert_eq!(size(&terminal), (110, 40));
+        terminal.claim_for(desktop);
+        terminal.set_votes(vec![(phone, (45, 30))]);
+        assert_eq!(size(&terminal), (110, 40));
+        terminal.set_votes(vec![(phone, (45, 30)), (desktop, (280, 12))]);
+        assert_eq!(size(&terminal), (280, 12));
+        terminal.hide();
+        terminal.resize(local, false);
+        assert_eq!(size(&terminal), (280, 12));
+        terminal.hide();
+        terminal.resize(local, true);
+        assert_eq!(size(&terminal), (120, 40));
+        terminal.kill();
+    }
+
+    #[test]
+    fn a_mirror_claims_the_size_when_shown_and_when_used() {
+        use std::sync::atomic::AtomicBool;
+        let (sent, received) = channel();
+        let online = Arc::new(AtomicBool::new(false));
+        let reachable = online.clone();
+        let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
+        let requests: Requests = Box::new(move |request| {
+            let (reachable, used) =
+                (reachable.load(Ordering::Acquire), matches!(request, Request::Resize { used: true, .. }));
+            reachable && sent.send(used).is_ok()
+        });
+        let (mut mirror, _events, _feeds) = Terminal::mirror(size, CursorStyle::default(), requests);
+        let wide = GridSize { cols: 200, ..size };
+        mirror.resize(wide, true);
+        online.store(true, Ordering::Release);
+        mirror.resize(wide, false);
+        mirror.resize(wide, true);
+        mirror.resize(wide, true);
+        mirror.revote();
+        mirror.resize(wide, true);
+        mirror.claim();
+        mirror.resize(size, true);
+        mirror.claim();
+        mirror.hide();
+        mirror.resize(size, true);
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [false, true, false, true, false, false, true]);
     }
 
     #[cfg(unix)]
@@ -942,11 +1058,11 @@ mod tests {
         terminal.write(b"printf 'nucli-before\\n'\r");
         wait_for(&terminal, "nucli-before");
         let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
-        let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| {}));
+        let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
         terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()));
         terminal.write(b"printf '\\033[31mnucli-after\\033[0m\\n'\r");
         wait_for(&terminal, "nucli-after");
-        terminal.resize(GridSize { cols: 50, rows: 12, cell_width: 8.0, cell_height: 16.0 });
+        terminal.resize(GridSize { cols: 50, rows: 12, cell_width: 8.0, cell_height: 16.0 }, true);
         terminal.write(b"printf 'nucli-resized\\n'\r");
         wait_for(&terminal, "nucli-resized");
         let start = std::time::Instant::now();
@@ -967,7 +1083,7 @@ mod tests {
             .write(b"printf 'nucli-history\\n'; printf '\\033[?1049h\\033[2Jfull'; sleep 1; printf '\\033[?1049l'\r");
         wait_for(&terminal, "full");
         let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
-        let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| {}));
+        let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
         terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()));
         let start = std::time::Instant::now();
         while !screen(&mirror).contains("nucli-history") || mirror.screen_lines() != terminal.screen_lines() {

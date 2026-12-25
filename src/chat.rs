@@ -5185,7 +5185,7 @@ mod tests {
 
         let terminal_size = crate::terminal::GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
         let (mut terminal, _events, _feeds) =
-            crate::terminal::Terminal::mirror(terminal_size, Default::default(), Box::new(|_| {}));
+            crate::terminal::Terminal::mirror(terminal_size, Default::default(), Box::new(|_| true));
         let mut screen = |bytes: &[u8]| {
             terminal.feed(b"\x1b[2J\x1b[H");
             terminal.feed(bytes);

@@ -107,7 +107,7 @@ pub struct Target {
     pub key: Key,
     pub tab: String,
     feeds: std::sync::mpsc::Sender<Feed>,
-    watched: bool,
+    watched: Arc<AtomicBool>,
 }
 
 struct Dialing {
@@ -522,7 +522,7 @@ impl Uplink {
         let mirrors: Vec<String> = self
             .mirrors
             .iter()
-            .filter(|(_, target)| target.key == key && target.watched)
+            .filter(|(_, target)| target.key == key && target.watched.load(Ordering::Acquire))
             .map(|(id, _)| id.clone())
             .collect();
         for id in mirrors {
@@ -567,14 +567,14 @@ impl Uplink {
     }
 
     fn release(&mut self, tab: &str, cx: &mut Context<Self>) {
-        let votes: Vec<(usize, usize)> = self
+        let votes: Vec<(Key, (usize, usize))> = self
             .watchers
             .iter()
             .filter(|watcher| watcher.tab == tab && watcher.alive.load(Ordering::Acquire))
             .filter(|watcher| {
                 self.device(&watcher.key).is_some_and(|device| !device.blocked && device.access == Access::Control)
             })
-            .filter_map(|watcher| watcher.size)
+            .filter_map(|watcher| Some((watcher.key, watcher.size?)))
             .collect();
         if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
             session.update(cx, |session, cx| {
@@ -605,7 +605,7 @@ impl Uplink {
         let unwatched: Vec<String> = self
             .mirrors
             .iter()
-            .filter(|(id, target)| !target.watched && shown.contains(*id))
+            .filter(|(id, target)| !target.watched.load(Ordering::Acquire) && shown.contains(*id))
             .map(|(id, _)| id.clone())
             .collect();
         for session in hidden {
@@ -854,8 +854,14 @@ impl Uplink {
                 self.release(&tab, cx);
                 cx.notify();
             }
-            Message::Resize { tab, cols, rows } => {
-                self.size_watcher(conn, &tab, Some((cols as usize, rows as usize)), cx)
+            Message::Resize { tab, cols, rows, used } => {
+                self.size_watcher(conn, &tab, Some((cols as usize, rows as usize)), cx);
+                if used && let Some(session) = self.controlled(conn, key, &tab, cx) {
+                    session.update(cx, |session, cx| {
+                        session.terminal.claim_for(key);
+                        cx.notify();
+                    });
+                }
             }
             Message::Hide { tab } => self.size_watcher(conn, &tab, None, cx),
             Message::Clear { tab } => {
@@ -986,6 +992,7 @@ impl Uplink {
             let typing = typing(data);
             if typing {
                 session.typed = Some(Instant::now());
+                session.terminal.claim_for(key);
             }
             session.terminal.write_remote(data, typing);
             cx.notify();
@@ -1173,19 +1180,22 @@ impl Uplink {
             };
             let outboxes = self.outboxes.clone();
             let remote_tab = tab.to_string();
-            let requests: Box<dyn Fn(Request) + Send> = Box::new(move |request| {
+            let watched = Arc::new(AtomicBool::new(false));
+            let reaches = watched.clone();
+            let requests: crate::terminal::Requests = Box::new(move |request| {
                 let Some(outbox) = outboxes.lock().ok().and_then(|outboxes| outboxes.get(&key).cloned()) else {
-                    return;
+                    return false;
                 };
                 match request {
                     Request::Input(data) => {
                         outbox.input(&remote_tab, &data);
                     }
-                    Request::Resize { cols, rows } => {
+                    Request::Resize { cols, rows, used } => {
                         outbox.send(&Message::Resize {
                             tab: remote_tab.clone(),
                             cols: cols.min(u16::MAX as usize) as u16,
                             rows: rows.min(u16::MAX as usize) as u16,
+                            used,
                         });
                     }
                     Request::Hide => {
@@ -1195,23 +1205,23 @@ impl Uplink {
                         outbox.send(&Message::Clear { tab: remote_tab.clone() });
                     }
                 }
+                reaches.load(Ordering::Acquire)
             });
             let (session, feeds) = Session::mirror(id.clone(), remote, &meta, requests, cx);
             store_entity.update(cx, |store, cx| store.add_mirror(session, cx));
-            self.mirrors.insert(id.clone(), Target { key, tab: tab.to_string(), feeds, watched: false });
+            self.mirrors.insert(id.clone(), Target { key, tab: tab.to_string(), feeds, watched });
         }
     }
 
     pub fn watch_unseen(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.mirrors.get(id).is_some_and(|target| !target.watched) {
+        if self.mirrors.get(id).is_some_and(|target| !target.watched.load(Ordering::Acquire)) {
             self.watch(id, cx);
         }
     }
 
     fn watch(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(target) = self.mirrors.get_mut(id) else { return };
-        target.watched = true;
-        let target = &self.mirrors[id];
+        let Some(target) = self.mirrors.get(id) else { return };
+        target.watched.store(true, Ordering::Release);
         let Some(link) = self.links.get(&target.key) else { return };
         if let Ok(mut routes) = link.routes.lock() {
             routes.insert(target.tab.clone(), target.feeds.clone());

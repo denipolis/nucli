@@ -55,6 +55,10 @@ impl Viewport {
         self.limit.0 > 0
     }
 
+    pub fn overflows(&self) -> bool {
+        self.limit != (0, 0)
+    }
+
     pub fn vertical_overflow(&self) -> bool {
         self.limit.1 > 0
     }

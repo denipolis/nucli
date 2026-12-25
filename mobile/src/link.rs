@@ -394,7 +394,7 @@ impl Link {
     pub fn resize(&self, key: Key, tab: &str, cols: usize, rows: usize) {
         if let Some(online) = self.online.get(&key) {
             let (cols, rows) = (cols.min(u16::MAX as usize) as u16, rows.min(u16::MAX as usize) as u16);
-            online.outbox.send(&Message::Resize { tab: tab.to_string(), cols, rows });
+            online.outbox.send(&Message::Resize { tab: tab.to_string(), cols, rows, used: true });
         }
     }
 
