@@ -578,6 +578,7 @@ pub struct Store {
     pub notices: crate::notices::Notices,
     pub subagent_closed: std::collections::HashSet<String>,
     save_task: Option<Task<()>>,
+    pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
 }
 
@@ -638,6 +639,7 @@ impl Store {
             notices: Default::default(),
             subagent_closed: Default::default(),
             save_task: None,
+            waiting: 0,
             poll_task: None,
         }
     }
@@ -1180,13 +1182,19 @@ impl Store {
                         shown: workspace.nucleus.shown,
                         profile: workspace.nucleus.profile.clone(),
                         tab: match workspace.nucleus.tab.as_ref().and_then(|id| self.sessions.get(id)) {
-                            Some(session) => restore.then(|| session.read(cx).saved_tab()),
+                            Some(session) => {
+                                let tab = session.read(cx).saved_tab();
+                                match restore {
+                                    true => Some(tab),
+                                    false => crate::nucleus::unsent(tab),
+                                }
+                            }
                             None => workspace.nucleus.saved.clone(),
                         },
                         continuity: workspace.nucleus.continuity.clone(),
                         earlier: workspace.nucleus.earlier.clone(),
                         notes: workspace.nucleus.notes.clone(),
-                        ideas: workspace.nucleus.ideas.clone(),
+                        ideas: self.saved_ideas(workspace, cx),
                         version: match workspace.nucleus.notes.is_empty() && workspace.nucleus.ideas.is_empty() {
                             true => 0,
                             false => crate::ideas::VERSION,
@@ -1339,6 +1347,7 @@ impl Store {
                     session.worktree = worktree;
                     session.chat.draft = draft.unwrap_or_default();
                     session.inbox.extend_from_slice(&tab.replies);
+                    session.chat.hold(tab.waiting.clone());
                 });
             }
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {
@@ -1364,6 +1373,7 @@ impl Store {
             target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(|tab| valid.contains(tab)));
         }
         self.restore_nucleus(workspace, cx);
+        self.resume_forks(workspace, cx);
         cx.notify();
     }
 

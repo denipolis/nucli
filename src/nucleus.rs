@@ -289,6 +289,7 @@ impl Store {
                         session.name = saved.name.clone();
                         session.inbox.extend_from_slice(&saved.replies);
                         session.chat.draft = saved.draft.clone().unwrap_or_default();
+                        session.chat.hold(saved.waiting.clone());
                     });
                 }
                 if let Some(target) = store.workspace_mut(&workspace) {
@@ -326,16 +327,19 @@ impl Store {
             target.nucleus.continuity = Continuity::default();
         }
         if let Some(session) = current.as_ref().and_then(|id| self.sessions.get(id)).cloned() {
-            let (tab, queued) =
-                session.update(cx, |session, _| (session.saved_tab(), std::mem::take(&mut session.inbox)));
+            let tab = session.update(cx, |session, _| {
+                let tab = session.saved_tab();
+                session.inbox.clear();
+                tab
+            });
             if let Some(target) = self.workspace_mut(workspace) {
                 target.nucleus.saved = match fresh {
-                    true => only_queued(queued),
-                    false => Some(SavedTab { replies: queued, ..tab }),
+                    true => kept_for_fresh(tab),
+                    false => Some(tab),
                 };
             }
         } else if fresh && let Some(target) = self.workspace_mut(workspace) {
-            target.nucleus.saved = target.nucleus.saved.take().and_then(|saved| only_queued(saved.replies));
+            target.nucleus.saved = target.nucleus.saved.take().and_then(kept_for_fresh);
         }
         if let Some(id) = current {
             self.close_tab(&id, cx);
@@ -378,7 +382,7 @@ impl Store {
         let saved = session.update(cx, |session, _| SavedTab {
             name: session.name.clone(),
             replies: std::mem::take(&mut session.inbox),
-            draft: Some(draft).filter(|draft| !draft.is_empty()),
+            draft: unsent_draft(&session.waiting(), Some(&draft)),
             ..Default::default()
         });
         let prompt = handoff::prompt(typed, messages, &ideas);
@@ -585,6 +589,23 @@ impl Store {
         }
     }
 
+    fn save_waiting(&mut self, cx: &mut Context<Self>) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let waiting = self.sessions.iter().fold(0u64, |sum, (id, session)| {
+            let session = session.read(cx);
+            let texts: Vec<String> = session.waiting().into_iter().map(|waiting| waiting.text).collect();
+            if session.remote.is_some() || session.inbox.is_empty() && texts.is_empty() {
+                return sum;
+            }
+            let mut hasher = DefaultHasher::new();
+            (id, &session.inbox, texts).hash(&mut hasher);
+            sum.wrapping_add(hasher.finish())
+        });
+        if std::mem::replace(&mut self.waiting, waiting) != waiting {
+            self.schedule_save(cx);
+        }
+    }
+
     pub(crate) fn forward_replies(&mut self, tab: &str, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.get(tab).filter(|session| !session.read(cx).nucleus).cloned() else { return };
         let Some(nucleus) = self.nucleus_for(tab) else { return };
@@ -598,6 +619,7 @@ impl Store {
 
     pub fn deliver(&mut self, cx: &mut Context<Self>) {
         self.queue_handoffs(cx);
+        self.save_waiting(cx);
         let sessions: Vec<_> = self.sessions.values().cloned().collect();
         for session in sessions {
             let id = session.read(cx).id.clone();
@@ -605,9 +627,7 @@ impl Store {
                 self.forward_replies(&id, cx);
             }
             let Some(typed) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
-            if typed.iter().any(|line| crate::idea_view::is_reply(line)) {
-                self.snapshot(false, cx).write();
-            }
+            self.snapshot(false, cx).write();
             self.handoffs_sent(&id, &typed.join("\n"), cx);
             for line in
                 typed.iter().filter(|line| !crate::idea_view::is_reply(line)).flat_map(|text| report::headlines(text))
@@ -619,7 +639,7 @@ impl Store {
 }
 
 impl Session {
-    fn idea_chat_ready(&self) -> bool {
+    pub(crate) fn takes_prompt(&self) -> bool {
         if self.running_agent.is_none() || !self.output_age().is_some_and(|age| age >= Duration::from_millis(1500)) {
             return false;
         }
@@ -667,7 +687,13 @@ impl Session {
 
     fn flush_inbox(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < std::time::Duration::from_secs(4));
-        if self.inbox.is_empty() || typing || self.pending.is_some() || !self.is_running() || self.holds_inbox() {
+        if self.inbox.is_empty()
+            || typing
+            || self.pending.is_some()
+            || self.chat.holds()
+            || !self.is_running()
+            || self.holds_inbox()
+        {
             return None;
         }
         if self.nucleus && self.asks_cache() {
@@ -678,9 +704,9 @@ impl Session {
         }
         let replied = self.inbox.iter().any(|line| crate::idea_view::is_reply(line));
         let young = self.started.elapsed().is_ok_and(|age| age < Duration::from_secs(60));
-        let fresh = self.nucleus && (young || self.chat.messages.is_empty());
+        let fresh = young && self.kind == Kind::Agent || self.nucleus && self.chat.messages.is_empty();
         let starts = self.idea_fork || fresh || replied && self.kind == Kind::Agent;
-        if starts && !self.idea_chat_ready() || self.asked(&self.terminal.screen_lines()).is_some() {
+        if starts && !self.takes_prompt() || self.asked(&self.terminal.screen_lines()).is_some() {
             return None;
         }
         let typed = std::mem::take(&mut self.inbox);
@@ -693,8 +719,20 @@ impl Session {
     }
 }
 
-fn only_queued(replies: Vec<String>) -> Option<SavedTab> {
-    Some(replies).filter(|replies| !replies.is_empty()).map(|replies| SavedTab { replies, ..Default::default() })
+pub(crate) fn unsent(tab: SavedTab) -> Option<SavedTab> {
+    let kept = SavedTab { replies: tab.replies, draft: tab.draft, waiting: tab.waiting, ..Default::default() };
+    (kept != SavedTab::default()).then_some(kept)
+}
+
+fn kept_for_fresh(saved: SavedTab) -> Option<SavedTab> {
+    let draft = unsent_draft(&saved.waiting, saved.draft.as_deref());
+    unsent(SavedTab { draft, waiting: Vec::new(), ..saved })
+}
+
+fn unsent_draft(waiting: &[crate::persist::Waiting], draft: Option<&str>) -> Option<String> {
+    let texts = waiting.iter().map(|waiting| waiting.text.as_str()).chain(draft);
+    let texts: Vec<&str> = texts.map(str::trim).filter(|text| !text.is_empty()).collect();
+    Some(texts.join("\n\n")).filter(|text| !text.is_empty())
 }
 
 fn idea_prompt_ready(kind: Option<crate::agents::AgentKind>, lines: &[String]) -> bool {
@@ -1133,6 +1171,24 @@ pub fn reveal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_conversation_gets_the_waiting_prompts_as_its_draft() {
+        let waiting = |text: &str| crate::persist::Waiting { text: text.into(), ..Default::default() };
+        let tab = SavedTab {
+            id: "old".into(),
+            draft: Some("And the roses".into()),
+            replies: vec!["[nucli] tab ab: finished".into()],
+            waiting: vec![waiting("Plant the beans"), waiting("Rake the leaves")],
+            ..Default::default()
+        };
+        let kept = unsent(tab.clone()).unwrap();
+        assert_eq!((kept.id.as_str(), &kept.waiting), ("", &tab.waiting));
+        let fresh = kept_for_fresh(tab).unwrap();
+        assert_eq!(fresh.draft.as_deref(), Some("Plant the beans\n\nRake the leaves\n\nAnd the roses"));
+        assert_eq!((fresh.waiting.len(), fresh.replies.len()), (0, 1));
+        assert_eq!(kept_for_fresh(SavedTab { id: "old".into(), ..Default::default() }), None);
+    }
 
     #[test]
     fn idea_chat_waits_for_the_agent_prompt() {

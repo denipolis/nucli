@@ -32,6 +32,8 @@ pub struct Chat {
     pub agent: Option<String>,
     pub agent_messages: Vec<Shown>,
     pub sent: Vec<Sent>,
+    pub waiting: Vec<String>,
+    told: Vec<String>,
     pub placed: Placed,
     pub expanded: HashSet<usize>,
     pub word: Option<(Option<u64>, String)>,
@@ -107,7 +109,7 @@ impl Chat {
     }
 
     pub fn rows(&self) -> usize {
-        self.shown().len() + if self.agent.is_some() { 0 } else { self.sent.len() }
+        self.shown().len() + if self.agent.is_some() { 0 } else { self.waiting.len() + self.sent.len() }
     }
 
     pub fn list(&mut self) -> ListState {
@@ -178,6 +180,13 @@ impl Chat {
                     .any(|shown| shown.message.role == ChatRole::User && taken(&sent.text, &shown.message.text))
             });
         }
+        if let Some(waiting) = chat.waiting {
+            self.sent.retain(|sent| !waiting.iter().any(|text| said(text) == said(&sent.text)));
+            self.waiting = waiting;
+            if self.agent.is_none() {
+                first = first.min(self.messages.len());
+            }
+        }
         if first != usize::MAX {
             self.relist(first);
             self.place();
@@ -200,6 +209,19 @@ impl Chat {
         if let Some(list) = &self.list {
             list.scroll_to_end();
         }
+    }
+
+    pub fn unsent(&self, index: usize) -> Option<&str> {
+        self.waiting.iter().chain(self.sent.iter().map(|sent| &sent.text)).nth(index).map(String::as_str)
+    }
+
+    pub fn untold(&mut self) -> Option<Vec<String>> {
+        let prompts = self.sent.iter().filter(|sent| !sent.text.starts_with(['/', '!']));
+        let texts: Vec<String> = prompts.map(|sent| sent.text.clone()).collect();
+        (self.told != texts).then(|| {
+            self.told.clone_from(&texts);
+            texts
+        })
     }
 
     pub fn stuck(&mut self, idle: bool) -> Option<String> {

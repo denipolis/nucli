@@ -258,6 +258,7 @@ pub struct RemoteChat {
     pub subagents: Option<Vec<RemoteSubagent>>,
     pub nested: Option<Vec<ChatTask>>,
     pub agent: Option<AgentChat>,
+    pub waiting: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -500,6 +501,10 @@ pub enum Message {
     Chat {
         tab: String,
         chat: RemoteChat,
+    },
+    Waiting {
+        tab: String,
+        texts: Vec<String>,
     },
     #[serde(other)]
     Unknown,

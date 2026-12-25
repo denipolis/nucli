@@ -129,6 +129,17 @@ pub struct SavedTab {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Waiting {
+    pub text: String,
+    pub at: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PathBuf>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]

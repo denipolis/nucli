@@ -214,6 +214,7 @@ pub struct Synced {
     agent_shown: Shown,
     agent_read: Rc<Vec<Message>>,
     reading: bool,
+    waiting: Option<Vec<String>>,
 }
 
 fn links_out(links: &HashMap<String, Target>) -> Vec<ChatLink> {
@@ -295,6 +296,11 @@ impl Uplink {
             if synced.nested.as_ref() != Some(&session.chat.tasks.nested) {
                 chat.nested = Some(session.chat.tasks.nested.iter().map(task_out).collect());
                 synced.nested = Some(session.chat.tasks.nested.clone());
+            }
+            let waiting = session.chat.held_texts();
+            if synced.waiting.as_ref() != Some(&waiting) {
+                chat.waiting = Some(waiting.clone());
+                synced.waiting = Some(waiting);
             }
             if let Some(agent) = synced.agent.clone() {
                 if !synced.reading
@@ -426,6 +432,9 @@ fn apply(session: &mut Session, chat: RemoteChat, origin: Option<crate::chat::me
         );
         session.chat.update(0, messages);
     }
+    if let Some(waiting) = chat.waiting {
+        session.chat.show_held(waiting);
+    }
 }
 
 pub fn watch_agent(session: &Session, agent: Option<String>, cx: &mut gpui::App) {
@@ -441,13 +450,35 @@ pub fn tick(cx: &mut gpui::App) {
         .values()
         .filter(|session| {
             let session = session.read(cx);
-            session.remote.is_some() && session.chat.capable && !session.chat.outgoing.is_empty()
+            session.remote.is_some()
+                && session.chat.capable
+                && !(session.chat.outgoing.is_empty() && session.chat.told.is_empty())
         })
         .cloned()
         .collect();
     for session in sessions {
-        session.update(cx, |session, cx| session.return_unsent(cx));
+        session.update(cx, |session, cx| {
+            session.return_unsent(cx);
+            tell_waiting(session, cx);
+        });
     }
+}
+
+pub fn tell_waiting(session: &mut Session, cx: &mut gpui::App) {
+    let Some(remote) = session.remote.clone().filter(|remote| remote.online && remote.control) else { return };
+    let texts = session.chat.own_texts();
+    if session.chat.told == texts {
+        return;
+    }
+    session.chat.told.clone_from(&texts);
+    cx.defer(move |cx| {
+        let Some(uplink) = super::uplink(cx) else { return };
+        uplink.update(cx, |uplink, _| {
+            if let Some(link) = uplink.links.get(&remote.key) {
+                link.outbox.send(&Wire::Waiting { tab: remote.tab, texts });
+            }
+        });
+    });
 }
 
 #[cfg(test)]

@@ -804,8 +804,12 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
             .then(|| (user_count(&session.chat.messages), crate::terminal::now_ms()))
     });
     let supervised = is_nucleus(caller, cx);
+    let noted = transcript.is_some() && checks_delivery(&text);
     entity.update(cx, |session, cx| {
         session.supervised |= supervised;
+        if noted {
+            session.chat.note(&text);
+        }
         session.type_message(&text, cx);
     });
     let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));

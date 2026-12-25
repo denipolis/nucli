@@ -180,8 +180,12 @@ impl Session {
         let typing = self.typed.is_some_and(|typed| typed.elapsed() < Duration::from_secs(4));
         let last = self.terminal.activity.last_output.load(Ordering::Acquire);
         let settled = last > 0 && now_ms().saturating_sub(last) >= 1500;
-        let ready =
-            self.is_running() && self.activity != Activity::Working && settled && !typing && self.pending.is_none();
+        let ready = self.is_running()
+            && self.activity != Activity::Working
+            && settled
+            && !typing
+            && self.pending.is_none()
+            && !self.chat.holds();
         let lines = self.terminal.screen_lines();
         if ready && now >= reset + self.limit_grace && self.codex_nudges(&lines) {
             self.terminal.write(b"\x1b");

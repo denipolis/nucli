@@ -606,7 +606,8 @@ impl Session {
             draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
             worktree: self.worktree.clone(),
             model: self.model.clone(),
-            replies: self.inbox.iter().filter(|line| crate::idea_view::is_reply(line)).cloned().collect(),
+            replies: self.inbox.clone(),
+            waiting: self.waiting(),
         }
     }
 

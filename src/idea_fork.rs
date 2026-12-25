@@ -24,7 +24,7 @@ pub(crate) struct Fork {
     pub starting: bool,
     #[serde(skip)]
     pub error: Option<String>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<String>,
 }
 
@@ -298,6 +298,33 @@ impl Store {
         }
     }
 
+    pub(crate) fn saved_ideas(&self, workspace: &Workspace, cx: &gpui::App) -> Vec<crate::ideas::Idea> {
+        let mut ideas = workspace.nucleus.ideas.clone();
+        for fork in ideas.iter_mut().filter_map(|idea| idea.fork.as_mut()) {
+            if let Some(session) = fork.tab.as_ref().and_then(|id| self.sessions.get(id)) {
+                fork.queued.extend_from_slice(&session.read(cx).inbox);
+            }
+        }
+        ideas
+    }
+
+    pub(crate) fn resume_forks(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.workspace_mut(workspace) else { return };
+        let forks = state.nucleus.ideas.iter_mut().filter_map(|idea| Some((idea.id.clone(), idea.fork.as_mut()?)));
+        let waiting: Vec<(String, String)> = forks
+            .filter(|(_, fork)| fork.tab.is_none() && !fork.starting)
+            .filter_map(|(idea, fork)| Some((idea, fork.queued.pop()?)))
+            .collect();
+        for (idea, text) in waiting {
+            if let Err(error) = self.send_to_fork(workspace, &idea, text.clone(), cx)
+                && let Some(fork) = self.fork_mut(workspace, &idea)
+            {
+                fork.queued.push(text);
+                fork.error = Some(error);
+            }
+        }
+    }
+
     pub(crate) fn handoffs_sent(&mut self, tab: &str, delivered: &str, cx: &mut Context<Self>) {
         let mut changed = false;
         for workspace in self.workspaces.iter_mut().filter(|workspace| workspace.nucleus.tab.as_deref() == Some(tab)) {
@@ -395,7 +422,9 @@ mod tests {
         assert!(fork.approve("one", "Ship it"));
         assert!(!fork.approve("one", "Ship it"));
         assert!(fork.proposal.is_none());
+        fork.queued.push("Prune the roses".into());
         let restored: Fork = serde_json::from_str(&serde_json::to_string(&fork).unwrap()).unwrap();
         assert_eq!(restored.handoffs, [Handoff { id: "one".into(), text: "Ship it".into(), sent: false }]);
+        assert_eq!(restored.queued, ["Prune the roses"]);
     }
 }

@@ -416,6 +416,7 @@ impl Store {
                         let event = session.apply(probe, &commands, cx);
                         session.flush_pending(cx);
                         session.return_unsent(cx);
+                        session.release(cx);
                         event
                     });
                     if let Some(event) = event {

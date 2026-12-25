@@ -122,6 +122,7 @@ impl Home {
             let chat = link.chats.entry((key, tab.clone())).or_default();
             (chat.list(), chat.stuck(idle))
         });
+        self.link.update(cx, |link, _| link.tell_waiting(key, &tab));
         if let Some(text) = unsent {
             mirror.update(cx, |mirror, cx| mirror.write(&clear_input(&text), cx));
             self.talk.update(cx, |field, cx| {
@@ -314,8 +315,8 @@ impl Home {
                     };
                     bubbles::bubble(index, item, index + 1 == shown.len(), &look)
                 }
-                None => match chat.sent.get(index - shown.len()) {
-                    Some(sent) => bubbles::pending(&sent.text, &theme),
+                None => match chat.unsent(index - shown.len()) {
+                    Some(text) => bubbles::pending(text, &theme),
                     None => div().into_any_element(),
                 },
             };
@@ -472,7 +473,8 @@ impl Home {
         }
         mirror.update(cx, |mirror, cx| mirror.say(&text, cx));
         self.link.update(cx, |link, cx| {
-            link.chats.entry((key, tab)).or_default().send(&text);
+            link.chats.entry((key, tab.clone())).or_default().send(&text);
+            link.tell_waiting(key, &tab);
             cx.notify();
         });
         self.talk.update(cx, |field, cx| field.set("", cx));

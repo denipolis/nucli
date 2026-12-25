@@ -31,6 +31,7 @@ mod enter;
 pub(crate) mod media;
 pub(crate) mod react_view;
 mod viz;
+mod waiting;
 
 use react_view::Marks;
 
@@ -70,6 +71,7 @@ pub struct Sent {
     pictures: Vec<crate::messages::Picture>,
     after: Option<usize>,
     now: bool,
+    held: bool,
     codex: Option<CodexSubmission>,
 }
 
@@ -82,6 +84,7 @@ impl Sent {
             pictures: Vec::new(),
             after: None,
             now: false,
+            held: false,
             codex: None,
         }
     }
@@ -140,6 +143,9 @@ impl Sent {
     }
 
     pub fn pending_label(&self) -> Option<&'static str> {
+        if self.held {
+            return Some("queued");
+        }
         let codex = self.codex.as_ref()?;
         Some(match (codex.queued, codex.dispatch.get()) {
             (true, _) => "queued",
@@ -270,6 +276,9 @@ pub struct Chat {
     pub messages: std::rc::Rc<Vec<Message>>,
     replies: Vec<usize>,
     pub outgoing: Vec<Sent>,
+    noted: Vec<(Option<crate::uplink::wire::Key>, Sent)>,
+    releasing: bool,
+    pub told: Vec<String>,
     codex_screen: Vec<String>,
     codex_queue: Vec<String>,
     codex_error: Option<String>,
@@ -557,6 +566,7 @@ impl Chat {
             .unwrap_or(self.messages.len().min(messages.len()));
         let users: Vec<(usize, &Message)> =
             messages.iter().enumerate().filter(|(_, message)| message.role == Role::User).collect();
+        self.noted.retain(|(_, sent)| !users.iter().any(|(_, user)| sent.taken_by(user)));
         let mut used = HashSet::new();
         let sent = std::mem::take(&mut self.outgoing);
         let count = sent.iter().take_while(|sent| sent.codex.is_none()).count();
@@ -1205,17 +1215,23 @@ impl Session {
             || self.chat.tasks.busy()
             || quiet < 2000
             || !self.is_running()
+            || self.remote.as_ref().is_some_and(|remote| !remote.online)
         {
             return;
         }
         let stuck = |sent: &Sent| {
-            sent.codex.is_none() && now.saturating_sub(sent.at) >= 4000 && !sent.text.starts_with(['/', '!'])
+            !sent.held && sent.codex.is_none() && now.saturating_sub(sent.at) >= 4000 && !sent.is_command()
         };
-        if !self.chat.outgoing.iter().any(stuck) {
+        let (noted, kept): (Vec<_>, Vec<_>) = self.chat.noted.drain(..).partition(|(_, sent)| stuck(sent));
+        self.chat.noted = kept;
+        let gone = |key: &crate::uplink::wire::Key| !crate::uplink::is_linked(key, cx);
+        let left = noted.into_iter().filter(|(by, _)| by.as_ref().is_some_and(gone)).map(|(_, sent)| sent);
+        let (mut unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
+        self.chat.outgoing = kept;
+        unsent.extend(left);
+        if unsent.is_empty() {
             return;
         }
-        let (unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
-        self.chat.outgoing = kept;
         self.terminal.write(&clear_input(&unsent));
         self.chat.unsent = true;
         self.take_back(unsent, cx);
@@ -1226,12 +1242,18 @@ impl Session {
     }
 
     fn queue_editable(&self) -> bool {
-        self.activity == Activity::Working
-            && self.chat.outgoing.iter().any(|sent| !sent.now)
-            && self.dequeue_key().is_some()
+        self.holds_own()
+            || self.activity == Activity::Working
+                && self.chat.outgoing.iter().any(|sent| !sent.now && !sent.held)
+                && self.dequeue_key().is_some()
     }
 
     fn edit_queued(&mut self, cx: &mut Context<Self>) {
+        if self.holds_own() {
+            let (held, sent) = self.chat.outgoing.drain(..).partition(|sent| sent.held);
+            self.chat.outgoing = sent;
+            self.take_back(held, cx);
+        }
         let Some(key) = self.dequeue_key().filter(|_| self.queue_editable() && !self.chat.tasks.busy()) else {
             return;
         };
@@ -1328,7 +1350,7 @@ impl Session {
                 let before = self.chat.outgoing.len();
                 self.send_chat(cx);
                 let wait = if self.chat.outgoing.len() > before { 400 } else { 0 };
-                for sent in &mut self.chat.outgoing {
+                for sent in self.chat.outgoing.iter_mut().filter(|sent| !sent.held) {
                     sent.now = true;
                 }
                 cx.spawn(async move |session, cx| {
@@ -1626,7 +1648,8 @@ impl Session {
         }
         let now = crate::terminal::now_ms();
         let idle = self.activity == Activity::Idle;
-        let done = |sent: &Sent, mark: char, wait: u64| sent.text.starts_with(mark) && now >= sent.at + wait;
+        let done =
+            |sent: &Sent, mark: char, wait: u64| !sent.held && sent.text.starts_with(mark) && now >= sent.at + wait;
         let shell = self.chat.outgoing.iter().any(|sent| done(sent, '!', 1200));
         let before = self.chat.outgoing.len();
         self.chat.outgoing.retain(|sent| !done(sent, '!', 1200) && !(idle && done(sent, '/', 3000)));
@@ -1683,7 +1706,7 @@ impl Session {
                 return;
             }
             self.chat.peek = Peek::Off;
-            self.chat.outgoing.retain(|sent| !sent.text.starts_with('/'));
+            self.chat.outgoing.retain(|sent| sent.held || !sent.text.starts_with('/'));
             let count = self.chat.rows.len() + self.chat.outgoing.len();
             self.chat.relist(count);
             if peek == Peek::Declined {
@@ -1983,7 +2006,19 @@ impl Session {
         .detach();
     }
 
-    fn send(&mut self, mut sent: Sent, cx: &mut Context<Self>) {
+    fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
+        if self.holds_own() && !sent.is_command() {
+            self.chat.outgoing.push(Sent { held: true, ..sent });
+            self.chat.relist(self.chat.rows.len());
+            cx.notify();
+        } else {
+            self.type_sent(sent, cx);
+        }
+        cx.defer(|cx| crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx)));
+        crate::uplink::chat::tell_waiting(self, cx);
+    }
+
+    fn type_sent(&mut self, mut sent: Sent, cx: &mut Context<Self>) {
         if self.is_codex() {
             self.follow_codex_output(cx);
             self.chat.codex_screen = self.terminal.screen_lines();
@@ -2050,7 +2085,7 @@ impl Session {
                     session
                         .chat
                         .outgoing
-                        .retain(|sent| !sent.text.starts_with('/') || sent.text.starts_with("/skill:"));
+                        .retain(|sent| sent.held || !sent.text.starts_with('/') || sent.text.starts_with("/skill:"));
                     if session.chat.outgoing.len() != before {
                         let count = session.chat.rows.len() + session.chat.outgoing.len();
                         session.chat.relist(count);
@@ -4631,6 +4666,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         _ => usize::MAX,
     };
     let queue = session.queue_editable();
+    let edits_held = session.holds_own();
     let project = format!("{}/", session.project.display());
     let range = session.chat.selection.ordered();
     let runs = session.chat.selection.runs.clone();
@@ -4684,7 +4720,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             theme: &item_theme,
             project: project.clone(),
             live: if sending { usize::MAX } else { live },
-            queue: queue && !sending,
+            queue: if sent.is_some_and(Sent::is_held) { edits_held } else { queue && !sending },
             pending_label: sent.and_then(Sent::pending_label),
             last: last_message,
             opened: &opened,
@@ -5175,6 +5211,7 @@ mod tests {
             pictures: Vec::new(),
             after: None,
             now: false,
+            held: false,
             codex: None,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };

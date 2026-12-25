@@ -42,6 +42,10 @@ pub fn uplink(cx: &App) -> Option<Entity<Uplink>> {
     cx.try_global::<UplinkHandle>().map(|handle| handle.0.clone())
 }
 
+pub fn is_linked(key: &Key, cx: &App) -> bool {
+    uplink(cx).is_some_and(|uplink| uplink.read(cx).links.contains_key(key))
+}
+
 pub fn watch(tab: &str, cx: &mut App) {
     if let Some(uplink) = uplink(cx) {
         uplink.update(cx, |uplink, cx| uplink.watch_unseen(tab, cx));
@@ -920,6 +924,11 @@ impl Uplink {
             Message::Request { id, request } => self.host_request(key, id, request, cx),
             Message::ChatWatch { tab, agent } => self.chat_watch(conn, &tab, agent, cx),
             Message::Chat { tab, chat } => self.receive_chat(key, &tab, chat, cx),
+            Message::Waiting { tab, texts } => {
+                if let Some(session) = self.controlled(conn, key, &tab, cx) {
+                    session.update(cx, |session, _| session.chat.note_all(key, texts));
+                }
+            }
             Message::Response { id, response } => self.answered(key, id, response),
             Message::Sent { id } => self.sent(key, id),
             Message::Sending { .. } | Message::Approved | Message::Ping | Message::Unknown => {}

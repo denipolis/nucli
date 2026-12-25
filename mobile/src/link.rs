@@ -350,6 +350,13 @@ impl Link {
         }
     }
 
+    pub fn tell_waiting(&mut self, key: Key, tab: &str) {
+        let Some(online) = self.online.get(&key).filter(|online| online.catalog.control) else { return };
+        if let Some(texts) = self.chats.get_mut(&(key, tab.to_string())).and_then(|chat| chat.untold()) {
+            online.outbox.send(&Message::Waiting { tab: tab.to_string(), texts });
+        }
+    }
+
     pub fn show_agent(&mut self, key: Key, tab: &str, agent: Option<String>) {
         self.chats.entry((key, tab.to_string())).or_default().show_agent(agent.clone());
         if self.chatting.contains(&(key, tab.to_string()))
