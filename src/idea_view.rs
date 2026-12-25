@@ -1102,10 +1102,14 @@ pub fn work_rows(
     rows.extend(text_rows(view, state, card, 0, cx));
     let items = crate::ideas::shown(&state.nucleus.ideas, &card.id);
     let mut marks = Vec::new();
+    let review =
+        card.status == crate::ideas::Status::Review || crate::board_view::awaiting_review(view, state, &card.id, cx);
     for status in crate::ideas::Status::GROUPS {
         let members: Vec<&Idea> = items.iter().copied().filter(|item| item.status.group() == status).collect();
         let open = status != crate::ideas::Status::Done;
-        if members.is_empty() && (!open || state.host.is_some() || !matches!(status, crate::ideas::Status::Todo)) {
+        if members.is_empty()
+            && (!open || review || state.host.is_some() || !matches!(status, crate::ideas::Status::Todo))
+        {
             continue;
         }
         let title = status.title();
