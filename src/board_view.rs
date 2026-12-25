@@ -5,6 +5,7 @@ mod filter;
 mod headline;
 mod idea_chat;
 mod quick;
+mod rows;
 
 pub(crate) use composer::LeaveInput;
 pub(crate) use filter::input_event as filter_event;
@@ -123,7 +124,7 @@ struct Card {
     column: Column,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Hash, PartialEq, Eq)]
 enum CardRow<'a> {
     Title,
     Summary(&'a str),
@@ -361,6 +362,7 @@ pub struct Board {
     pub(crate) widths: Widths,
     across: ScrollHandle,
     down: [ScrollHandle; COLUMNS.len()],
+    rows: rows::Rows,
     dragging: Option<drag::DraggedCard>,
     filter: filter::Filter,
     drop_hint: Option<&'static str>,
@@ -379,6 +381,7 @@ impl Board {
             widths: Default::default(),
             across: Default::default(),
             down: Default::default(),
+            rows: Default::default(),
             dragging: None,
             drop_hint: None,
         }
@@ -386,6 +389,11 @@ impl Board {
 }
 
 impl Board {
+    fn reveal(&mut self, col: usize, index: usize) {
+        self.down[col].scroll_to_item(index + 1);
+        self.rows.jumped[col] = true;
+    }
+
     fn detail_idea(&self) -> Option<String> {
         self.detail.as_ref()?;
         self.selected.as_deref()?.strip_prefix("idea:").map(str::to_owned)
@@ -759,6 +767,7 @@ pub fn render(
     });
     let scope = SharedString::from(format!("board-done-{key_of_filter}"));
     let unfolded = motion::changed(scope, if board_expanded { "open" } else { "folded" }, window, cx);
+    let jumped = std::mem::take(&mut view.board.rows.jumped);
     let board = &view.board;
     let columns = COLUMNS.into_iter().map(|column| {
         let col = column as usize;
@@ -789,11 +798,21 @@ pub fn render(
         let width = px(MIN_WIDTH + board.widths.extra(col, window.viewport_size().width.into()));
         let skipped = entries.iter().take_while(|card| card.is_none()).count();
         let list = &lists[col];
-        let tiles = entries.iter().enumerate().filter_map(|(row, card)| {
-            let card = card.as_ref()?;
-            let tile = tile(view, state, card, (col, row) == selected, &theme, cx);
-            let tile = drag::tile(tile, view, state, card, width, cx);
-            Some(list.item(row - skipped, motion::FAR, tile))
+        let shown = match folded {
+            true => Vec::new(),
+            false => board.rows.plan(entries.iter().flatten(), width, &board.down[col], jumped[col], window, cx),
+        };
+        let tiles = shown.into_iter().enumerate().filter_map(|(index, row)| {
+            let card = entries[index + skipped].as_ref()?;
+            let holder = div().flex_none();
+            Some(match row {
+                rows::Row::Away(height) => list.item_in(holder.h(height), index, motion::FAR, gpui::Empty),
+                rows::Row::Drawn(looks) => {
+                    let tile = tile(view, state, card, (col, index + skipped) == selected, &theme, cx);
+                    let tile = drag::tile(tile, view, state, card, width, cx);
+                    list.item_in(board.rows.measured(holder, &card.key, looks), index, motion::FAR, tile)
+                }
+            })
         });
         let drop_tint = theme.accent.opacity(0.13);
         let accepts = board.dragging.as_ref().is_some_and(|card| card.accepts(column));
@@ -846,7 +865,7 @@ pub fn render(
                         .flex_1()
                         .min_h_0()
                         .p(px(note_ui::PAD))
-                        .gap(px(8.0))
+                        .gap(px(rows::GAP))
                         .when(entries.iter().all(Option::is_none), |list| {
                             let hidden = filtering && totals[col] > 0;
                             let text = match hidden {
@@ -952,7 +971,7 @@ pub fn render(
                     let board = &mut view.board;
                     board.selected = Some(key(&grid[col][row]).to_owned());
                     board.across.scroll_to_item(col);
-                    board.down[col].scroll_to_item(card_index(col, row) + 1);
+                    board.reveal(col, card_index(col, row));
                     cx.notify();
                 }
                 _ => return,
