@@ -92,6 +92,30 @@ impl Limit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageState {
+    Fresh,
+    Stale,
+    NoLimit,
+    #[default]
+    #[serde(other)]
+    NotReported,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageRow {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub state: UsageState,
+    pub limits: Vec<Limit>,
+    pub seen: Option<SystemTime>,
+    pub limited_until: Option<SystemTime>,
+    pub hint: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiffStat {

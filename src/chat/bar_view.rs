@@ -96,7 +96,7 @@ pub fn row(
     let who_tip = profile.map(|name| format!("{name} · Switch the agent that runs the Nucleus")).unwrap_or_default();
     let high = crate::settings::get(cx).limits.high();
     let limits: Vec<(String, u64)> = info
-        .filter(|_| Chip::Usage.shown(cx))
+        .filter(|_| session.remote.is_some() || Chip::Usage.shown(cx))
         .map(|info| info.limits.iter().map(|limit| (limit.label(), limit.current())).collect())
         .unwrap_or_default();
     let usage_text: Vec<String> = limits.iter().map(|(label, percent)| format!("{label} {percent}%")).collect();

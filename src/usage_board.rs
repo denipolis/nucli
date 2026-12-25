@@ -10,6 +10,7 @@ use crate::agents::AgentProfile;
 use crate::settings;
 use crate::transcript::Parsed;
 use crate::usage::{Limit, Reading};
+pub use nucli_core::chips::{UsageRow as Row, UsageState as State};
 
 pub const STALE: Duration = Duration::from_secs(900);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
@@ -23,26 +24,6 @@ pub struct Snapshot {
     pub limited_until: Option<SystemTime>,
     pub model: Option<String>,
     pub provider: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Fresh,
-    Stale,
-    NoLimit,
-    NotReported,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub state: State,
-    pub limits: Vec<Limit>,
-    pub seen: Option<SystemTime>,
-    pub limited_until: Option<SystemTime>,
-    pub hint: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,7 +100,7 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
         limits: snapshot.limits.clone(),
         seen: snapshot.seen,
         limited_until: snapshot.limited_until.filter(|until| *until > now),
-        hint: if state == State::NotReported { hint(profile, kind) } else { "" },
+        hint: if state == State::NotReported { hint(profile, kind).into() } else { String::new() },
     }
 }
 
@@ -302,6 +283,14 @@ pub fn board(cx: &App) -> Option<&Board> {
     cx.try_global::<Board>()
 }
 
+pub fn rows(cx: &App) -> Vec<Row> {
+    if !settings::get(cx).usage_limits {
+        return Vec::new();
+    }
+    let profiles: Vec<_> = settings::get(cx).offered().filter(|profile| profile.reports_usage()).cloned().collect();
+    board(cx).map(|board| board.rows(&profiles, SystemTime::now())).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,7 +418,7 @@ mod tests {
         assert_eq!(rows[0].state, State::NoLimit);
         assert_eq!(rows[1].state, State::NotReported);
         assert_eq!(rows[2].state, State::NotReported);
-        assert_eq!((rows[3].state, rows[3].hint), (State::NotReported, "needs a running tab"));
+        assert_eq!((rows[3].state, rows[3].hint.as_str()), (State::NotReported, "needs a running tab"));
         assert_eq!(alert(&rows, &active(&["local", "cloud", "none", "cx"]), HIGH_USE, now), None);
     }
 
@@ -482,7 +471,7 @@ mod tests {
         let mut board = Board::default();
         board.apply(&[other.clone()], &[], &fetch);
         let rows = board.rows(&[other], at(10));
-        assert_eq!((rows[0].state, rows[0].hint), (State::NotReported, "uses another API"));
+        assert_eq!((rows[0].state, rows[0].hint.as_str()), (State::NotReported, "uses another API"));
     }
 
     #[test]

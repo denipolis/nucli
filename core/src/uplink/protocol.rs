@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chips::{AgentInfo, DiffStat, LIMIT_GRACE};
+use crate::chips::{AgentInfo, DiffStat, LIMIT_GRACE, UsageRow};
 use crate::notice::Event;
 use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
@@ -374,6 +374,8 @@ pub struct Catalog {
     pub keep_awake: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notices: Option<Vec<RemoteNotice>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<UsageRow>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -1043,6 +1045,7 @@ pub fn decode(frame: &[u8]) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chips::UsageState;
 
     #[test]
     fn a_tab_names_its_parent_only_when_it_has_one() {
@@ -1187,6 +1190,17 @@ mod tests {
         assert!(matches!(picked, NucleusAction::Pick { pick: NotePick::Unknown, .. }));
         let older: RemoteWorkspace = serde_json::from_str(r#"{"name":"w","open":true}"#).unwrap();
         assert!(older.nucleus.is_none());
+    }
+
+    #[test]
+    fn a_catalog_carries_usage_rows() {
+        let row = UsageRow { name: "Work".into(), state: UsageState::Fresh, ..Default::default() };
+        let catalog = Catalog { usage: vec![row], ..Default::default() };
+        let text = serde_json::to_string(&catalog).unwrap();
+        assert_eq!(serde_json::from_str::<Catalog>(&text).unwrap(), catalog);
+        assert!(serde_json::from_str::<Catalog>("{}").unwrap().usage.is_empty());
+        let later: UsageRow = serde_json::from_str(r#"{"state":"something_new"}"#).unwrap();
+        assert_eq!(later.state, UsageState::NotReported);
     }
 
     #[test]

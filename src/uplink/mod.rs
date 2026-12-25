@@ -1422,6 +1422,9 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
             }
         }
     }
+    if !catalog.projects.is_empty() || catalog.workspaces.iter().any(|workspace| workspace.nucleus.is_some()) {
+        catalog.usage = crate::usage_board::rows(cx);
+    }
     if catalog.control {
         let settings = settings::get(cx);
         catalog.launchers = agent_launchers(settings);

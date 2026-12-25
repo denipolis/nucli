@@ -22,10 +22,17 @@ const PANEL_MARGIN: f32 = 16.0;
 const RESET_WIDTH: f32 = 164.0;
 const PERCENT_WIDTH: f32 = 40.0;
 
-fn collect(cx: &Context<WorkspaceView>) -> Vec<Row> {
-    let profiles: Vec<_> = settings::get(cx).offered().filter(|profile| profile.reports_usage()).cloned().collect();
-    let now = SystemTime::now();
-    usage_board::board(cx).map(|board| board.rows(&profiles, now)).unwrap_or_default()
+fn collect(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<Row> {
+    let Some(host) = view.state(cx).and_then(|state| state.host.as_ref()) else {
+        return usage_board::rows(cx);
+    };
+    let link = crate::uplink::wire::decode_key(&host.key)
+        .and_then(|key| crate::uplink::uplink(cx)?.read(cx).links.get(&key)?.catalog.clone());
+    let mut rows = link.map(|catalog| catalog.usage).unwrap_or_default();
+    for row in &mut rows {
+        row.id = row.name.clone();
+    }
+    rows
 }
 
 fn active_profiles(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> HashSet<String> {
@@ -62,11 +69,7 @@ fn stale(seen: Option<SystemTime>) -> String {
 }
 
 pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
-    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
-    if remote || !settings::get(cx).usage_limits {
-        return None;
-    }
-    let rows = collect(cx);
+    let rows = collect(view, cx);
     if rows.is_empty() {
         return None;
     }
@@ -105,7 +108,7 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
             MouseButton::Right,
             cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
                 let items = vec![
-                    menu::copy("Copy Usage", usage_board::text(&collect(cx), SystemTime::now())),
+                    menu::copy("Copy Usage", usage_board::text(&collect(view, cx), SystemTime::now())),
                     menu::command("Settings…", "open_settings", cx),
                 ];
                 cx.stop_propagation();
@@ -208,7 +211,7 @@ fn profile(index: usize, row: &Row, label_width: usize, high: u64, now: SystemTi
             block = block.child(line("local model", "∞ no limit", theme.green, theme));
         }
         State::NotReported => {
-            block = block.child(line("not reported", row.hint, theme.faint, theme));
+            block = block.child(line("not reported", &row.hint, theme.faint, theme));
         }
         State::Fresh | State::Stale => {
             for limit in &row.limits {

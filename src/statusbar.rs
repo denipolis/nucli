@@ -525,12 +525,7 @@ fn session_chips(
     chips.extend(watched_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
         let root = project.unwrap_or_else(|| folder.clone());
-        let chat = session.chat.shown && session.chat.capable;
-        chips.extend(
-            agent_chips(Rc::new(info), tab, Some(root), theme, cx)
-                .into_iter()
-                .filter(|(chip, _)| !chat || !matches!(chip, Chip::Model | Chip::Context | Chip::Usage)),
-        );
+        chips.extend(outside_chat(session, agent_chips(Rc::new(info), tab, Some(root), theme, cx)));
     }
     chips
 }
@@ -631,9 +626,14 @@ fn mirror_chips(
     chips.extend(program_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
         let root = Some(PathBuf::from(&remote.root)).filter(|root| !root.as_os_str().is_empty());
-        chips.extend(agent_chips(Rc::new(info), tab, root, theme, cx));
+        chips.extend(outside_chat(session, agent_chips(Rc::new(info), tab, root, theme, cx)));
     }
     chips
+}
+
+fn outside_chat(session: &Session, chips: Chips) -> impl Iterator<Item = (Chip, AnyElement)> {
+    let chat = session.chat.shown && session.chat.capable;
+    chips.into_iter().filter(move |(chip, _)| !chat || !matches!(chip, Chip::Model | Chip::Context | Chip::Usage))
 }
 
 fn agent_chips(
@@ -643,6 +643,7 @@ fn agent_chips(
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> Chips {
+    let remote = session.upgrade().is_some_and(|session| session.read(cx).remote.is_some());
     let mut chips = Chips::new();
     let used = |entries: &[Entry]| entries.iter().filter(|entry| entry.used).count();
     let count = |element: Stateful<Div>, total: usize, label: &str, used: usize| {
@@ -719,7 +720,7 @@ fn agent_chips(
         };
         chips.push((Chip::Context, element.on_click(cx.listener(menu)).into_any_element()));
     }
-    if !info.limits.is_empty() && Chip::Usage.shown(cx) {
+    if !info.limits.is_empty() && (remote || Chip::Usage.shown(cx)) {
         let mut element = clickable(chip("status-usage", LIMITS, theme), Chip::Usage, theme, cx);
         let high = settings::get(cx).limits.high();
         for limit in &info.limits {
