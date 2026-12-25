@@ -106,6 +106,8 @@ mod uplink;
 mod usage;
 mod usage_board;
 mod usage_view;
+mod video;
+mod video_view;
 mod watcher;
 mod window;
 mod worktree;

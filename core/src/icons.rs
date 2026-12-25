@@ -1,6 +1,11 @@
 use crate::theme::ItemColor;
 
 pub const PLAY: &str = "\u{f04b}";
+pub const PAUSE: &str = "\u{f04c}";
+pub const BACK_5: &str = "\u{f11f9}";
+pub const FORWARD_5: &str = "\u{f11f8}";
+pub const SOUND: &str = "\u{f057e}";
+pub const SOUND_OFF: &str = "\u{f0581}";
 pub const SETTINGS: &str = "\u{eb51}";
 pub const KEYBOARD: &str = "\u{f11c}";
 pub const KEY_ENTER: &str = "\u{f0311}";

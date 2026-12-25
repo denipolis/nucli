@@ -46,7 +46,7 @@ fn name_of(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-pub fn download_image(
+pub fn download_media(
     key: Key,
     project: &std::path::Path,
     path: &str,
@@ -57,7 +57,7 @@ pub fn download_image(
     let name = std::path::Path::new(path).file_name().unwrap_or_default();
     let target = crate::paths::cache_dir().join("remote").join(uuid::Uuid::new_v4().to_string()).join(name);
     let project = project.to_string_lossy();
-    let fetched = uplink.update(cx, |uplink, cx| uplink.download_bounded(key, &project, path, (target, limit), cx).1);
+    let fetched = uplink.update(cx, |uplink, cx| uplink.download_bounded(key, &project, path, (target, limit), cx));
     cx.background_executor().spawn(async move { fetched.await.ok()?.ok() })
 }
 

@@ -2351,7 +2351,7 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
             if !show_source && let Some(visual) = visual {
                 let source = raw_source.unwrap_or_default().to_string();
                 let group = SharedString::from(format!("viz-group-{index}-{start}"));
-                if matches!(visual, nucli_core::viz::Viz::Media { video: false, .. }) {
+                if matches!(visual, nucli_core::viz::Viz::Media { .. }) {
                     column = column.child(viz::render(
                         visual,
                         theme,

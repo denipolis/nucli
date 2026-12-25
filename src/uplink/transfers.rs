@@ -248,11 +248,7 @@ impl Uplink {
         target: PathBuf,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<PathBuf, String>> {
-        self.download_bounded(key, project, path, (target, u64::MAX), cx).1
-    }
-
-    pub fn cancel_download(&mut self, key: Key, id: u64) {
-        self.answered(key, id, failed("The transfer was stopped."));
+        self.download_bounded(key, project, path, (target, u64::MAX), cx)
     }
 
     pub fn download_bounded(
@@ -262,11 +258,11 @@ impl Uplink {
         path: &str,
         target: (PathBuf, u64),
         cx: &mut Context<Self>,
-    ) -> (Option<u64>, oneshot::Receiver<Result<PathBuf, String>>) {
+    ) -> oneshot::Receiver<Result<PathBuf, String>> {
         let (result, received) = oneshot::channel();
         let (sink, finished) = transfer::receive(target.0, true, target.1, cx.background_executor());
         let request = Request::Download { project: project.to_string(), path: path.to_string() };
-        let id = match self.request(key, request, Some(sink)) {
+        match self.request(key, request, Some(sink)) {
             Ok((id, _, _, answered)) => {
                 if let Some(own) = self.transfers.own.get_mut(&id) {
                     own.remaining = target.1;
@@ -287,14 +283,12 @@ impl Uplink {
                         }
                     })
                     .detach();
-                Some(id)
             }
             Err(reason) => {
                 let _ = result.send(Err(reason));
-                None
             }
-        };
-        (id, received)
+        }
+        received
     }
 
     pub fn upload(

@@ -24,6 +24,8 @@ use crate::terminal::view::{cell_for, font};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui;
+use crate::video::is_video;
+use crate::video_view::VideoView;
 
 pub(crate) mod find_bar;
 mod wrap;
@@ -139,10 +141,17 @@ pub enum Content {
     Loading,
     Text,
     Image,
+    Video,
     Binary(u64),
     Missing,
     #[serde(skip)]
     Refused(String),
+}
+
+impl Content {
+    pub fn tracks_focus(&self) -> bool {
+        matches!(self, Content::Text | Content::Image | Content::Video)
+    }
 }
 
 #[derive(Clone)]
@@ -207,6 +216,9 @@ pub fn load(project: &Path, path: &str, commit: Option<&str>) -> Loaded {
     };
     if commit.is_none() && is_image(&full) && full.is_file() {
         return empty(Content::Image);
+    }
+    if let Some(meta) = meta.as_ref().filter(|meta| commit.is_none() && is_video(&full) && meta.is_file()) {
+        return empty(Content::Binary(meta.len()));
     }
     let lines = if Path::new(path).is_absolute() { None } else { git::file_diff(project, path, commit) };
     let as_is = |text: &str| -> Vec<Row> {
@@ -541,6 +553,8 @@ pub struct Editor {
     pub full: PathBuf,
     pub focus: FocusHandle,
     pub viewer: Entity<ImageView>,
+    pub video: Option<Entity<VideoView>>,
+    fetching: bool,
     pub content: Content,
     pub rows: Vec<Row>,
     tokens: Vec<Vec<(Range<usize>, Token)>>,
@@ -616,6 +630,8 @@ impl Editor {
             full,
             focus,
             viewer,
+            video: None,
+            fetching: false,
             content: Content::Loading,
             rows: Vec::new(),
             tokens: Vec::new(),
@@ -1200,9 +1216,56 @@ impl Editor {
                     return;
                 }
                 editor.apply(loaded, tokens, outline, hidden, cx);
-                if editor.content == Content::Image {
-                    editor.fetch_image(cx);
+                match editor.content {
+                    Content::Image => editor.fetch_image(cx),
+                    Content::Video if editor.backend.is_remote() => editor.fetch_video(cx),
+                    Content::Video => editor.open_video(cx),
+                    _ => {}
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn open_video(&mut self, cx: &mut Context<Self>) {
+        let modified = std::fs::metadata(&self.full).and_then(|meta| meta.modified()).ok();
+        if self.video.as_ref().is_some_and(|video| video.read(cx).shows(&self.full, modified)) {
+            return;
+        }
+        let (full, focus) = (self.full.clone(), self.focus.clone());
+        self.video = Some(cx.new(|cx| VideoView::new(&full, Some(focus), cx)));
+        cx.notify();
+    }
+
+    fn fetch_video(&mut self, cx: &mut Context<Self>) {
+        if self.video.is_some() || self.fetching {
+            return;
+        }
+        let (key, root, path) = match source(&self.backend, &self.path, cx) {
+            Ok((Backend::Remote { key, root }, path)) => (key, root, path),
+            Ok(_) => return,
+            Err(reason) => {
+                self.content = Content::Refused(reason);
+                return cx.notify();
+            }
+        };
+        self.fetching = true;
+        let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let progress = crate::store::begin_progress(format!("downloading {name}"), cx);
+        let fetched = crate::uplink::files::download_media(key, &root, &path, u64::MAX, cx);
+        cx.spawn(async move |this, cx| {
+            let file = fetched.await;
+            cx.update(|cx| crate::store::finish_progress(progress, cx));
+            let _ = this.update(cx, |editor, cx| {
+                editor.fetching = false;
+                match file {
+                    Some(file) => {
+                        editor.full = file;
+                        editor.open_video(cx);
+                    }
+                    None => editor.content = Content::Refused("could not load the video".into()),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1216,7 +1279,7 @@ impl Editor {
         if self.full.starts_with(&cache) {
             return;
         }
-        let fetched = crate::uplink::files::download_image(key, &root, &path, u64::MAX, cx);
+        let fetched = crate::uplink::files::download_media(key, &root, &path, u64::MAX, cx);
         cx.spawn(async move |this, cx| {
             if let Some(file) = fetched.await {
                 let _ = this.update(cx, |editor, cx| {
@@ -1252,7 +1315,10 @@ impl Editor {
                 self.redo = saved.redo;
             }
         }
-        self.content = loaded.content;
+        self.content = match loaded.content {
+            Content::Binary(_) if self.commit.is_none() && is_video(Path::new(&self.path)) => Content::Video,
+            content => content,
+        };
         self.rows = loaded.rows;
         self.rewrap();
         self.tokens = tokens;

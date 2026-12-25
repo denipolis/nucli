@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, Styled,
-    StyledImage, Task, WeakEntity, Window, div, img, px,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    Styled, StyledImage, Task, WeakEntity, Window, div, img, px,
 };
 
 use crate::chat_text::{Code, Paint, Runs, Tabs, code_tokens, colored};
@@ -13,6 +13,7 @@ use crate::session::Session;
 use crate::uplink::files;
 use crate::uplink::protocol::{Request, Response};
 use crate::uplink::wire::Key;
+use crate::video_view::{VideoView, clock};
 use crate::{icons, ui};
 
 const LINES: usize = 16;
@@ -34,6 +35,12 @@ pub fn file(path: PathBuf, line: Option<usize>, remote: Option<Key>, cx: &mut Ap
             None => local_picture(path.clone(), cx),
         };
         return image_preview(path, read, cx);
+    }
+    if crate::video::is_video(&path) {
+        return match remote {
+            Some(_) => image_preview(path, Task::ready(Err("the video loads when it opens".into())), cx),
+            None => cx.new(|cx| VideoPreview::new(path, cx)).into(),
+        };
     }
     let read = match remote {
         Some(key) => remote_excerpt(key, &path, line, cx),
@@ -89,7 +96,7 @@ fn remote_picture(key: Key, path: &Path, cx: &mut App) -> Task<Result<Picture, S
         Ok(source) => source,
         Err(reason) => return Task::ready(Err(reason)),
     };
-    let fetched = files::download_image(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
+    let fetched = files::download_media(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
     cx.background_executor().spawn(async move {
         let file = fetched.await.ok_or("could not load the image")?;
         let picture = crate::messages::picture_file(&file);
@@ -281,6 +288,46 @@ impl Render for ImagePreview {
                     .child(format!("{width}×{height}"))
                     .child(div().flex_1())
                     .when(self.path.is_none(), |this| this.child(format!("{} open {}", icons::OPEN, icons::CLICK)))
+            }))
+    }
+}
+
+pub struct VideoPreview {
+    path: PathBuf,
+    video: Entity<VideoView>,
+}
+
+impl VideoPreview {
+    fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let video = cx.new(|cx| VideoView::new(&path, None, cx));
+        cx.observe(&video, |_, _, cx| cx.notify()).detach();
+        VideoPreview { path, video }
+    }
+}
+
+impl Render for VideoPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = ui::theme(cx);
+        let video = self.video.read(cx);
+        let details = video.details();
+        let (width, height) = details.map_or((IMAGE_WIDTH, IMAGE_HEIGHT), |details| fit(details.width, details.height));
+        let body = match video.error() {
+            Some(reason) => div().text_color(theme.faint).child(reason.to_string()),
+            None => div().w(px(width)).h(px(height)).child(self.video.clone()),
+        };
+        frame(cx)
+            .w(px(width.max(IMAGE_WIDTH / 2.0) + 14.0))
+            .child(header(&self.path, None, cx))
+            .child(div().p(px(6.0)).child(body))
+            .children(details.map(|details| {
+                div()
+                    .flex()
+                    .px(px(6.0))
+                    .pb(px(4.0))
+                    .text_color(theme.faint)
+                    .child(format!("{}×{}", details.width, details.height))
+                    .child(div().flex_1())
+                    .child(clock(details.duration))
             }))
     }
 }

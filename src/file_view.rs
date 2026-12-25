@@ -1440,6 +1440,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
     let theme = ui::theme(cx);
     let content = editor.read(cx).content.clone();
     let full = editor.read(cx).full.clone();
+    let video = editor.read(cx).video.clone();
     let local = !editor.read(cx).backend.is_remote();
     match content {
         Content::Image => {
@@ -1447,6 +1448,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
             viewer.update(cx, |viewer, _| viewer.show(&full));
             viewer.into_any_element()
         }
+        Content::Video if video.is_some() => div().size_full().children(video).into_any_element(),
         Content::Binary(bytes) => div()
             .id("binary")
             .size_full()
@@ -1485,7 +1487,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
             .text_color(theme.faint)
             .child(reason)
             .into_any_element(),
-        Content::Loading => div()
+        Content::Loading | Content::Video => div()
             .size_full()
             .flex()
             .items_center()
@@ -1587,7 +1589,7 @@ fn group_view(
     };
     let focused = project.focused_index().is_some_and(|index| project.groups[index].id == id);
     let editor = editor_for(view, &project.path, &active, cx);
-    let tracks_itself = matches!(editor.read(cx).content, Content::Text | Content::Image);
+    let tracks_itself = editor.read(cx).content.tracks_focus();
     let focus = editor.read(cx).focus.clone();
     let chips = crate::statusbar::every_pane(cx).then(|| crate::statusbar::file_row(&editor, window, cx)).flatten();
     let (drop_project, drop_group, move_group, focus_id) =
