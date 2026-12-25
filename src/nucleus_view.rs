@@ -735,26 +735,13 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
     let mut placed_keys = Vec::new();
     let wanted = view.flash.note.as_ref().filter(|_| view.flash.scroll).map(|(name, _)| name.clone());
     let [left_scroll, right_scroll] = &view.flash.columns;
-    let float = |note: &Note, at: gpui::Point<gpui::Pixels>, card: AnyElement| {
-        let x = at.x.min(area.width - width).max(px(0.0));
-        let y = at.y.min(area.height - px(40.0)).max(px(0.0));
-        div()
-            .id(SharedString::from(format!("note-placed-{}", note.name)))
-            .absolute()
-            .left(x)
-            .top(y)
-            .w(width)
-            .max_h(area.height - y)
-            .overflow_y_scroll()
-            .occlude()
-            .child(card)
-    };
+    let float = |note: &Note, at, born, card| float_note(&note.name, at, area, width, born, card);
     for note in shown {
         let card = note_card(view, state, note, window, cx);
         let key = SharedString::from(note.name.clone());
         match position(note) {
             Some(at) => {
-                placed.push(float(note, at, card).into_any_element());
+                placed.push((note, at, card));
                 placed_keys.push(key);
             }
             None => {
@@ -786,7 +773,10 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
             Some(pose) => {
                 let card = note_card(view, state, &note, window, cx);
                 match position(&note) {
-                    Some(at) => leaving.push(pose.show(float(&note, at, card), px(0.0)).into_any_element()),
+                    Some(at) => {
+                        let card = pose.show(div().child(card), px(0.0)).into_any_element();
+                        leaving.push(float(&note, at, None, card));
+                    }
                     None => {
                         let column = if to_left { &mut left } else { &mut right };
                         column.insert(above[side].min(column.len()), pose.over(card).into_any_element());
@@ -799,16 +789,60 @@ fn notes(view: &WorkspaceView, state: &Workspace, window: &mut Window, cx: &mut 
     let placed = placed
         .into_iter()
         .enumerate()
-        .map(|(index, note)| match arrived.born(index) {
-            Some(born) => motion::born(div(), Some(born), motion::BASE, px(0.0)).child(note).into_any_element(),
-            None => note,
-        })
+        .map(|(index, (note, at, card))| float(note, at, arrived.born(index), card))
         .chain(leaving)
         .collect();
     Notes {
         left: gutter("nucleus-notes-left", width, left, &left_scroll),
         right: gutter("nucleus-notes-right", width, right, &right_scroll),
         placed,
+    }
+}
+
+fn float_note(
+    name: &str,
+    at: gpui::Point<gpui::Pixels>,
+    area: gpui::Size<gpui::Pixels>,
+    width: gpui::Pixels,
+    born: Option<std::time::Instant>,
+    card: AnyElement,
+) -> AnyElement {
+    let x = at.x.min(area.width - width).max(px(0.0));
+    let y = at.y.min(area.height - px(40.0)).max(px(0.0));
+    div()
+        .id(SharedString::from(format!("note-placed-{name}")))
+        .absolute()
+        .left(x)
+        .top(y)
+        .w(width)
+        .max_h(area.height - y)
+        .overflow_y_scroll()
+        .occlude()
+        .child(motion::born(div(), born, motion::BASE, px(0.0)).child(card))
+        .into_any_element()
+}
+
+#[cfg(test)]
+struct Placed(Option<std::time::Instant>);
+
+#[cfg(test)]
+impl gpui::Render for Placed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let area = gpui::size(px(800.0), px(600.0));
+        let card = div().h(px(50.0)).w_full().debug_selector(|| "card".into()).into_any_element();
+        let note = float_note("sample", gpui::point(px(120.0), px(80.0)), area, px(300.0), self.0, card);
+        div().relative().flex().w(area.width).h(area.height).child(div().flex_1()).child(note)
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_note_that_arrives_placed_stays_where_it_was_put(cx: &mut gpui::TestAppContext) {
+    for born in [None, Some(std::time::Instant::now())] {
+        let (_, window) = cx.add_window_view(|_, _| Placed(born));
+        window.run_until_parked();
+        let card = window.debug_bounds("card").map(|card| card.origin);
+        assert_eq!(card, Some(gpui::point(px(120.0), px(80.0))), "arriving: {}", born.is_some());
     }
 }
 
