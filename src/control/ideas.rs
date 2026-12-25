@@ -487,8 +487,8 @@ pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
 
 pub(super) fn assigned_line(idea: &str, read: bool) -> String {
     let result = match read {
-        true => "Your last message of a turn is recorded as its result: start it with one sentence of at most 120 characters that says the outcome.".to_string(),
-        false => format!("Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<one sentence, at most 120 characters>'`."),
+        true => "Your last message of a turn is recorded as its result: start it with one sentence of at most 120 characters that tells the user what changed for them, without branch names, commits or file names.".to_string(),
+        false => format!("Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<what changed for the user, at most 120 characters, no branches or commits>'`."),
     };
     format!(
         "[nucli] idea {idea} is assigned to you. {result} A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."

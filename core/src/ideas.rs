@@ -137,7 +137,7 @@ pub struct Entry {
 pub const SUMMARY_LIMIT: usize = 120;
 
 pub fn long_content(text: &str) -> bool {
-    text.chars().count() > 1500 || text.lines().count() > 16
+    text.chars().count() > 240 || text.lines().count() > 3
 }
 
 pub fn preview(text: &str, summary: &str) -> String {
@@ -250,15 +250,11 @@ mod tests {
 
     #[test]
     fn only_long_content_needs_a_preview() {
-        assert!(!long_content(
-            "Done. The sample report opens in the viewer and shows every row; the example chart below uses the same data."
-        ));
-        assert!(!long_content(&"A verified check and its result. ".repeat(20)));
-        assert!(!long_content(&"- Check passed\n".repeat(8)));
-        assert!(!long_content(&"é".repeat(1500)));
-        assert!(!long_content(&"Line\n".repeat(16)));
-        assert!(long_content(&"é".repeat(1501)));
-        assert!(long_content(&"Line\n".repeat(17)));
+        assert!(!long_content("Done. The sample report opens in the viewer and shows every row."));
+        assert!(!long_content(&"é".repeat(240)));
+        assert!(!long_content("One\nTwo\nThree"));
+        assert!(long_content(&"é".repeat(241)));
+        assert!(long_content("One\nTwo\nThree\nFour"));
     }
 
     #[test]
