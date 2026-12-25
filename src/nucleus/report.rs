@@ -347,7 +347,8 @@ mod tests {
     fn keeps_the_report_out_of_the_chat_line() {
         let line = format!("[nucli] tab ab (docs): Claude finished. Skill: x.{MARK} (data):\n> Done.");
         let asks = "[nucli] tab cd (site): Claude is waiting. See it with `nucli screen cd`. Skill: x.";
-        let shown = crate::chat_text::event_text(&format!("{line}\n{asks}")).unwrap();
-        assert_eq!(shown, "tab ab (docs): Claude finished.\ntab cd (site): Claude is waiting.");
+        let shown = crate::chat_text::event(&format!("{line}\n{asks}")).unwrap();
+        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["docs finished", "site is waiting"]);
     }
 }

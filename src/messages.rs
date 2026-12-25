@@ -704,6 +704,12 @@ impl Log {
         true
     }
 
+    fn shell_failed(&mut self, failed: bool) {
+        if let Some(last) = self.messages.last_mut().filter(|last| last.role == Role::User) {
+            last.error = failed;
+        }
+    }
+
     fn user(&mut self, text: &str, images: Vec<Picture>) {
         let count = self.messages.len();
         self.say(Role::User, text);
@@ -1308,11 +1314,13 @@ pub(crate) fn codex_user_text(text: &str) -> Option<String> {
     .then_some(text)
 }
 
-pub(crate) fn codex_shell_command(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn codex_shell_command(text: &str) -> Option<(&str, &str, bool)> {
     let record = tag(text, "user_shell_command").filter(|_| text.trim_start().starts_with("<user_shell_command>"))?;
     let command = tag(record, "command").unwrap_or_default();
     let result = tag(record, "result").unwrap_or_default();
-    Some((command, result.split_once("Output:").map_or("", |(_, output)| output)))
+    let (head, output) = result.split_once("Output:").unwrap_or((result, ""));
+    let code = head.lines().find_map(|line| line.trim().strip_prefix("Exit code:"));
+    Some((command, output, code.is_some_and(|code| code.trim() != "0")))
 }
 
 fn codex_event(payload: &Value, log: &mut Log) {
@@ -1480,9 +1488,10 @@ fn codex(json: &Value, log: &mut Log) {
         (Some("message"), Some("user")) => {
             let text = codex_prompt(&payload["content"]);
             match codex_shell_command(&text) {
-                Some((command, output)) => {
+                Some((command, output, failed)) => {
                     log.say(Role::User, &format!("!{command}"));
                     log.attach(Command::Shell, output);
+                    log.shell_failed(failed);
                 }
                 None => {
                     codex_message(log, Role::User, &text, id, CodexSource::Response);
@@ -1586,6 +1595,7 @@ fn pi(json: &Value, log: &mut Log) {
             let bang = if message["excludeFromContext"] == true { "!!" } else { "!" };
             log.say(Role::User, &format!("{bang}{}", message["command"].as_str().unwrap_or_default().trim()));
             log.attach(Command::Shell, message["output"].as_str().unwrap_or_default());
+            log.shell_failed(message["exitCode"].as_i64().is_some_and(|code| code != 0));
         }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
@@ -2753,7 +2763,7 @@ mod tests {
         ];
         let pi = [
             r#"{"type":"message","message":{"role":"bashExecution","command":"ls","output":"a\nb\n","exitCode":0,"excludeFromContext":false}}"#,
-            r#"{"type":"message","message":{"role":"bashExecution","command":"pwd","output":"/w","exitCode":0,"excludeFromContext":true}}"#,
+            r#"{"type":"message","message":{"role":"bashExecution","command":"pwd","output":"/w","exitCode":1,"excludeFromContext":true}}"#,
         ];
         let codex = [
             r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"shell-1","command":["/bin/zsh","-lc","git status"],"source":"user_shell","status":"completed","aggregated_output":" M a.rs\n","exit_code":0}}}"#,
@@ -2776,6 +2786,7 @@ mod tests {
             ]
         );
         let pi = parse(Format::Pi, pi.into_iter());
+        assert_eq!(pi.iter().map(|message| message.error).collect::<Vec<_>>(), [false, true]);
         assert_eq!(
             shown(&pi),
             vec![

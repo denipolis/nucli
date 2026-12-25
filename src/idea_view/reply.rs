@@ -9,7 +9,7 @@ use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, nucleus, ui};
 
-const OPENING: &str = "In reply to ";
+pub(crate) const OPENING: &str = "In reply to ";
 pub(crate) const PREVIEW: &str = "agent activity: ";
 
 pub(crate) fn is_reply(line: &str) -> bool {

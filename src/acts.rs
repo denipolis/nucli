@@ -28,6 +28,7 @@ pub struct Act {
     pub quiet: bool,
     pub subject: Subject,
     pub text: Option<String>,
+    pub about: Option<String>,
 }
 
 impl Act {
@@ -41,6 +42,7 @@ impl Act {
             quiet: false,
             subject: Subject::None,
             text: None,
+            about: None,
         }
     }
 
@@ -94,6 +96,8 @@ fn pieces(words: &str, subject: &Subject) -> Vec<Piece> {
 }
 
 pub fn line(acts: &[Act], outcome: Outcome) -> Vec<Piece> {
+    let quiet = acts.iter().all(|act| act.quiet);
+    let acts: Vec<&Act> = acts.iter().filter(|act| quiet || !act.quiet).collect();
     let Some(first) = acts.first() else { return Vec::new() };
     let same = acts.iter().all(|act| act.done == first.done && act.subject == first.subject);
     match outcome {
@@ -101,7 +105,7 @@ pub fn line(acts: &[Act], outcome: Outcome) -> Vec<Piece> {
         Outcome::Running | Outcome::Stopped => vec![Piece::Words(format!("Running {} steps…", acts.len()))],
         Outcome::Failed if same => pieces(&first.failed, &first.subject),
         Outcome::Failed => vec![Piece::Words(format!("Some of {} steps failed", acts.len()))],
-        Outcome::Done => summary(acts, 3),
+        Outcome::Done => pieces(&first.done, &first.subject),
     }
 }
 
@@ -127,30 +131,42 @@ fn told(group: &[&Act]) -> Vec<Vec<Piece>> {
     }
 }
 
-pub fn summary(acts: &[Act], most: usize) -> Vec<Piece> {
+pub type Item = (&'static str, Vec<Piece>);
+
+pub fn summary(acts: &[Act], most: usize, names: &Names) -> (Vec<Item>, usize) {
     let (quiet, loud): (Vec<_>, Vec<_>) = groups(acts).into_iter().partition(|group| group[0].quiet);
-    let (shown, mut hidden) = if loud.is_empty() { (quiet, 0) } else { (loud, quiet.len()) };
-    let parts: Vec<Vec<Piece>> = shown.iter().flat_map(|group| told(group)).collect();
-    hidden += parts.len().saturating_sub(most);
-    let mut line = Vec::new();
-    for (at, part) in parts.into_iter().take(most).enumerate() {
-        if at > 0 {
-            line.push(Piece::Words(", ".into()));
+    let (told_of, mut hidden) = if loud.is_empty() { (quiet, 0) } else { (loud, quiet.len()) };
+    let mut items: Vec<Item> = Vec::new();
+    let mut named: Vec<String> = Vec::new();
+    for (icon, line) in told_of.iter().flat_map(|group| told(group).into_iter().map(|line| (group[0].icon, line))) {
+        let name = line.iter().find_map(|piece| match piece {
+            Piece::Name(subject) => Some(names.find(subject).0),
+            Piece::Words(_) => None,
+        });
+        if items.len() == most || name.as_ref().is_some_and(|name| named.contains(name)) {
+            hidden += 1;
+            continue;
         }
-        line.extend(part.into_iter().enumerate().map(|(index, piece)| match piece {
-            Piece::Words(words) if at > 0 && index == 0 => Piece::Words(lowered(&words)),
-            other => other,
-        }));
+        named.extend(name);
+        items.push((icon, line));
     }
-    if hidden > 0 {
-        line.push(Piece::Words(format!(" +{hidden}")));
-    }
-    line
+    (items, hidden)
 }
 
-pub fn lowered(words: &str) -> String {
-    let mut letters = words.chars();
-    letters.next().map(|first| first.to_lowercase().chain(letters).collect()).unwrap_or_default()
+const SHORT: usize = 24;
+
+pub fn short(name: &str) -> String {
+    let name = name.rsplit_once(" · ").map_or(name, |(name, _)| name).trim();
+    if name.chars().count() <= SHORT {
+        return name.into();
+    }
+    if let Some((head, _)) = name.split_once(": ").filter(|(head, _)| (8..=SHORT).contains(&head.chars().count())) {
+        return head.into();
+    }
+    let cut: String = name.chars().take(SHORT).collect();
+    let whole = name.chars().nth(SHORT) == Some(' ');
+    let end = cut.rfind(' ').filter(|end| !whole && *end >= SHORT / 2).unwrap_or(cut.len());
+    format!("{}…", cut[..end].trim_end_matches([' ', ',', ':', '-']))
 }
 
 pub fn icon(acts: &[Act]) -> &'static str {
@@ -476,7 +492,16 @@ pub fn from_user(text: &str) -> (Vec<Act>, String) {
     let mut acts: Vec<Act> = Vec::new();
     let mut rest: Vec<&str> = Vec::new();
     let mut open = false;
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while let Some(&line) = lines.get(at) {
+        if let Some((act, next)) = reply(&lines, at) {
+            open = true;
+            acts.push(act);
+            at = next;
+            continue;
+        }
+        at += 1;
         match line.strip_prefix("[nucli] ") {
             Some(event) => match user_act(event) {
                 Some(act) => {
@@ -488,7 +513,7 @@ pub fn from_user(text: &str) -> (Vec<Act>, String) {
                     rest.push(line);
                 }
             },
-            None if open && !line.starts_with("> ") => {
+            None if open && (acts.last().is_some_and(|act| act.about.is_some()) || !line.starts_with("> ")) => {
                 if let Some(text) = acts.last_mut().and_then(|act| act.text.as_mut()) {
                     text.push('\n');
                     text.push_str(line);
@@ -504,6 +529,25 @@ pub fn from_user(text: &str) -> (Vec<Act>, String) {
         *text = unhinted(text.trim_end()).to_string();
     }
     (acts, rest.join("\n"))
+}
+
+fn reply(lines: &[&str], at: usize) -> Option<(Act, usize)> {
+    let item = lines[at].strip_prefix(crate::idea_view::OPENING)?;
+    let end = (at..lines.len())
+        .take_while(|&end| end == at || !lines[end].starts_with("[nucli] "))
+        .find(|&end| lines[end].contains(" on idea ") && lines.get(end + 1).is_some_and(|next| next.is_empty()))?;
+    let (last, idea) = lines[end].rsplit_once(" on idea ")?;
+    if idea.is_empty() || idea.contains(' ') {
+        return None;
+    }
+    let about = match end == at {
+        true => item.rsplit_once(" on idea ")?.0.to_string(),
+        false => [&[item], &lines[at + 1..end], &[last]].concat().join("\n"),
+    };
+    let first = lines.get(end + 2)?;
+    let mut act = mine(icons::REPLY, "Replied on {}").idea(idea).saying(*first);
+    act.about = Some(about);
+    act.text.is_some().then_some((act, end + 3))
 }
 
 fn unhinted(text: &str) -> &str {
@@ -548,7 +592,7 @@ fn user_act(event: &str) -> Option<Act> {
         let (_, rest) = rest.split_once(' ')?;
         return match rest.strip_prefix("declined by the user: ") {
             Some(reason) => Some(mine(icons::CROSS, "Declined the changes").saying(reason)),
-            None => Some(mine(icons::CHECK, "Approved the changes").saying(rest.strip_prefix("approved by the user")?)),
+            None => rest.starts_with("approved by the user").then(|| mine(icons::CHECK, "Approved the changes")),
         };
     }
     let (verb, rest) = event.strip_prefix("the user ")?.split_once(' ')?;
@@ -625,14 +669,14 @@ impl Names {
             Subject::None => (String::new(), None),
             Subject::Named(name) => {
                 let known = self.ideas.iter().find(|(_, title, _)| title == name);
-                (format!("\"{name}\""), known.map(|(id, _, _)| Open::Idea(id.clone())))
+                (name.clone(), known.map(|(id, _, _)| Open::Idea(id.clone())))
             }
             Subject::Idea(id, told) => match self.ideas.iter().find(|(known, _, _)| known == id) {
-                Some((id, title, _)) => (format!("\"{title}\""), Some(Open::Idea(id.clone()))),
+                Some((id, title, _)) => (title.to_string(), Some(Open::Idea(id.clone()))),
                 None => match told {
-                    Some(title) => (format!("\"{title}\""), None),
+                    Some(title) => (title.to_string(), None),
                     None if coded(id) => ("an idea".into(), None),
-                    None => (format!("\"{id}\""), None),
+                    None => (id.clone(), None),
                 },
             },
             Subject::Tab(id) => {
@@ -645,10 +689,8 @@ impl Names {
                     !id.is_empty() && tab.as_deref().is_some_and(|tab| tab.starts_with(id.as_str()))
                 };
                 match (self.ideas.iter().find(own), live) {
-                    (Some((idea, title, _)), _) => {
-                        (format!("\"{title}\""), open.or_else(|| Some(Open::Idea(idea.clone()))))
-                    }
-                    (None, Some((_, title))) => (format!("\"{title}\""), open),
+                    (Some((idea, title, _)), _) => (title.to_string(), open.or_else(|| Some(Open::Idea(idea.clone())))),
+                    (None, Some((_, title))) => (title.to_string(), open),
                     (None, None) => ("an agent".into(), None),
                 }
             }
@@ -660,7 +702,7 @@ impl Names {
         let Some(word) = text.split(|letter: char| !letter.is_ascii_alphanumeric()).find(id) else {
             return text.into();
         };
-        let (name, _) = self.find(&Subject::Tab(word.into()));
+        let name = short(&self.find(&Subject::Tab(word.into())).0);
         let text = text.replace(&format!("Tab {word}"), &name).replace(word, &name);
         key(&text)
     }

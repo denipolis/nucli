@@ -45,7 +45,7 @@ impl AgentView {
     }
 
     pub fn row_of(&self, index: usize) -> Option<usize> {
-        self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index))
+        self.rows.iter().position(|row| row.end() > index)
     }
 }
 
@@ -179,7 +179,9 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             queue: false,
             pending_label: None,
             last: messages.len().saturating_sub(1),
+            messages: &messages,
             opened: &opened,
+            folded: &expanded,
             edits: &edits,
             subagents: &subagents,
             replies: true,

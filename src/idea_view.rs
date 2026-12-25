@@ -17,7 +17,7 @@ use crate::session::Activity;
 use crate::store::Workspace;
 use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, spinner, ui};
-pub(crate) use reply::{PREVIEW, Reply, has_reply, is_reply};
+pub(crate) use reply::{OPENING, PREVIEW, Reply, has_reply, is_reply};
 
 pub fn of_note<'a>(state: &'a Workspace, note: &Note) -> Option<&'a Idea> {
     crate::ideas::of_note(&state.nucleus.ideas, &note.name)

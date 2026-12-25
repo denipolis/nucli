@@ -9,6 +9,7 @@ use gpui::{
     UnderlineStyle, WeakEntity, Window, div, px,
 };
 
+use crate::acts::Act;
 use crate::highlight::Token;
 use crate::messages::{Command, Message, Picture, Role, bare, command};
 use crate::session::{Session, SessionEvent};
@@ -243,19 +244,62 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 
 pub type Shown = (Line, String, Vec<Swap>);
 
-pub fn event_text(text: &str) -> Option<String> {
-    text.starts_with("[nucli]").then(|| {
-        let (_, text) = crate::acts::from_user(text);
-        let lines = crate::nucleus::report::headlines(&text).map(|line| {
-            let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
-            let line = line.split(" See it with `nucli ").next().unwrap_or(line);
-            match line.split_once(crate::nucleus::report::MARK) {
-                Some((head, _)) => head.split(" Skill: ").next().unwrap_or(head),
-                None => line,
-            }
-        });
-        lines.collect::<Vec<_>>().join("\n")
-    })
+pub struct EventLine {
+    pub text: String,
+    pub tab: Option<(String, String)>,
+}
+
+pub struct Event {
+    pub acts: Vec<Act>,
+    pub lines: Vec<EventLine>,
+    pub acts_first: bool,
+}
+
+impl Event {
+    pub fn said(&self) -> impl Iterator<Item = (usize, &Act, &str)> {
+        let mut next = self.lines.len();
+        self.acts.iter().filter_map(move |act| {
+            let text = act.text.as_deref()?;
+            let first = next;
+            next += text.lines().count();
+            Some((first, act, text))
+        })
+    }
+}
+
+pub fn event(text: &str) -> Option<Event> {
+    let told = text.starts_with("[nucli]");
+    if !told && !crate::idea_view::is_reply(text) {
+        return None;
+    }
+    let (acts, rest) = crate::acts::from_user(text);
+    if !told && acts.is_empty() {
+        return None;
+    }
+    let lines = crate::nucleus::report::headlines(&rest).map(event_line).filter(|line| !line.text.is_empty()).collect();
+    Some(Event { acts_first: text.lines().next() != rest.lines().next(), acts, lines })
+}
+
+fn event_line(line: &str) -> EventLine {
+    let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
+    let line = line.split(" See it with `nucli ").next().unwrap_or(line);
+    let line = match line.split_once(crate::nucleus::report::MARK) {
+        Some((head, _)) => head.split(" Skill: ").next().unwrap_or(head),
+        None => line,
+    };
+    let about_tab = || {
+        let (id, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
+        let (title, rest) = rest.split_once("): ")?;
+        (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
+    };
+    let Some((id, title, rest)) = about_tab() else { return EventLine { text: line.to_string(), tab: None } };
+    let name = crate::acts::short(title);
+    let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
+    let text = match did.filter(|at| !rest[..*at].contains(['.', ','])) {
+        Some(at) => format!("{name}{}", &rest[at..]),
+        None => format!("{name}: {rest}"),
+    };
+    EventLine { text, tab: Some((id.to_string(), title.to_string())) }
 }
 
 pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
@@ -263,12 +307,19 @@ pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
         return rendered(&message.text, 0, links);
     }
     let slash = command(&message.text) == Some(Command::Slash);
-    if let Some(event) = event_text(&message.text) {
-        if event.is_empty() {
-            return Vec::new();
-        }
-        let (text, swaps) = display(&event, links);
-        return vec![((0, 0), text, swaps)];
+    if let Some(event) = event(&message.text) {
+        let said = event.said().flat_map(|(_, _, text)| text.lines()).map(|line| quoted(line).unwrap_or(line));
+        return event
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .chain(said)
+            .enumerate()
+            .map(|(at, line)| {
+                let (text, swaps) = display(line, links);
+                ((at, 0), text, swaps)
+            })
+            .collect();
     }
     let mut out: Vec<Shown> = bare(&message.text)
         .lines()
@@ -846,11 +897,26 @@ mod tests {
     }
 
     #[test]
-    fn copies_the_tab_id_at_its_displayed_offset_in_an_event() {
-        let event = Message::new(Role::User, "[nucli] tab 1234abcd (task): done. See it with `nucli read 1234abcd`.");
-        let from = Spot { offset: 4, ..Spot::default() };
-        let to = Spot { offset: 12, ..Spot::default() };
-        assert_eq!(copied(&[event], &HashMap::new(), from, to), "1234abcd");
+    fn copies_an_event_and_the_words_of_the_user_at_their_displayed_offsets() {
+        let event = Message::new(
+            Role::User,
+            "[nucli] tab 1234abcd (Rake): done. See it with `nucli read 1234abcd`.\n[nucli] idea soil: the user answered question bed: The north one\nand the pond",
+        );
+        assert_eq!(
+            texts(&event),
+            vec![
+                ((0, 0), "Rake: done".to_string()),
+                ((1, 0), "The north one".to_string()),
+                ((2, 0), "and the pond".to_string())
+            ]
+        );
+        let from = Spot { offset: 6, ..Spot::default() };
+        let to = Spot { line: 1, offset: 3, ..Spot::default() };
+        assert_eq!(copied(&[event], &HashMap::new(), from, to), "done\nThe");
+        let reply = Message::new(Role::User, "In reply to question: Which bed? on idea soil\n\n> old\nThe north one");
+        assert_eq!(texts(&reply), vec![((0, 0), "old".to_string()), ((1, 0), "The north one".to_string())]);
+        let typed = Message::new(Role::User, "In reply to your note\n\nyes");
+        assert_eq!(texts(&typed).len(), 3);
     }
 
     #[test]

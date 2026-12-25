@@ -366,7 +366,7 @@ fn codex_meta(path: &Path, modified: SystemTime) -> Meta {
             }
             Some("response_item") if shell.is_none() && payload["type"] == "message" && payload["role"] == "user" => {
                 shell = payload["content"].as_array().into_iter().flatten().find_map(|part| {
-                    let (command, _) = crate::messages::codex_shell_command(part["text"].as_str()?)?;
+                    let (command, ..) = crate::messages::codex_shell_command(part["text"].as_str()?)?;
                     if command.is_empty() {
                         return None;
                     }

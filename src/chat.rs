@@ -758,13 +758,23 @@ impl Chat {
     fn toggle_message(&mut self, index: usize) {
         let row = match &self.agent {
             Some(agent) => agent.row_of(index),
-            None => self.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == index)),
+            None => self.rows.iter().position(|row| row.end() > index),
         };
         let Some(row) = row else {
             return;
         };
         self.toggle_call(index, row);
         self.entering.start(enter::Part::Message(index));
+    }
+
+    fn fold_output(&mut self, index: usize) {
+        let row = match &self.agent {
+            Some(agent) => agent.row_of(index),
+            None => self.rows.iter().position(|row| row.end() > index),
+        };
+        if let Some(row) = row {
+            self.toggle(index, row);
+        }
     }
 
     fn prompt_rows(&self) -> Vec<usize> {
@@ -1446,6 +1456,9 @@ impl Session {
         let Some(spot) = self.view.find.as_ref().and_then(|find| self.chat.found.get(find.current)) else { return };
         let row = self.chat.rows.iter().position(|row| matches!(row, Row::Message(at) if *at == spot.message));
         if let (Some(row), Some(list)) = (row, &self.chat.list) {
+            if self.chat.expanded.remove(&spot.message) {
+                list.remeasure_items(row..row + 1);
+            }
             list.scroll_to_reveal_item(row);
         }
     }
@@ -2502,7 +2515,9 @@ pub struct Look<'a> {
     pub queue: bool,
     pub pending_label: Option<&'static str>,
     pub last: usize,
+    pub messages: &'a [Message],
     pub opened: &'a HashSet<usize>,
+    pub folded: &'a HashSet<usize>,
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
     pub replies: bool,
@@ -2686,41 +2701,12 @@ fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::T
         )
 }
 
-fn acted(message: &Message, call: &Call, index: usize, row: usize, look: &Look) -> gpui::Div {
-    let running = call.done < call.count && index >= look.live;
-    let more = act_view::more(call);
-    let open = more && look.opened.contains(&index);
-    let session = look.paint.session.clone();
-    let header = act_view::header(call, index, running.then_some(message.at), look)
-        .id(SharedString::from(format!("chat-call-{index}")))
-        .max_w_full()
-        .px(px(6.0))
-        .tooltip(ui::tooltip(act_view::command(call)))
-        .when(more, |this| {
-            this.child(act_view::chevron(open, look)).hover(|style| style.bg(look.theme.hover)).on_click(
-                move |_, _, cx| {
-                    let _ = session.update(cx, |session, cx| {
-                        session.chat.toggle_call(index, row);
-                        cx.notify();
-                    });
-                },
-            )
-        });
-    let body = open.then(|| {
-        crate::motion::born(div(), look.entering.born(enter::Part::Call(index)), crate::motion::BASE, px(0.0))
-            .w_full()
-            .px(px(6.0))
-            .child(act_view::details(call, index, look))
-    });
-    let why = act_view::why(call, look).filter(|_| !running);
-    div().w_full().flex().flex_col().items_start().child(header).children(why).children(body)
-}
-
 fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement {
     let theme = look.theme;
     let call = message.call.clone().unwrap_or_default();
     if !call.acts.is_empty() {
-        return div().pt(px(4.0)).child(acted(message, &call, index, row, look)).into_any_element();
+        let label = act_view::label(&[(index, &call)], look);
+        return div().px(px(14.0)).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
     }
     let running = call.done < call.count && index >= look.live;
     let open = look.opened.contains(&index);
@@ -2959,7 +2945,7 @@ pub(crate) fn transcript(
 ) -> Vec<AnyElement> {
     let theme = ui::theme(cx);
     let runs = crate::chat_text::Runs::default();
-    let (opened, edits, links, tabs) = Default::default();
+    let (opened, folded, edits, links, tabs) = Default::default();
     let mut messages = messages.to_vec();
     messages.iter_mut().for_each(Message::lift);
     let placed = react::place(&crate::messages::turns(&messages));
@@ -2971,7 +2957,9 @@ pub(crate) fn transcript(
         queue: false,
         pending_label: None,
         last: usize::MAX,
+        messages: &messages,
         opened: &opened,
+        folded: &folded,
         edits: &edits,
         subagents: &[],
         entering: &Default::default(),
@@ -3005,7 +2993,7 @@ pub(crate) fn sample(
     theme: &crate::theme::Theme,
 ) -> Vec<AnyElement> {
     let runs = crate::chat_text::Runs::default();
-    let (opened, edits, links, tabs, code) = Default::default();
+    let (opened, folded, edits, links, tabs, code) = Default::default();
     let marks = Marks::default();
     let session = gpui::WeakEntity::new_invalid();
     let look = Look {
@@ -3015,7 +3003,9 @@ pub(crate) fn sample(
         queue: false,
         pending_label: None,
         last: usize::MAX,
+        messages,
         opened: &opened,
+        folded: &folded,
         edits: &edits,
         subagents: &[],
         entering: &Default::default(),
@@ -3081,7 +3071,9 @@ impl gpui::Render for ChatPreview {
             queue: false,
             pending_label: None,
             last: usize::MAX,
+            messages: &chat.messages,
             opened: &chat.opened,
+            folded: &chat.expanded,
             edits: &edits,
             subagents: &[],
             entering: &Default::default(),
@@ -3332,33 +3324,24 @@ pub fn tools(
     session: gpui::WeakEntity<Session>,
 ) -> AnyElement {
     let theme = look.theme;
-    let calls: Vec<&Call> = messages.iter().filter_map(|message| message.call.as_ref()).collect();
-    if let ([message], [call]) = (messages, calls.as_slice())
-        && !call.acts.is_empty()
-    {
-        return div().w_full().px(px(8.0)).pt(px(6.0)).child(acted(message, call, start, row, look)).into_any_element();
+    let all = messages.iter().enumerate().filter_map(|(at, message)| Some((start + at, message.call.as_ref()?)));
+    let (acting, others): (Vec<_>, Vec<_>) = all.partition(|(_, call)| !call.acts.is_empty());
+    let label = act_view::label(&acting, look).map(|label| div().px(px(6.0)).pt(px(6.0)).child(label));
+    if others.is_empty() {
+        return div().w_full().px(px(8.0)).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
     }
+    let calls: Vec<&Call> = others.iter().map(|(_, call)| *call).collect();
     let pending = calls.iter().any(|call| call.done < call.count);
     let live = start >= look.live && pending;
-    let acts: Vec<crate::acts::Act> = calls.iter().flat_map(|call| call.acts.iter().cloned()).collect();
-    let (acting, others): (Vec<&Call>, Vec<&Call>) = calls.iter().partition(|call| !call.acts.is_empty());
-    let failed = calls.iter().any(|call| call.failed || act_view::outcome(call, false) == crate::acts::Outcome::Failed);
     let (bullet, color) = match () {
         _ if live => (spinner::MARK, theme.accent),
-        _ if others.is_empty() && failed => (crate::acts::icon(&acts), theme.red),
-        _ if others.is_empty() => (crate::acts::icon(&acts), theme.muted),
-        _ if failed => ("●", theme.red),
+        _ if calls.iter().any(|call| call.failed) => ("●", theme.red),
         _ if !pending => ("●", theme.green),
         _ => ("●", theme.faint),
     };
     let single = calls.len() == 1 && calls[0].count == 1 && calls[0].server.is_none();
     let line = match calls.last() {
-        Some(call) if live && !call.acts.is_empty() => {
-            let line = crate::acts::line(&call.acts, act_view::outcome(call, call.done < call.count));
-            act_view::sentence(&format!("chat-tools-{start}"), &line, look)
-        }
         Some(call) if live || single => title(call, look),
-        _ if !acting.is_empty() => act_view::run(&format!("chat-tools-{start}"), &acting, &summary(&others), look),
         _ => div().text_color(theme.muted).child(summary(&calls)),
     };
     let added = calls.iter().map(|call| call.added).sum();
@@ -3366,7 +3349,7 @@ pub fn tools(
     let started = messages
         .iter()
         .rev()
-        .find(|message| message.call.as_ref().is_some_and(|call| call.done < call.count))
+        .find(|message| message.call.as_ref().is_some_and(|call| call.done < call.count && call.acts.is_empty()))
         .and_then(|message| message.at);
     let header = div()
         .id(SharedString::from(format!("chat-tools-{start}")))
@@ -3398,14 +3381,10 @@ pub fn tools(
             .pl(px(4.0))
             .border_l_1()
             .border_color(theme.border)
-            .children(messages.iter().enumerate().map(|(offset, message)| {
-                let born = look.entering.born(enter::Part::NewCall(start + offset));
-                crate::motion::born(div(), born, crate::motion::SLOW, px(0.0)).child(call(
-                    message,
-                    start + offset,
-                    row,
-                    look,
-                ))
+            .children(others.iter().map(|(index, _)| {
+                let born = look.entering.born(enter::Part::NewCall(*index));
+                let message = &messages[*index - start];
+                crate::motion::born(div(), born, crate::motion::SLOW, px(0.0)).child(call(message, *index, row, look))
             }))
     });
     div()
@@ -3417,17 +3396,19 @@ pub fn tools(
                 .flex()
                 .flex_col()
                 .items_start()
-                .max_w(relative(if acting.is_empty() { 0.85 } else { 1.0 }))
+                .max_w(relative(0.85))
                 .child(header)
                 .children(step.map(|step| outcome(step, theme.faint).ml(px(6.0))))
                 .children(body),
         )
+        .children(label)
         .into_any_element()
 }
 
 pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
     let row = div().w_full().px(px(14.0)).flex();
+    let event = (message.role == Role::User).then(|| crate::chat_text::event(&message.text)).flatten();
     match message.role {
         Role::Tool => call(message, index, index, look),
         _ if message.text.starts_with("[Request interrupted by user") && message.call.is_none() => row
@@ -3470,100 +3451,14 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             .child(div().flex_none().child(message.text.trim_matches(['[', ']']).to_string()))
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
             .into_any_element(),
-        Role::User if message.text.starts_with("[nucli]") => {
-            let (acts, rest) = crate::acts::from_user(&message.text);
-            let first = message.text.lines().next() == rest.lines().next();
-            let text = crate::chat_text::event_text(&message.text).unwrap_or_default();
-            let line = row
-                .pt(px(10.0))
-                .justify_center()
-                .gap(px(6.0))
-                .text_color(theme.faint)
-                .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
-                .child(div().min_w_0().cursor(gpui::CursorStyle::IBeam).child(run(
-                    &text,
-                    Some((index, 0, 0)),
-                    false,
-                    &look.paint,
-                )));
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .when(!first, |this| this.flex_col_reverse())
-                .when(!text.is_empty(), |this| this.child(line))
-                .when(!acts.is_empty(), |this| this.child(act_view::by_user(&acts, index, look)))
-                .into_any_element()
-        }
+        Role::User if let Some(event) = event => event_row(event, message, index, pending, look),
         _ if message.text.is_empty() && !message.reactions.is_empty() && message.images.is_empty() => row
             .pt(px(12.0))
             .when(message.role == Role::User, |this| this.justify_end())
             .children(message.reactions.iter().map(|reaction| react_view::big(reaction.emoji, look)))
             .into_any_element(),
         Role::User if command(&message.text).is_some() => command_row(message, index, pending, look),
-        Role::User => {
-            let group = SharedString::from(format!("chat-message-{index}-{pending}"));
-            let total = message.text.lines().count();
-            let kept = look.options.fold(total);
-            let folded = kept.filter(|_| !look.opened.contains(&index));
-            let numbered: Vec<(usize, crate::messages::Picture)> = crate::chat_text::image_tags(&message.text)
-                .into_iter()
-                .map(|(_, number)| number)
-                .zip(message.images.iter().cloned())
-                .collect();
-            let paint = Paint { images: &numbered, ..look.paint.clone() };
-            let lines = message.text.lines().take(folded.unwrap_or(total)).enumerate().map(|(line, text)| {
-                let key = (!pending).then_some((index, line, 0));
-                let shown = match crate::chat_text::quoted(text) {
-                    Some(quote) => quote_line(run(quote, key, false, &paint), theme),
-                    None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
-                };
-                unfolded(shown, index, line, kept, look)
-            });
-            let fold = kept.filter(|_| !pending).map(|_| {
-                let session = look.paint.session.clone();
-                div()
-                    .id(SharedString::from(format!("chat-fold-{index}")))
-                    .pt(px(4.0))
-                    .text_color(theme.faint)
-                    .hover(|style| style.text_color(theme.accent))
-                    .cursor_pointer()
-                    .child(match folded {
-                        Some(kept) => format!("{} {} more lines", icons::CHEVRON_DOWN, total - kept),
-                        None => format!("{} show less", icons::CHEVRON_UP),
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        let _ = session.update(cx, |session, cx| {
-                            session.chat.toggle_message(index);
-                            cx.notify();
-                        });
-                    })
-            });
-            let images = pictures(message, index, look).map(|images| images.justify_end().pb(px(4.0)));
-            let bubble = div()
-                .min_w_0()
-                .px(px(12.0))
-                .py(px(6.0))
-                .bg(theme.selection)
-                .cursor(gpui::CursorStyle::IBeam)
-                .when(pending, |this| this.opacity(0.6))
-                .children(images)
-                .children(lines)
-                .children(fold);
-            let bubble = if pending { bubble } else { react_view::corner(bubble, true, index, look) };
-            row.pt(px(12.0))
-                .justify_end()
-                .gap(px(6.0))
-                .group(group.clone())
-                .when(!pending, |this| {
-                    this.child(react_view::beside(actions(message, index, false, group, look), true, index, look))
-                })
-                .when(pending, |this| this.children(waiting(index, look)))
-                .child(div().max_w(relative(0.8)).flex().justify_end().child(bubble))
-                .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
-                .into_any_element()
-        }
+        Role::User => own(message, &message.text, 0, None, index, pending, look),
         Role::Assistant => {
             let group = SharedString::from(format!("chat-message-{index}"));
             let source = look.replies.then(|| look.opened.contains(&index));
@@ -3573,7 +3468,9 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 .bg(theme.surface)
                 .cursor(gpui::CursorStyle::IBeam)
                 .child(markdown(&message.text, index, 0, &look.paint, true, source));
-            row.pt(px(12.0))
+            let ran = look.messages[..index.min(look.messages.len())].iter().rev();
+            let labeled = ran.map_while(|message| message.call.as_ref()).any(act_view::loud);
+            row.pt(px(if labeled { 0.0 } else { 12.0 }))
                 .gap(px(6.0))
                 .group(group.clone())
                 .child(
@@ -3590,6 +3487,137 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 .into_any_element()
         }
     }
+}
+
+fn event_row(
+    event: crate::chat_text::Event,
+    message: &Message,
+    index: usize,
+    pending: bool,
+    look: &Look,
+) -> AnyElement {
+    let theme = look.theme;
+    let lines = event.lines.iter().enumerate().map(|(line, told)| {
+        let text = run(&told.text, Some((index, line, 0)), false, &look.paint);
+        let text = div().id(SharedString::from(format!("chat-event-{index}-{line}"))).min_w_0().child(text);
+        let text = match &told.tab {
+            Some((id, title)) => match look.known.names.find(&crate::acts::Subject::Tab(id.clone())).1 {
+                Some(open) => act_view::link(text, open, title, look),
+                None => text.tooltip(ui::tooltip(title.clone())),
+            },
+            None => text.cursor(gpui::CursorStyle::IBeam),
+        };
+        div()
+            .w_full()
+            .px(px(14.0))
+            .pt(px(if line == 0 { 10.0 } else { 0.0 }))
+            .flex()
+            .justify_center()
+            .gap(px(6.0))
+            .text_color(theme.faint)
+            .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
+            .child(text)
+            .into_any_element()
+    });
+    let wordless: Vec<crate::acts::Act> = event.acts.iter().filter(|act| act.text.is_none()).cloned().collect();
+    let chip = (!wordless.is_empty()).then(|| act_view::by_user(&wordless, index, look).into_any_element());
+    let said = event.said().map(|(first, act, text)| {
+        let label = act_view::said(act, format!("chat-said-{index}-{first}"), look);
+        own(message, text, first, Some(label), index, pending, look)
+    });
+    let acts: Vec<AnyElement> = chip.into_iter().chain(said).collect();
+    let lines: Vec<AnyElement> = lines.collect();
+    let (above, below) = if event.acts_first { (acts, lines) } else { (lines, acts) };
+    div().w_full().flex().flex_col().children(above).children(below).into_any_element()
+}
+
+fn own(
+    message: &Message,
+    said: &str,
+    first: usize,
+    label: Option<gpui::Stateful<gpui::Div>>,
+    index: usize,
+    pending: bool,
+    look: &Look,
+) -> AnyElement {
+    let theme = look.theme;
+    let group = SharedString::from(format!("chat-message-{index}-{first}-{pending}"));
+    let total = said.lines().count();
+    let kept = look.options.fold(total);
+    let folded = kept.filter(|_| !look.opened.contains(&index));
+    let numbered: Vec<(usize, crate::messages::Picture)> = crate::chat_text::image_tags(&message.text)
+        .into_iter()
+        .map(|(_, number)| number)
+        .zip(message.images.iter().cloned())
+        .collect();
+    let paint = Paint { images: &numbered, ..look.paint.clone() };
+    let lines = said.lines().take(folded.unwrap_or(total)).enumerate().map(|(line, text)| {
+        let key = (!pending).then_some((index, first + line, 0));
+        let shown = match crate::chat_text::quoted(text) {
+            Some(quote) => quote_line(run(quote, key, false, &paint), theme),
+            None => div().min_h(px(4.0)).child(run(text, key, false, &paint)),
+        };
+        unfolded(shown, index, line, kept, look)
+    });
+    let fold = kept.filter(|_| !pending).map(|_| more_lines(index, first, folded, total, look));
+    let images = pictures(message, index, look).map(|images| images.justify_end().pb(px(4.0)));
+    let bubble = div()
+        .min_w_0()
+        .px(px(12.0))
+        .py(px(6.0))
+        .bg(theme.selection)
+        .cursor(gpui::CursorStyle::IBeam)
+        .when(pending, |this| this.opacity(0.6))
+        .children(images)
+        .children(lines)
+        .children(fold);
+    let told = message.text.starts_with("[nucli]");
+    let bubble = if pending || told { bubble } else { react_view::corner(bubble, true, index, look) };
+    let copied = Message { text: said.to_string(), ..Message::new(Role::User, "") };
+    div()
+        .w_full()
+        .px(px(14.0))
+        .pt(px(12.0))
+        .flex()
+        .justify_end()
+        .gap(px(6.0))
+        .group(group.clone())
+        .when(!pending && !told, |this| {
+            let actions = actions(&copied, index, false, group, look);
+            this.child(react_view::beside(actions, true, index, look))
+        })
+        .when(pending, |this| this.children(waiting(index, look)))
+        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().children(label).child(bubble))
+        .when(!pending && !told, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
+        .into_any_element()
+}
+
+fn more_lines(
+    index: usize,
+    first: usize,
+    folded: Option<usize>,
+    total: usize,
+    look: &Look,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = look.theme;
+    let session = look.paint.session.clone();
+    div()
+        .id(SharedString::from(format!("chat-fold-{index}-{first}")))
+        .pt(px(4.0))
+        .text_color(theme.faint)
+        .hover(|style| style.text_color(theme.accent))
+        .cursor_pointer()
+        .child(match folded {
+            Some(kept) => format!("{} {} more lines", icons::CHEVRON_DOWN, total - kept),
+            None => format!("{} show less", icons::CHEVRON_UP),
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            let _ = session.update(cx, |session, cx| {
+                session.chat.toggle_message(index);
+                cx.notify();
+            });
+        })
 }
 
 pub fn message_markdown(message: &Message) -> String {
@@ -3639,35 +3667,72 @@ fn waiting(index: usize, look: &Look) -> Vec<AnyElement> {
 fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
     let group = SharedString::from(format!("chat-message-{index}-{pending}"));
-    let glyph = (command(&message.text) == Some(Command::Shell))
-        .then(|| div().flex_none().text_color(theme.muted).child(icons::TERMINAL));
+    let shell = command(&message.text) == Some(Command::Shell);
+    let printed = !message.output.is_empty() && !pending;
+    let open = printed && !look.folded.contains(&index);
     let lines = bare(&message.text).lines().enumerate().map(|(line, text)| {
         div().min_h(px(4.0)).child(run(text, (!pending).then_some((index, line, 0)), false, &look.paint))
     });
-    let line = div()
+    let state = match () {
+        _ if message.error => Some(("failed", theme.red)),
+        _ if shell && !printed && !pending && index < look.last => Some(("no output", theme.faint)),
+        _ => None,
+    };
+    let session = look.paint.session.clone();
+    let strip = div()
+        .id(SharedString::from(format!("chat-command-{index}-{pending}")))
         .flex()
         .gap(px(8.0))
         .max_w_full()
-        .when(!pending, |this| this.child(actions(message, index, false, group.clone(), look).pt(px(0.0))))
-        .when(pending, |this| this.children(waiting(index, look)))
-        .children(glyph)
-        .child(
-            div()
-                .min_w_0()
-                .text_color(theme.text)
-                .cursor(gpui::CursorStyle::IBeam)
-                .when(pending, |this| this.opacity(0.6))
-                .children(lines),
-        );
-    let output = (!message.output.is_empty() && !pending).then(|| command_output(message, index, look));
+        .px(px(12.0))
+        .py(px(2.0))
+        .bg(act_view::own_tint(look))
+        .text_size(act_view::small(look))
+        .text_color(theme.text)
+        .when(pending, |this| this.opacity(0.6))
+        .when(shell, |this| {
+            let color = if message.error { theme.red } else { theme.muted };
+            this.child(div().flex_none().text_color(color).child(icons::TERMINAL))
+        })
+        .child(div().flex_1().min_w_0().cursor(gpui::CursorStyle::IBeam).children(lines))
+        .children(state.map(|(state, color)| div().flex_none().text_color(color).child(state)))
+        .when(printed, |this| {
+            let glyph = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
+            this.cursor_pointer()
+                .hover(|style| style.bg(theme.selection))
+                .child(div().flex_none().text_color(theme.faint).child(glyph))
+                .on_click(move |_, _, cx| {
+                    let _ = session.update(cx, |session, cx| {
+                        if session.chat.selection.ordered().is_none() {
+                            session.chat.fold_output(index);
+                            cx.notify();
+                        }
+                    });
+                })
+        });
+    let output = open.then(|| {
+        let born = look.entering.born(enter::Part::Run(index));
+        crate::motion::born(div(), born, crate::motion::BASE, px(0.0)).child(command_output(message, index, look))
+    });
     div()
         .w_full()
         .px(px(14.0))
         .pt(px(12.0))
         .flex()
         .justify_end()
-        .group(group)
-        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().child(line).children(output))
+        .gap(px(6.0))
+        .group(group.clone())
+        .when(!pending, |this| this.child(actions(message, index, false, group, look)))
+        .when(pending, |this| this.children(waiting(index, look)))
+        .child(
+            div()
+                .max_w(relative(0.8))
+                .min_w(px(if shell || printed { 200.0 } else { 0.0 }))
+                .flex()
+                .flex_col()
+                .child(strip)
+                .children(output),
+        )
         .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
 }
@@ -3692,33 +3757,13 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
             }))
             .into_any_element(),
     };
-    let session = look.paint.session.clone();
-    let fold = kept.map(|_| {
-        div()
-            .id(SharedString::from(format!("chat-fold-{index}")))
-            .pt(px(4.0))
-            .text_color(theme.faint)
-            .hover(|style| style.text_color(theme.accent))
-            .cursor_pointer()
-            .child(match folded {
-                Some(kept) => format!("{} {} more lines", icons::CHEVRON_DOWN, total - kept),
-                None => format!("{} show less", icons::CHEVRON_UP),
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
-                let _ = session.update(cx, |session, cx| {
-                    session.chat.toggle_message(index);
-                    cx.notify();
-                });
-            })
-    });
+    let fold = kept.map(|_| more_lines(index, first, folded, total, look));
     let group = SharedString::from(format!("chat-output-{index}"));
     let text = message.output.clone();
     div()
         .max_w_full()
-        .mt(px(4.0))
-        .px(px(8.0))
-        .py(px(4.0))
+        .px(px(12.0))
+        .py(px(6.0))
         .flex()
         .gap(px(8.0))
         .bg(theme.surface)
@@ -4723,7 +4768,9 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             queue: if sent.is_some_and(Sent::is_held) { edits_held } else { queue && !sending },
             pending_label: sent.and_then(Sent::pending_label),
             last: last_message,
+            messages: &messages,
             opened: &opened,
+            folded: &expanded,
             edits: &edits,
             subagents: &subagents,
             entering: &entering,

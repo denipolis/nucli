@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, relative,
+    AnyElement, App, ClipboardItem, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, px, relative,
 };
 
-use super::{Look, pane, running_for};
+use super::Look;
 use crate::acts::{self, Act, Names, Open, Outcome, Piece};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
@@ -14,7 +14,7 @@ use crate::{icons, spinner, ui};
 
 #[derive(Default)]
 pub struct Known {
-    names: Names,
+    pub names: Names,
     tabs: HashMap<String, Entity<Session>>,
 }
 
@@ -45,59 +45,91 @@ pub fn known(session: &Session, cx: &App) -> Known {
     Known { names, tabs }
 }
 
-fn name(at: usize, id: &str, subject: &acts::Subject, look: &Look) -> AnyElement {
+pub fn link(element: Stateful<Div>, open: Open, full: &str, look: &Look) -> Stateful<Div> {
     let theme = look.theme;
-    let (name, open) = look.known.names.find(subject);
-    let base = div().min_w_0().max_w(px(420.0)).truncate().text_color(theme.text).child(name);
-    let Some(open) = open else { return base.into_any_element() };
     let session = look.paint.session.clone();
     let tab = match &open {
         Open::Tab(id) => look.known.tabs.get(id).cloned(),
         Open::Idea(_) => None,
     };
-    base.id(SharedString::from(format!("{id}-name-{at}")))
+    element
         .cursor_pointer()
         .hover(|style| style.text_color(theme.accent).underline())
         .map(|this| match tab {
             Some(tab) => this.tooltip(move |_, cx| super::preview(&tab, cx)),
-            None => this.tooltip(ui::tooltip("Open card")),
+            None => this.tooltip(ui::tooltip(format!("Open card: {full}"))),
         })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let event = match &open {
                 Open::Tab(id) => SessionEvent::Watch(id.clone()),
                 Open::Idea(id) => SessionEvent::ShowIdea(id.clone()),
             };
-            let _ = session.update(cx, |_, cx| cx.emit(event));
+            let _ = session.update(cx, |session, cx| {
+                if session.chat.selection.ordered().is_none() {
+                    cx.emit(event);
+                }
+            });
         })
-        .into_any_element()
 }
 
-pub fn sentence(id: &str, pieces: &[Piece], look: &Look) -> Div {
-    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().text_color(look.theme.muted).children(
+fn name(id: String, subject: &acts::Subject, full: bool, color: Hsla, look: &Look) -> AnyElement {
+    let (title, open) = look.known.names.find(subject);
+    let shown = if full { title.clone() } else { acts::short(&title) };
+    let cut = shown != title;
+    let base = div().id(SharedString::from(id)).min_w_0().truncate().text_color(color).child(shown);
+    match open {
+        Some(open) => link(base, open, &title, look).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        None => base.when(cut, |this| this.tooltip(ui::tooltip(title))),
+    }
+    .into_any_element()
+}
+
+fn sentence(id: &str, pieces: &[Piece], full: bool, failed: bool, look: &Look) -> Div {
+    let (words, named) = match failed {
+        true => (look.theme.red, look.theme.red),
+        false => (look.theme.muted, look.theme.text),
+    };
+    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().text_color(words).children(
         pieces.iter().enumerate().map(|(at, piece)| match piece {
-            Piece::Words(words) => div()
-                .flex_none()
-                .when(words.starts_with(" +"), |this| this.text_color(look.theme.faint))
-                .child(words.clone())
-                .into_any_element(),
-            Piece::Name(subject) => name(at, id, subject, look),
+            Piece::Words(words) => div().flex_none().child(words.clone()).into_any_element(),
+            Piece::Name(subject) => name(format!("{id}-name-{at}"), subject, full, named, look),
         }),
     )
 }
 
-pub fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Div {
+fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
+    match icon {
+        icons::CHECK => theme.green,
+        icons::QUESTION | icons::WARNING | icons::REVIEW => theme.yellow,
+        icons::CLOSE | icons::CROSS | icons::TRASH | icons::EYE_CLOSED => theme.muted,
+        icons::EYE => theme.faint,
+        _ => theme.blue,
+    }
+}
+
+fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Div {
+    let theme = look.theme;
     let (glyph, color) = match outcome {
-        Outcome::Running => (spinner::MARK, look.theme.accent),
-        Outcome::Failed => (icon, look.theme.red),
-        Outcome::Stopped => (icon, look.theme.faint),
-        Outcome::Done => (icon, look.theme.muted),
+        Outcome::Running => (spinner::MARK, theme.accent),
+        Outcome::Failed => (icon, theme.red),
+        Outcome::Stopped => (icon, theme.faint),
+        Outcome::Done => (icon, color(icon, theme)),
     };
     div().flex_none().text_color(color).child(spinner::text(glyph))
 }
 
-pub fn outcome(call: &Call, running: bool) -> Outcome {
+fn item(id: &str, icon: &'static str, pieces: &[Piece], outcome: Outcome, full: bool, look: &Look) -> Div {
+    div().flex().min_w_0().gap(px(7.0)).child(mark(icon, outcome, look)).child(sentence(
+        id,
+        pieces,
+        full,
+        outcome == Outcome::Failed,
+        look,
+    ))
+}
+
+fn outcome(call: &Call, running: bool) -> Outcome {
     match () {
         _ if call.failed || acts::refused(&call.acts, &call.output) => Outcome::Failed,
         _ if running => Outcome::Running,
@@ -106,28 +138,8 @@ pub fn outcome(call: &Call, running: bool) -> Outcome {
     }
 }
 
-pub fn more(call: &Call) -> bool {
-    !call.output.is_empty() || call.acts.len() > 1 || call.acts.iter().any(|act| act.text.is_some())
-}
-
-pub fn why(call: &Call, look: &Look) -> Option<Div> {
-    (outcome(call, false) == Outcome::Failed)
-        .then(|| acts::reason(&call.output))
-        .flatten()
-        .map(|reason| div().pl(px(22.0)).pr(px(6.0)).text_color(look.theme.red).child(look.known.names.clear(&reason)))
-}
-
-pub fn command(call: &Call) -> String {
-    let json = call.input.starts_with('{').then(|| serde_json::from_str::<serde_json::Value>(&call.input).ok());
-    let json = json.flatten().unwrap_or_default();
-    let command = ["command", "cmd", "CommandLine"].iter().find_map(|key| json[*key].as_str());
-    let command = command.unwrap_or(&call.input);
-    let first = command.lines().next().unwrap_or_default();
-    match first.char_indices().nth(100) {
-        Some((at, _)) => format!("{}…", &first[..at]),
-        None if command.lines().nth(1).is_some() => format!("{first} …"),
-        None => first.to_string(),
-    }
+pub fn small(look: &Look) -> gpui::Pixels {
+    px((look.paint.size * 0.92).round())
 }
 
 fn words(id: String, text: &str, look: &Look) -> Div {
@@ -173,123 +185,159 @@ fn words(id: String, text: &str, look: &Look) -> Div {
         )
 }
 
-fn list(id: &str, acts: &[Act], look: &Look) -> Div {
-    div().children(acts.iter().enumerate().map(|(at, act)| {
+fn list(id: &str, acts: &[Act], state: Outcome, look: &Look) -> Div {
+    div().flex().flex_col().children(acts.iter().enumerate().map(|(at, act)| {
         let id = format!("{id}-{at}");
-        let line = acts::line(std::slice::from_ref(act), Outcome::Done);
+        let line = acts::line(std::slice::from_ref(act), state);
+        let about = act.about.as_ref().map(|about| super::inline(about.lines().next().unwrap_or_default(), look.theme));
         div()
-            .pt(px(4.0))
-            .child(
-                div().flex().gap(px(8.0)).child(mark(act.icon, Outcome::Done, look)).child(sentence(&id, &line, look)),
-            )
-            .children(act.text.as_ref().map(|text| words(format!("{id}-text"), text, look).ml(px(22.0))))
+            .py(px(2.0))
+            .child(item(&id, act.icon, &line, state, true, look))
+            .children(about.map(|about| div().pl(px(20.0)).text_color(look.theme.faint).child(about)))
+            .children(act.text.as_ref().map(|text| words(format!("{id}-text"), text, look).ml(px(20.0))))
     }))
 }
 
-pub fn details(call: &Call, index: usize, look: &Look) -> Div {
+fn strip(id: String, tint: Hsla, look: &Look) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .max_w_full()
+        .min_w_0()
+        .gap(px(16.0))
+        .pl(px(8.0))
+        .pr(px(10.0))
+        .py(px(1.0))
+        .text_size(small(look))
+        .bg(tint)
+}
+
+fn toggled(strip: Stateful<Div>, index: usize, tint: Hsla, look: &Look) -> Stateful<Div> {
+    let session = look.paint.session.clone();
+    strip.cursor_pointer().hover(move |style| style.bg(tint)).on_click(move |_, _, cx| {
+        let _ = session.update(cx, |session, cx| {
+            session.chat.toggle_message(index);
+            cx.notify();
+        });
+    })
+}
+
+fn hidden(count: usize, look: &Look) -> Option<Div> {
+    (count > 0).then(|| div().flex_none().ml(px(-6.0)).text_color(look.theme.faint).child(format!("+{count}")))
+}
+
+fn opened(index: usize, look: &Look) -> Div {
+    crate::motion::born(div(), look.entering.born(super::enter::Part::Call(index)), crate::motion::BASE, px(0.0))
+        .max_w_full()
+        .px(px(8.0))
+        .py(px(4.0))
+        .text_size(small(look))
+}
+
+pub fn loud(call: &Call) -> bool {
+    call.acts.iter().any(|act| !act.quiet)
+}
+
+pub fn label(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
+    let theme = look.theme;
+    let loud: Vec<(usize, &Call)> = calls.iter().filter(|(_, call)| loud(call)).copied().collect();
+    let index = calls.first()?.0;
+    let last = loud.last()?;
+    let state = |(at, call): &(usize, &Call)| outcome(call, call.done < call.count && *at >= look.live);
     let id = format!("chat-act-{index}");
-    let failed = outcome(call, false) == Outcome::Failed;
-    let single = call.acts.len() == 1;
-    let said = call.acts.first().and_then(|act| act.text.as_ref()).filter(|_| single);
-    let listed = (!single && !failed).then(|| list(&id, &call.acts, look));
-    let output = !call.output.is_empty() && (failed || !single || said.is_none());
-    div()
-        .ml(px(16.0))
-        .flex()
-        .flex_col()
-        .children(said.map(|text| words(format!("{id}-text"), text, look)))
-        .children(listed)
-        .when(!single && failed, |this| {
-            this.child(pane(format!("{id}-input"), "input", call.input.clone(), look.theme))
-        })
-        .when(output, |this| this.child(pane(format!("{id}-output"), "output", call.output.clone(), look.theme)))
-}
-
-pub fn run(id: &str, calls: &[&Call], others: &str, look: &Look) -> Div {
-    let failed: Vec<&&Call> = calls.iter().filter(|call| outcome(call, false) == Outcome::Failed).collect();
-    let done: Vec<Act> = calls
-        .iter()
-        .filter(|call| outcome(call, false) == Outcome::Done)
-        .flat_map(|call| call.acts.iter().cloned())
-        .collect();
-    let mut line = Vec::new();
-    let mut join = |mut part: Vec<Piece>| {
-        if !line.is_empty() && !part.is_empty() {
-            line.push(Piece::Words(", ".into()));
-            if let Some(Piece::Words(words)) = part.first_mut() {
-                *words = acts::lowered(words);
-            }
-        }
-        line.append(&mut part);
+    let of = |wanted: Outcome| loud.iter().filter(move |call| state(call) == wanted).map(|(_, call)| *call);
+    let failed: Vec<&Call> = of(Outcome::Failed).collect();
+    let line = |call: &Call, state: Outcome| (acts::icon(&call.acts), acts::line(&call.acts, state), state);
+    let (items, rest) = if state(last) == Outcome::Running {
+        (vec![line(last.1, Outcome::Running)], 0)
+    } else {
+        let done: Vec<Act> = calls
+            .iter()
+            .filter(|call| state(call) == Outcome::Done)
+            .flat_map(|(_, call)| call.acts.iter().cloned())
+            .collect();
+        let mut items: Vec<_> = failed.first().map(|call| line(call, Outcome::Failed)).into_iter().collect();
+        let any = done.iter().any(|act| !act.quiet);
+        let (told, mut rest) = acts::summary(&done, if any { 2 - items.len() } else { 0 }, &look.known.names);
+        items.extend(told.into_iter().map(|(icon, line)| (icon, line, Outcome::Done)));
+        let stopped: Vec<&Call> = of(Outcome::Stopped).collect();
+        let shown = (2 - items.len()).min(stopped.len());
+        items.extend(stopped[..shown].iter().map(|call| line(call, Outcome::Stopped)));
+        rest += stopped.len() - shown + failed.len().saturating_sub(1);
+        (items, rest)
     };
-    failed.iter().take(1).for_each(|call| join(acts::line(&call.acts, Outcome::Failed)));
-    if failed.len() > 1 {
-        join(vec![Piece::Words(format!("{} more failed", failed.len() - 1))]);
-    }
-    let mut rest = acts::summary(&done, 3);
-    let hidden = rest.pop_if(|piece| matches!(piece, Piece::Words(words) if words.starts_with(" +")));
-    join(rest);
-    let stopped = calls.iter().filter(|call| outcome(call, false) == Outcome::Stopped);
-    stopped.take(1).for_each(|call| join(acts::line(&call.acts, Outcome::Stopped)));
-    if !others.is_empty() {
-        join(vec![Piece::Words(others.into())]);
-    }
-    line.extend(hidden);
-    sentence(id, &line, look)
+    let open = look.opened.contains(&index);
+    let head = strip(id.clone(), theme.accent.opacity(0.17), look)
+        .children(
+            items
+                .iter()
+                .enumerate()
+                .map(|(at, (icon, line, state))| item(&format!("{id}-{at}"), icon, line, *state, false, look)),
+        )
+        .children(hidden(rest, look));
+    let head = if look.replies { toggled(head, index, theme.accent.opacity(0.3), look) } else { head };
+    let reason = failed.first().filter(|_| !open).and_then(|call| why(call, look));
+    let body = open.then(|| {
+        opened(index, look).w_full().bg(theme.accent.opacity(0.07)).children(calls.iter().map(|call| {
+            let (at, state) = (call.0, state(call));
+            let why = (state == Outcome::Failed).then(|| why(call.1, look)).flatten();
+            div().child(list(&format!("{id}-{at}"), &call.1.acts, state, look)).children(why)
+        }))
+    });
+    Some(
+        div()
+            .max_w(relative(0.85))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(head)
+            .children(reason)
+            .children(body),
+    )
 }
 
-pub fn chevron(open: bool, look: &Look) -> Div {
-    let glyph = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-    div().flex_none().text_color(look.theme.faint).child(glyph)
+fn why(call: &Call, look: &Look) -> Option<Div> {
+    acts::reason(&call.output).map(|reason| {
+        div()
+            .pl(px(23.0))
+            .pr(px(10.0))
+            .py(px(1.0))
+            .text_size(small(look))
+            .text_color(look.theme.red)
+            .child(look.known.names.clear(&reason))
+    })
 }
 
-pub fn header(call: &Call, index: usize, running: Option<Option<std::time::SystemTime>>, look: &Look) -> Div {
-    let state = outcome(call, running.is_some());
-    let line = acts::line(&call.acts, state);
-    div()
-        .flex()
-        .gap(px(8.0))
-        .child(mark(acts::icon(&call.acts), state, look))
-        .child(sentence(&format!("chat-act-{index}"), &line, look))
-        .children(running.and_then(|at| running_for(at, look.theme)))
+pub fn own_tint(look: &Look) -> Hsla {
+    look.theme.selection.opacity(0.62)
+}
+
+pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
+    let line = acts::line(std::slice::from_ref(act), Outcome::Done);
+    strip(id.clone(), own_tint(look), look)
+        .when_some(act.about.as_ref(), |this, about| {
+            let about = about.lines().next().unwrap_or_default().to_string();
+            this.tooltip(ui::tooltip(format!("In reply to {about}")))
+        })
+        .child(item(&id, act.icon, &line, Outcome::Done, false, look))
 }
 
 pub fn by_user(acts: &[Act], index: usize, look: &Look) -> Div {
-    let theme = look.theme;
     let id = format!("chat-deed-{index}");
-    let more = acts.len() > 1 || acts.iter().any(|act| act.text.is_some());
+    let (items, rest) = acts::summary(acts, 1, &look.known.names);
+    let more = acts.len() > 1;
     let open = more && look.opened.contains(&index);
-    let session = look.paint.session.clone();
-    let line = div()
-        .id(SharedString::from(id.clone()))
-        .flex()
-        .gap(px(8.0))
-        .px(px(6.0))
-        .min_w_0()
-        .max_w_full()
-        .child(mark(acts::icon(acts), Outcome::Done, look))
-        .child(sentence(&id, &acts::summary(acts, 3), look))
-        .when(more, |this| {
-            this.child(chevron(open, look)).hover(|style| style.bg(theme.hover)).on_click(move |_, _, cx| {
-                let _ = session.update(cx, |session, cx| {
-                    session.chat.toggle_message(index);
-                    cx.notify();
-                });
-            })
-        });
-    let body = open.then(|| {
-        let born = look.entering.born(super::enter::Part::Message(index));
-        let body = match acts {
-            [act] => div().children(act.text.as_ref().map(|text| words(format!("{id}-text"), text, look))),
-            acts => list(&id, acts, look),
-        };
-        crate::motion::born(div(), born, crate::motion::BASE, px(0.0)).max_w_full().px(px(6.0)).child(body)
-    });
+    let head = strip(id.clone(), own_tint(look), look)
+        .children(items.iter().map(|(icon, line)| item(&id, icon, line, Outcome::Done, false, look)))
+        .children(hidden(rest, look));
+    let head = if more && look.replies { toggled(head, index, look.theme.selection, look) } else { head };
+    let body = open.then(|| opened(index, look).bg(own_tint(look)).child(list(&id, acts, Outcome::Done, look)));
     div()
         .w_full()
-        .px(px(8.0))
-        .pt(px(8.0))
+        .px(px(14.0))
+        .pt(px(10.0))
         .flex()
         .justify_end()
-        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().child(line).children(body))
+        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().child(head).children(body))
 }
