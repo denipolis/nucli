@@ -837,6 +837,7 @@ impl Uplink {
                 if changed {
                     self.save(cx);
                     self.update_mirrors(&key, cx);
+                    self.sync_remotes(&key, cx);
                 }
             }
             Message::Catalog(catalog) => self.receive_catalog(key, catalog, cx),

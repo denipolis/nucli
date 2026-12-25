@@ -156,7 +156,18 @@ impl Uplink {
         for id in stale {
             self.close_mirror(&id, cx);
         }
+        let device = self.device_name(key);
         store::store(cx).update(cx, |store, cx| {
+            let mut renamed = false;
+            for host in store.remotes.iter_mut().filter_map(|remote| remote.host.as_mut()) {
+                if host.key == encoded && host.device != device {
+                    host.device = device.clone();
+                    renamed = true;
+                }
+            }
+            if renamed {
+                store.changed(cx);
+            }
             for remote in store.remotes.iter_mut().filter(|remote| !remote.closed && host_of(remote, &encoded)) {
                 mirror(remote, &catalog, key);
             }

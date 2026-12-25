@@ -589,12 +589,42 @@ impl UplinkSettings {
         if !name.is_empty() {
             return name.chars().take(64).collect();
         }
-        sysinfo::System::host_name()
-            .ok()
-            .map(|host| host.trim_end_matches(".local").to_string())
-            .filter(|host| !host.is_empty())
-            .unwrap_or_else(|| "Nucli".into())
+        static COMPUTER: LazyLock<String> =
+            LazyLock::new(|| readable_name(pretty_name(), sysinfo::System::host_name().ok()));
+        COMPUTER.chars().take(64).collect()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn pretty_name() -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn pretty_name() -> Option<String> {
+    pretty_hostname(&std::fs::read_to_string("/etc/machine-info").ok()?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn pretty_name() -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn pretty_hostname(machine_info: &str) -> Option<String> {
+    let value = machine_info.lines().find_map(|line| line.trim().strip_prefix("PRETTY_HOSTNAME="))?;
+    Some(value.trim_matches(['"', '\'']).to_string())
+}
+
+fn readable_name(pretty: Option<String>, host: Option<String>) -> String {
+    let short = host.and_then(|host| host.split('.').next().map(str::to_string));
+    [pretty, short]
+        .into_iter()
+        .flatten()
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| "Nucli".into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
@@ -1646,6 +1676,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn names_the_computer_readably() {
+        let host = || Some("studio.home.arpa".to_string());
+        assert_eq!(readable_name(Some("Robin's Studio\n".into()), host()), "Robin's Studio");
+        assert_eq!(readable_name(Some(" ".into()), host()), "studio");
+        assert_eq!(readable_name(None, None), "Nucli");
+        let info = "ICON_NAME=computer\nPRETTY_HOSTNAME=\"Robin's Studio\"\n";
+        assert_eq!(pretty_hostname(info).as_deref(), Some("Robin's Studio"));
+    }
 
     fn document(json: Value) -> Document {
         json.as_object().cloned().unwrap_or_default()
