@@ -161,6 +161,9 @@ pub fn message(view: &WorkspaceView, session: &Entity<Session>, index: usize, cx
     if nucleus::watch_only(view, cx) {
         return items;
     }
+    if data.can_react_to(index) {
+        items.splice(0..0, [Item::React { session: session.downgrade(), index }, Item::Separator]);
+    }
     items.push(Item::Separator);
     let reply = session.clone();
     items.push(menu::action("Reply", move |_, window, cx| {

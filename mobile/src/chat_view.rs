@@ -291,6 +291,7 @@ impl Home {
             let Some(chat) = link.chats.get(&(key, tab.clone())) else { return div().into_any_element() };
             let shown = chat.shown();
             let content = match shown.get(index) {
+                Some(_) if chat.placed.hidden.contains(&index) => return div().into_any_element(),
                 Some(item) => {
                     let preview = crate::viz_media::Preview {
                         link: &link_entity,
@@ -308,6 +309,7 @@ impl Home {
                         expand: expand.clone(),
                         agent: agent.clone(),
                         expanded: &chat.expanded,
+                        reaction: chat.placed.shown.get(&index).copied(),
                         working,
                     };
                     bubbles::bubble(index, item, index + 1 == shown.len(), &look)

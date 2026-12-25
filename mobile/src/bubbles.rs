@@ -10,6 +10,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::markdown::{Block, block, image_label, image_tags, marked, quoted};
+use nucli_core::react;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{ChatCall, ChatLink, ChatRole, ChatTaskKind};
@@ -309,6 +310,8 @@ fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
         })
 }
 
+const REACTION: f32 = 26.0;
+
 pub struct Look<'a> {
     pub theme: &'a Theme,
     pub links: &'a HashMap<String, ChatLink>,
@@ -319,6 +322,7 @@ pub struct Look<'a> {
     pub agent: Pick,
     pub expanded: &'a HashSet<usize>,
     pub working: bool,
+    pub reaction: Option<&'static str>,
 }
 
 pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElement {
@@ -375,9 +379,22 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
             .on_click(move |_, window, cx| expand(index, window, cx))
             .into_any_element();
     }
+    if shown.text.is_empty() && shown.pictures.is_empty() && !shown.reactions.is_empty() {
+        return div()
+            .flex()
+            .px(px(12.0))
+            .when(message.role == ChatRole::User, |this| this.justify_end())
+            .children(shown.reactions.iter().map(|reaction| react::glyph(reaction.emoji, px(REACTION))))
+            .into_any_element();
+    }
+    let own = message.role == ChatRole::User;
+    let reaction = look.reaction.map(|emoji| {
+        let place = div().absolute().child(react::glyph(emoji, px(REACTION)));
+        if own { place.bottom(px(-10.0)).left(px(-22.0)) } else { place.bottom(px(-20.0)).right(px(-6.0)) }
+    });
     match message.role {
         ChatRole::User => {
-            if let Some(line) = command(&message.text) {
+            if let Some(line) = command(&shown.text) {
                 let output = (!message.output.is_empty()).then(|| {
                     div()
                         .ml(px(18.0))
@@ -404,7 +421,7 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                     .children(output)
                     .into_any_element();
             }
-            let text = message
+            let text = shown
                 .text
                 .lines()
                 .map(|line| quoted(line).map_or(line.to_string(), |quote| format!("> {quote}")))
@@ -424,15 +441,18 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                         .px(px(10.0))
                         .py(px(8.0))
                         .bg(theme.accent.opacity(0.14))
+                        .relative()
                         .children(pictures(shown))
                         .when(!text.trim().is_empty(), |this| {
                             this.child(markdown(&id, &text, look.links, theme, &look.open, None, look.media))
-                        }),
+                        })
+                        .children(reaction),
                 )
                 .into_any_element()
         }
         _ => div()
             .px(px(12.0))
+            .when(reaction.is_some(), |this| this.pb(px(10.0)))
             .child(
                 div()
                     .flex()
@@ -441,17 +461,19 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                     .px(px(10.0))
                     .py(px(8.0))
                     .bg(theme.surface)
+                    .relative()
                     .when(message.error, |this| this.text_color(theme.red))
                     .child(markdown(
                         &id,
-                        &message.text,
+                        &shown.text,
                         look.links,
                         theme,
                         &look.open,
                         (message.role == ChatRole::Assistant).then_some(look.visual_scale),
                         look.media,
                     ))
-                    .children(pictures(shown)),
+                    .children(pictures(shown))
+                    .children(reaction),
             )
             .into_any_element(),
     }

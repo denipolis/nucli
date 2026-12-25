@@ -170,7 +170,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     };
     let items = list(agent.list.clone(), move |index, window, cx| {
         let runs = crate::chat_text::Runs::default();
-        let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
+        let (edits, tabs, marks) = Default::default();
         let look = Look {
             theme: &item_theme,
             project: project.clone(),
@@ -182,6 +182,8 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             edits: &edits,
             subagents: &subagents,
             replies: true,
+            reacts: false,
+            marks: &marks,
             entering: &entering,
             options,
             paint: Paint {

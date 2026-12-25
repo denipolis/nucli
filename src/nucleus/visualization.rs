@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::agents::{AgentKind, AgentProfile};
-use crate::nucleus::skills::{VISUALIZATION_BODY, VISUALIZATION_CUE};
+use crate::nucleus::skills::{CHAT_CUE, REACT_CUE, VISUALIZATION_BODY};
 
 const SERVER: &str = "nucli_chat_visualization";
 pub const STDIO_COMMAND: &str = "visualization-guide-stdio";
@@ -16,10 +16,10 @@ const TOOL_DESCRIPTION: &str =
 pub fn arguments(profile: &AgentProfile, cwd: &Path, executable: &Path, cache: &Path) -> Vec<String> {
     match profile.kind() {
         Some(AgentKind::Claude) if !profile.arguments.contains("--append-system-prompt") => {
-            vec!["--append-system-prompt".into(), VISUALIZATION_CUE.into()]
+            vec!["--append-system-prompt".into(), CHAT_CUE.into()]
         }
         Some(AgentKind::Pi) if !profile.arguments.contains(crate::nucleus::skills::VISUALIZATION) => {
-            vec!["--append-system-prompt".into(), VISUALIZATION_CUE.into()]
+            vec!["--append-system-prompt".into(), CHAT_CUE.into()]
         }
         Some(AgentKind::Codex) if !codex_configured(profile, cwd) => {
             let command = json!(executable).to_string();
@@ -37,9 +37,9 @@ pub fn arguments(profile: &AgentProfile, cwd: &Path, executable: &Path, cache: &
             if directory.contains(',') || profile.arguments.contains(directory.as_ref()) {
                 return Vec::new();
             }
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(VISUALIZATION_CUE)
-                && crate::paths::write_atomic(&path, VISUALIZATION_CUE.as_bytes()).is_err()
-                && std::fs::read_to_string(&path).ok().as_deref() != Some(VISUALIZATION_CUE)
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(CHAT_CUE)
+                && crate::paths::write_atomic(&path, CHAT_CUE.as_bytes()).is_err()
+                && std::fs::read_to_string(&path).ok().as_deref() != Some(CHAT_CUE)
             {
                 return Vec::new();
             }
@@ -102,7 +102,7 @@ fn response(request: Value) -> Option<Value> {
         "ping" => json!({}),
         "tools/list" => json!({"tools": [{
             "name": TOOL,
-            "description": TOOL_DESCRIPTION,
+            "description": format!("{TOOL_DESCRIPTION} {REACT_CUE}"),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
         }]}),
@@ -166,14 +166,11 @@ mod tests {
         assert!(arguments(&codex, &project, &executable, &root).is_empty());
         for kind in ["claude", "pi"] {
             let mut profile = profile(kind, &root);
-            assert_eq!(
-                arguments(&profile, &project, &executable, &root),
-                ["--append-system-prompt", VISUALIZATION_CUE]
-            );
+            assert_eq!(arguments(&profile, &project, &executable, &root), ["--append-system-prompt", CHAT_CUE]);
             profile.arguments = "--append-system-prompt 'My prompt'".into();
             let args = arguments(&profile, &project, &executable, &root);
             if kind == "pi" {
-                assert_eq!(args, ["--append-system-prompt", VISUALIZATION_CUE]);
+                assert_eq!(args, ["--append-system-prompt", CHAT_CUE]);
                 profile.arguments.push_str(crate::nucleus::skills::VISUALIZATION);
                 assert!(arguments(&profile, &project, &executable, &root).is_empty());
             } else {
@@ -211,7 +208,7 @@ mod tests {
         profile.env.insert("GEMINI_CLI_SYSTEM_DEFAULTS_PATH".into(), "custom.json".into());
         let args = arguments(&profile, &project, &executable, &root);
         assert_eq!(args[0], "--include-directories");
-        assert_eq!(std::fs::read_to_string(Path::new(&args[1]).join("GEMINI.md")).unwrap(), VISUALIZATION_CUE);
+        assert_eq!(std::fs::read_to_string(Path::new(&args[1]).join("GEMINI.md")).unwrap(), CHAT_CUE);
         assert!(std::fs::read_dir(&project).unwrap().next().is_none());
         profile.arguments = format!("--include-directories '{}'", args[1]);
         assert!(arguments(&profile, &project, &executable, &root).is_empty());

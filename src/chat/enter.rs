@@ -28,6 +28,8 @@ pub enum Part {
     Call(usize),
     Message(usize),
     NewCall(usize),
+    Reacting,
+    Reaction(usize),
 }
 
 const BLINK: Duration = Duration::from_millis(400);
@@ -53,7 +55,9 @@ impl Entering {
     pub fn begin(&mut self, cx: &App) {
         self.still = cx.reduce_motion();
         self.parts.retain(|part, born| {
-            !matches!(part, Part::Run(_) | Part::Call(_) | Part::Message(_) | Part::NewCall(_)) || running(*born)
+            let passing =
+                matches!(part, Part::Run(_) | Part::Call(_) | Part::Message(_) | Part::NewCall(_) | Part::Reaction(_));
+            !passing || running(*born)
         });
     }
 

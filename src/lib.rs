@@ -73,6 +73,7 @@ mod picks;
 mod process;
 mod programs;
 mod prompt;
+mod reactions;
 mod resize;
 mod review;
 mod screen_model;

@@ -3,6 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use nucli_core::react::{self, Reaction, Speaker, Turn};
 use serde_json::Value;
 
 use crate::transcript::Format;
@@ -134,6 +135,7 @@ pub struct Message {
     pub resets: Option<std::time::SystemTime>,
     pub output: Arc<str>,
     pub thought: Option<Arc<str>>,
+    pub reactions: Vec<Reaction>,
 }
 
 impl Message {
@@ -150,8 +152,41 @@ impl Message {
             resets: None,
             output: Arc::from(""),
             thought: None,
+            reactions: Vec::new(),
         }
     }
+
+    pub fn lift(&mut self) {
+        if self.role != Role::Tool
+            && self.reactions.is_empty()
+            && let Some((reactions, text)) = react::take(&self.text)
+        {
+            (self.reactions, self.text) = (reactions, text);
+        }
+    }
+
+    pub fn written(&self) -> String {
+        react::write(&self.reactions, &self.text)
+    }
+}
+
+pub fn turns(messages: &[Message]) -> Vec<Turn<'_>> {
+    let speaker = |message: &Message| match message.role {
+        Role::Tool => Speaker::Other,
+        _ if message.error || message.task.is_some() => Speaker::Other,
+        Role::User if marker(&message.text) || message.text.starts_with("[nucli]") => Speaker::Event,
+        Role::User => Speaker::User,
+        Role::Assistant => Speaker::Agent,
+    };
+    messages
+        .iter()
+        .map(|message| Turn {
+            speaker: speaker(message),
+            text: &message.text,
+            pictures: !message.images.is_empty(),
+            reactions: &message.reactions,
+        })
+        .collect()
 }
 
 pub fn thought(messages: &[Message]) -> Option<&str> {

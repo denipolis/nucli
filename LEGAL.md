@@ -52,6 +52,7 @@ Direct dependencies, declared in the workspace's `Cargo.toml` files (`Cargo.toml
 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) | Apache-2.0 OR MIT | Uplink: finding Nucli devices on the local network (multicast DNS service discovery) |
 | [qrcode](https://github.com/kennytm/qrcode-rust) | MIT OR Apache-2.0 | Uplink: the QR code of a pairing link, drawn as squares (no image output) |
 | [chrono](https://github.com/chronotope/chrono), [iana-time-zone](https://github.com/strawlab/iana-time-zone) | MIT OR Apache-2.0 | Auto-ping: reading the reset time of an agent's usage limit in its time zone, and showing it in local time |
+| [emojis](https://github.com/rossmacarthur/emojis) | (MIT OR Apache-2.0) AND Unicode-3.0 | Chat reactions: names, groups and shortcodes of emoji for the selector and for reading a reaction (tables generated from Unicode data and [gemoji](https://github.com/github/gemoji), MIT) |
 | [getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 | Uplink: random pairing codes from the operating system's secure random source |
 | [if-addrs](https://github.com/messense/if-addrs) | MIT OR BSD-3-Clause | Uplink: listing this device's network addresses on the settings page and in the pairing link |
 
@@ -74,6 +75,7 @@ Optional desktop video playback invokes the user-installed FFmpeg and FFprobe ex
 - [Maple Mono NF](https://github.com/subframe7536/maple-font) v7.9 by the Maple Mono Project Authors, SIL Open Font License 1.1, no Reserved Font Name. Files in `assets/fonts/` (Regular, Bold, Italic, BoldItalic), from the official `MapleMono-NF.zip` release (SHA-256 `59098b87c895d871635d37680e88000ae2b2b25b55428195b228ec589e35fb89`), with the agent logos (see Icons and artwork) added by `scripts/agent_icons.py` as glyphs in the Supplementary Private Use Area from U+100000. The OFL allows modified versions; they stay under SIL OFL 1.1. The license text is `assets/fonts/OFL.txt`, bundled with every build. The fonts are embedded in the binary and never sold by themselves.
 - The "NF" variant contains the [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) glyph sets, patched by the font's authors; patched fonts are distributed under SIL OFL 1.1 like the base font. Nucli shows these glyphs as icons through the font only; no icon files are bundled.
 - No system fonts are bundled. Apple fonts (SF Pro, SF Mono) must not be redistributed and are never bundled or copied.
+- Reactions are drawn with the emoji font of the system (Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji). Nucli bundles no emoji font and no emoji pictures.
 - The user can pick any font installed on their system for terminals and the file view. Nucli only lists the installed font names and asks the system to render the chosen one; it never bundles, copies or redistributes it. Maple Mono NF stays the default and the fallback for missing glyphs.
 
 ## Icons and artwork

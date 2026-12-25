@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use nucli_core::react::{self, Reaction};
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
@@ -27,7 +28,10 @@ mod bar_view;
 pub(crate) mod codex;
 mod enter;
 pub(crate) mod media;
+pub(crate) mod react_view;
 mod viz;
+
+use react_view::Marks;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Peek {
@@ -106,12 +110,16 @@ impl Sent {
                     })
             }
         };
-        let mut text = untag(&message.text);
+        let (reactions, own) = lifted(&self.text);
+        let (received, text) = lifted(&message.written());
+        let after = after && reactions.iter().all(|reaction| received.contains(reaction));
+        let mut text = untag(&text);
         for path in &self.images {
             text = text.replace(&shell_word(path), " ");
         }
-        let (theirs, mine) = (said(&text), said(&self.text));
+        let (theirs, mine) = (said(&text), said(&own));
         match mine.is_empty() {
+            true if !reactions.is_empty() && self.images.is_empty() => after,
             true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
             false if self.codex.is_some() && command(&mine) != Some(Command::Shell) => after && theirs == mine,
             false => after && theirs.ends_with(&mine),
@@ -139,6 +147,10 @@ impl Sent {
             (_, Dispatch::Failed) => "dispatch failed",
         })
     }
+}
+
+fn lifted(text: &str) -> (Vec<Reaction>, String) {
+    react::take(text).unwrap_or_else(|| (Vec::new(), text.to_string()))
 }
 
 fn unquote(word: &str) -> String {
@@ -273,6 +285,8 @@ pub struct Chat {
     peek: Peek,
     pub selection: Selection,
     pub reply: Option<String>,
+    placed: std::rc::Rc<react::Placed>,
+    reacting: Vec<(usize, &'static str)>,
     board_mention: Option<String>,
     pub links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
     checked: HashSet<String>,
@@ -424,9 +438,7 @@ fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let shown = squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›']));
     let sent = messages.iter().rev().filter(|message| message.role == Role::User && !shown.is_empty());
-    sent.map(|message| &message.text)
-        .find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
-        .cloned()
+    sent.map(Message::written).find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
 }
 
 fn clear_input(sent: &[Sent]) -> Vec<u8> {
@@ -530,7 +542,8 @@ impl Chat {
         self.outgoing.iter().rev().map(|sent| sent.text.as_str()).chain(taken.map(|message| &*message.text))
     }
 
-    pub fn update(&mut self, length: u64, messages: Vec<Message>) {
+    pub fn update(&mut self, length: u64, mut messages: Vec<Message>) {
+        messages.iter_mut().for_each(Message::lift);
         let loaded = self.length.replace(length).is_some();
         let arrived = self.arrived.clone();
         let had = self.messages.len();
@@ -565,7 +578,9 @@ impl Chat {
             self.messages = std::rc::Rc::new(messages);
             let replied = |message: &Message| message.role == Role::User && crate::idea_view::has_reply(&message.text);
             self.replies = (0..self.messages.len()).filter(|&at| replied(&self.messages[at])).collect();
-            let rows = rows(&self.messages);
+            let mut rows = rows(&self.messages);
+            let reacted = self.place(loaded);
+            rows.retain(|row| !matches!(row, Row::Message(at) if self.placed.hidden.contains(at)));
             if self.list.as_ref().is_some_and(behind) && !self.entering.gliding() {
                 self.unseen += rows.len().saturating_sub(self.rows.len());
             }
@@ -583,6 +598,7 @@ impl Chat {
             }
             self.rows = rows;
             self.relist(row.min(changed));
+            self.remeasure(&reacted);
             if !loaded {
                 self.arrived = arrived;
             }
@@ -837,6 +853,8 @@ impl Chat {
         self.selection.clear();
         self.found.clear();
         self.reply = None;
+        self.placed = Default::default();
+        self.reacting.clear();
         self.unseen = 0;
         self.stepped = None;
         self.dismissed = None;
@@ -1081,7 +1099,11 @@ impl Session {
         };
         let quote = self.chat.reply.as_deref().map(reply_prefix);
         let text = match (text.is_empty(), paths.is_empty()) {
-            (true, true) if quote.is_none() && images.is_empty() && uploads.is_empty() => return,
+            (true, true)
+                if quote.is_none() && images.is_empty() && uploads.is_empty() && self.chat.reacting.is_empty() =>
+            {
+                return;
+            }
             (_, true) => text,
             (true, false) => paths.join(" "),
             (false, false) => format!("{text}\n\n{}", paths.join(" ")),
@@ -1129,7 +1151,10 @@ impl Session {
                 text.insert_str(0, &prefix);
             }
         }
-        let text = text.trim_end().to_string();
+        let mut text = text.trim_end().to_string();
+        if !text.starts_with(['/', '!']) {
+            text = react::write(&self.take_reacting(fresh), &text);
+        }
         self.chat.reply = None;
         let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
         self.chat.unsent = false;
@@ -1286,6 +1311,7 @@ impl Session {
             && (typed
                 || !self.chat.attachments.is_empty()
                 || self.chat.reply.is_some()
+                || !self.chat.reacting.is_empty()
                 || self.chat.outgoing.iter().any(Sent::queued))
     }
 
@@ -1337,7 +1363,12 @@ impl Session {
         cx.notify();
     }
 
-    fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
+    fn take_back(&mut self, mut sent: Vec<Sent>, cx: &mut Context<Self>) {
+        for sent in &mut sent {
+            let (reactions, text) = lifted(&sent.text);
+            sent.text = text;
+            self.chat.keep(&reactions);
+        }
         let aside = self.chat.recall.take().map(|(_, draft)| draft);
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
@@ -2037,7 +2068,8 @@ impl Session {
             .iter()
             .filter(|message| message.role == Role::User && !marker(&message.text))
             .map(|message| message.text.clone())
-            .chain(self.chat.outgoing.iter().map(|sent| sent.text.clone()))
+            .chain(self.chat.outgoing.iter().map(|sent| lifted(&sent.text).1))
+            .filter(|text| !text.is_empty())
             .collect();
         let Some(composer) = self.chat.composer.clone() else { return };
         let text = composer.read(cx).text.clone();
@@ -2438,6 +2470,8 @@ pub struct Look<'a> {
     pub edits: &'a std::collections::HashMap<usize, Edits>,
     pub subagents: &'a [crate::claude::Subagent],
     pub replies: bool,
+    pub(crate) reacts: bool,
+    pub(crate) marks: &'a Marks,
     pub(crate) entering: &'a enter::Entering,
     pub options: ChatSettings,
     pub paint: Paint<'a>,
@@ -2856,6 +2890,10 @@ pub(crate) fn transcript(
     let theme = ui::theme(cx);
     let runs = crate::chat_text::Runs::default();
     let (opened, edits, links, tabs) = Default::default();
+    let mut messages = messages.to_vec();
+    messages.iter_mut().for_each(Message::lift);
+    let placed = react::place(&crate::messages::turns(&messages));
+    let marks = react_view::marks(&placed);
     let look = Look {
         theme: &theme,
         project: String::new(),
@@ -2868,6 +2906,8 @@ pub(crate) fn transcript(
         subagents: &[],
         entering: &Default::default(),
         replies: false,
+        reacts: false,
+        marks: &marks,
         options: crate::settings::here(cx).chat,
         paint: Paint {
             theme: &theme,
@@ -2883,7 +2923,8 @@ pub(crate) fn transcript(
             images: &[],
         },
     };
-    messages.iter().enumerate().map(|(index, message)| bubble(message, index, false, &look)).collect()
+    let shown = messages.iter().enumerate().filter(|(index, _)| !placed.hidden.contains(index));
+    shown.map(|(index, message)| bubble(message, index, false, &look)).collect()
 }
 
 pub(crate) fn sample(
@@ -2894,6 +2935,7 @@ pub(crate) fn sample(
 ) -> Vec<AnyElement> {
     let runs = crate::chat_text::Runs::default();
     let (opened, edits, links, tabs, code) = Default::default();
+    let marks = Marks::default();
     let session = gpui::WeakEntity::new_invalid();
     let look = Look {
         theme,
@@ -2907,6 +2949,8 @@ pub(crate) fn sample(
         subagents: &[],
         entering: &Default::default(),
         replies: false,
+        reacts: false,
+        marks: &marks,
         options,
         paint: Paint {
             theme,
@@ -2957,6 +3001,7 @@ impl gpui::Render for ChatPreview {
         let (glyph, color) = crate::sidebar::tab_glyph(session);
         let runs = crate::chat_text::Runs::default();
         let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
+        let marks = chat.marks();
         let look = Look {
             theme: &theme,
             project: format!("{}/", session.project.display()),
@@ -2969,6 +3014,8 @@ impl gpui::Render for ChatPreview {
             subagents: &[],
             entering: &Default::default(),
             replies: true,
+            reacts: false,
+            marks: &marks,
             options: crate::settings::here(cx).chat,
             paint: Paint {
                 theme: &theme,
@@ -3349,6 +3396,11 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                 )))
                 .into_any_element()
         }
+        _ if message.text.is_empty() && !message.reactions.is_empty() && message.images.is_empty() => row
+            .pt(px(12.0))
+            .when(message.role == Role::User, |this| this.justify_end())
+            .children(message.reactions.iter().map(|reaction| react_view::big(reaction.emoji, look)))
+            .into_any_element(),
         Role::User if command(&message.text).is_some() => command_row(message, index, pending, look),
         Role::User => {
             let group = SharedString::from(format!("chat-message-{index}-{pending}"));
@@ -3390,50 +3442,51 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                     })
             });
             let images = pictures(message, index, look).map(|images| images.justify_end().pb(px(4.0)));
+            let bubble = div()
+                .min_w_0()
+                .px(px(12.0))
+                .py(px(6.0))
+                .bg(theme.selection)
+                .cursor(gpui::CursorStyle::IBeam)
+                .when(pending, |this| this.opacity(0.6))
+                .children(images)
+                .children(lines)
+                .children(fold);
+            let bubble = if pending { bubble } else { react_view::corner(bubble, true, index, look) };
             row.pt(px(12.0))
                 .justify_end()
                 .gap(px(6.0))
                 .group(group.clone())
-                .when(!pending, |this| this.child(actions(message, index, false, group, look)))
+                .when(!pending, |this| {
+                    this.child(react_view::beside(actions(message, index, false, group, look), true, index, look))
+                })
                 .when(pending, |this| this.children(waiting(index, look)))
-                .child(
-                    div()
-                        .max_w(relative(0.8))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .bg(theme.selection)
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .when(pending, |this| this.opacity(0.6))
-                        .children(images)
-                        .children(lines)
-                        .children(fold),
-                )
+                .child(div().max_w(relative(0.8)).flex().justify_end().child(bubble))
                 .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
                 .into_any_element()
         }
         Role::Assistant => {
             let group = SharedString::from(format!("chat-message-{index}"));
+            let source = look.replies.then(|| look.opened.contains(&index));
+            let bubble = div()
+                .px(px(12.0))
+                .py(px(6.0))
+                .bg(theme.surface)
+                .cursor(gpui::CursorStyle::IBeam)
+                .child(markdown(&message.text, index, 0, &look.paint, true, source));
             row.pt(px(12.0))
                 .gap(px(6.0))
                 .group(group.clone())
                 .child(
                     div()
                         .max_w(relative(0.85))
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().px(px(12.0)).py(px(6.0)).bg(theme.surface).cursor(gpui::CursorStyle::IBeam).child(
-                            markdown(
-                                &message.text,
-                                index,
-                                0,
-                                &look.paint,
-                                true,
-                                look.replies.then(|| look.opened.contains(&index)),
-                            ),
-                        ))
+                        .child(react_view::corner(bubble, false, index, look))
                         .children(turn_footer(message, index, look)),
                 )
-                .child(actions(message, index, true, group, look))
+                .child(react_view::beside(actions(message, index, true, group, look), false, index, look))
                 .nucleus_menu(message_menu(index, look.paint.session.clone()))
                 .into_any_element()
         }
@@ -3634,49 +3687,52 @@ fn turn_footer(message: &Message, index: usize, look: &Look) -> Option<gpui::Div
     )
 }
 
-fn actions(message: &Message, index: usize, reply: bool, group: SharedString, look: &Look) -> AnyElement {
+fn actions(message: &Message, index: usize, reply: bool, group: SharedString, look: &Look) -> gpui::Div {
     let theme = look.theme;
     let text = message.text.clone();
     let session = look.paint.session.clone();
-    let button = |glyph: &str, name: &str| {
+    let button = |glyph: &'static str, name: &'static str| {
         div()
             .id(SharedString::from(format!("chat-{name}-{index}")))
             .flex_none()
-            .text_color(theme.text)
+            .text_color(theme.muted)
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(|style| style.text_color(theme.accent))
-            .child(format!("{glyph} {name}"))
+            .child(glyph)
+            .tooltip(ui::tooltip(name))
     };
     let fixed = look.options.times;
     let hidden = |this: gpui::Div| this.invisible().group_hover(group.clone(), |style| style.visible());
-    let copy = div().flex_none().when(fixed, hidden).child(
-        button(icons::COPY, "copy")
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
-    );
+    let buttons = div()
+        .flex()
+        .flex_none()
+        .gap(px(8.0))
+        .when(fixed, hidden)
+        .child(
+            button(icons::COPY, "Copy")
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
+        )
+        .when(reply && look.replies, |this| {
+            this.child(button(icons::REPLY, "Reply").on_click(move |_, window, cx| {
+                let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
+            }))
+        })
+        .when(reply && look.reacts, |this| {
+            let session = look.paint.session.clone();
+            this.child(button(icons::REACT, "React").on_click(move |event, window, cx| {
+                react_view::open(&session, index, event.position(), window, cx);
+            }))
+        });
     let time = message.at.map(|at| {
         let time = if fixed { crate::limit::until(at) } else { crate::history::relative_age(at) };
         div().flex_none().text_color(theme.faint).child(time)
     });
-    let line = div().flex().gap(px(6.0));
-    let line = match fixed && reply {
-        true => line.children(time).child(copy),
-        false => line.child(copy).children(time),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .when(!fixed, hidden)
-        .child(line)
-        .when(reply && look.replies, |this| {
-            this.child(div().flex().when(fixed, hidden).child(button(icons::REPLY, "reply").on_click(
-                move |_, window, cx| {
-                    let _ = session.update(cx, |session, cx| session.reply_to(index, window, cx));
-                },
-            )))
-        })
-        .into_any_element()
+    let line = div().flex().flex_none().items_start().gap(px(8.0)).pt(px(6.0)).when(!fixed, hidden);
+    match fixed && reply {
+        true => line.children(time).child(buttons),
+        false => line.child(buttons).children(time),
+    }
 }
 
 enum Status {
@@ -4300,7 +4356,8 @@ fn composer_box(
     let working = session.activity == Activity::Working;
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
-        || session.chat.reply.is_some();
+        || session.chat.reply.is_some()
+        || !session.chat.reacting.is_empty();
     let now = session.can_send_now(cx);
     let row = bar_view::row(session, mode, compact, working, ready, now, theme, cx);
     div()
@@ -4358,6 +4415,7 @@ fn composer_box(
                     ),
             )
         })
+        .children(react_view::waiting(session, theme, cx))
         .when(!attachments.is_empty(), |this| {
             let row = crate::motion::born(div(), attached_born, crate::motion::FAST, px(0.0));
             this.child(row.flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
@@ -4553,6 +4611,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let thought = session.chat.thought.clone();
     let arrived = session.chat.arrived.clone();
     let entering = std::rc::Rc::new(session.chat.entering.clone());
+    let marks = session.chat.marks();
+    let reacts = session.can_react();
     let items = list(list_state.clone(), move |index, window, cx| {
         let sent = index.checked_sub(rows.len()).and_then(|at| outgoing.get(at));
         let sending = sent.is_some_and(|sent| sent.now);
@@ -4568,6 +4628,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             subagents: &subagents,
             entering: &entering,
             replies: true,
+            reacts,
+            marks: &marks,
             options,
             paint: Paint {
                 theme: &item_theme,
@@ -4590,12 +4652,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 tools(&messages[*start..*end], *start, index, open, &look, entity.clone())
             }
             None => match outgoing.get(index - rows.len()) {
-                Some(sent) => bubble(
-                    &Message { images: sent.pictures.clone(), ..Message::new(Role::User, sent.text.clone()) },
-                    index,
-                    true,
-                    &look,
-                ),
+                Some(sent) => {
+                    let text = lifted(&sent.text).1;
+                    if text.is_empty() && sent.images.is_empty() {
+                        return div().into_any_element();
+                    }
+                    let message = Message { images: sent.pictures.clone(), ..Message::new(Role::User, text) };
+                    bubble(&message, index, true, &look)
+                }
                 None => div().into_any_element(),
             },
         };
@@ -4755,6 +4819,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let replying = session.chat.reply.is_some();
     let attached = !session.chat.attachments.is_empty() || !image_words(&composer.read(cx).text).is_empty();
     session.chat.entering.show(enter::Part::Reply, replying);
+    let reacting = !session.chat.reacting.is_empty();
+    session.chat.entering.show(enter::Part::Reacting, reacting);
     session.chat.entering.show(enter::Part::Attachments, attached);
     session.chat.entering.show(enter::Part::Completion, session.chat.completion.is_some());
     let selecting = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some());
@@ -4957,6 +5023,34 @@ mod tests {
         assert_eq!(restored(&rows("> "), &messages), None);
         assert_eq!(restored(&rows("> done"), &messages), None);
         assert_eq!(restored(&rows("> Auto mode: edits auto-approved"), &messages), None);
+    }
+
+    #[test]
+    fn puts_reactions_on_their_messages() {
+        let mut chat = Chat::default();
+        let mut messages =
+            vec![Message::new(Role::User, "Swap beds 1 and 2."), Message::new(Role::Assistant, "[react 👌]\nSwapped.")];
+        chat.update(1, messages.clone());
+        assert_eq!(chat.messages[1].text, "Swapped.");
+        assert_eq!(chat.placed.shown, std::collections::HashMap::from([(0, "👌")]));
+        chat.keep(&[Reaction { emoji: "🎉", quote: None }]);
+        assert_eq!(chat.reacting, [(1, "🎉")]);
+        messages.push(Message::new(Role::User, "[react 🎉]"));
+        chat.update(2, messages);
+        assert_eq!(chat.placed.shown, std::collections::HashMap::from([(0, "👌"), (1, "🎉")]));
+        assert_eq!(chat.rows.iter().filter(|row| matches!(row, Row::Message(_))).count(), 2);
+    }
+
+    #[test]
+    fn a_sent_reaction_is_taken_by_the_same_reaction() {
+        let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
+        let alone = Sent::new("[react 👍]");
+        assert!(alone.taken_by(&now("[react 👍]")));
+        assert!(!alone.taken_by(&now("[react 👎]")));
+        assert!(!alone.taken_by(&now("Go on.")));
+        let told = Sent::new("[react 👍]\nGo on.");
+        assert!(told.taken_by(&now("[react 👍]\nGo on.")));
+        assert!(!told.taken_by(&now("Go on.")));
     }
 
     #[test]

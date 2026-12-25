@@ -13,7 +13,8 @@ pub const NOTES: &str = "nucli-notes";
 
 pub const VISUALIZATION: &str = "nucli-visualization";
 pub const VISUALIZATION_BODY: &str = include_str!("skills/visualization.md");
-pub const VISUALIZATION_CUE: &str = "For charts, flowcharts, diagrams, tables, mockups, reports, images or videos in Nucli chat, run `nucli help nucli-visualization`.";
+pub const CHAT_CUE: &str = "For charts, flowcharts, diagrams, tables, mockups, reports, images or videos in Nucli chat, run `nucli help nucli-visualization`. React in Nucli chat with a line like `[react 👍]`, any emoji: it shows on the user's last message. When a reply would only say ok, noted, done or thanks, reply with that line alone, without words. The user reacts the same way, to your last message or the one quoted; 👍 on a question means yes.";
+pub const REACT_CUE: &str = "React in Nucli chat with a line like `[react 👍]`, any emoji: it shows on the user's last message. When a reply would only say ok, noted, done or thanks, reply with that line alone, without words. The user reacts the same way, to your last message or the one quoted; 👍 on a question means yes.";
 const VISUALIZATION_EXAMPLES: &str = include_str!("skills/visualization-examples.md");
 
 pub fn visualization_help(examples: bool) -> String {
@@ -202,7 +203,8 @@ pub fn write_visualization(dir: &Path) -> io::Result<()> {
     if path.symlink_metadata().is_ok() && (!plain(&path) || !owned(&path)) {
         return Err(io::Error::other("Visualization skill already exists"));
     }
-    write_if_changed(&path, &file(skill, VISUALIZATION_BODY))
+    let text = file(skill, VISUALIZATION_BODY);
+    write_if_changed(&path, &text.replacen(skill.description, &format!("{} {REACT_CUE}", skill.description), 1))
 }
 
 fn write_skills(dir: &Path, kind: Option<AgentKind>, nucleus: &NucleusSettings) -> io::Result<()> {

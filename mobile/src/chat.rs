@@ -4,12 +4,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use gpui::{Image, ImageFormat, ListAlignment, ListState, px};
+use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
 use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatRole, RemoteChat, RemoteSubagent};
 
 const STUCK: Duration = Duration::from_secs(6);
 
 pub struct Shown {
     pub message: ChatMessage,
+    pub text: String,
+    pub reactions: Vec<Reaction>,
     pub origin: Option<crate::viz_media::Origin>,
     pub pictures: Vec<(Arc<Image>, u32, u32)>,
 }
@@ -29,6 +32,7 @@ pub struct Chat {
     pub agent: Option<String>,
     pub agent_messages: Vec<Shown>,
     pub sent: Vec<Sent>,
+    pub placed: Placed,
     pub expanded: HashSet<usize>,
     pub word: Option<(Option<u64>, String)>,
     pub media: HashMap<String, crate::viz_media::MediaState>,
@@ -44,7 +48,23 @@ fn shown(mut message: ChatMessage, origin: Option<crate::viz_media::Origin>) -> 
             Some((Arc::new(Image::from_bytes(format, bytes)), picture.width, picture.height))
         })
         .collect();
-    Shown { message, pictures, origin }
+    let (reactions, text) = match message.role {
+        ChatRole::Tool => None,
+        _ => react::take(&message.text),
+    }
+    .unwrap_or_else(|| (Vec::new(), message.text.clone()));
+    Shown { message, text, reactions, pictures, origin }
+}
+
+fn turn(shown: &Shown) -> Turn<'_> {
+    let speaker = match shown.message.role {
+        ChatRole::Tool => Speaker::Other,
+        _ if shown.message.error || shown.message.task.is_some() => Speaker::Other,
+        ChatRole::User if shown.text.starts_with("[nucli]") => Speaker::Event,
+        ChatRole::User => Speaker::User,
+        ChatRole::Assistant => Speaker::Agent,
+    };
+    Turn { speaker, text: &shown.text, pictures: !shown.pictures.is_empty(), reactions: &shown.reactions }
 }
 
 fn replace_messages(
@@ -104,6 +124,16 @@ impl Chat {
         }
     }
 
+    fn place(&mut self) {
+        let placed = react::place(&self.shown().iter().map(turn).collect::<Vec<_>>());
+        let old = std::mem::replace(&mut self.placed, placed);
+        for (row, emoji) in &self.placed.shown {
+            if old.shown.get(row) != Some(emoji) {
+                self.remeasure(*row);
+            }
+        }
+    }
+
     pub fn remeasure(&self, row: usize) {
         if let Some(list) = &self.list {
             list.remeasure_items(row..row + 1);
@@ -150,6 +180,7 @@ impl Chat {
         }
         if first != usize::MAX {
             self.relist(first);
+            self.place();
         }
     }
 
@@ -157,6 +188,7 @@ impl Chat {
         self.agent = agent;
         self.agent_messages.clear();
         self.expanded.clear();
+        self.place();
         if let Some(list) = &self.list {
             list.reset(self.rows());
         }
@@ -185,6 +217,21 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shows_a_reaction_on_the_message_it_answers() {
+        let mut chat = Chat::default();
+        let said = |role, text: &str| ChatMessage { role, text: text.into(), ..Default::default() };
+        let messages = vec![
+            said(ChatRole::User, "Swap beds 1 and 2."),
+            said(ChatRole::Assistant, "[react 👌]\nSwapped."),
+            said(ChatRole::User, "[react 🎉]"),
+        ];
+        chat.apply(RemoteChat { messages: Some(messages), ..Default::default() }, None);
+        assert_eq!(chat.messages[1].text, "Swapped.");
+        assert_eq!(chat.placed.shown, HashMap::from([(0, "👌"), (1, "🎉")]));
+        assert_eq!(chat.placed.hidden, HashSet::from([2]));
+    }
 
     fn user(text: &str) -> ChatMessage {
         ChatMessage { role: ChatRole::User, text: text.into(), ..Default::default() }

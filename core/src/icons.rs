@@ -17,6 +17,7 @@ pub const RUN: &str = "\u{eb2c}";
 pub const OPEN: &str = "\u{f03cc}";
 pub const EDIT: &str = "\u{ea73}";
 pub const REPLY: &str = "\u{ea7d}";
+pub const REACT: &str = "\u{f01f5}";
 pub const RESTART: &str = "\u{ead2}";
 pub const CONTINUE: &str = "\u{eacf}";
 pub const STOP: &str = "\u{f04d}";

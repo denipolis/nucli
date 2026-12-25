@@ -20,6 +20,7 @@ pub enum Item {
     Colors { current: Option<ItemColor>, run: ColorRun },
     Header(SharedString),
     Meter { label: SharedString, percent: u64, high: u64, detail: SharedString },
+    React { session: gpui::WeakEntity<crate::session::Session>, index: usize },
     Separator,
 }
 
@@ -62,6 +63,7 @@ pub fn from_commands(names: &[&str], cx: &App) -> Vec<Item> {
 pub struct Menu {
     pub position: Point<Pixels>,
     pub items: Vec<Item>,
+    pub picker: Option<gpui::Entity<crate::reactions::Picker>>,
 }
 
 pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -74,8 +76,10 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
         .border_1()
         .border_color(theme.border)
         .occlude()
-        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-            view.menu = None;
+        .on_mouse_down_out(cx.listener(|view, _, window, cx| {
+            if view.menu.take().is_some_and(|menu| menu.picker.is_some()) {
+                view.focus_current(window, cx);
+            }
             cx.notify();
         }));
     for (index, item) in menu.items.iter().enumerate() {
@@ -162,6 +166,7 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
                     .child(div().text_color(theme.faint).child(detail.clone()))
                     .into_any_element()
             }
+            Item::React { .. } => div().children(menu.picker.clone()).into_any_element(),
             Item::Separator => div().my(px(4.0)).h(px(1.0)).bg(theme.border).into_any_element(),
         };
         list = list.child(element);

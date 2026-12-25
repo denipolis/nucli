@@ -89,7 +89,7 @@ pub fn outgoing(message: &Message) -> ChatMessage {
             Role::Assistant => ChatRole::Assistant,
             Role::Tool => ChatRole::Tool,
         },
-        text: message.text.clone(),
+        text: message.written(),
         call: message.call.as_ref().map(|call| ChatCall {
             name: call.name.clone(),
             detail: call.detail.clone(),
@@ -164,6 +164,7 @@ pub fn incoming(message: ChatMessage) -> Message {
         resets: message.resets.and_then(time),
         output: Arc::from(message.output),
         thought: message.thought.map(Arc::from),
+        reactions: Vec::new(),
     }
 }
 
@@ -477,6 +478,10 @@ mod tests {
         assert_eq!(incoming(outgoing(&message)), message);
         let command = Message { output: Arc::from("a.rs\nb.rs"), ..said("!ls") };
         assert_eq!(incoming(outgoing(&command)), command);
+        let mut chat = crate::chat::Chat::default();
+        chat.update(1, vec![said("[react 👍]\nGo on.")]);
+        assert_eq!(chat.messages[0].text, "Go on.");
+        assert_eq!(outgoing(&chat.messages[0]).text, "[react 👍]\nGo on.");
         let far = ChatMessage { at: Some(u64::MAX), resets: Some(u64::MAX), ..Default::default() };
         let far = incoming(far);
         assert_eq!((far.at, far.resets), (None, None));

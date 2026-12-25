@@ -404,7 +404,14 @@ impl WorkspaceView {
     }
 
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<menu::Item>, cx: &mut Context<Self>) {
-        self.menu = Some(Rc::new(Menu { position, items }));
+        let picker = items.iter().find_map(|item| match item {
+            menu::Item::React { session, index } => {
+                let (session, index) = (session.clone(), *index);
+                Some(cx.new(|_| crate::reactions::Picker::new(session, index)))
+            }
+            _ => None,
+        });
+        self.menu = Some(Rc::new(Menu { position, items, picker }));
         cx.notify();
     }
 
