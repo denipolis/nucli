@@ -177,7 +177,10 @@ impl Home {
                     Some(retry) => this.child(div().flex_1().min_w_0().truncate().text_color(theme.red).child(retry)),
                     None => this
                         .child(
-                            div().flex_none().text_color(theme.accent).child(spinner::lit(line.word, theme.background)),
+                            div()
+                                .min_w_0()
+                                .text_color(theme.accent)
+                                .child(spinner::lit(div().truncate().child(line.word), theme.background)),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(line.note.unwrap_or_default()))
                         .children(line.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers))),

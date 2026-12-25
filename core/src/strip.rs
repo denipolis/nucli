@@ -297,14 +297,25 @@ pub fn tabs(line: &str, marked: Range<usize>) -> Option<Tabs> {
     Some(Tabs { title, current, labels: parts.into_iter().map(|(_, part)| part).collect() })
 }
 
-pub fn activity(lines: &[String]) -> Option<String> {
+fn activity_line(lines: &[String]) -> Option<&String> {
     let lines = input_rows(lines).map_or(lines, |(top, _)| &lines[..=top]);
     let last = lines.iter().rposition(|line| !blank(line))?;
     let recent = || lines[last.saturating_sub(15)..=last].iter().rev();
     let line = recent()
         .find(|line| retry_line(line))
         .or_else(|| recent().find(|line| working_line(line)))
-        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)))?;
+        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)));
+    line
+}
+
+pub fn claude_spins(lines: &[String]) -> bool {
+    activity_line(lines)
+        .and_then(|line| spun(line))
+        .is_some_and(|(glyph, text)| CLAUDE_SPINNER.contains(&glyph) && text.contains('…'))
+}
+
+pub fn activity(lines: &[String]) -> Option<String> {
+    let line = activity_line(lines)?;
     let text = line
         .trim_start_matches(|character: char| !character.is_alphanumeric())
         .trim_end_matches(|character: char| RULE.contains(character) || character == ' ');

@@ -3701,7 +3701,9 @@ fn working_line(
         let born = crate::motion::changed(scope, text.to_string(), window, cx);
         crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
     };
-    let word = fresh("word", &working.word).flex_none().child(spinner::lit(working.word, theme.background));
+    let word = fresh("word", &working.word)
+        .min_w_0()
+        .child(spinner::lit(div().truncate().child(working.word), theme.background));
     let note = working.note.unwrap_or_default();
     let note = fresh("note", &note).flex_1().min_w_0().truncate().text_color(theme.muted).child(note);
     div()

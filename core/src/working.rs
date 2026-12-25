@@ -22,7 +22,8 @@ impl Working {
         if subject.to_lowercase().contains("compacting") {
             return Working { word: format!("{subject}…"), note: None, thought: None, numbers };
         }
-        let doing = doing.unwrap_or("reasoning");
+        let own = doing.is_none() && !subject.is_empty() && strip::claude_spins(lines);
+        let doing = if own { subject } else { doing.unwrap_or("reasoning") };
         let mut letters = doing.chars();
         let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
         let subject = Some(subject).filter(|subject| subject.contains(' ') && !subject.eq_ignore_ascii_case(doing));
@@ -125,12 +126,12 @@ mod tests {
     #[test]
     fn says_in_its_own_words_what_the_agent_does() {
         let line = "✻ Pondering… (6m 27s · ↓ 25.1k tokens · thought for 3s)";
-        assert_eq!(read(line, None, None), shown("Reasoning…", None, Some("6m 27s · 25.1k tokens")));
+        assert_eq!(read(line, None, None), shown("Pondering…", None, Some("6m 27s · 25.1k tokens")));
         assert_eq!(
             read(line, Some("running tests"), Some("Let me count the beds.")),
             shown("Running tests…", None, Some("6m 27s · 25.1k tokens"))
         );
-        assert_eq!(read("✻ Building… (esc to interrupt)", None, None), shown("Reasoning…", None, None));
+        assert_eq!(read("✻ Building… (esc to interrupt)", None, None), shown("Building…", None, None));
         assert_eq!(read(" ⠙ Working", None, None), shown("Reasoning…", None, None));
         assert_eq!(read("", None, None), shown("Reasoning…", None, None));
     }
@@ -138,9 +139,10 @@ mod tests {
     #[test]
     fn keeps_the_to_do_an_agent_works_on() {
         let line = "✻ Watering the beds (north)… (12s)";
+        assert_eq!(read(line, None, Some("Dry soil.")), shown("Watering the beds (north)…", None, Some("12s")));
         assert_eq!(
-            read(line, None, Some("Dry soil.")),
-            shown("Reasoning…", Some("Watering the beds (north)"), Some("12s"))
+            read(line, Some("running tests"), None),
+            shown("Running tests…", Some("Watering the beds (north)"), Some("12s"))
         );
         assert_eq!(
             read("• Reading files (12s)", Some("reading files"), None),
