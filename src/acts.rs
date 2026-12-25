@@ -24,7 +24,6 @@ pub struct Act {
     pub running: Words,
     pub done: Words,
     pub failed: Words,
-    pub many: Words,
     pub quiet: bool,
     pub subject: Subject,
     pub text: Option<String>,
@@ -38,17 +37,11 @@ impl Act {
             running: running.into(),
             done: done.into(),
             failed: failed.into(),
-            many: "".into(),
             quiet: false,
             subject: Subject::None,
             text: None,
             about: None,
         }
-    }
-
-    fn many(mut self, many: impl Into<Words>) -> Self {
-        self.many = many.into();
-        self
     }
 
     fn quiet(mut self) -> Self {
@@ -107,50 +100,6 @@ pub fn line(acts: &[Act], outcome: Outcome) -> Vec<Piece> {
         Outcome::Failed => vec![Piece::Words(format!("Some of {} steps failed", acts.len()))],
         Outcome::Done => pieces(&first.done, &first.subject),
     }
-}
-
-fn groups(acts: &[Act]) -> Vec<Vec<&Act>> {
-    let mut groups: Vec<Vec<&Act>> = Vec::new();
-    for act in acts {
-        match groups.iter_mut().find(|group| group[0].done == act.done && group[0].many == act.many) {
-            Some(group) if group.iter().any(|known| known.subject == act.subject) => {}
-            Some(group) if !act.many.is_empty() || act.subject != Subject::None => group.push(act),
-            Some(_) => {}
-            None => groups.push(vec![act]),
-        }
-    }
-    groups
-}
-
-fn told(group: &[&Act]) -> Vec<Vec<Piece>> {
-    match group {
-        [first, _, ..] if !first.many.is_empty() => {
-            vec![vec![Piece::Words(first.many.replace("{}", &group.len().to_string()))]]
-        }
-        _ => group.iter().map(|act| pieces(&act.done, &act.subject)).collect(),
-    }
-}
-
-pub type Item = (&'static str, Vec<Piece>);
-
-pub fn summary(acts: &[Act], most: usize, names: &Names) -> (Vec<Item>, usize) {
-    let (quiet, loud): (Vec<_>, Vec<_>) = groups(acts).into_iter().partition(|group| group[0].quiet);
-    let (told_of, mut hidden) = if loud.is_empty() { (quiet, 0) } else { (loud, quiet.len()) };
-    let mut items: Vec<Item> = Vec::new();
-    let mut named: Vec<String> = Vec::new();
-    for (icon, line) in told_of.iter().flat_map(|group| told(group).into_iter().map(|line| (group[0].icon, line))) {
-        let name = line.iter().find_map(|piece| match piece {
-            Piece::Name(subject) => Some(names.find(subject).0),
-            Piece::Words(_) => None,
-        });
-        if items.len() == most || name.as_ref().is_some_and(|name| named.contains(name)) {
-            hidden += 1;
-            continue;
-        }
-        named.extend(name);
-        items.push((icon, line));
-    }
-    (items, hidden)
 }
 
 const SHORT: usize = 24;
@@ -281,27 +230,20 @@ fn act(args: &[String]) -> Act {
         ["projects", ..] => looked("the projects"),
         ["agents", ..] => looked("agent profiles"),
         ["notes", ..] => looked("the notes"),
-        ["read", tab, ..] => {
-            Act::new(icons::EYE, "Reading {}", "Read {}", "Could not read {}").many("Read {} agents").quiet().tab(tab)
+        ["read", tab, ..] => Act::new(icons::EYE, "Reading {}", "Read {}", "Could not read {}").quiet().tab(tab),
+        ["screen", tab, ..] => looked("{}").tab(tab),
+        ["send", tab, text @ ..] => {
+            Act::new(SENT, "Sending to {}", "Sent to {}", "Not sent to {}").tab(tab).saying(text.join(" "))
         }
-        ["screen", tab, ..] => looked("{}").many("Looked at {} agents").tab(tab),
-        ["send", tab, text @ ..] => Act::new(SENT, "Sending to {}", "Sent to {}", "Not sent to {}")
-            .many("Sent to {} agents")
-            .tab(tab)
-            .saying(text.join(" ")),
         ["new", rest @ ..] => started(rest),
-        ["land", tab, ..] => {
-            Act::new(icons::CHECK, "Landing {}", "Landed {}", "Could not land {}").many("Landed {} branches").tab(tab)
-        }
+        ["land", tab, ..] => Act::new(icons::CHECK, "Landing {}", "Landed {}", "Could not land {}").tab(tab),
         ["keys", tab, keys @ ..] => {
             let keys = keys.iter().map(|name| key(name)).collect::<Vec<_>>().join(" ");
             let done =
                 if keys.chars().count() > 24 { "Pressed keys in {}".into() } else { format!("Pressed {keys} in {{}}") };
             Act::new(icons::KEYBOARD, "Pressing keys in {}", done, "Could not press keys in {}").tab(tab)
         }
-        ["close", tab, ..] => {
-            Act::new(icons::CLOSE, "Closing {}", "Closed {}", "Could not close {}").many("Closed {} agents").tab(tab)
-        }
+        ["close", tab, ..] => Act::new(icons::CLOSE, "Closing {}", "Closed {}", "Could not close {}").tab(tab),
         ["review", rest @ ..] => {
             let note = plain(rest, &["-p", "--project", "--check", "--option"]).first().copied().unwrap_or_default();
             Act::new(icons::REVIEW, "Asking for a review", "Asked for a review", "Could not ask for a review")
@@ -328,10 +270,7 @@ fn started(rest: &[&str]) -> Act {
         [profile, others @ ..] if !profile.starts_with('-') => plain(others, &TAKES),
         _ => plain(rest, &TAKES),
     };
-    Act::new(icons::ADD, "Starting {}", "Started {}", "Could not start {}")
-        .many("Started {} agents")
-        .on(subject)
-        .saying(prompt.join(" "))
+    Act::new(icons::ADD, "Starting {}", "Started {}", "Could not start {}").on(subject).saying(prompt.join(" "))
 }
 
 fn note(rest: &[&str]) -> Act {
@@ -351,7 +290,6 @@ fn note(rest: &[&str]) -> Act {
             const TAKES: [&str; 7] = ["--title", "--changes", "--color", "--done", "--add", "--group", "--move"];
             let title = flag(others, &["--title"]).unwrap_or(name);
             Act::new(icons::NOTE, "Writing the note {}", "Updated the note {}", "Could not update the note {}")
-                .many("Updated {} notes")
                 .on(named(title))
                 .saying(lines(&plain(others, &TAKES).join(" ")))
         }
@@ -364,25 +302,19 @@ fn idea(rest: &[&str]) -> Act {
         [words @ .., "--summary", _] => words.to_vec(),
         words => words.to_vec(),
     };
-    let edited = || Act::new(icons::EDIT, "Updating {}", "Updated {}", "Could not update {}").many("Updated {} ideas");
-    let checked =
-        |done: Words, many: Words| Act::new(icons::CHECK, "Checking {}", done, "Could not check {}").many(many);
+    let edited = || Act::new(icons::EDIT, "Updating {}", "Updated {}", "Could not update {}");
+    let checked = |done: Words| Act::new(icons::CHECK, "Checking {}", done, "Could not check {}");
     match rest.as_slice() {
         ["list" | "tree", ..] => looked("the ideas"),
-        ["show", idea, ..] => {
-            Act::new(icons::EYE, "Reading {}", "Read {}", "Could not read {}").many("Read {} ideas").quiet().idea(idea)
-        }
+        ["show", idea, ..] => Act::new(icons::EYE, "Reading {}", "Read {}", "Could not read {}").quiet().idea(idea),
         ["add", idea, title, flags @ ..] => Act::new(icons::PLAN, "Adding {}", "New idea {}", "Could not add {}")
-            .many("Added {} ideas")
             .on(Subject::Idea(idea.to_string(), Some(title.to_string())))
             .saying(lines(flag(flags, &["--text"]).unwrap_or_default())),
-        ["check", idea] => checked("{} is done".into(), "{} ideas done".into()).idea(idea),
-        ["move", idea, "done"] => checked("{} is done".into(), "{} ideas done".into()).idea(idea),
+        ["check", idea] => checked("{} is done".into()).idea(idea),
+        ["move", idea, "done"] => checked("{} is done".into()).idea(idea),
         ["move", idea, target] => {
             let status = status(target);
-            Act::new(icons::PLAN, "Moving {}", format!("{{}} is {status}"), "Could not move {}")
-                .many(format!("{{}} ideas {status}"))
-                .idea(idea)
+            Act::new(icons::PLAN, "Moving {}", format!("{{}} is {status}"), "Could not move {}").idea(idea)
         }
         ["reject", idea, reason] => Act::new(
             icons::CROSS,
@@ -392,15 +324,12 @@ fn idea(rest: &[&str]) -> Act {
         )
         .idea(idea)
         .saying(*reason),
-        ["reopen", idea] => Act::new(icons::REFRESH, "Reopening {}", "Reopened {}", "Could not reopen {}")
-            .many("Reopened {} ideas")
-            .idea(idea),
+        ["reopen", idea] => Act::new(icons::REFRESH, "Reopening {}", "Reopened {}", "Could not reopen {}").idea(idea),
         ["remove", "--all"] => {
             Act::new(icons::TRASH, "Removing every idea", "Removed every idea", "Could not remove the ideas")
         }
         ["remove", ideas @ ..] => {
-            let act =
-                Act::new(icons::TRASH, "Removing {}", "Removed {}", "Could not remove {}").many("Removed {} ideas");
+            let act = Act::new(icons::TRASH, "Removing {}", "Removed {}", "Could not remove {}");
             match ideas {
                 [idea] => act.idea(idea),
                 _ => {
@@ -418,23 +347,18 @@ fn idea(rest: &[&str]) -> Act {
         ["title" | "color" | "parent", idea, ..] => edited().idea(idea),
         ["card", idea, "--hide"] => {
             Act::new(icons::EYE_CLOSED, "Hiding the card of {}", "Hid the card of {}", "Could not hide the card of {}")
-                .many("Hid {} cards")
                 .idea(idea)
         }
         ["card", idea] => {
             Act::new(icons::NOTE, "Showing the card of {}", "Showed the card of {}", "Could not show the card of {}")
-                .many("Showed {} cards")
                 .idea(idea)
         }
         ["assign", idea, ..] | ["child", _, idea, ..] => {
-            Act::new(icons::AGENT, "Assigning {}", "Assigned {}", "Could not assign {}")
-                .many("Assigned {} ideas")
-                .idea(idea)
+            Act::new(icons::AGENT, "Assigning {}", "Assigned {}", "Could not assign {}").idea(idea)
         }
-        ["step", idea, _, text] => Act::new(icons::PLAN, "Planning {}", "Planned {}", "Could not plan {}")
-            .many("Planned {} ideas")
-            .idea(idea)
-            .saying(lines(text)),
+        ["step", idea, _, text] => {
+            Act::new(icons::PLAN, "Planning {}", "Planned {}", "Could not plan {}").idea(idea).saying(lines(text))
+        }
         ["done", idea, ..] => {
             Act::new(icons::CHECK, "Finishing a step of {}", "Finished a step of {}", "Could not finish a step of {}")
                 .idea(idea)
@@ -452,7 +376,6 @@ fn idea(rest: &[&str]) -> Act {
         .saying(lines(text)),
         ["block", idea, _, text] => {
             Act::new(icons::WARNING, "Reporting a blocker of {}", "{} is blocked", "Could not report a blocker of {}")
-                .many("{} ideas blocked")
                 .idea(idea)
                 .saying(lines(text))
         }
@@ -476,14 +399,12 @@ fn idea(rest: &[&str]) -> Act {
                 _ => String::new(),
             };
             Act::new(icons::QUESTION, "Asking you about {}", "Asked you about {}", "Could not ask you about {}")
-                .many("Asked you about {} ideas")
                 .idea(about)
                 .saying(text)
         }
-        ["answer", idea, _, text] => Act::new(icons::CHECK, "Answering {}", "Answered {}", "Could not answer {}")
-            .many("Answered {} ideas")
-            .idea(idea)
-            .saying(lines(text)),
+        ["answer", idea, _, text] => {
+            Act::new(icons::CHECK, "Answering {}", "Answered {}", "Could not answer {}").idea(idea).saying(lines(text))
+        }
         _ => looked("the nucli help"),
     }
 }
@@ -550,7 +471,7 @@ fn reply(lines: &[&str], at: usize) -> Option<(Act, usize)> {
     act.text.is_some().then_some((act, end + 3))
 }
 
-fn unhinted(text: &str) -> &str {
+pub fn unhinted(text: &str) -> &str {
     match text.rsplit_once(" Skill: nucli-") {
         Some((text, skill)) if skill.ends_with('.') && !skill.contains(char::is_whitespace) => text,
         _ => text,
@@ -579,9 +500,7 @@ fn user_act(event: &str) -> Option<Act> {
         let (id, rest) = rest.split_once(": ")?;
         let answer = rest.strip_prefix("the user answered question ").or(rest.strip_prefix("answer to question "));
         let act = match (answer, rest) {
-            (Some(answer), _) => {
-                mine(icons::CHECK, "Answered {}").many("Answered {} ideas").saying(answer.split_once(": ")?.1)
-            }
+            (Some(answer), _) => mine(icons::CHECK, "Answered {}").saying(answer.split_once(": ")?.1),
             (_, rest) if rest.starts_with("the user completed step ") => mine(icons::CHECK, "Finished a step of {}"),
             (_, rest) if rest.starts_with("the user cleared blocker ") => mine(icons::CHECK, "Cleared a blocker of {}"),
             _ => return None,
@@ -611,13 +530,13 @@ fn user_act(event: &str) -> Option<Act> {
     }
     if verb == "assigned" {
         let id = rest.strip_prefix("the idea ")?.split(' ').next()?;
-        return Some(mine(icons::AGENT, "Assigned {}").many("Assigned {} ideas").idea(id));
+        return Some(mine(icons::AGENT, "Assigned {}").idea(id));
     }
     if let Some((tab, rest)) = quoted_tab(rest) {
         let act = match verb {
-            "sent" => mine(SENT, "Sent to {}").many("Sent to {} agents").saying(rest),
-            "closed" => mine(icons::CLOSE, "Closed {}").many("Closed {} agents"),
-            "landed" => mine(icons::CHECK, "Landed {}").many("Landed {} branches"),
+            "sent" => mine(SENT, "Sent to {}").saying(rest),
+            "closed" => mine(icons::CLOSE, "Closed {}"),
+            "landed" => mine(icons::CHECK, "Landed {}"),
             _ => return None,
         };
         return Some(act.on(tab));
@@ -627,16 +546,16 @@ fn user_act(event: &str) -> Option<Act> {
     }
     let (subject, rest) = quoted_idea(rest)?;
     let act = match verb {
-        "added" => mine(icons::PLAN, "Added {}").many("Added {} ideas"),
+        "added" => mine(icons::PLAN, "Added {}"),
         "moved" => {
             let target = rest.trim().strip_prefix("to ")?.trim_end_matches('.');
-            mine(icons::PLAN, format!("Moved {{}} to {target}")).many(format!("Moved {{}} ideas to {target}"))
+            mine(icons::PLAN, format!("Moved {{}} to {target}"))
         }
-        "removed" => mine(icons::TRASH, "Removed {}").many("Removed {} ideas"),
-        "checked" => mine(icons::CHECK, "Checked {}").many("Checked {} ideas"),
+        "removed" => mine(icons::TRASH, "Removed {}"),
+        "checked" => mine(icons::CHECK, "Checked {}"),
         "unchecked" => mine(icons::REFRESH, "Took back the check of {}"),
-        "closed" => mine(icons::CROSS, "Closed {} as not needed").many("Closed {} ideas as not needed"),
-        "reopened" => mine(icons::REFRESH, "Reopened {}").many("Reopened {} ideas"),
+        "closed" => mine(icons::CROSS, "Closed {} as not needed"),
+        "reopened" => mine(icons::REFRESH, "Reopened {}"),
         _ => return None,
     };
     Some(act.on(subject))

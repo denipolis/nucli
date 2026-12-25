@@ -276,17 +276,54 @@ pub fn event(text: &str) -> Option<Event> {
     if !told && acts.is_empty() {
         return None;
     }
+    let rest = unasked(&rest);
     let lines = crate::nucleus::report::headlines(&rest).map(event_line).filter(|line| !line.text.is_empty()).collect();
     Some(Event { acts_first: text.lines().next() != rest.lines().next(), acts, lines })
+}
+
+fn unasked(text: &str) -> String {
+    let mut text = text.to_string();
+    while let Some(start) = text.find(". Answer it with `nucli idea answer ") {
+        let end = text[start..].find('\n').map_or(text.len(), |end| start + end);
+        let options = text[..start].rfind(" (options: ").filter(|_| text[..start].ends_with(')'));
+        text.replace_range(options.unwrap_or(start)..end, "");
+    }
+    text
+}
+
+fn about_idea(line: &str) -> Option<EventLine> {
+    let said = |text: String| Some(EventLine { text, tab: None });
+    if let Some(rest) = line.strip_prefix("handoff ") {
+        let (_, rest) = rest.split_once(" from idea ")?;
+        let (_, titled) = rest.split_once(": ")?;
+        return said(titled.to_string());
+    }
+    let rest = line.strip_prefix("idea ")?;
+    if let Some((_, asked)) = rest.split_once(": tab ") {
+        let (id, asked) = asked.split_once(" (")?;
+        let (title, asked) = asked.split_once(") asks")?;
+        let (_, question) = asked.split_once(": ")?;
+        let text = format!("{} asks: {question}", crate::acts::short(title));
+        return Some(EventLine { text, tab: Some((id.to_string(), title.to_string())) });
+    }
+    if rest.split_once(' ').is_some_and(|(_, rest)| rest.starts_with("is assigned to you.")) {
+        return said("An idea is assigned to you".into());
+    }
+    if let Some((title, blocker)) = rest.split_once(" (").and_then(|(_, rest)| rest.split_once(") is blocked: ")) {
+        return said(format!("{} is blocked: {blocker}", crate::acts::short(title)));
+    }
+    let (_, blocker) = rest.split_once(" is blocked: ")?;
+    said(format!("Blocked: {blocker}"))
 }
 
 fn event_line(line: &str) -> EventLine {
     let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
     let line = line.split(" See it with `nucli ").next().unwrap_or(line);
-    let line = match line.split_once(crate::nucleus::report::MARK) {
-        Some((head, _)) => head.split(" Skill: ").next().unwrap_or(head),
-        None => line,
-    };
+    let line = line.split_once(crate::nucleus::report::MARK).map_or(line, |(head, _)| head);
+    let line = crate::acts::unhinted(line);
+    if let Some(told) = about_idea(line) {
+        return told;
+    }
     let about_tab = || {
         let (id, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
         let (title, rest) = rest.split_once("): ")?;
@@ -894,6 +931,32 @@ mod tests {
         assert!(!selection.clicked(start));
         selection.press(start, 2);
         assert!(!selection.clicked(start));
+    }
+
+    #[test]
+    fn no_line_of_nucli_shows_ids_or_instructions() {
+        let told = [
+            "[nucli] idea beds: tab 1234abcd (Autumn beds) asks about idea soil: Which dot?\nOr none (options: 1 | 2). Answer it with `nucli idea answer beds dot <answer>` once the user decides or when it is routine. Skill: nucli-ideas.",
+            "[nucli] tab 1234abcd (Rake): the user did not answer in 5m, decide now. Skill: nucli-agent-events.",
+            "[nucli] idea beds (Autumn beds) is blocked: no seeds",
+            "[nucli] idea beds is blocked: no seeds",
+            "[nucli] idea beds is assigned to you. Your last message of a turn is recorded as its result.",
+            "[nucli] handoff 9a8b from idea beds: Autumn beds: water them",
+        ];
+        let shown = event(&told.join("\n")).unwrap();
+        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "Autumn beds asks: Which dot?",
+                "Or none",
+                "Rake: the user did not answer in 5m, decide now",
+                "Autumn beds is blocked: no seeds",
+                "Blocked: no seeds",
+                "An idea is assigned to you",
+                "Autumn beds: water them",
+            ]
+        );
     }
 
     #[test]

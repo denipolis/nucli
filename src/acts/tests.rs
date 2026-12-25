@@ -1,13 +1,14 @@
 use super::*;
 
-fn told(acts: &[Act], most: usize) -> String {
-    let (items, hidden) = summary(acts, most, &names());
-    let items: Vec<String> = items.iter().map(|(_, line)| text(line)).collect();
-    items.join(", ") + &if hidden > 0 { format!(" +{hidden}") } else { String::new() }
+fn told(acts: &[Act]) -> String {
+    let loud = acts.iter().any(|act| !act.quiet);
+    let lines = acts.iter().filter(|act| !loud || !act.quiet);
+    let lines: Vec<String> = lines.map(|act| text(&line(std::slice::from_ref(act), Outcome::Done))).collect();
+    lines.join(", ")
 }
 
 fn say(script: &str) -> String {
-    told(&read(script, ""), 2)
+    told(&read(script, ""))
 }
 
 fn names() -> Names {
@@ -47,9 +48,9 @@ fn words_a_message_by_the_name_of_its_agent() {
 }
 
 #[test]
-fn sums_up_a_run_and_leaves_looking_around_out() {
+fn lists_a_run_and_leaves_looking_around_out() {
     let script = "nucli tabs\nnucli read 7d10e5c4 | tail -5\nnucli idea check beds && nucli idea check soil && nucli idea check beds\nnucli send 3f9c2ab1 go";
-    assert_eq!(say(script), "2 ideas done, Sent to Raised beds +2");
+    assert_eq!(say(script), "Raised beds is done, Soil test is done, Raised beds is done, Sent to Raised beds");
     assert_eq!(say("nucli tabs; nucli read 7d10e5c4"), "Looked at running agents, Read Fix the pump");
     assert_eq!(say("nucli idea check soil"), "Soil test is done");
     assert_eq!(say("nucli idea move soil review"), "Soil test is in review");
@@ -59,7 +60,7 @@ fn sums_up_a_run_and_leaves_looking_around_out() {
 
 #[test]
 fn expands_loops_variables_and_heredocs() {
-    assert_eq!(say("for i in a b c; do nucli idea check $i; done"), "3 ideas done");
+    assert_eq!(say("for i in a b c; do nucli idea check $i; done"), "a is done, b is done, c is done");
     assert_eq!(say("T=7d10e5c4\ncd /tmp && nucli read \"$T\" 2>&1 | head -40"), "Read Fix the pump");
     let sent = |script: &str| read(script, "").first().and_then(|act| act.text.clone());
     let body = Some("1) dig\n2) it's \"done\"".to_string());
@@ -121,7 +122,7 @@ fn says_why_a_command_was_refused() {
 fn user(event: &str) -> (String, Option<String>) {
     let (acts, rest) = from_user(event);
     assert_eq!(rest, "", "{event}");
-    (told(&acts, 3), acts[0].text.clone())
+    (told(&acts), acts[0].text.clone())
 }
 
 #[test]
@@ -167,7 +168,7 @@ fn keeps_the_words_the_user_wrote_behind_the_line() {
 fn leaves_the_lines_of_agents_in_the_middle() {
     let mixed = "[nucli] tab ab (Pump): Claude finished.\n[nucli] the user removed \"Pond\" (idea pond).\n[nucli] tab cd (Shed): the user did not answer in 5 minutes, decide now.";
     let (acts, rest) = from_user(mixed);
-    assert_eq!(told(&acts, 3), "Removed Pond");
+    assert_eq!(told(&acts), "Removed Pond");
     assert_eq!(rest.lines().count(), 2);
     let assigned = "[nucli] idea soil is assigned to you.\nmore words";
     assert_eq!(from_user(assigned), (vec![], assigned.to_string()));
@@ -179,7 +180,7 @@ fn leaves_the_lines_of_agents_in_the_middle() {
 fn names_a_subject_once_and_keeps_names_short() {
     assert_eq!(
         say("nucli idea check beds; nucli send 3f9c2ab1 go; nucli close 7d10e5c4"),
-        "Raised beds is done, Closed Fix the pump +1"
+        "Raised beds is done, Sent to Raised beds, Closed Fix the pump"
     );
     assert_eq!(short("Autumn beds: soil, seeds, water"), "Autumn beds");
     assert_eq!(short("Seal the last big cold frame · greenhouse"), "Seal the last big cold…");
@@ -193,7 +194,7 @@ fn reads_a_reply_on_a_card() {
     let reply = "In reply to idea text: Dig\nand rake on idea soil\n\nyes\n> but not today\n[nucli] idea beds: answer to question q: No";
     let (acts, rest) = from_user(reply);
     assert_eq!(rest, "");
-    assert_eq!(told(&acts, 3), "Replied on Soil test, Answered Raised beds");
+    assert_eq!(told(&acts), "Replied on Soil test, Answered Raised beds");
     assert_eq!(acts[0].about.as_deref(), Some("idea text: Dig\nand rake"));
     assert_eq!(acts[0].text.as_deref(), Some("yes\n> but not today"));
     for typed in ["In reply to you", "In reply to a on idea b", "In reply to a on idea b c\n\nd"] {

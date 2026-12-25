@@ -2705,8 +2705,8 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
     let theme = look.theme;
     let call = message.call.clone().unwrap_or_default();
     if !call.acts.is_empty() {
-        let label = act_view::label(&[(index, &call)], look);
-        return div().px(px(14.0)).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
+        let rows = act_view::rows(&[(index, &call)], look);
+        return div().px(px(14.0)).children(rows.map(|rows| rows.pt(px(12.0)))).into_any_element();
     }
     let running = call.done < call.count && index >= look.live;
     let open = look.opened.contains(&index);
@@ -3326,7 +3326,7 @@ pub fn tools(
     let theme = look.theme;
     let all = messages.iter().enumerate().filter_map(|(at, message)| Some((start + at, message.call.as_ref()?)));
     let (acting, others): (Vec<_>, Vec<_>) = all.partition(|(_, call)| !call.acts.is_empty());
-    let label = act_view::label(&acting, look).map(|label| div().px(px(6.0)).pt(px(6.0)).child(label));
+    let label = act_view::rows(&acting, look).map(|rows| div().px(px(6.0)).pt(px(6.0)).child(rows));
     if others.is_empty() {
         return div().w_full().px(px(8.0)).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
     }

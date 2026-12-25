@@ -735,21 +735,23 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
             store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
         }
         _ => {
-            if let Some(line) = nucleus_message(idea, entry) {
+            let title = store.read(cx).workspaces.iter().find(|state| state.id == workspace);
+            let title = title.and_then(|state| state.nucleus.ideas.iter().find(|known| known.id == idea));
+            if let Some(line) = nucleus_message(idea, title.map_or(idea, |known| known.title()), entry) {
                 store.update(cx, |store, cx| store.tell_nucleus(workspace, line, cx));
             }
         }
     }
 }
 
-fn nucleus_message(idea: &str, entry: &Entry) -> Option<String> {
+fn nucleus_message(idea: &str, title: &str, entry: &Entry) -> Option<String> {
     match &entry.event {
         Event::Answer { question, text } if entry.by == Actor::User => {
             Some(format!("[nucli] idea {idea}: the user answered question {question}: {text}"))
         }
         Event::Done { .. } | Event::Unblocked { .. } => agent_message(idea, entry),
         Event::Blocker { text, .. } if entry.by != Actor::Nucleus => {
-            Some(format!("[nucli] idea {idea} is blocked: {text}"))
+            Some(format!("[nucli] idea {idea} ({title}) is blocked: {text}"))
         }
         _ => None,
     }
@@ -947,10 +949,10 @@ mod tests {
             (Event::Unblocked { blocker: "key".into() }, "[nucli] idea feature: the user cleared blocker key"),
         ] {
             let mut entry = Entry { at: 1, time: 0, by: Actor::User, event };
-            assert_eq!(nucleus_message("feature", &entry).as_deref(), Some(message));
+            assert_eq!(nucleus_message("feature", "Feature", &entry).as_deref(), Some(message));
             for by in [agent(), Actor::Nucleus] {
                 entry.by = by;
-                assert_eq!(nucleus_message("feature", &entry), None);
+                assert_eq!(nucleus_message("feature", "Feature", &entry), None);
             }
         }
     }
