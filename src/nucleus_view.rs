@@ -823,13 +823,17 @@ fn float_note(
 }
 
 #[cfg(test)]
-struct Placed(Option<std::time::Instant>);
+struct Placed(Option<std::time::Instant>, std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>);
 
 #[cfg(test)]
 impl gpui::Render for Placed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let area = gpui::size(px(800.0), px(600.0));
-        let card = div().h(px(50.0)).w_full().debug_selector(|| "card".into()).into_any_element();
+        let seen = self.1.clone();
+        let card = div()
+            .on_children_prepainted(move |cards, _, _| seen.set(cards.first().map(|card| card.origin)))
+            .child(div().h(px(50.0)).w_full())
+            .into_any_element();
         let note = float_note("sample", gpui::point(px(120.0), px(80.0)), area, px(300.0), self.0, card);
         div().relative().flex().w(area.width).h(area.height).child(div().flex_1()).child(note)
     }
@@ -839,10 +843,10 @@ impl gpui::Render for Placed {
 #[gpui::test]
 fn a_note_that_arrives_placed_stays_where_it_was_put(cx: &mut gpui::TestAppContext) {
     for born in [None, Some(std::time::Instant::now())] {
-        let (_, window) = cx.add_window_view(|_, _| Placed(born));
+        let seen = std::rc::Rc::default();
+        let (_, window) = cx.add_window_view(|_, _| Placed(born, std::rc::Rc::clone(&seen)));
         window.run_until_parked();
-        let card = window.debug_bounds("card").map(|card| card.origin);
-        assert_eq!(card, Some(gpui::point(px(120.0), px(80.0))), "arriving: {}", born.is_some());
+        assert_eq!(seen.get(), Some(gpui::point(px(120.0), px(80.0))), "arriving: {}", born.is_some());
     }
 }
 
