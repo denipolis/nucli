@@ -935,13 +935,9 @@ impl Store {
             }
             SessionEvent::ContextMenu(position) | SessionEvent::LimitsMenu(position) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
-                    let high = settings::get(cx).limits.high();
                     let items = match event {
-                        SessionEvent::ContextMenu(_) => {
-                            let limits = crate::statusbar::Chip::Usage.shown(cx).then_some(high);
-                            crate::statusbar::context_menu(&info, limits, entity.downgrade())
-                        }
-                        _ => crate::statusbar::limits_menu(&info, high),
+                        SessionEvent::ContextMenu(_) => crate::statusbar::context_menu(&info, entity.downgrade()),
+                        _ => crate::statusbar::limits_menu(&info, settings::get(cx).limits.high()),
                     };
                     let position = *position;
                     cx.defer(move |cx| {

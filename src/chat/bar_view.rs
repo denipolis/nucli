@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Style, StyleRefinement, Styled, TextRun, Window, canvas, div,
     point, px, relative, size,
 };
-use nucli_core::chips::{AgentInfo, level, tokens};
+use nucli_core::chips::{AgentInfo, level, level_from, tokens};
 
 use super::bar::{Content, GAP, Gauge, PADDING, Part, Plan, SPACE, Who};
 use super::profile_glyph;
@@ -40,6 +40,7 @@ struct Look {
     mode_tip: String,
     gauge_tip: String,
     limits_tip: String,
+    limit_colors: Vec<Hsla>,
     who_color: Hsla,
     mode_color: Hsla,
     gauge_color: Hsla,
@@ -94,15 +95,15 @@ pub fn row(
     });
     let who_tip = profile.map(|name| format!("{name} · Switch the agent that runs the Nucleus")).unwrap_or_default();
     let high = crate::settings::get(cx).limits.high();
-    let usage: Vec<(String, u64)> = info
+    let limits: Vec<(String, u64)> = info
         .filter(|_| Chip::Usage.shown(cx))
         .map(|info| info.limits.iter().map(|limit| (limit.label(), limit.current())).collect())
         .unwrap_or_default();
-    let usage_text: Vec<String> = usage.iter().map(|(label, percent)| format!("{label} {percent}%")).collect();
-    let limits: Vec<(String, u64)> = usage.iter().filter(|(_, percent)| *percent >= high).cloned().collect();
+    let usage_text: Vec<String> = limits.iter().map(|(label, percent)| format!("{label} {percent}%")).collect();
+    let limit_colors = limits.iter().map(|(_, percent)| level_from(*percent, high, theme)).collect();
     let context = info.filter(|_| Chip::Context.shown(cx));
     let mut gauge_color = theme.muted;
-    let mut gauge = context.and_then(|info| match (info.tokens, info.window.filter(|window| *window > 0)) {
+    let gauge = context.and_then(|info| match (info.tokens, info.window.filter(|window| *window > 0)) {
         _ if info.compacting => {
             gauge_color = theme.accent;
             Some(Gauge::Text(spinner::MARK.to_string()))
@@ -114,9 +115,6 @@ pub fn row(
         (Some(used), None) => Some(Gauge::Text(tokens(used))),
         (None, _) => None,
     });
-    if gauge.is_none() && limits.is_empty() && !usage.is_empty() {
-        gauge = Some(Gauge::Text(icons::LIMITS.to_string()));
-    }
     let context_text = context.and_then(|info| {
         let used = info.tokens?;
         Some(match info.window.filter(|window| *window > 0) {
@@ -129,7 +127,6 @@ pub fn row(
         .map(|_| "Compacting the conversation".to_string())
         .into_iter()
         .chain(context_text)
-        .chain(usage_text.iter().cloned())
         .collect::<Vec<_>>()
         .join(" · ");
     let primary = if cfg!(target_os = "macos") { icons::KEY_CMD } else { "ctrl " };
@@ -188,6 +185,7 @@ pub fn row(
                 .unwrap_or_default(),
             gauge_tip,
             limits_tip: format!("{} · Usage limits", usage_text.join(" · ")),
+            limit_colors,
             who_color: who_color.color(theme.dark),
             mode_color: match mode.as_deref() {
                 Some("plan mode") => theme.blue,
@@ -357,7 +355,7 @@ impl Look {
                 right.push(
                     self.chip(&format!("limit-{index}"), side)
                         .child(div().text_color(theme.muted).child(label.clone()))
-                        .child(div().text_color(theme.red).child(format!("{percent}%")))
+                        .child(div().text_color(self.limit_colors[index]).child(format!("{percent}%")))
                         .tooltip(ui::tooltip(self.limits_tip.clone()))
                         .on_click(self.opens(SessionEvent::LimitsMenu))
                         .into_any_element(),

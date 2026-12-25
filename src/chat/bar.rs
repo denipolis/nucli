@@ -216,6 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_pane_keeps_its_controls_when_the_limits_do_not_fit() {
+        let plan = plan("a-long-provider/model-name", 260);
+        assert!(!plan.shows(Part::Limit(0)) && !plan.shows(Part::Limit(1)));
+        assert!(plan.shows(Part::Attach) && plan.shows(Part::Who) && plan.shows(Part::Mode));
+    }
+
+    #[test]
+    fn a_tight_row_keeps_attachment_and_the_agent_icon() {
+        let plan = plan("a-long-provider/model-name", 160);
+        assert!(!plan.shows(Part::Name));
+        assert!(plan.shows(Part::Attach) && plan.shows(Part::Who));
+    }
+
+    #[test]
     fn a_narrow_pane_keeps_the_model_name() {
         let plan = plan("Opus 5.6", 320);
         assert!(plan.shows(Part::Name) && plan.shows(Part::Gauge) && plan.shows(Part::Mode));
