@@ -3048,6 +3048,7 @@ impl gpui::Render for ChatPreview {
             .flex()
             .flex_col()
             .bg(theme.elevated)
+            .text_color(theme.text)
             .border_1()
             .border_color(theme.border)
             .child(
