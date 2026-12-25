@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use nucli_core::react::{self, Reaction, Speaker, Turn};
 use serde_json::Value;
 
+use crate::acts::Act;
 use crate::transcript::Format;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,7 @@ pub struct Call {
     pub diff: Vec<String>,
     pub input: Arc<str>,
     pub output: Arc<str>,
+    pub acts: Arc<[Act]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +82,12 @@ fn full_input(input: &Value) -> String {
 }
 
 impl Call {
+    pub fn read_acts(&mut self) {
+        if self.server.is_none() {
+            self.acts = crate::acts::read(&self.input, &self.output).into();
+        }
+    }
+
     fn patch<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for line in lines {
             match line.chars().next() {
@@ -733,6 +741,7 @@ impl Log {
         }
         let call = self.messages[index].call.as_mut()?;
         call.count += 1;
+        call.read_acts();
         Some(call)
     }
 
@@ -787,6 +796,7 @@ impl Log {
         call.result = Some(text);
         call.output = capped(output);
         call.failed |= failed;
+        call.read_acts();
         Some(call)
     }
 }
@@ -1518,7 +1528,7 @@ fn codex(json: &Value, log: &mut Log) {
                     .or_else(|| script.split('`').nth(1).filter(|_| script.contains('`')).map(String::from))
                     .unwrap_or_else(|| script.to_string());
                 let shown = serde_json::json!({ "command": command });
-                if let Some(call) = log.call(id, name, &shown) {
+                if let Some(call) = log.call(id, name, &shown).filter(|call| call.acts.is_empty()) {
                     call.input = capped(script);
                 }
                 return;

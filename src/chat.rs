@@ -23,6 +23,7 @@ use crate::settings::{ChatSend, ChatSettings};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, spinner, ui};
 
+pub(crate) mod act_view;
 mod bar;
 mod bar_view;
 pub(crate) mod codex;
@@ -2473,6 +2474,7 @@ pub struct Look<'a> {
     pub(crate) reacts: bool,
     pub(crate) marks: &'a Marks,
     pub(crate) entering: &'a enter::Entering,
+    pub(crate) known: &'a act_view::Known,
     pub options: ChatSettings,
     pub paint: Paint<'a>,
 }
@@ -2649,9 +2651,42 @@ fn pane(id: String, label: &'static str, text: Arc<str>, theme: &crate::theme::T
         )
 }
 
+fn acted(message: &Message, call: &Call, index: usize, row: usize, look: &Look) -> gpui::Div {
+    let running = call.done < call.count && index >= look.live;
+    let more = act_view::more(call);
+    let open = more && look.opened.contains(&index);
+    let session = look.paint.session.clone();
+    let header = act_view::header(call, index, running.then_some(message.at), look)
+        .id(SharedString::from(format!("chat-call-{index}")))
+        .max_w_full()
+        .px(px(6.0))
+        .tooltip(ui::tooltip(act_view::command(call)))
+        .when(more, |this| {
+            this.child(act_view::chevron(open, look)).hover(|style| style.bg(look.theme.hover)).on_click(
+                move |_, _, cx| {
+                    let _ = session.update(cx, |session, cx| {
+                        session.chat.toggle_call(index, row);
+                        cx.notify();
+                    });
+                },
+            )
+        });
+    let body = open.then(|| {
+        crate::motion::born(div(), look.entering.born(enter::Part::Call(index)), crate::motion::BASE, px(0.0))
+            .w_full()
+            .px(px(6.0))
+            .child(act_view::details(call, index, look))
+    });
+    let why = act_view::why(call, look).filter(|_| !running);
+    div().w_full().flex().flex_col().items_start().child(header).children(why).children(body)
+}
+
 fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement {
     let theme = look.theme;
     let call = message.call.clone().unwrap_or_default();
+    if !call.acts.is_empty() {
+        return div().pt(px(4.0)).child(acted(message, &call, index, row, look)).into_any_element();
+    }
     let running = call.done < call.count && index >= look.live;
     let open = look.opened.contains(&index);
     let (bullet, color) = match () {
@@ -2905,6 +2940,7 @@ pub(crate) fn transcript(
         edits: &edits,
         subagents: &[],
         entering: &Default::default(),
+        known: &Default::default(),
         replies: false,
         reacts: false,
         marks: &marks,
@@ -2948,6 +2984,7 @@ pub(crate) fn sample(
         edits: &edits,
         subagents: &[],
         entering: &Default::default(),
+        known: &Default::default(),
         replies: false,
         reacts: false,
         marks: &marks,
@@ -3013,6 +3050,7 @@ impl gpui::Render for ChatPreview {
             edits: &edits,
             subagents: &[],
             entering: &Default::default(),
+            known: &act_view::known(session, cx),
             replies: true,
             reacts: false,
             marks: &marks,
@@ -3260,17 +3298,32 @@ pub fn tools(
 ) -> AnyElement {
     let theme = look.theme;
     let calls: Vec<&Call> = messages.iter().filter_map(|message| message.call.as_ref()).collect();
+    if let ([message], [call]) = (messages, calls.as_slice())
+        && !call.acts.is_empty()
+    {
+        return div().w_full().px(px(8.0)).pt(px(6.0)).child(acted(message, call, start, row, look)).into_any_element();
+    }
     let pending = calls.iter().any(|call| call.done < call.count);
     let live = start >= look.live && pending;
+    let acts: Vec<crate::acts::Act> = calls.iter().flat_map(|call| call.acts.iter().cloned()).collect();
+    let (acting, others): (Vec<&Call>, Vec<&Call>) = calls.iter().partition(|call| !call.acts.is_empty());
+    let failed = calls.iter().any(|call| call.failed || act_view::outcome(call, false) == crate::acts::Outcome::Failed);
     let (bullet, color) = match () {
         _ if live => (spinner::MARK, theme.accent),
-        _ if calls.iter().any(|call| call.failed) => ("●", theme.red),
+        _ if others.is_empty() && failed => (crate::acts::icon(&acts), theme.red),
+        _ if others.is_empty() => (crate::acts::icon(&acts), theme.muted),
+        _ if failed => ("●", theme.red),
         _ if !pending => ("●", theme.green),
         _ => ("●", theme.faint),
     };
     let single = calls.len() == 1 && calls[0].count == 1 && calls[0].server.is_none();
     let line = match calls.last() {
+        Some(call) if live && !call.acts.is_empty() => {
+            let line = crate::acts::line(&call.acts, act_view::outcome(call, call.done < call.count));
+            act_view::sentence(&format!("chat-tools-{start}"), &line, look)
+        }
         Some(call) if live || single => title(call, look),
+        _ if !acting.is_empty() => act_view::run(&format!("chat-tools-{start}"), &acting, &summary(&others), look),
         _ => div().text_color(theme.muted).child(summary(&calls)),
     };
     let added = calls.iter().map(|call| call.added).sum();
@@ -3329,7 +3382,7 @@ pub fn tools(
                 .flex()
                 .flex_col()
                 .items_start()
-                .max_w(relative(0.85))
+                .max_w(relative(if acting.is_empty() { 0.85 } else { 1.0 }))
                 .child(header)
                 .children(step.map(|step| outcome(step, theme.faint).ml(px(6.0))))
                 .children(body),
@@ -3383,8 +3436,11 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             .child(div().flex_1().h(px(1.0)).bg(theme.border))
             .into_any_element(),
         Role::User if message.text.starts_with("[nucli]") => {
+            let (acts, rest) = crate::acts::from_user(&message.text);
+            let first = message.text.lines().next() == rest.lines().next();
             let text = crate::chat_text::event_text(&message.text).unwrap_or_default();
-            row.pt(px(10.0))
+            let line = row
+                .pt(px(10.0))
                 .justify_center()
                 .gap(px(6.0))
                 .text_color(theme.faint)
@@ -3394,7 +3450,14 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
                     Some((index, 0, 0)),
                     false,
                     &look.paint,
-                )))
+                )));
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(!first, |this| this.flex_col_reverse())
+                .when(!text.is_empty(), |this| this.child(line))
+                .when(!acts.is_empty(), |this| this.child(act_view::by_user(&acts, index, look)))
                 .into_any_element()
         }
         _ if message.text.is_empty() && !message.reactions.is_empty() && message.images.is_empty() => row
@@ -3542,35 +3605,34 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
     let theme = look.theme;
     let group = SharedString::from(format!("chat-message-{index}-{pending}"));
     let glyph = (command(&message.text) == Some(Command::Shell))
-        .then(|| div().flex_none().text_color(theme.accent).child(icons::TERMINAL));
+        .then(|| div().flex_none().text_color(theme.muted).child(icons::TERMINAL));
     let lines = bare(&message.text).lines().enumerate().map(|(line, text)| {
         div().min_h(px(4.0)).child(run(text, (!pending).then_some((index, line, 0)), false, &look.paint))
     });
     let line = div()
         .flex()
         .gap(px(8.0))
+        .max_w_full()
+        .when(!pending, |this| this.child(actions(message, index, false, group.clone(), look).pt(px(0.0))))
+        .when(pending, |this| this.children(waiting(index, look)))
         .children(glyph)
         .child(
             div()
-                .flex_1()
                 .min_w_0()
-                .text_color(theme.accent)
+                .text_color(theme.text)
                 .cursor(gpui::CursorStyle::IBeam)
                 .when(pending, |this| this.opacity(0.6))
                 .children(lines),
-        )
-        .when(pending, |this| this.children(waiting(index, look)))
-        .when(!pending, |this| this.child(actions(message, index, false, group.clone(), look)));
+        );
     let output = (!message.output.is_empty() && !pending).then(|| command_output(message, index, look));
     div()
         .w_full()
         .px(px(14.0))
         .pt(px(12.0))
         .flex()
-        .flex_col()
+        .justify_end()
         .group(group)
-        .child(line)
-        .children(output)
+        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().child(line).children(output))
         .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
 }
@@ -3618,7 +3680,7 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
     let group = SharedString::from(format!("chat-output-{index}"));
     let text = message.output.clone();
     div()
-        .ml(px(20.0))
+        .max_w_full()
         .mt(px(4.0))
         .px(px(8.0))
         .py(px(4.0))
@@ -4575,6 +4637,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     runs.borrow_mut().clear();
     let links = session.chat.links.clone();
     let tabs = std::rc::Rc::new(nucleus_tabs(session, cx));
+    let known = std::rc::Rc::new(act_view::known(session, cx));
     let code = session.chat.code.clone();
     let (query, current) = match &session.view.find {
         Some(find) => (find.input.read(cx).text.clone(), session.chat.found.get(find.current).copied()),
@@ -4628,6 +4691,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             edits: &edits,
             subagents: &subagents,
             entering: &entering,
+            known: &known,
             replies: true,
             reacts,
             marks: &marks,

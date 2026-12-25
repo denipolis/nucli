@@ -133,19 +133,24 @@ pub fn incoming(message: ChatMessage) -> Message {
             ChatRole::Assistant => Role::Assistant,
         },
         text: message.text,
-        call: message.call.map(|call| Call {
-            name: call.name,
-            detail: call.detail,
-            server: call.server,
-            count: call.count,
-            done: call.done,
-            result: call.result,
-            failed: call.failed,
-            added: call.added,
-            removed: call.removed,
-            diff: call.diff,
-            input: Arc::from(call.input),
-            output: Arc::from(call.output),
+        call: message.call.map(|call| {
+            let mut call = Call {
+                name: call.name,
+                detail: call.detail,
+                server: call.server,
+                count: call.count,
+                done: call.done,
+                result: call.result,
+                failed: call.failed,
+                added: call.added,
+                removed: call.removed,
+                diff: call.diff,
+                input: Arc::from(call.input),
+                output: Arc::from(call.output),
+                ..Default::default()
+            };
+            call.read_acts();
+            call
         }),
         at: message.at.and_then(time),
         took: message.took,

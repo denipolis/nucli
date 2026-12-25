@@ -245,7 +245,8 @@ pub type Shown = (Line, String, Vec<Swap>);
 
 pub fn event_text(text: &str) -> Option<String> {
     text.starts_with("[nucli]").then(|| {
-        let lines = crate::nucleus::report::headlines(text).map(|line| {
+        let (_, text) = crate::acts::from_user(text);
+        let lines = crate::nucleus::report::headlines(&text).map(|line| {
             let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
             let line = line.split(" See it with `nucli ").next().unwrap_or(line);
             match line.split_once(crate::nucleus::report::MARK) {
@@ -263,6 +264,9 @@ pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
     }
     let slash = command(&message.text) == Some(Command::Slash);
     if let Some(event) = event_text(&message.text) {
+        if event.is_empty() {
+            return Vec::new();
+        }
         let (text, swaps) = display(&event, links);
         return vec![((0, 0), text, swaps)];
     }

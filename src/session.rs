@@ -20,6 +20,7 @@ pub enum SessionEvent {
     OpenPath(PathBuf, Option<usize>),
     Run(String),
     Watch(String),
+    ShowIdea(String),
     Menu(gpui::Point<gpui::Pixels>, Option<crate::terminal::links::Target>),
     ContextMenu(gpui::Point<gpui::Pixels>),
     LimitsMenu(gpui::Point<gpui::Pixels>),

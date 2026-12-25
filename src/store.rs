@@ -929,7 +929,17 @@ impl Store {
                 if let (Some(window), [found]) = (self.window_of(&id), found.as_slice()) {
                     let found = found.clone();
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, window, cx| crate::nucleus::reveal(view, &found, window, cx));
+                        let _ = window.update(cx, |view, window, cx| view.reveal_tab(&found, window, cx));
+                    });
+                }
+            }
+            SessionEvent::ShowIdea(idea) => {
+                if let Some(window) = self.window_of(&id) {
+                    let idea = idea.clone();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, window, cx| {
+                            crate::nucleus_actions::open_card(view, &idea, crate::ideas::PLAN, window, cx);
+                        });
                     });
                 }
             }

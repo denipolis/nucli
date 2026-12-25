@@ -159,6 +159,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let subagents = session.subagents.clone();
     let links = session.chat.links.clone();
     let code = session.chat.code.clone();
+    let known = std::rc::Rc::new(crate::chat::act_view::known(session, cx));
     let project = format!("{}/", session.project.display());
     let settings = crate::settings::here(cx);
     let (options, (size, _)) = (settings.chat, settings.chat_text());
@@ -185,6 +186,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             reacts: false,
             marks: &marks,
             entering: &entering,
+            known: &known,
             options,
             paint: Paint {
                 theme: &item_theme,
