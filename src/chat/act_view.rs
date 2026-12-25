@@ -108,19 +108,22 @@ fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
     }
 }
 
-fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Div {
+const DOT: &str = "●";
+
+fn mark(icon: &'static str, shown: &'static str, outcome: Outcome, look: &Look) -> Div {
     let theme = look.theme;
     let (glyph, color) = match outcome {
         Outcome::Running => (spinner::MARK, theme.accent),
-        Outcome::Failed => (icon, theme.red),
-        Outcome::Stopped => (icon, theme.faint),
-        Outcome::Done => (icon, color(icon, theme)),
+        Outcome::Failed => (shown, theme.red),
+        Outcome::Stopped => (shown, theme.faint),
+        Outcome::Done => (shown, color(icon, theme)),
     };
     div().flex_none().text_color(color).child(spinner::text(glyph))
 }
 
 fn item(id: &str, icon: &'static str, pieces: &[Piece], outcome: Outcome, full: bool, look: &Look) -> Div {
-    div().flex().min_w_0().gap(px(7.0)).child(mark(icon, outcome, look)).child(sentence(
+    let shown = if full { DOT } else { icon };
+    div().flex().min_w_0().gap(px(7.0)).child(mark(icon, shown, outcome, look)).child(sentence(
         id,
         pieces,
         full,
@@ -278,7 +281,7 @@ pub fn label(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
     let head = if look.replies { toggled(head, index, theme.accent.opacity(0.3), look) } else { head };
     let reason = failed.first().filter(|_| !open).and_then(|call| why(call, look));
     let body = open.then(|| {
-        opened(index, look).w_full().bg(theme.accent.opacity(0.07)).children(calls.iter().map(|call| {
+        opened(index, look).children(calls.iter().map(|call| {
             let (at, state) = (call.0, state(call));
             let why = (state == Outcome::Failed).then(|| why(call.1, look)).flatten();
             div().child(list(&format!("{id}-{at}"), &call.1.acts, state, look)).children(why)
@@ -332,7 +335,7 @@ pub fn by_user(acts: &[Act], index: usize, look: &Look) -> Div {
         .children(items.iter().map(|(icon, line)| item(&id, icon, line, Outcome::Done, false, look)))
         .children(hidden(rest, look));
     let head = if more && look.replies { toggled(head, index, look.theme.selection, look) } else { head };
-    let body = open.then(|| opened(index, look).bg(own_tint(look)).child(list(&id, acts, Outcome::Done, look)));
+    let body = open.then(|| opened(index, look).child(list(&id, acts, Outcome::Done, look)));
     div()
         .w_full()
         .px(px(14.0))
