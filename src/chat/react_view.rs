@@ -17,7 +17,10 @@ const CORNER: f32 = 1.1;
 const INSIDE: f32 = 6.0;
 const HANG: f32 = 0.38;
 const REACH: f32 = 4.0;
-const ROW: f32 = 0.85;
+const BADGE: f32 = 0.55;
+const OVER: f32 = 0.6;
+const DROP: f32 = 0.38;
+const WAITING: f32 = 0.85;
 const ABOVE: Point<Pixels> = point(px(150.0), px(62.0));
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,9 +204,11 @@ pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
         .child(place.w(width(size(look))).child(mark))
 }
 
-pub fn before(row: Stateful<Div>, index: usize, look: &Look) -> Div {
-    let mark = mark(index, look.paint.size * ROW, look);
-    let place = div().absolute().right_full().mr(-super::TOOL_PAD).top_0().h_full().flex().items_center();
+pub fn badge(row: Stateful<Div>, index: usize, look: &Look) -> Div {
+    let text = look.paint.size;
+    let mark = mark(index, text * BADGE, look);
+    let over = super::TOOL_PAD + px(text * BADGE * OVER);
+    let place = div().absolute().right_full().mr(-over).top(px(text * DROP)).h_full().flex().items_center();
     div().relative().max_w_full().min_w_0().child(row).children(mark.map(|mark| place.child(mark)))
 }
 
@@ -227,7 +232,7 @@ pub fn waiting(session: &Session, theme: &Theme, cx: &mut Context<Session>) -> O
         true => format!("with your next message, {} now", icons::KEY_ENTER),
         false => "with this message".into(),
     };
-    let size = px(crate::settings::here(cx).chat_text().0 * ROW).round();
+    let size = px(crate::settings::here(cx).chat_text().0 * WAITING).round();
     let row = motion::born(div(), born, motion::FAST, px(0.0))
         .flex()
         .items_center()
