@@ -329,6 +329,7 @@ The staged files go out twice: zipped as `Nucli-<target>.zip`, and as `Nucli-<ta
 What a release build does to stay small, and what to keep in mind when it changes:
 
 - The diagram library (`merman`) and the formula library (`ratex-*`) are compiled for size, listed one by one under `[profile.release.package]` in `Cargo.toml` because Cargo takes no name patterns there. Each draws one picture at a time on a background thread, so the smaller and slower code is not felt: a usual diagram takes about 1 ms and one of 37000 characters under 60 ms. A crate that a new version of these libraries adds needs its own line, or it is compiled for speed and takes about twice the room.
+- `build.rs` links the macOS app with `-no_exported_symbols`. Without it the linker writes the names of all public Rust functions into the program, and `strip` does not remove them. Crates compiled for size share their generic functions, which makes that list several megabytes long.
 
 ## Gotchas
 
