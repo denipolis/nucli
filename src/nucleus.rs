@@ -16,7 +16,7 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use crate::agents::{self, AgentProfile};
 use crate::nucleus_tabs::{Tab, Tabs};
 use crate::palette::{self, Palette};
-use crate::persist::{Note, NucleusFile, SavedTab, Selected, Side};
+use crate::persist::{Note, NucleusFile, SavedTab, Selected, Side, Waiting};
 use crate::session::{Activity, Kind, Session};
 use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Store, Workspace};
@@ -374,10 +374,33 @@ impl Store {
         }
     }
 
-    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
-        let Some(target) = self.workspace(workspace).filter(|target| target.host.is_none()) else { return };
+    fn nucleus_profile(&self, workspace: &str, cx: &App) -> Option<AgentProfile> {
+        let target = self.workspace(workspace)?;
         let name = target.nucleus.profile.as_ref().or(settings::of(cx, workspace).nucleus.profile.as_ref());
-        let profile = settings::get(cx).agents.iter().find(|item| Some(&item.id) == name).cloned();
+        settings::get(cx).agents.iter().find(|item| Some(&item.id) == name).cloned()
+    }
+
+    pub fn wake_nucleus(&mut self, workspace: &str, text: String, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.workspace(workspace) else { return false };
+        let session = target.nucleus.tab.as_ref().and_then(|tab| self.sessions.get(tab));
+        let resets = conversation::resets(&text);
+        if let Some(session) = session.filter(|session| !resets && session.read(cx).is_running()).cloned() {
+            session.update(cx, |session, cx| session.hold_message(&text, cx));
+        } else if target.nucleus.starting && !resets {
+            let waiting = Waiting { text, at: crate::terminal::now_ms(), images: Vec::new() };
+            if let Some(target) = self.workspace_mut(workspace) {
+                target.nucleus.saved.get_or_insert_default().waiting.push(waiting);
+            }
+        } else if resets || self.nucleus_profile(workspace, cx).is_some() {
+            self.restart_nucleus(workspace, false, Some(text), cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
+        let profile = self.nucleus_profile(workspace, cx);
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
         }

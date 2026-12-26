@@ -91,6 +91,13 @@ impl Session {
         first.chain(self.chat.waiting(busy)).collect()
     }
 
+    pub fn hold_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.chat.outgoing.push(Sent { held: true, ..Sent::new(text) });
+        self.chat.relist(self.chat.rows.len());
+        cx.defer(|cx| crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx)));
+        cx.notify();
+    }
+
     pub(super) fn holds_own(&self) -> bool {
         self.remote.is_none() && self.chat.holds()
     }

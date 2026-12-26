@@ -31,6 +31,9 @@ pub fn config_dir() -> &'static Path {
 pub fn data_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("nucli-test-data-{}", std::process::id()));
+        }
         let base = if cfg!(windows) { dirs::data_local_dir() } else { dirs::data_dir() };
         base.unwrap_or_else(home).join(folder_name())
     })

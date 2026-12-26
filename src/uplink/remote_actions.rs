@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Context, PromptLevel, Window};
+use gpui::{App, AppContext, Context, PromptLevel, Task, Window};
 
 use super::protocol::{Action, Catalog, NucleusAction, Request, Response, TabAction};
 use super::wire::{self, Key};
@@ -45,20 +45,33 @@ fn resume_there(workspace: String, key: Key, conversation: String, cx: &mut App)
 }
 
 fn send(workspace: String, key: Key, request: Request, cx: &mut App) {
-    let Some(uplink) = super::uplink(cx) else { return };
+    accepted(workspace, key, request, cx).detach();
+}
+
+fn accepted(workspace: String, key: Key, request: Request, cx: &mut App) -> Task<bool> {
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(false) };
     let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
-    cx.spawn(async move |cx| {
-        if let Ok(Response::Failed { reason }) = answered.await {
+    cx.spawn(async move |cx| match answered.await {
+        Ok(Response::Failed { reason }) => {
             cx.update(|cx| actions::alert(&workspace, "The other computer refused", reason, cx));
+            false
         }
+        answer => answer.is_ok(),
     })
-    .detach();
 }
 
 pub fn nucleus_action(workspace: &str, action: NucleusAction, cx: &mut App) {
-    let Some(key) = host(workspace, cx).filter(|_| control(workspace, cx)) else { return };
-    let Some(name) = store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone()) else { return };
-    send(workspace.to_string(), key, Request::Nucleus { workspace: name, action }, cx);
+    nucleus_accepted(workspace, action, cx).detach();
+}
+
+pub fn wake_nucleus(workspace: &str, text: String, cx: &mut App) -> Task<bool> {
+    nucleus_accepted(workspace, NucleusAction::Restart { fresh: false, prompt: Some(text) }, cx)
+}
+
+fn nucleus_accepted(workspace: &str, action: NucleusAction, cx: &mut App) -> Task<bool> {
+    let Some(key) = host(workspace, cx).filter(|_| control(workspace, cx)) else { return Task::ready(false) };
+    let name = store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone()).unwrap_or_default();
+    accepted(workspace.to_string(), key, Request::Nucleus { workspace: name, action }, cx)
 }
 
 pub fn nucleus_agents(workspace: &str, cx: &App) -> Vec<(String, String)> {

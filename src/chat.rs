@@ -106,6 +106,17 @@ impl Sent {
             .join("\n\n")
     }
 
+    fn placed(self, files: &[PathBuf], there: &[String], notes: &Notes) -> Sent {
+        let (images, paths) = there.split_at(self.images.len());
+        let images = images.iter().map(|path| PathBuf::from(unquote(path))).collect();
+        let told = files.iter().zip(paths);
+        let told = told.filter_map(|(file, path)| Some((PathBuf::from(unquote(path)), notes.get(file)?.clone())));
+        let notes: Notes = told.collect();
+        let files = noted(&listed(paths, &notes), &notes);
+        let text = [self.text, files].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        Sent { text, images, ..self }
+    }
+
     pub fn taken_by(&self, message: &Message) -> bool {
         let after = match &self.codex {
             Some(codex) if codex.local => message.at.is_none_or(|at| {
@@ -217,6 +228,58 @@ fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> St
 }
 
 type Notes = BTreeMap<PathBuf, String>;
+
+fn send_files(own: Entity<Session>, sent: Sent, files: Vec<PathBuf>, cx: &mut App) {
+    let session = own.read(cx);
+    let notes = session.chat.notes.clone();
+    let workspace = crate::store::store(cx).read(cx).workspace_of(&session.id).filter(|_| session.nucleus);
+    let workspace = workspace.map(|workspace| workspace.id.clone());
+    let uploads: Vec<PathBuf> = sent.images.iter().chain(&files).cloned().collect();
+    let there = crate::uplink::files::deliver(own.clone(), uploads, cx);
+    cx.spawn(async move |cx| {
+        let there: Option<Vec<String>> = there.await.into_iter().collect();
+        let arrived = match there {
+            Some(there) => {
+                let images = sent.images.clone();
+                let read =
+                    async move { images.iter().filter_map(|path| crate::messages::picture_file(path)).collect() };
+                let pictures = cx.background_executor().spawn(read).await;
+                let placed = Sent { pictures, ..sent.clone().placed(&files, &there, &notes) };
+                cx.update(|cx| hand_over(&own, workspace.as_deref(), placed, cx)).await
+            }
+            None => false,
+        };
+        if !arrived {
+            cx.update(|cx| {
+                let session = listener(&own, workspace.as_deref(), cx).unwrap_or(own);
+                session.update(cx, |session, cx| {
+                    session.chat.notes.extend(notes);
+                    session.take_back(vec![sent], cx);
+                    session.attach(files, cx);
+                });
+            });
+        }
+    })
+    .detach();
+}
+
+fn listener(own: &Entity<Session>, nucleus_of: Option<&str>, cx: &App) -> Option<Entity<Session>> {
+    let Some(workspace) = nucleus_of else { return Some(own.clone()) };
+    let store = crate::store::store(cx).read(cx);
+    store.session(store.workspace(workspace)?.nucleus.tab.as_ref()?).cloned()
+}
+
+fn hand_over(own: &Entity<Session>, nucleus_of: Option<&str>, sent: Sent, cx: &mut App) -> gpui::Task<bool> {
+    let session = listener(own, nucleus_of, cx);
+    match (session.filter(|session| nucleus_of.is_none() || session.read(cx).is_running()), nucleus_of) {
+        (Some(session), _) => {
+            session.update(cx, |session, cx| session.send(sent, cx));
+            gpui::Task::ready(true)
+        }
+        (None, Some(workspace)) => crate::uplink::remote_actions::wake_nucleus(workspace, sent.typed(), cx),
+        (None, None) => gpui::Task::ready(false),
+    }
+}
 
 fn listed(files: &[String], notes: &Notes) -> String {
     let noted = files.iter().any(|file| notes.contains_key(&PathBuf::from(unquote(file))));
@@ -1171,7 +1234,7 @@ impl Session {
         }
     }
 
-    fn send_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send_chat(&mut self, cx: &mut Context<Self>) {
         self.send_typed(false, cx);
     }
 
@@ -1280,7 +1343,7 @@ impl Session {
         if sent.images.is_empty() && uploads.is_empty() && self.reset_nucleus(&sent.text, cx) {
             return;
         }
-        if self.remote.is_some() && self.is_running() {
+        if self.remote.is_some() {
             self.send_remote(sent, uploads, cx);
             return;
         }
@@ -1293,11 +1356,6 @@ impl Session {
         let Some(workspace) = store.read(cx).workspace_of(&self.id).map(|workspace| workspace.id.clone()) else {
             return;
         };
-        if self.remote.is_some() {
-            let action = crate::uplink::protocol::NucleusAction::Restart { fresh: false, prompt: Some(text) };
-            cx.defer(move |cx| crate::uplink::remote_actions::nucleus_action(&workspace, action, cx));
-            return;
-        }
         cx.defer(move |cx| store.update(cx, |store, cx| store.restart_nucleus(&workspace, false, Some(text), cx)));
     }
 
@@ -2096,41 +2154,13 @@ impl Session {
 
     fn send_remote(&mut self, mut sent: Sent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         sent.after = Some(self.chat.messages.len());
-        if sent.images.is_empty() && files.is_empty() {
+        let stopped = self.nucleus && !self.is_running();
+        if sent.images.is_empty() && files.is_empty() && !stopped {
             self.send(sent, cx);
             return;
         }
-        let images = std::mem::take(&mut sent.images);
-        let count = images.len();
-        let notes: Vec<Option<String>> = files.iter().map(|path| self.chat.notes.get(path).cloned()).collect();
-        let uploads: Vec<PathBuf> = images.iter().chain(&files).cloned().collect();
-        let entity = cx.entity();
-        cx.spawn(async move |session, cx| {
-            let texts = cx.update(|cx| crate::uplink::files::deliver(entity, uploads, cx)).await;
-            let pictures = cx
-                .background_executor()
-                .spawn(async move {
-                    images.iter().filter_map(|path| crate::messages::picture_file(path)).collect::<Vec<_>>()
-                })
-                .await;
-            let _ = session.update(cx, |session, cx| {
-                let (shots, files) = texts.split_at(count.min(texts.len()));
-                sent.images = shots.iter().flatten().map(|text| PathBuf::from(unquote(text))).collect();
-                let there = files.iter().zip(notes).filter_map(|(file, note)| Some((file.as_ref()?, note?)));
-                session.chat.notes.extend(there.map(|(file, note)| (PathBuf::from(unquote(file)), note)));
-                let files: Vec<String> = files.iter().flatten().cloned().collect();
-                if !files.is_empty() {
-                    let files = noted(&listed(&files, &session.chat.notes), &session.chat.notes);
-                    sent.text = if sent.text.is_empty() { files } else { format!("{}\n\n{files}", sent.text) };
-                }
-                if sent.text.is_empty() && sent.images.is_empty() {
-                    return;
-                }
-                sent.pictures = pictures;
-                session.send(sent, cx);
-            });
-        })
-        .detach();
+        let own = cx.entity();
+        cx.defer(move |cx| send_files(own, sent, files, cx));
     }
 
     fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
@@ -2245,7 +2275,7 @@ impl Session {
         });
     }
 
-    fn composer(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+    pub(crate) fn composer(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
         if let Some(composer) = &self.chat.composer {
             return composer.clone();
         }

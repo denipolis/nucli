@@ -1,0 +1,306 @@
+use std::collections::HashMap;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{AppContext, Entity, TestAppContext};
+
+use super::net::{self, NetEvent, Shared};
+use super::protocol::{
+    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteNucleus, RemoteTab, RemoteWorkspace, Request,
+    Response,
+};
+use super::wire::{self, Identity, Key, Mode};
+use super::{Link, Uplink, UplinkHandle};
+use crate::session::{Kind, Session};
+use crate::settings::Settings;
+use crate::store;
+
+#[derive(Debug, PartialEq)]
+enum Heard {
+    File(String, Vec<u8>),
+    Prompt(String),
+    Typed(String, String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Refuses {
+    Nothing,
+    Files,
+    Restart,
+}
+
+struct Pair {
+    folder: PathBuf,
+    key: Key,
+    uplink: Entity<Uplink>,
+    nucleus: Entity<Session>,
+    events: UnboundedReceiver<NetEvent>,
+    heard: Receiver<Heard>,
+}
+
+fn catalog(tab: &str, running: bool) -> Catalog {
+    let tab = RemoteTab {
+        id: tab.into(),
+        kind: Kind::Agent,
+        running,
+        failed: !running,
+        chat: true,
+        nucleus: true,
+        ..Default::default()
+    };
+    let nucleus = RemoteNucleus { tab: Some(tab), ..Default::default() };
+    let workspace = RemoteWorkspace { name: "Garden".into(), open: true, nucleus: Some(nucleus), ..Default::default() };
+    Catalog { workspaces: vec![workspace], control: true, ..Default::default() }
+}
+
+fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -> Receiver<Heard> {
+    let (tell, heard) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mode = wire::read_preamble(&mut stream).unwrap();
+        assert!(mode == Mode::Session);
+        let (mut reader, mut writer) = wire::accept(stream, &identity, mode, |_| true).unwrap().split().unwrap();
+        let mut write = |message: Message| writer.write(&protocol::message(&message)).unwrap();
+        write(Message::Hello(Hello { name: "shed".into(), protocol: PROTOCOL, ..Default::default() }));
+        let mut files: HashMap<u64, (String, Vec<u8>)> = HashMap::new();
+        while let Ok(bytes) = reader.read() {
+            match protocol::decode(&bytes) {
+                Some(Frame::Input(tab, data)) => {
+                    let _ = tell.send(Heard::Typed(tab, String::from_utf8(data).unwrap()));
+                }
+                Some(Frame::Chunk(id, data)) => files.get_mut(&id).unwrap().1.extend(data),
+                Some(Frame::Message(Message::Request { id, request: Request::Attach { name, .. } })) => {
+                    files.insert(id, (name, Vec::new()));
+                }
+                Some(Frame::Message(Message::Sent { id })) => {
+                    let (name, data) = files.remove(&id).unwrap();
+                    let response = match refuses == Refuses::Files && name.ends_with(".mp4") {
+                        true => Response::Failed { reason: "The disk is full.".into() },
+                        false => Response::Attached { text: format!("'/there/{name}'") },
+                    };
+                    write(Message::Response { id, response });
+                    let _ = tell.send(Heard::File(name, data));
+                }
+                Some(Frame::Message(Message::Request { id, request: Request::Nucleus { workspace, action } })) => {
+                    assert_eq!(workspace, "Garden");
+                    let NucleusAction::Restart { fresh: false, prompt: Some(prompt) } = action else {
+                        panic!("{action:?}")
+                    };
+                    let response = match refuses {
+                        Refuses::Restart => Response::Failed { reason: "It has no agent.".into() },
+                        _ => Response::Done,
+                    };
+                    write(Message::Response { id, response });
+                    let _ = tell.send(Heard::Prompt(prompt));
+                }
+                _ => {}
+            }
+        }
+    });
+    heard
+}
+
+fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+impl Pair {
+    fn new(refuses: Refuses, cx: &mut TestAppContext) -> Pair {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join("nucli-tests").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("beds.png"), b"picture").unwrap();
+        std::fs::write(folder.join("tour.mp4"), vec![7; 300000]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let there = Identity::generate();
+        let key = there.public;
+        let heard = other_computer(listener, there, refuses);
+        let (tell, mut events) = futures::channel::mpsc::unbounded();
+        let shared = Shared::new(Identity::generate(), Hello { protocol: PROTOCOL, ..Default::default() }, tell);
+        assert!(net::dial(key, vec![address.to_string()], address.port(), &shared));
+        let connection = wait("connection", || match events.try_recv() {
+            Ok(NetEvent::Connected(connection)) => Some(connection),
+            _ => None,
+        });
+        let uplink = cx.update(|cx| {
+            let mut settings = Settings::default();
+            settings.uplink.enabled = true;
+            cx.set_global(settings);
+            store::init(cx);
+            crate::ui::refresh_theme(cx);
+            let uplink = cx.new(|_| Uplink::new(shared, Vec::new(), folder.join("uplink.json")));
+            cx.set_global(UplinkHandle(uplink.clone()));
+            uplink
+        });
+        let nucleus = uplink.update(cx, |uplink, cx| {
+            let link = Link {
+                conn: connection.id,
+                hello: connection.hello,
+                address,
+                initiator: true,
+                outbox: connection.outbox,
+                routes: connection.routes,
+                catalog: Some(catalog("nucleus", false)),
+                sent: None,
+            };
+            uplink.outboxes.lock().unwrap().insert(key, link.outbox.clone());
+            uplink.links.insert(key, link);
+            let workspace = uplink.open_remote(key, "Garden", cx);
+            let store = store::store(cx).read(cx);
+            let tab = store.workspace(&workspace).unwrap().nucleus.tab.clone().unwrap();
+            store.session(&tab).unwrap().clone()
+        });
+        Pair { folder, key, uplink, nucleus, events, heard }
+    }
+
+    fn send(&mut self, text: &str, cx: &mut TestAppContext) {
+        let files = vec![self.folder.join("tour.mp4"), self.folder.join("beds.png")];
+        self.nucleus.update(cx, |session, cx| {
+            session.composer(cx).update(cx, |composer, cx| composer.insert(text, cx));
+            session.attach(files, cx);
+            session.send_chat(cx);
+        });
+    }
+
+    fn hear(&mut self, cx: &mut TestAppContext) -> Vec<Heard> {
+        let mut all = Vec::new();
+        while !matches!(all.last(), Some(Heard::Prompt(_) | Heard::Typed(..))) {
+            let next = wait("word from the other computer", || {
+                self.pump(cx);
+                self.heard.try_recv().ok()
+            });
+            all.push(next);
+        }
+        all
+    }
+
+    fn pump(&mut self, cx: &mut TestAppContext) {
+        while let Ok(event) = self.events.try_recv() {
+            self.uplink.update(cx, |uplink, cx| uplink.handle(event, cx));
+        }
+        cx.run_until_parked();
+    }
+
+    fn is_back(&mut self, text: &str, cx: &mut TestAppContext) {
+        let (tour, beds) = (self.folder.join("tour.mp4"), self.folder.join("beds.png"));
+        let text = format!("{text}\n\n{}", beds.display());
+        wait("message in the input", || {
+            self.pump(cx);
+            self.nucleus.update(cx, |session, cx| {
+                let back = session.composer(cx).read(cx).text == text;
+                (back && session.attached(cx) == [tour.clone(), beds.clone()]).then_some(())
+            })
+        });
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[gpui::test]
+fn a_picture_and_a_video_reach_a_stopped_nucleus_of_a_paired_computer(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.send("Compare the beds", cx);
+    let heard = pair.hear(cx);
+    assert_eq!(heard.last(), Some(&Heard::Prompt("Compare the beds\n\n'/there/tour.mp4'\n\n/there/beds.png".into())));
+    assert!(heard.contains(&Heard::File("beds.png".into(), b"picture".to_vec())));
+    assert!(heard.contains(&Heard::File("tour.mp4".into(), vec![7; 300000])));
+    pair.nucleus.update(cx, |session, cx| {
+        assert_eq!(session.composer(cx).read(cx).text, "");
+        assert!(session.attached(cx).is_empty());
+    });
+}
+
+#[gpui::test]
+fn files_reach_a_nucleus_that_starts_again_while_they_are_on_their_way(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.send("Compare the beds", cx);
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("next", true), cx));
+    let heard = pair.hear(cx);
+    let Some(Heard::Typed(tab, text)) = heard.last() else { panic!("{heard:?}") };
+    assert_eq!(tab, "next");
+    assert!(text.contains("Compare the beds") && text.contains("/there/tour.mp4") && text.contains("/there/beds.png"));
+}
+
+#[gpui::test]
+fn a_message_comes_back_whole_when_the_other_computer_refuses_a_file(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Files, cx);
+    pair.send("Compare the beds", cx);
+    pair.is_back("Compare the beds", cx);
+    assert!(pair.heard.try_iter().all(|heard| matches!(heard, Heard::File(..))));
+}
+
+#[gpui::test]
+fn a_message_comes_back_whole_when_the_other_computer_cannot_start_its_nucleus(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Restart, cx);
+    pair.send("Compare the beds", cx);
+    pair.is_back("Compare the beds", cx);
+}
+
+#[gpui::test]
+fn a_running_agent_gets_a_message_with_all_its_files_or_not_at_all(cx: &mut TestAppContext) {
+    for refuses in [Refuses::Nothing, Refuses::Files] {
+        let mut pair = Pair::new(refuses, cx);
+        let key = pair.key;
+        pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+        pair.send("Compare the beds", cx);
+        if refuses == Refuses::Files {
+            pair.is_back("Compare the beds", cx);
+            assert!(pair.heard.try_iter().all(|heard| matches!(heard, Heard::File(..))));
+            continue;
+        }
+        let heard = pair.hear(cx);
+        let Some(Heard::Typed(tab, text)) = heard.last() else { panic!("{heard:?}") };
+        assert_eq!(tab, "nucleus");
+        assert!(text.contains("'/there/tour.mp4'\r\r/there/beds.png"), "{text:?}");
+    }
+}
+
+#[gpui::test]
+fn a_message_from_a_paired_computer_waits_for_a_nucleus_that_starts_or_runs(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let wake = |text: &str| NucleusAction::Restart { fresh: false, prompt: Some(text.into()) };
+    cx.update(|cx| {
+        let store = store::store(cx);
+        let nucleus = pair.nucleus.read(cx).id.clone();
+        let (id, name) = store.update(cx, |store, _| {
+            let workspace = &mut store.workspaces[0];
+            workspace.uplink = Some(true);
+            (workspace.id.clone(), workspace.name.clone())
+        });
+        assert!(super::nucleus::act(&name, wake("Nobody runs it"), cx).is_err());
+
+        store.update(cx, |store, _| store.workspace_mut(&id).unwrap().nucleus.starting = true);
+        super::nucleus::act(&name, wake("Compare the beds"), cx).unwrap();
+        super::nucleus::act(&name, wake("And the paths"), cx).unwrap();
+        let saved = store.read(cx).workspace(&id).unwrap().nucleus.saved.clone().unwrap();
+        let texts: Vec<&str> = saved.waiting.iter().map(|waiting| waiting.text.as_str()).collect();
+        assert_eq!(texts, ["Compare the beds", "And the paths"]);
+
+        store.update(cx, |store, _| {
+            let state = &mut store.workspace_mut(&id).unwrap().nucleus;
+            (state.starting, state.tab) = (false, Some(nucleus.clone()));
+        });
+        pair.nucleus.update(cx, |session, _| session.exit = None);
+        super::nucleus::act(&name, wake("Water them"), cx).unwrap();
+        assert_eq!(store.read(cx).workspace(&id).unwrap().nucleus.tab, Some(nucleus));
+        assert_eq!(pair.nucleus.read(cx).chat.held_texts(), ["Water them"]);
+    });
+    pair.pump(cx);
+    assert!(pair.heard.try_recv().is_err());
+}

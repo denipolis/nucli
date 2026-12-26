@@ -217,6 +217,11 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
         |note: &str, cx: &mut App, change: &dyn Fn(&mut Note)| crate::nucleus_view::edit_note(&id, note, cx, change);
     match action {
         NucleusAction::Start { profile } => return crate::nucleus::switch(&id, &profile, cx),
+        NucleusAction::Restart { fresh: false, prompt: Some(text) } => {
+            if !store::store(cx).update(cx, |store, cx| store.wake_nucleus(&id, text, cx)) {
+                return Err("Choose an agent for its Nucleus first.".into());
+            }
+        }
         NucleusAction::Restart { fresh, prompt } => {
             store::store(cx).update(cx, |store, cx| store.restart_nucleus(&id, fresh, prompt, cx))
         }

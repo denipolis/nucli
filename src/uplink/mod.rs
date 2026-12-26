@@ -4,6 +4,8 @@ pub mod files;
 pub(crate) mod host;
 pub mod nucleus;
 pub mod page;
+#[cfg(test)]
+mod paired;
 pub mod pairing;
 mod remote;
 pub mod remote_actions;
@@ -151,35 +153,7 @@ pub fn init(cx: &mut App) {
     let (identity, list) = devices::load(&path);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
-    let entity = cx.new(|_| {
-        let uplink = Uplink {
-            shared,
-            devices: list,
-            path,
-            server: None,
-            discovery: None,
-            announced: None,
-            error: None,
-            links: HashMap::new(),
-            nearby: Vec::new(),
-            dialog: None,
-            dialog_left: None,
-            note: None,
-            dialing: HashMap::new(),
-            watchers: Vec::new(),
-            mirrors: HashMap::new(),
-            outboxes: Default::default(),
-            push: None,
-            opening: None,
-            split: None,
-            files: HashMap::new(),
-            transfers: Default::default(),
-            histories: HashMap::new(),
-            chats: HashMap::new(),
-        };
-        uplink.trust();
-        uplink
-    });
+    let entity = cx.new(|_| Uplink::new(shared, list, path));
     cx.set_global(UplinkHandle(entity.clone()));
     let events_entity = entity.clone();
     cx.spawn(async move |cx| {
@@ -211,6 +185,36 @@ pub fn init(cx: &mut App) {
 }
 
 impl Uplink {
+    fn new(shared: Arc<Shared>, devices: Vec<Device>, path: PathBuf) -> Uplink {
+        let uplink = Uplink {
+            shared,
+            devices,
+            path,
+            server: None,
+            discovery: None,
+            announced: None,
+            error: None,
+            links: HashMap::new(),
+            nearby: Vec::new(),
+            dialog: None,
+            dialog_left: None,
+            note: None,
+            dialing: HashMap::new(),
+            watchers: Vec::new(),
+            mirrors: HashMap::new(),
+            outboxes: Default::default(),
+            push: None,
+            opening: None,
+            split: None,
+            files: HashMap::new(),
+            transfers: Default::default(),
+            histories: HashMap::new(),
+            chats: HashMap::new(),
+        };
+        uplink.trust();
+        uplink
+    }
+
     pub fn enabled(cx: &App) -> bool {
         settings::get(cx).uplink.enabled
     }
