@@ -1,4 +1,6 @@
 use super::*;
+use crate::icons;
+use crate::ideas::Status;
 
 fn told(acts: &[Act]) -> String {
     let loud = acts.iter().any(|act| !act.quiet);

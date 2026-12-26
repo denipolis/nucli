@@ -7,7 +7,7 @@ use crate::messages::{Message, Role};
 use crate::session::Activity;
 use crate::store::Store;
 
-pub const MARK: &str = " Its report follows";
+pub use crate::acts::{MARK, headlines};
 const QUOTE: &str = "> ";
 const QUIET: Duration = Duration::from_secs(3);
 const HUNG: Duration = Duration::from_secs(10 * 60);
@@ -159,15 +159,6 @@ pub fn quoted(report: &str, tab: &str) -> Option<String> {
         clean.into_iter().collect()
     };
     Some(short.lines().map(|line| format!("{QUOTE}{line}")).collect::<Vec<_>>().join("\n"))
-}
-
-pub fn headlines(text: &str) -> impl Iterator<Item = &str> {
-    let mut quoting = false;
-    text.lines().filter(move |line| {
-        let marked = line.contains(MARK) || line.contains(crate::connections::talks::WORDS);
-        quoting = line.starts_with("[nucli]") && marked || quoting && line.starts_with(QUOTE);
-        !(quoting && line.starts_with(QUOTE))
-    })
 }
 
 pub fn spoken(text: &str) -> String {

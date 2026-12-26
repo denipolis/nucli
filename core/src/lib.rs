@@ -1,3 +1,4 @@
+pub mod acts;
 pub mod chips;
 pub mod fonts;
 pub mod icons;
@@ -20,6 +21,7 @@ pub mod strip;
 pub mod terminal;
 pub mod text_lines;
 pub mod theme;
+pub mod tools;
 pub mod uplink;
 
 pub mod viz;

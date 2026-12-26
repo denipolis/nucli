@@ -2993,15 +2993,14 @@ fn call(message: &Message, index: usize, row: usize, alone: Option<(usize, bool)
     }
 }
 
-enum Tally {
-    Count(&'static str, &'static str),
-    Named(&'static str, String),
+fn edits(call: &Call) -> bool {
+    nucli_core::tools::edits(&call.name, call.server.as_deref())
 }
 
 fn edited(messages: &[Message]) -> Edits {
     let mut files = Edits::new();
     for call in messages.iter().filter_map(|message| message.call.as_ref()) {
-        if !matches!(tally(call), Tally::Count("edited", _)) || call.detail.is_empty() || call.failed {
+        if !edits(call) || call.detail.is_empty() || call.failed {
             continue;
         }
         match files.iter_mut().find(|(file, _, _)| *file == call.detail) {
@@ -3019,7 +3018,7 @@ fn file_diff(messages: &[Message], file: &str) -> Vec<String> {
     messages
         .iter()
         .filter_map(|message| message.call.as_ref())
-        .filter(|call| call.detail == file && !call.failed && matches!(tally(call), Tally::Count("edited", _)))
+        .filter(|call| call.detail == file && !call.failed && edits(call))
         .map(|call| call.diff.clone())
         .filter(|diff| !diff.is_empty())
         .collect::<Vec<_>>()
@@ -3499,60 +3498,9 @@ fn edits_strip(
     )
 }
 
-fn tally(call: &Call) -> Tally {
-    if let Some(server) = &call.server {
-        return Tally::Named("called", server.clone());
-    }
-    match call.name.as_str() {
-        "Bash" | "bash" | "shell" | "exec_command" | "local_shell" | "run_shell_command" | "run_command" => {
-            Tally::Count("ran", "command")
-        }
-        "Read" | "read" | "read_file" | "read_many_files" | "view_image" => Tally::Count("read", "file"),
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "write" | "write_file" | "replace"
-        | "apply_patch" | "edit_file" | "write_to_file" => Tally::Count("edited", "file"),
-        "Grep" | "Glob" | "grep" | "glob" | "find" | "ls" | "search_file_content" | "list_directory" => {
-            Tally::Count("searched for", "pattern")
-        }
-        "WebSearch" | "web_search" | "google_web_search" | "search_web" => Tally::Count("ran", "web search"),
-        "WebFetch" | "web_fetch" => Tally::Count("fetched", "page"),
-        "Skill" => Tally::Count("loaded", "skill"),
-        "Agent" | "Task" | "invoke_subagent" | "spawn_agent" => Tally::Count("ran", "agent"),
-        other => Tally::Named("used", other.to_string()),
-    }
-}
-
 fn summary(calls: &[&Call]) -> String {
-    let mut parts: Vec<(Tally, usize)> = Vec::new();
-    for call in calls {
-        let kind = tally(call);
-        let same = |other: &Tally| match (other, &kind) {
-            (Tally::Count(a, b), Tally::Count(c, d)) => a == c && b == d,
-            (Tally::Named(a, b), Tally::Named(c, d)) => a == c && b == d,
-            _ => false,
-        };
-        match parts.iter_mut().find(|(other, _)| same(other)) {
-            Some((_, count)) => *count += call.count,
-            None => parts.push((kind, call.count)),
-        }
-    }
-    let text = parts
-        .iter()
-        .map(|(kind, count)| match kind {
-            Tally::Count(verb, noun) => {
-                let plural = match () {
-                    _ if *count == 1 => String::new(),
-                    _ if noun.ends_with("ch") || noun.ends_with("sh") || noun.ends_with('s') => "es".into(),
-                    _ => "s".into(),
-                };
-                format!("{verb} {count} {noun}{plural}")
-            }
-            Tally::Named(verb, name) if *count == 1 => format!("{verb} {name}"),
-            Tally::Named(verb, name) => format!("{verb} {name} {count} times"),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut chars = text.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    use nucli_core::tools::{summary, tally};
+    summary(calls.iter().map(|call| (tally(&call.name, call.server.as_deref()), call.count)))
 }
 
 fn at_work(messages: &[Message]) -> Vec<usize> {

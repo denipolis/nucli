@@ -183,17 +183,6 @@ fn sentence(id: &str, pieces: &[Piece], failed: bool, look: &Look) -> Div {
     named_first(shown, rest).text_color(words)
 }
 
-fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
-    match icon {
-        icons::CHECK => theme.green,
-        icons::QUESTION | icons::WARNING | icons::REVIEW => theme.yellow,
-        icons::CLOSE | icons::CROSS | icons::TRASH | icons::EYE_CLOSED => theme.muted,
-        icons::EYE => theme.faint,
-        icons::LIMITS => theme.orange,
-        _ => theme.blue,
-    }
-}
-
 fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark<&'static str> {
     let theme = look.theme;
     let (glyph, color) = match outcome {
@@ -201,7 +190,7 @@ fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark<&'static str>
         Outcome::Failed if icon == icons::CHECK => (icons::CROSS, theme.red),
         Outcome::Failed => (icon, theme.red),
         Outcome::Stopped => (icon, theme.faint),
-        Outcome::Done => (icon, color(icon, theme)),
+        Outcome::Done => (icon, acts::color(icon, theme)),
     };
     Mark(glyph, color)
 }
@@ -297,10 +286,11 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
         let acts: Vec<&Act> = call.acts.iter().filter(|act| !act.quiet).collect();
         let texts: Vec<Option<&str>> = acts.iter().map(|act| act.text.as_deref()).collect();
         let told: Vec<_> = if state == Outcome::Done {
-            acts.iter().zip(texts.chunks(1)).map(|(act, texts)| (act.icon, told(act, look), texts)).collect()
+            acts.iter().zip(texts.chunks(1)).map(|(act, texts)| (act.icon, look.known.names.told(act), texts)).collect()
         } else {
             let mut line = acts::line(&call.acts, state);
-            if let Some(why) = why(call, look).filter(|_| state == Outcome::Failed) {
+            let why = look.known.names.failure(&call.acts, &call.output).map(|why| format!(": {why}"));
+            if let Some(why) = why.filter(|_| state == Outcome::Failed) {
                 match line.last_mut() {
                     Some(Piece::Words(words)) => words.push_str(&why),
                     _ => line.push(Piece::Words(why)),
@@ -324,14 +314,6 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
         rows.chain(answered.then(|| answer(call, index, look))).collect::<Vec<_>>()
     });
     Some(div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows))
-}
-
-fn why(call: &Call, look: &Look) -> Option<String> {
-    let reason = acts::reason(&call.output)?;
-    let loud: Vec<&Act> = call.acts.iter().filter(|act| !act.quiet).collect();
-    let (first, others) = loud.split_first()?;
-    let row = others.iter().all(|act| act.subject == first.subject).then_some(&first.subject);
-    Some(format!(": {}", look.known.names.why(&reason, row)))
 }
 
 fn answer(call: &Call, index: usize, look: &Look) -> Div {
@@ -364,27 +346,13 @@ fn toggled(row: Stateful<Div>, index: usize, look: &Look) -> Stateful<Div> {
     })
 }
 
-fn told(act: &Act, look: &Look) -> Vec<Piece> {
-    let mut line = acts::line(std::slice::from_ref(act), Outcome::Done);
-    if let Some(title) = &act.title
-        && look.known.names.find(&act.subject).1.is_none()
-    {
-        for piece in &mut line {
-            if let Piece::Name(subject) = piece {
-                *subject = Subject::Named(title.clone());
-            }
-        }
-    }
-    line
-}
-
 fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
     row(id.clone())
         .when_some(act.about.as_ref(), |this, about| {
             let about = about.lines().next().unwrap_or_default().to_string();
             this.tooltip(ui::tooltip(format!("In reply to {about}")))
         })
-        .child(item(&id, act.icon, &told(act, look), Outcome::Done, look))
+        .child(item(&id, act.icon, &look.known.names.told(act), Outcome::Done, look))
 }
 
 pub fn by_user(acts: &[Act], id: String, index: usize, marked: bool, look: &Look) -> Div {

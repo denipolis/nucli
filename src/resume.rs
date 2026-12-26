@@ -7,7 +7,7 @@ use crate::messages::{Message, marker};
 use crate::session::{Activity, Kind, Session};
 use crate::store::Store;
 
-pub const MESSAGE: &str = "[nucli] Nucli restarted in the middle of your turn, which also stopped the commands it was running. Continue where you stopped.";
+pub use crate::acts::RESTARTED as MESSAGE;
 const RETRY: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(1500);
 const TRIES: u8 = 3;

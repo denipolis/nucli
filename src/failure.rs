@@ -6,11 +6,11 @@ use crate::messages::{Message, Role, command, marker};
 use crate::session::{Activity, Kind, Session};
 use crate::store::Store;
 
-pub const MESSAGE: &str = "[nucli] An error of the network or the server cut your turn. Continue where you stopped.";
+pub use crate::acts::CUT as MESSAGE;
 const PAUSES: [u64; 6] = [60, 120, 300, 600, 1200, 2400];
 const LONGEST: usize = 240;
 const LONG_TURN: Duration = Duration::from_secs(600);
-pub const REPORT: &str = "an error cut its turn before the end";
+pub use crate::acts::FAILED as REPORT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
