@@ -3639,7 +3639,8 @@ fn own(
     let copied = Message { text: said.to_string(), ..Message::new(Role::User, "") };
     div()
         .w_full()
-        .px(px(14.0))
+        .pl(px(14.0))
+        .pr(EDGE)
         .pt(px(12.0))
         .flex()
         .justify_end()
@@ -3775,32 +3776,29 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
         });
     let output = open.then(|| {
         let born = look.entering.born(enter::Part::Run(index));
-        crate::motion::born(div(), born, crate::motion::BASE, px(0.0)).child(command_output(message, index, look))
+        let output = command_output(message, index, group.clone(), look);
+        crate::motion::born(div(), born, crate::motion::BASE, px(0.0)).child(output)
+    });
+    let strip = div().relative().max_w_full().self_end().child(strip).when(!pending, |this| {
+        let actions = actions(message, index, false, group.clone(), look);
+        this.child(div().absolute().top(px(-4.0)).right_full().mr(px(6.0)).whitespace_nowrap().child(actions))
     });
     div()
         .w_full()
-        .px(px(14.0))
+        .pl(px(14.0))
+        .pr(EDGE)
         .pt(px(12.0))
         .flex()
         .justify_end()
         .gap(px(6.0))
-        .group(group.clone())
-        .when(!pending, |this| this.child(actions(message, index, false, group, look)))
+        .group(group)
         .when(pending, |this| this.children(waiting(index, look)))
-        .child(
-            div()
-                .max_w(relative(0.8))
-                .min_w(px(if shell || printed { 200.0 } else { 0.0 }))
-                .flex()
-                .flex_col()
-                .child(strip)
-                .children(output),
-        )
+        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().child(strip).children(output))
         .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
 }
 
-fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
+fn command_output(message: &Message, index: usize, group: SharedString, look: &Look) -> gpui::Div {
     let theme = look.theme;
     let first = bare(&message.text).lines().count();
     let total = message.output.lines().count();
@@ -3821,29 +3819,25 @@ fn command_output(message: &Message, index: usize, look: &Look) -> gpui::Div {
             .into_any_element(),
     };
     let fold = kept.map(|_| more_lines(index, first, folded, total, look));
-    let group = SharedString::from(format!("chat-output-{index}"));
     let text = message.output.clone();
-    div()
-        .max_w_full()
-        .px(px(12.0))
-        .py(px(6.0))
-        .flex()
-        .gap(px(8.0))
-        .bg(theme.surface)
-        .text_color(theme.muted)
-        .group(group.clone())
-        .child(div().flex_1().min_w_0().cursor(gpui::CursorStyle::IBeam).child(body).children(fold))
-        .child(
-            div()
-                .id(SharedString::from(format!("chat-output-copy-{index}")))
-                .flex_none()
-                .invisible()
-                .group_hover(group, |style| style.visible())
-                .text_color(theme.faint)
-                .hover(|style| style.text_color(theme.accent))
-                .child(format!("{} copy", icons::COPY))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain(&text)))),
-        )
+    let block = div().px(px(12.0)).py(px(6.0)).bg(theme.surface).cursor(gpui::CursorStyle::IBeam);
+    div().relative().max_w_full().text_color(theme.muted).child(block.child(body).children(fold)).child(
+        div()
+            .id(SharedString::from(format!("chat-output-copy-{index}")))
+            .absolute()
+            .top(px(6.0))
+            .right_full()
+            .mr(px(6.0))
+            .whitespace_nowrap()
+            .invisible()
+            .group_hover(group, |style| style.visible())
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.accent))
+            .child(icons::COPY)
+            .tooltip(ui::tooltip("Copy output"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain(&text)))),
+    )
 }
 
 fn unfolded(element: gpui::Div, index: usize, line: usize, kept: Option<usize>, look: &Look) -> gpui::Div {
@@ -4619,7 +4613,7 @@ fn composer_box(
         .flex_none()
         .flex()
         .flex_col()
-        .mx(px(10.0))
+        .mx(EDGE)
         .mb(px(10.0))
         .border_1()
         .border_color(theme.border)
@@ -5258,6 +5252,8 @@ fn selection_menu(
 
 const FRESH_COLUMN: f32 = 720.0;
 pub(crate) const ARRIVING: usize = 4;
+
+const EDGE: gpui::Pixels = px(10.0);
 
 pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
     div()
