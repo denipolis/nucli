@@ -356,15 +356,26 @@ impl Look {
     fn right(&self, content: &Content, plan: &Plan, side: Pixels, size: Pixels) -> Vec<AnyElement> {
         let theme = self.colors;
         let mut right = Vec::new();
-        for (index, (label, percent)) in content.limits.iter().enumerate() {
-            if plan.shows(Part::Limit(index)) {
-                let chip = self
-                    .chip(&format!("limit-{index}"), side)
+        let limits: Vec<Div> = content
+            .limits
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| plan.shows(Part::Limit(*index)))
+            .map(|(index, (label, percent))| {
+                div()
+                    .flex()
+                    .gap(px(SPACE))
                     .child(div().text_color(theme.muted).child(label.clone()))
                     .child(div().text_color(self.limit_colors[index]).child(format!("{percent}%")))
-                    .tooltip(ui::tooltip(self.limits_tip.clone()));
-                right.push(self.opens(chip, PADDING, SessionEvent::LimitsMenu).into_any_element());
-            }
+            })
+            .collect();
+        if !limits.is_empty() {
+            let chip = self
+                .chip("limits", side)
+                .gap(px(2.0 * PADDING + GAP))
+                .children(limits)
+                .tooltip(ui::tooltip(self.limits_tip.clone()));
+            right.push(self.opens(chip, PADDING, SessionEvent::LimitsMenu).into_any_element());
         }
         if let Some(gauge) = content.gauge.as_ref().filter(|_| plan.shows(Part::Gauge)) {
             let chip = match gauge {

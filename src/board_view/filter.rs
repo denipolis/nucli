@@ -243,12 +243,6 @@ pub(super) fn row(view: &WorkspaceView, tally: &Tally, theme: &Theme, cx: &Conte
     let active = filter.active(cx);
     let picked = !filter.picked.borrow().is_empty();
     let spot = filter.spot.clone();
-    let clear = |id: &'static str| {
-        div().id(id).flex_none().cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
-            view.board.filter.clear(cx);
-            cx.notify();
-        }))
-    };
     div()
         .flex_none()
         .flex()
@@ -268,27 +262,29 @@ pub(super) fn row(view: &WorkspaceView, tally: &Tally, theme: &Theme, cx: &Conte
             };
             row.child(div().flex_none().text_color(theme.muted).child(count))
         })
-        .when(tally.hidden_needs > 0, |row| {
-            let text = match tally.hidden_needs {
-                1 => "1 hidden needs you".to_string(),
-                count => format!("{count} hidden need you"),
+        .when(active, |row| {
+            let needs = match tally.hidden_needs {
+                0 => None,
+                1 => Some("1 hidden needs you".to_string()),
+                count => Some(format!("{count} hidden need you")),
             };
             row.child(
-                clear("board-hidden-needs")
-                    .text_color(theme.orange)
-                    .hover(|style| style.bg(theme.hover))
-                    .tooltip(ui::tooltip("Clear filters"))
-                    .child(text),
-            )
-        })
-        .when(active, |row| {
-            row.child(
-                clear("board-filter-clear")
+                div()
+                    .id("board-filter-clear")
+                    .flex_none()
+                    .flex()
+                    .gap(px(8.0))
                     .px(px(4.0))
+                    .cursor_pointer()
                     .text_color(theme.muted)
                     .hover(|style| style.bg(theme.hover).text_color(theme.text))
                     .tooltip(ui::tooltip("Clear filters"))
-                    .child(icons::CLOSE),
+                    .children(needs.map(|needs| div().text_color(theme.orange).child(needs)))
+                    .child(icons::CLOSE)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.board.filter.clear(cx);
+                        cx.notify();
+                    })),
             )
         })
         .child(
