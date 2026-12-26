@@ -24,7 +24,7 @@ use crate::spinner;
 use crate::theme::{Theme, Token};
 
 const WIDEST: f32 = 900.0;
-const EDGE: f32 = 24.0;
+pub const EDGE: f32 = 24.0;
 const CELL: f32 = 10.0;
 const BUDGET: usize = 256 * 1024 * 1024;
 const BAR: f32 = 8.0;
@@ -44,6 +44,7 @@ pub struct Look {
     pub size: f32,
     pub advance: f32,
     pub selectable: bool,
+    pub centered: bool,
     pub tip: Option<Tip>,
 }
 
@@ -1138,7 +1139,7 @@ impl Reader {
         div()
             .w_full()
             .flex()
-            .justify_center()
+            .when(look.centered, |this| this.justify_center())
             .when(index == 0, |this| this.pt(px(EDGE)))
             .when(last, |this| this.pb(px(EDGE * 2.0)))
             .child(

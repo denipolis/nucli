@@ -1,3 +1,5 @@
+pub mod facts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;

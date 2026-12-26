@@ -9,7 +9,7 @@ mod view;
 
 pub use build::read;
 pub use draw::{Drawing, picture, still};
-pub use view::{Highlighter, Look, Matcher, Reader, ReaderEvent, Source};
+pub use view::{EDGE, Highlighter, Look, Matcher, Reader, ReaderEvent, Source};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {

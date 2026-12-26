@@ -22,6 +22,7 @@ use crate::window::WorkspaceView;
 
 #[derive(Clone, Copy)]
 pub struct Grid {
+    pub width: f32,
     pub char: f32,
     pub line: f32,
     pub name: f32,
@@ -34,6 +35,7 @@ impl Grid {
         let char = settings.ui_font_size() * 0.6;
         let columns = width / char;
         Grid {
+            width,
             char,
             line: settings.ui_line(1.5),
             name: char * (columns * 0.4).clamp(16.0, 30.0),
@@ -97,7 +99,7 @@ impl Sheet {
         found(text, &self.query)
     }
 
-    fn marked(&self, name: SharedString) -> AnyElement {
+    pub fn marked(&self, name: SharedString) -> AnyElement {
         let mut spots: Vec<_> = terms(&self.query).iter().filter_map(|term| spot(&name, term)).collect();
         spots.sort_by_key(|spot| (spot.start, spot.end));
         spots.dedup_by(|next, kept| next.start < kept.end);
@@ -148,6 +150,7 @@ pub struct Row {
     note_color: Option<Hsla>,
     help: SharedString,
     control: AnyElement,
+    line: Option<(SharedString, &'static str)>,
     block: Option<AnyElement>,
     icons: Vec<AnyElement>,
     changed: bool,
@@ -169,6 +172,7 @@ impl Row {
             note_color: None,
             help: SharedString::default(),
             control: control.into_any_element(),
+            line: None,
             block: None,
             icons: Vec::new(),
             changed: false,
@@ -202,6 +206,11 @@ impl Row {
 
     pub fn block(mut self, block: impl IntoElement) -> Row {
         self.block = Some(block.into_any_element());
+        self
+    }
+
+    pub fn opens(mut self, line: impl Into<SharedString>, mark: &'static str) -> Row {
+        self.line = Some((line.into(), mark));
         self
     }
 
@@ -289,16 +298,23 @@ impl Row {
                     .child(div().min_w_0().truncate().child(sheet.marked(self.name)))
                     .when(!tip.is_empty(), |this| this.tooltip(ui::tooltip(tip))),
             )
-            .child(div().flex().flex_none().max_w_full().items_center().child(self.control))
-            .child(div().when(grid.notes || warned, |this| this.w(px(16.0)).flex_none()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(self.note_color.unwrap_or(theme.faint))
-                    .when(grid.notes || warned, |this| this.child(self.note)),
-            )
+            .map(|this| match &self.line {
+                Some((line, _)) => {
+                    let line = sheet.marked(line.clone());
+                    this.child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(line))
+                }
+                None => this
+                    .child(div().flex().flex_none().max_w_full().items_center().child(self.control))
+                    .child(div().when(grid.notes || warned, |this| this.w(px(16.0)).flex_none()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(self.note_color.unwrap_or(theme.faint))
+                            .when(grid.notes || warned, |this| this.child(self.note)),
+                    ),
+            })
             .children(self.icons)
             .when_some(self.reset.clone().filter(|_| !locked), |this, (tip, reset)| {
                 this.child(hidden(icon("reset", icons::DISCARD, tip, &theme), shows).on_click(cx.listener(
@@ -317,7 +333,14 @@ impl Row {
                     },
                 )))
             })
-            .when(menu.is_none(), |this| this.child(div().flex_none().w(px(grid.char * 2.0 + 8.0))))
+            .when(menu.is_none(), |this| {
+                let mark = self.line.as_ref().map(|(_, mark)| *mark).unwrap_or_default();
+                let place = div().flex().flex_none().justify_end().w(px(grid.char * 2.0 + 8.0)).px(px(4.0));
+                this.child(place.text_color(theme.muted).child(mark))
+            })
+            .when_some(self.act.clone().filter(|_| self.line.is_some()), |this, open| {
+                this.on_click(cx.listener(move |view, _, window, cx| open(Press::Open, view, window, cx)))
+            })
             .when_some(menu, |this, items| {
                 this.on_mouse_down(
                     MouseButton::Right,

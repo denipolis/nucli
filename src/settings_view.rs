@@ -5,6 +5,7 @@ mod file_view;
 pub mod git;
 mod keys;
 pub mod look;
+mod memory;
 mod models;
 mod notifications;
 mod nucleus;
@@ -82,6 +83,7 @@ pub struct SettingsPage {
     strip: Kept<(SharedString, Undo)>,
     pub device: Option<String>,
     agents: agents::State,
+    memory: memory::State,
     _filter_subscription: Subscription,
 }
 
@@ -111,7 +113,10 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
     if view.settings.is_none() {
         let filter = cx.new(|cx| TextInput::new("Search settings", cx));
         let subscription = cx.subscribe_in(&filter, window, |view, filter, event, window, cx| match event {
-            InputEvent::Cancel if filter.read(cx).text.is_empty() => close(view, window, cx),
+            InputEvent::Cancel if filter.read(cx).text.is_empty() => match view.settings.as_ref() {
+                Some(page) if memory::is_shown(page, cx) => view.focus_current(window, cx),
+                _ => close(view, window, cx),
+            },
             InputEvent::Cancel => filter.update(cx, |filter, cx| filter.clear(cx)),
             InputEvent::Down | InputEvent::Submit => step(view, 1, window, cx),
             InputEvent::NextField => turn(view, !window.modifiers().shift, cx),
@@ -149,8 +154,10 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             strip: Kept::new(motion::BASE),
             device: None,
             agents: Default::default(),
+            memory: Default::default(),
             _filter_subscription: subscription,
         });
+        memory::resume(view, window, cx);
     }
     if let Some(page) = page {
         open_page(view, page, cx);
@@ -187,6 +194,7 @@ pub fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
 pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     commit_all(view, cx);
     let Some(mut page) = view.settings.take() else { return };
+    memory::keep(&page, cx);
     page.fresh = None;
     for picker in [&page.font_picker, &page.file_font_picker] {
         picker.update(cx, |picker, _| picker.hide());
@@ -201,7 +209,10 @@ pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wor
 }
 
 pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
-    let handle = if page.selected.is_some() { page.focus.clone() } else { page.filter.focus_handle(cx) };
+    let handle = memory::focus(page, window, cx).unwrap_or_else(|| match page.selected {
+        Some(_) => page.focus.clone(),
+        None => page.filter.focus_handle(cx),
+    });
     window.focus(&handle, cx);
 }
 
@@ -209,6 +220,7 @@ fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceVie
     if let Some(settings) = &mut view.settings {
         settings.selected = None;
         settings.keys = Default::default();
+        settings.memory.leave();
         settings.scroll.set_offset(point(px(0.0), px(0.0)));
     }
     store::store(cx).update(cx, |store, cx| {
@@ -220,6 +232,7 @@ fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceVie
 fn open_scope(view: &mut WorkspaceView, scope: Option<String>, cx: &mut Context<WorkspaceView>) {
     if let Some(page) = &mut view.settings {
         page.scope = scope;
+        page.memory.leave();
         remember(page, cx);
     }
     cx.notify();
@@ -939,6 +952,9 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     if page == Page::Git {
         git::projects(view, sheet, window, cx);
     }
+    if page == Page::Nucleus {
+        memory::section(view, sheet, window, cx);
+    }
     shared_line(sheet, Some(page), shared, cx);
 }
 
@@ -1267,6 +1283,7 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
     let content = (frame.width - frame.nav() - margin * 2.0).min(frame.size * 0.6 * 130.0);
     let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
     let (key, travel, duration) = match current {
+        Some(Page::Nucleus) if memory::is_shown(page, cx) => ("memory", motion::NEAR, motion::SLOW),
         Some(current) => (current.title(), motion::NEAR, motion::SLOW),
         None => ("search", px(0.0), motion::BASE),
     };
@@ -1297,6 +1314,7 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
         Some(Page::Agents) if workspace.is_none() => {
             panes = Some(agents::page(view, &mut sheet, frame.width - frame.nav(), window, cx))
         }
+        Some(_) if key == "memory" => panes = Some(memory::page(view, &sheet, margin, cx)),
         Some(current) => fill(view, &mut sheet, current, window, cx),
         None => search::results(view, &mut sheet, window, cx),
     }
@@ -1342,7 +1360,7 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
                 page.selected = None;
                 let text = page.filter.read(cx).text.clone();
                 page.filter.update(cx, |filter, cx| filter.set_text(&text, cx));
-                focus(page, window, cx);
+                window.focus(&page.filter.focus_handle(cx), cx);
             }
         }))
         .on_key_down(cx.listener(key_down))

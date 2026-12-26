@@ -42,6 +42,7 @@ impl Source for FromComputer {
             size,
             advance: advance.unwrap_or(size * 0.6),
             selectable: false,
+            centered: true,
             tip: None,
         }
     }

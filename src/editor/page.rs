@@ -29,10 +29,10 @@ pub struct Shown {
     edits: Option<u64>,
 }
 
-struct FromFile {
-    backend: Backend,
-    project: PathBuf,
-    folder: PathBuf,
+pub struct FromFile {
+    pub backend: Backend,
+    pub project: PathBuf,
+    pub folder: PathBuf,
 }
 
 pub fn flat(path: &Path) -> PathBuf {
@@ -85,6 +85,7 @@ impl Source for FromFile {
             size: size.into(),
             advance: cell.width.into(),
             selectable: true,
+            centered: true,
             tip: Some(Rc::new(|text, window, cx| ui::tooltip(text)(window, cx))),
         }
     }
