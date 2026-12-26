@@ -264,7 +264,7 @@ fn pictures(shown: &Shown) -> Option<Div> {
     })
 }
 
-fn command(text: &str) -> Option<&str> {
+pub fn command(text: &str) -> Option<&str> {
     if text.starts_with('!') {
         return Some(text.trim_start_matches('!').trim_start());
     }

@@ -747,7 +747,7 @@ fn reached(messages: &[Message], known: usize, sent: &crate::chat::Sent) -> bool
 }
 
 fn checks_delivery(text: &str) -> bool {
-    !text.starts_with(['/', '!'])
+    crate::messages::command(text).is_none()
 }
 
 fn user_count(messages: &[Message]) -> usize {
@@ -1721,7 +1721,7 @@ mod tests {
         assert!(!reached(&later, known, &sent));
         later.push(message(Role::User, "continue"));
         assert!(reached(&later, known, &sent));
-        assert!(checks_delivery("continue"));
+        assert!(checks_delivery("continue") && checks_delivery("/tmp/tour.mp4"));
         assert!(!checks_delivery("/compact") && !checks_delivery("!ls"));
     }
 

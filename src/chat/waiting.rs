@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::Context;
 
 use super::{Chat, Sent, words};
-use crate::messages::unnoted;
+use crate::messages::{Command, command, unnoted};
 use crate::persist::Waiting;
 use crate::session::{Activity, Session};
 use crate::uplink::wire::Key;
@@ -20,7 +20,11 @@ impl Sent {
     }
 
     pub(super) fn is_command(&self) -> bool {
-        self.text.starts_with(['/', '!'])
+        command(&self.text).is_some()
+    }
+
+    pub(super) fn is_slash(&self) -> bool {
+        command(&self.text) == Some(Command::Slash)
     }
 }
 
@@ -184,6 +188,16 @@ mod tests {
         assert_eq!(chat.learn(&sent.text, false), format!("Keep it open\n\n{file}"));
         assert_eq!(chat.learn(&sent.text, true), "Keep it open");
         assert_eq!((chat.attachments.as_slice(), &chat.notes[Path::new(path)]), ([path.into()].as_slice(), &note));
+    }
+
+    #[test]
+    fn a_video_alone_is_a_message_and_no_command() {
+        let video = format!("/tmp/nucli-paste/tour-marked.mp4\n{NOTE}0:06.0 long. 1 at 0:01.5.");
+        let sent = [video.as_str(), "'/tmp/a b/tour.mp4'", "/compact", "!ls"].map(Sent::new);
+        assert_eq!(sent.each_ref().map(Sent::is_command), [false, false, true, true]);
+        assert_eq!(sent.each_ref().map(Sent::is_slash), [false, false, true, false]);
+        let chat = Chat { outgoing: sent.to_vec(), ..Chat::default() };
+        assert_eq!(texts(&chat.waiting(false)), [video.as_str(), "'/tmp/a b/tour.mp4'"]);
     }
 
     #[test]

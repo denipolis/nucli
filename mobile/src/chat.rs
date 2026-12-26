@@ -7,6 +7,8 @@ use gpui::{Image, ImageFormat, ListAlignment, ListState, px};
 use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
 use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatRole, RemoteChat, RemoteSubagent};
 
+use crate::bubbles::command;
+
 const STUCK: Duration = Duration::from_secs(6);
 
 pub struct Shown {
@@ -216,7 +218,7 @@ impl Chat {
     }
 
     pub fn untold(&mut self) -> Option<Vec<String>> {
-        let prompts = self.sent.iter().filter(|sent| !sent.text.starts_with(['/', '!']));
+        let prompts = self.sent.iter().filter(|sent| command(&sent.text).is_none());
         let texts: Vec<String> = prompts.map(|sent| sent.text.clone()).collect();
         (self.told != texts).then(|| {
             self.told.clone_from(&texts);
@@ -225,7 +227,7 @@ impl Chat {
     }
 
     pub fn stuck(&mut self, idle: bool) -> Option<String> {
-        let stuck = |sent: &Sent| sent.at.elapsed() >= STUCK && !sent.text.starts_with(['/', '!']);
+        let stuck = |sent: &Sent| sent.at.elapsed() >= STUCK && command(&sent.text).is_none();
         if !idle || !self.sent.iter().any(stuck) {
             return None;
         }

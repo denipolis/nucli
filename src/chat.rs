@@ -1203,7 +1203,7 @@ impl Session {
         }
         let stale = self.chat_settings(cx).cache_warning
             && self.activity != Activity::Working
-            && !text.starts_with(['/', '!'])
+            && command(&text).is_none()
             && self
                 .agent_info
                 .as_ref()
@@ -1231,7 +1231,7 @@ impl Session {
             }
         }
         let mut text = text.trim_end().to_string();
-        if !text.starts_with(['/', '!']) {
+        if command(&text).is_none() {
             text = react::write(&self.take_reacting(fresh), &text);
         }
         if !text.starts_with('!') {
@@ -1722,11 +1722,14 @@ impl Session {
         }
         let now = crate::terminal::now_ms();
         let idle = self.activity == Activity::Idle;
-        let done =
-            |sent: &Sent, mark: char, wait: u64| !sent.held && sent.text.starts_with(mark) && now >= sent.at + wait;
-        let shell = self.chat.outgoing.iter().any(|sent| done(sent, '!', 1200));
+        let done = |sent: &Sent, kind: Command, wait: u64| {
+            !sent.held && command(&sent.text) == Some(kind) && now >= sent.at + wait
+        };
+        let shell = self.chat.outgoing.iter().any(|sent| done(sent, Command::Shell, 1200));
         let before = self.chat.outgoing.len();
-        self.chat.outgoing.retain(|sent| !done(sent, '!', 1200) && !(idle && done(sent, '/', 3000)));
+        self.chat
+            .outgoing
+            .retain(|sent| !done(sent, Command::Shell, 1200) && !(idle && done(sent, Command::Slash, 3000)));
         if self.chat.outgoing.len() == before {
             return;
         }
@@ -1757,8 +1760,7 @@ impl Session {
             cx.notify();
         }
         let now = crate::terminal::now_ms();
-        let slash =
-            self.chat.outgoing.iter().any(|sent| sent.text.starts_with('/') && now.saturating_sub(sent.at) < 10000);
+        let slash = self.chat.outgoing.iter().any(|sent| sent.is_slash() && now.saturating_sub(sent.at) < 10000);
         let waiting = self.activity == Activity::Waiting;
         let is_codex = self.is_codex();
         let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting || is_codex));
@@ -1780,7 +1782,7 @@ impl Session {
                 return;
             }
             self.chat.peek = Peek::Off;
-            self.chat.outgoing.retain(|sent| sent.held || !sent.text.starts_with('/'));
+            self.chat.outgoing.retain(|sent| sent.held || !sent.is_slash());
             let count = self.chat.rows.len() + self.chat.outgoing.len();
             self.chat.relist(count);
             if peek == Peek::Declined {
@@ -2141,7 +2143,7 @@ impl Session {
             })
             .detach();
         }
-        let slash = sent.text.starts_with('/');
+        let slash = sent.is_slash();
         let pi = self.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Pi));
         self.chat.outgoing.push(sent);
         let last = self.chat.rows.len() + self.chat.outgoing.len() - 1;
@@ -2162,7 +2164,7 @@ impl Session {
                     session
                         .chat
                         .outgoing
-                        .retain(|sent| sent.held || !sent.text.starts_with('/') || sent.text.starts_with("/skill:"));
+                        .retain(|sent| sent.held || !sent.is_slash() || sent.text.starts_with("/skill:"));
                     if session.chat.outgoing.len() != before {
                         let count = session.chat.rows.len() + session.chat.outgoing.len();
                         session.chat.relist(count);
