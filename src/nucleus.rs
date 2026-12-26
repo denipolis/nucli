@@ -107,6 +107,10 @@ impl Agents {
         Agents { own, allowed, default, models }
     }
 
+    pub fn remembered(self, running: &AgentProfile) -> Vec<AgentProfile> {
+        self.allowed.into_iter().chain([running.clone()]).collect()
+    }
+
     pub fn default_profile(&self) -> Option<&AgentProfile> {
         self.allowed.iter().find(|profile| Some(&profile.id) == self.default.as_ref())
     }
@@ -259,7 +263,7 @@ impl Store {
             let name = tab.profile.as_ref()?;
             Some((profiles.iter().find(|profile| &profile.id == name)?.clone(), tab.conversation.clone()?))
         });
-        let allowed = Agents::of(target, settings::of(cx, workspace)).allowed;
+        let remembered = Agents::of(target, settings::of(cx, workspace)).remembered(&profile);
         let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
         let text = brief(target, settings::of(cx, workspace));
@@ -276,7 +280,7 @@ impl Store {
                 if launch.handoff {
                     text.push_str("\nAnother agent ran the Nucleus since: read the memory index again, and use `nucli idea tree`, `nucli notes` and `nucli tabs` to recover this workspace's current plan and tasks.\n");
                 }
-                let ready = prepare(&dir, kind, &text, &nucleus, &allowed);
+                let ready = prepare(&dir, kind, &text, &nucleus, &remembered);
                 let mut spec = store::spec(Kind::Agent, Some(profile), None, launch.conversation, launch.resume, dir);
                 spec.nucleus = true;
                 spec.model = model;
@@ -1326,6 +1330,45 @@ mod tests {
         assert_eq!(pick_default([Some("gone"), Some("claude-work")], &allowed).as_deref(), Some("claude-work"));
         assert_eq!(pick_default([None, None], &allowed).as_deref(), Some("claude-work"));
         assert_eq!(pick_default([None, None], &[]), None);
+    }
+
+    #[test]
+    fn remembers_what_its_own_and_the_allowed_profiles_know() {
+        let root = std::env::temp_dir().join(format!("nucleus-remembers-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("nucleus");
+        let old = |name: &str| memory::folder(&crate::history::claude_project_dir(&root.join(name), &dir));
+        let mut settings = settings::Settings::default();
+        settings.agents = ["running", "allowed", "barred"]
+            .map(|name| {
+                std::fs::create_dir_all(old(name)).unwrap();
+                std::fs::write(old(name).join(format!("{name}.md")), name).unwrap();
+                AgentProfile {
+                    id: name.into(),
+                    name: name.into(),
+                    executable: "claude".into(),
+                    config_dir: root.join(name).to_string_lossy().into_owned(),
+                    ..Default::default()
+                }
+            })
+            .to_vec();
+        settings.nucleus.agents = Some(vec!["allowed".into()]);
+        #[cfg(unix)]
+        let lock = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(old("barred"), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        lock(0);
+        std::fs::create_dir_all(&dir).unwrap();
+        let known = Agents::of(&Workspace::new("Work"), &settings).remembered(&settings.agents[0]);
+        memory::prepare(&dir, &known).unwrap();
+        #[cfg(unix)]
+        lock(0o755);
+        let mut names: Vec<_> =
+            std::fs::read_dir(memory::folder(&dir)).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["allowed.md", "running.md"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
