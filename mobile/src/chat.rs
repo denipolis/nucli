@@ -39,6 +39,7 @@ pub struct Chat {
     pub placed: Placed,
     pub expanded: HashSet<usize>,
     pub word: Option<(Option<u64>, String)>,
+    pub mode: Option<String>,
     pub media: HashMap<String, crate::viz_media::MediaState>,
     list: Option<ListState>,
 }

@@ -7,12 +7,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 use nucli_core::icons;
+use nucli_core::modes;
 use nucli_core::retry;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{ChatLink, ChatRole, NucleusAction, RemoteProject, RemoteTab, Response};
+use nucli_core::uplink::protocol::{ChatLink, ChatRole, NucleusAction, RemoteProject, RemoteTab, Response, TabAction};
 use nucli_core::uplink::wire::Key;
 use nucli_core::working::{Working, tool_phrase};
 
@@ -20,6 +21,7 @@ use crate::bubbles::{self, Look};
 use crate::chat::{Shown, clear_input};
 use crate::home::{Home, Screen};
 use crate::mirror::{Grid, Mirror};
+use crate::sheet::{self, Item, Sheet};
 use crate::ui;
 
 const FOOTERS: [&str; 6] = ["to confirm", "to cancel", "to close", "to select", "to navigate", "ctrl+c cancel"];
@@ -80,6 +82,19 @@ fn doing(
     working
 }
 
+fn mode_menu(key: Key, tab: &str, cycle: &[String], now: &str) -> Sheet {
+    let item = |choice: modes::Choice| {
+        if !choice.open {
+            return Item::Header(format!("{} (only after {})", choice.name, modes::SKIP));
+        }
+        let (tab, mode) = (tab.to_string(), choice.name);
+        sheet::action(format!("{} {mode}", if choice.current { icons::CHECK } else { " " }), move |home, _, cx| {
+            home.tab_act(key, &tab, TabAction::Mode { mode: mode.clone() }, cx)
+        })
+    };
+    Sheet::Menu { title: "mode".into(), items: modes::choices(cycle, now).into_iter().map(item).collect() }
+}
+
 impl Home {
     pub fn chat_screen(
         &mut self,
@@ -134,8 +149,11 @@ impl Home {
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
         let agent = remote.as_ref().and_then(|remote| remote.agent.as_deref());
+        let cycle = remote.as_ref().and_then(|remote| remote.info.as_ref()).map(|info| info.modes.as_slice());
+        let plain = cycle.and_then(|cycle| cycle.first()).map(String::as_str);
         let doing = self.link.update(cx, |link, _| {
             let chat = link.chats.entry((key, tab.clone())).or_default();
+            chat.mode = strip::mode(&grid.lines, plain).or(chat.mode.take());
             let claude = (agent == Some("claude")).then_some(&mut chat.word);
             doing(&grid.lines, &chat.messages, agent == Some("codex"), claude)
         });
@@ -428,17 +446,12 @@ impl Home {
     fn composer(&self, key: Key, tab: &str, remote: Option<&RemoteTab>, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (attach_tab, paste_tab) = (tab.to_string(), tab.to_string());
         let running = remote.is_some_and(|remote| remote.running);
-        div()
+        let mode = remote.filter(|_| running).and_then(|remote| self.mode_chip(key, remote, theme, cx));
+        let row = div()
             .flex()
             .flex_none()
             .items_end()
             .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .when(running, |this| {
                 this.child(
                     ui::key("attach", icons::ADD, theme)
@@ -453,7 +466,30 @@ impl Home {
             .child(
                 ui::key("send", icons::SEND, theme)
                     .on_click(cx.listener(|home, _, window, cx| home.send_chat(window, cx))),
-            )
+            );
+        div()
+            .flex_none()
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(row)
+            .children(mode)
+    }
+
+    fn mode_chip(&self, key: Key, remote: &RemoteTab, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let cycle = remote.info.as_ref().map(|info| info.modes.clone()).filter(|cycle| !cycle.is_empty())?;
+        let chat = self.link.read(cx).chats.get(&(key, remote.id.clone()));
+        let now = chat.and_then(|chat| chat.mode.clone()).unwrap_or_else(|| cycle[0].clone());
+        let tab = remote.id.clone();
+        let chip = ui::key("mode", format!("{now} {}", icons::CHEVRON_DOWN), theme)
+            .h(px(32.0))
+            .text_size(px(ui::SMALL))
+            .text_color(modes::color(&now, theme))
+            .on_click(cx.listener(move |home, _, _, cx| home.show(mode_menu(key, &tab, &cycle, &now), cx)));
+        Some(div().flex().child(chip))
     }
 
     pub fn send_chat(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -519,7 +555,6 @@ impl Home {
     fn attach_menu(&mut self, key: Key, tab: &str, cx: &mut Context<Self>) {
         #[cfg(target_os = "ios")]
         {
-            use crate::sheet::{self, Sheet};
             let (key, tab) = (key, tab.to_string());
             self.sheet = Some(Sheet::Menu {
                 title: "attach".into(),
