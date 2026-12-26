@@ -160,14 +160,14 @@ impl Entering {
 }
 
 #[derive(Clone, Default)]
-pub struct Thought {
+pub struct Settling {
     text: Option<String>,
     height: Rc<Cell<Pixels>>,
     from: Pixels,
     born: Option<Instant>,
 }
 
-impl Thought {
+impl Settling {
     pub fn follow(&mut self, text: Option<String>, born: Option<Instant>) {
         if self.text != text {
             self.from = self.height.take();
@@ -176,19 +176,20 @@ impl Thought {
         self.born = born;
     }
 
+    pub fn follows(&self) -> bool {
+        self.text.is_some()
+    }
+
     pub fn show(&self) -> Option<Div> {
         let text = self.text.clone()?;
+        Some(self.settle(motion::born(div(), self.born, motion::SLOW, px(0.0)).child(text)))
+    }
+
+    pub fn settle(&self, shown: impl IntoElement) -> Div {
         let height = self.height.clone();
         let left = self.born.map_or(0.0, |born| motion::slide(born.elapsed()));
         let measure = canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {});
-        let shown = motion::born(div(), self.born, motion::SLOW, px(0.0)).child(text);
-        Some(
-            div()
-                .relative()
-                .min_h(self.from * left)
-                .child(measure.absolute().top_0().left_0().size_full())
-                .child(shown),
-        )
+        div().relative().min_h(self.from * left).child(measure.absolute().top_0().left_0().size_full()).child(shown)
     }
 }
 
@@ -207,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_new_thought_starts_at_the_height_of_the_one_it_replaces() {
-        let mut thought = Thought::default();
+        let mut thought = Settling::default();
         thought.follow(Some("long".into()), None);
         thought.height.set(px(80.0));
         thought.follow(Some("long".into()), None);

@@ -310,7 +310,10 @@ fn expand(word: &[Part], variables: &mut Variables, found: &mut Vec<Vec<String>>
     for part in word {
         match part {
             Part::Text(text) => out.push_str(text),
-            Part::Variable(name) => out.push_str(variables.get(name).map_or(UNKNOWN, String::as_str)),
+            Part::Variable(name) => match variables.get(name) {
+                Some(value) => out.push_str(value),
+                None => out.push_str(&format!("${name}")),
+            },
             Part::Script(script) => {
                 let steps = steps(script)?;
                 match steps.as_slice() {

@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::chat::{Chat, Look, Row};
 use crate::chat_text::Paint;
-use crate::messages::{Message, Role};
+use crate::messages::Message;
 use crate::session::Session;
 use crate::{icons, ui};
 
@@ -165,10 +165,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let (options, (size, _)) = (settings.chat, settings.chat_text());
     let entity = cx.entity().downgrade();
     let item_theme = ui::theme(cx);
-    let live = match running {
-        true => messages.iter().rposition(|message| message.role != Role::Tool).map_or(0, |index| index + 1),
-        false => usize::MAX,
-    };
+    let live = crate::chat::live_from(&messages, running);
     let items = list(agent.list.clone(), move |index, window, cx| {
         let runs = crate::chat_text::Runs::default();
         let (edits, tabs, marks) = Default::default();
@@ -179,7 +176,6 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             queue: false,
             pending_label: None,
             last: messages.len().saturating_sub(1),
-            messages: &messages,
             opened: &opened,
             folded: &expanded,
             edits: &edits,

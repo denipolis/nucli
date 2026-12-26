@@ -190,6 +190,7 @@ fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark {
     let theme = look.theme;
     let (glyph, color) = match outcome {
         Outcome::Running => (spinner::MARK, theme.accent),
+        Outcome::Failed if icon == icons::CHECK => (icons::CROSS, theme.red),
         Outcome::Failed => (icon, theme.red),
         Outcome::Stopped => (icon, theme.faint),
         Outcome::Done => (icon, color(icon, theme)),
@@ -259,20 +260,22 @@ fn words(id: String, text: &str, look: &Look) -> Div {
 }
 
 fn row(id: String) -> Stateful<Div> {
-    div().id(SharedString::from(id)).flex().max_w_full().min_w_0().py(px(1.0))
+    div().id(SharedString::from(id)).flex().gap(px(8.0)).max_w_full().min_w_0().px(super::TOOL_PAD)
+}
+
+fn apart(row: impl IntoElement) -> Div {
+    div().max_w_full().min_w_0().pt(super::TOOL_GAP).child(row)
 }
 
 fn said_text(id: String, text: &str, index: usize, look: &Look) -> Div {
     let born = look.entering.born(super::enter::Part::Message(index));
     crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
         .max_w_full()
-        .pl(column(look))
-        .pr(px(8.0))
-        .pb(px(3.0))
-        .child(words(id, text, look))
+        .px(super::TOOL_PAD)
+        .child(div().ml(column(look)).child(words(id, text, look)))
 }
 
-pub fn loud(call: &Call) -> bool {
+fn loud(call: &Call) -> bool {
     call.acts.iter().any(|act| !act.quiet)
 }
 
@@ -283,43 +286,59 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
         let state = outcome(call, call.done < call.count && index >= look.live);
         let id = format!("chat-act-{index}");
         let open = look.opened.contains(&index);
+        let acts: Vec<&Act> = call.acts.iter().filter(|act| !act.quiet).collect();
+        let texts: Vec<Option<&str>> = acts.iter().map(|act| act.text.as_deref()).collect();
         let told: Vec<_> = if state == Outcome::Done {
-            let acts = call.acts.iter().filter(|act| !act.quiet);
-            acts.map(|act| {
-                let line = acts::line(std::slice::from_ref(act), state);
-                (act.icon, line, act.text.clone())
-            })
-            .collect()
+            acts.iter().zip(texts.chunks(1)).map(|(act, texts)| (act.icon, told(act, look), texts)).collect()
         } else {
-            let text = call.acts.iter().find_map(|act| act.text.clone());
-            vec![(acts::icon(&call.acts), acts::line(&call.acts, state), text)]
+            let mut line = acts::line(&call.acts, state);
+            if let Some(why) = why(call, look).filter(|_| state == Outcome::Failed) {
+                match line.last_mut() {
+                    Some(Piece::Words(words)) => words.push_str(&why),
+                    _ => line.push(Piece::Words(why)),
+                }
+            }
+            vec![(acts::icon(&call.acts), line, texts.as_slice())]
         };
-        let why = (state == Outcome::Failed).then(|| why(call, look)).flatten();
-        told.into_iter()
-            .enumerate()
-            .flat_map(|(at, (icon, line, text))| {
-                let id = format!("{id}-{at}");
-                let head = row(id.clone()).child(item(&id, icon, &line, state, look));
-                let head = if text.is_some() && look.replies { toggled(head, index, look) } else { head };
-                let body = text.filter(|_| open).map(|text| said_text(format!("{id}-text"), &text, index, look));
-                [Some(head.into_any_element()), body.map(IntoElement::into_any_element)]
-            })
-            .flatten()
-            .chain(why.map(IntoElement::into_any_element))
-            .collect::<Vec<_>>()
+        let answered = open && (state == Outcome::Failed || texts.contains(&None));
+        let rows = told.into_iter().enumerate().flat_map(|(at, (icon, line, texts))| {
+            let id = format!("{id}-{at}");
+            let head = row(id.clone()).child(item(&id, icon, &line, state, look));
+            let head = if look.replies {
+                toggled(head, index, look).child(super::chevron(open, look.theme.muted))
+            } else {
+                head
+            };
+            let texts = texts.iter().flatten().filter(|_| open).enumerate();
+            let texts = texts.map(|(part, text)| said_text(format!("{id}-text-{part}"), text, index, look));
+            std::iter::once(apart(head)).chain(texts).collect::<Vec<_>>()
+        });
+        rows.chain(answered.then(|| answer(call, index, look))).collect::<Vec<_>>()
     });
     Some(div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows))
 }
 
-fn why(call: &Call, look: &Look) -> Option<Div> {
-    acts::reason(&call.output).map(|reason| {
-        div()
-            .pl(column(look))
-            .pr(px(10.0))
-            .py(px(1.0))
-            .text_color(look.theme.red)
-            .child(look.known.names.clear(&reason))
-    })
+fn why(call: &Call, look: &Look) -> Option<String> {
+    let reason = acts::reason(&call.output)?;
+    let loud: Vec<&Act> = call.acts.iter().filter(|act| !act.quiet).collect();
+    let (first, others) = loud.split_first()?;
+    let row = others.iter().all(|act| act.subject == first.subject).then_some(&first.subject);
+    Some(format!(": {}", look.known.names.why(&reason, row)))
+}
+
+fn answer(call: &Call, index: usize, look: &Look) -> Div {
+    let theme = look.theme;
+    let shown = if call.output.is_empty() {
+        let none = if call.done < call.count { "no output yet" } else { "no output" };
+        div().text_color(theme.faint).child(none)
+    } else {
+        super::pane(format!("chat-act-output-{index}"), "output", call.output.clone(), theme)
+    };
+    let born = look.entering.born(super::enter::Part::Call(index));
+    crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
+        .w_full()
+        .px(super::TOOL_PAD)
+        .child(div().ml(column(look)).child(shown))
 }
 
 pub fn own_tint(look: &Look) -> Hsla {
@@ -337,7 +356,7 @@ fn toggled(row: Stateful<Div>, index: usize, look: &Look) -> Stateful<Div> {
     })
 }
 
-pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
+fn told(act: &Act, look: &Look) -> Vec<Piece> {
     let mut line = acts::line(std::slice::from_ref(act), Outcome::Done);
     if let Some(title) = &act.title
         && look.known.names.find(&act.subject).1.is_none()
@@ -348,37 +367,36 @@ pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
             }
         }
     }
+    line
+}
+
+fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
     row(id.clone())
         .when_some(act.about.as_ref(), |this, about| {
             let about = about.lines().next().unwrap_or_default().to_string();
             this.tooltip(ui::tooltip(format!("In reply to {about}")))
         })
-        .child(item(&id, act.icon, &line, Outcome::Done, look))
+        .child(item(&id, act.icon, &told(act, look), Outcome::Done, look))
 }
 
-pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Look) -> Div {
+pub fn by_user(acts: &[Act], id: String, index: usize, marked: bool, look: &Look) -> Div {
     let rows = acts.iter().enumerate().map(|(at, act)| {
-        let row = said(act, format!("chat-deed-{index}-{at}"), look);
-        if marked && at + 1 == acts.len() {
-            react_view::under(row, index, look).into_any_element()
-        } else {
-            row.into_any_element()
-        }
+        let row = said(act, format!("{id}-{at}"), look);
+        if marked && at + 1 == acts.len() { apart(react_view::under(row, index, look)) } else { apart(row) }
     });
     let column = div().min_w_0().flex().flex_col().items_end().children(rows);
     div()
         .w_full()
-        .px(super::EDGE)
-        .pt(gap)
+        .px(super::EDGE - super::TOOL_PAD)
         .flex()
         .justify_end()
         .child(div().max_w(relative(0.8)).min_w_0().child(column))
 }
 
-pub fn reports(reports: &[Act], index: usize, gap: Pixels, look: &Look) -> Div {
-    let rows = reports.iter().enumerate().map(|(at, act)| said(act, format!("chat-report-{index}-{at}"), look));
+pub fn reports(reports: &[Act], index: usize, look: &Look) -> Div {
+    let rows = reports.iter().enumerate().map(|(at, act)| apart(said(act, format!("chat-report-{index}-{at}"), look)));
     let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
-    div().w_full().px(super::EDGE).pt(gap).child(column)
+    div().w_full().px(super::EDGE - super::TOOL_PAD).child(column)
 }
 
 #[cfg(test)]

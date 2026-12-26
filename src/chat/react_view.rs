@@ -199,7 +199,7 @@ pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
 
 pub fn under(row: Stateful<Div>, index: usize, look: &Look) -> Div {
     let mark = mark(index, look.paint.size * ROW, look);
-    let place = div().absolute().right_full().bottom(px(-ROW_HANG));
+    let place = div().absolute().right_full().mr(-super::TOOL_PAD).bottom(px(-ROW_HANG));
     div().relative().max_w_full().min_w_0().child(row).children(mark.map(|mark| place.child(mark)))
 }
 

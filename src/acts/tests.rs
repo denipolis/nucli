@@ -44,7 +44,7 @@ fn words_a_message_by_the_name_of_its_agent() {
     assert_eq!(names().find(&acts[0].subject).1, Some(Open::Tab("3f9c2ab1-a".into())));
     assert_eq!(names().find(&Subject::Tab("1a2b3c4d".into())).1, Some(Open::Idea("soil".into())));
     assert_eq!(say("nucli send 99999999 hi"), "Sent to the Nucleus");
-    assert_eq!(say("nucli send 12345678 hi"), "Sent to an agent");
+    assert_eq!(say("nucli send 12345678 hi"), "Sent to 12345678");
 }
 
 #[test]
@@ -106,17 +106,113 @@ fn learns_the_agent_and_the_branch_from_the_reply() {
     assert_eq!(text(&line(&acts, Outcome::Done)), "Soil test is on main");
 }
 
+fn failed(script: &str, output: &str) -> String {
+    let acts = read(script, output);
+    let row = acts.iter().all(|act| act.subject == acts[0].subject).then_some(&acts[0].subject);
+    let why = reason(output).map(|reason| names().why(&reason, row)).unwrap_or_default();
+    format!("{}: {why}", text(&line(&acts, Outcome::Failed)))
+}
+
 #[test]
 fn says_why_a_command_was_refused() {
-    let output =
+    let asks =
         "Exit code 1\nTab 3f9c2ab1 shows a question, menu or dialog, which would take the message as keys. Look.";
-    assert_eq!(names().clear(&reason(output).unwrap()), "Raised beds shows a question, menu or dialog");
     let acts = read("nucli send 3f9c2ab1 hi | tail -1", "");
-    assert!(refused(&acts, output));
+    assert!(refused(&acts, asks));
+    assert!(refused(&acts, "Tab 3f9c2ab1 has exited."));
     assert!(!refused(&acts, "Sent to 3f9c2ab1: the message is in its conversation."));
     assert!(!refused(&read("nucli read 3f9c2ab1", ""), "No idea why it is dry"));
-    assert_eq!(reason("Exit code 2\nnucli: unknown command \"x\". Run it."), Some("unknown command \"x\"".into()));
-    assert_eq!(reason("Exit code 1"), None);
+    for (script, output, row) in [
+        ("nucli send 3f9c2ab1 hi", asks, "Not sent to Raised beds: it shows a question"),
+        ("nucli send 3f9c2ab1 hi", "Tab 3f9c2ab1 has exited.", "Not sent to Raised beds: it has exited"),
+        (
+            "nucli send 3f9c2ab1 hi",
+            "The message did not reach 3f9c2ab1: it is not in its conversation after 5 seconds. Look.",
+            "Not sent to Raised beds: the message did not arrive within 5 seconds",
+        ),
+        ("nucli send 99999999 hi", "That is your own tab.", "Not sent to the Nucleus: this is the agent's own tab"),
+        (
+            "nucli land 1a2b3c4d",
+            "Exit code 1\nsoil does not rebase cleanly onto main (conflicts in docs/SPEC.md, a.rs). Nothing changed: undone.",
+            "Could not land Soil test: conflicts in docs/SPEC.md, a.rs",
+        ),
+        (
+            "nucli land 1a2b3c4d",
+            "Tab 1a2b3c4d is still working: land it once it finished.",
+            "Could not land Soil test: it is still working",
+        ),
+        (
+            "nucli land 1a2b3c4d",
+            "The project's working tree has uncommitted changes (a.rs): commit or stash them first; Nucli waits.",
+            "Could not land Soil test: the project's working tree has uncommitted changes (a.rs)",
+        ),
+        (
+            "nucli new claude hi",
+            "Not started: the user lets the Nucleus run 2 agents at the same time (Settings) and 2 agents are open: x",
+            "Could not start a new agent: the user lets the Nucleus run 2 agents at the same time (Settings) and 2 agents are open",
+        ),
+        (
+            "nucli new -p shed hi",
+            "nucli: No project \"shed\" here. Run `nucli projects`.",
+            "Could not start a new agent: there is no project \"shed\"",
+        ),
+        ("nucli keys 7d10e5c4 up", "Unknown key \"up\".", "Could not press keys in Fix the pump: unknown key \"up\""),
+        ("nucli close 7d10e5c4", "Exit code 1", "Could not close Fix the pump: the command ended with exit code 1"),
+        (
+            "nucli close 7d10e5c4",
+            "Exit code 127\nzsh: command not found: nucli",
+            "Could not close Fix the pump: zsh: command not found: nucli",
+        ),
+        ("nucli idea answer beds q yes", "Nucli did not answer.", "Could not answer Raised beds: Nucli did not answer"),
+        (
+            "nucli idea assign beds 7d10e5c4",
+            "Tab 7d10e5c4 is gone.",
+            "Could not assign Raised beds: Fix the pump is gone",
+        ),
+        (
+            "nucli idea check beds; nucli send ffffffff go",
+            "Idea beds is done.\nNo tab ffffffff here. Run `nucli tabs`.",
+            "Some of 2 steps failed: no open tab has the id ffffffff",
+        ),
+        (
+            "nucli close 7d10e5c4; nucli send 3f9c2ab1 go",
+            "Closed 7d10e5c4.\nTab 3f9c2ab1 has exited.",
+            "Some of 2 steps failed: Raised beds has exited",
+        ),
+    ] {
+        assert_eq!(failed(script, output), row);
+    }
+    assert_eq!(reason(""), None);
+}
+
+#[test]
+fn names_what_a_refused_command_did_not_find() {
+    for (script, output, row) in [
+        (
+            "nucli send ffffffff hi",
+            "nucli: No tab ffffffff here. Run it.",
+            "Not sent to ffffffff: no open tab has this id",
+        ),
+        ("nucli send 1a2b3c4d hi", "No tab 1a2b3c4d here. Run it.", "Not sent to Soil test: no open tab has this id"),
+        (
+            "nucli send 'Old shed' hi",
+            "No tab Old shed here. Run it.",
+            "Not sent to Old shed: no open tab has this name",
+        ),
+        ("nucli send \"$ID\" hi", "No tab ffffffff here. Run it.", "Not sent to ffffffff: no open tab has this id"),
+        ("nucli idea check pond", "No idea pond here. Run it.", "Could not check pond: no idea has this id"),
+    ] {
+        assert_eq!(failed(script, output), row);
+    }
+}
+
+#[test]
+fn learns_a_tab_the_script_kept_in_a_variable() {
+    let script = "nucli send \"$ID\" hi";
+    assert_eq!(say(script), "Sent to $ID");
+    let sent = |output: &str| told(&read(script, output));
+    assert_eq!(sent("Sent to 7d10e5c4: the message is in its conversation."), "Sent to Fix the pump");
+    assert_eq!(sent("Typed into 7d10e5c4; its conversation is unknown."), "Sent to Fix the pump");
 }
 
 fn user(event: &str) -> (String, Option<String>) {

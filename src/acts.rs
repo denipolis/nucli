@@ -18,6 +18,19 @@ pub enum Subject {
     Named(String),
 }
 
+impl Subject {
+    fn id(&self) -> Option<&str> {
+        match self {
+            Subject::Tab(id) | Subject::Idea(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn unread(&self) -> bool {
+        self.id().is_some_and(|id| id.contains(['…', '$']))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Act {
     pub icon: &'static str,
@@ -129,34 +142,90 @@ pub fn icon(acts: &[Act]) -> &'static str {
     acts.iter().find(|act| !act.quiet).or(acts.first()).map_or(icons::NUCLEUS, |act| act.icon)
 }
 
-const REFUSED: [&str; 10] = [
+const REFUSED: [&str; 12] = [
     "nucli: ",
     "The message did not reach ",
     "No tab ",
     "No idea ",
+    "No note ",
     "No project ",
     "No agent profile ",
     "Not started: ",
     "Unknown key ",
     "That is your own tab.",
+    "The project's working tree has uncommitted changes ",
     "Only the ",
 ];
 
+const STATES: [&str; 5] =
+    ["shows a question", "has exited", "is gone", "has no worktree of its own", "is still working: "];
+
+const SAID: [&str; 7] = ["Exit code ", "Sent to ", "Typed into ", "Started ", "Closed ", "Landed ", "Pressed "];
+
 fn refusal(output: &str) -> Option<&str> {
-    let dialog = |line: &str| line.starts_with("Tab ") && line.contains(" shows a question, menu or dialog");
-    output.lines().map(str::trim).find(|line| dialog(line) || REFUSED.iter().any(|start| line.starts_with(start)))
+    let tab = |line: &str| {
+        let state = line.strip_prefix("Tab ").and_then(|rest| rest.split_once(' '));
+        state.is_some_and(|(_, state)| STATES.iter().any(|known| state.starts_with(known)))
+    };
+    let conflict = |line: &str| line.contains(" does not rebase cleanly ") || line.contains(" does not merge cleanly ");
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| REFUSED.iter().any(|start| line.starts_with(start)) || tab(line) || conflict(line))
 }
 
 pub fn refused(acts: &[Act], output: &str) -> bool {
     acts.iter().any(|act| !act.quiet) && refusal(output).is_some()
 }
 
-pub fn reason(output: &str) -> Option<String> {
-    let line = refusal(output)
-        .or_else(|| output.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("Exit code ")))?;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    words: String,
+    about: Option<Subject>,
+}
+
+pub fn reason(output: &str) -> Option<Reason> {
+    let lines = || output.lines().map(str::trim).filter(|line| !line.is_empty());
+    let line = refusal(output).or_else(|| lines().find(|line| !SAID.iter().any(|start| line.starts_with(start))));
+    let Some(line) = line else {
+        let code = lines().find_map(|line| line.strip_prefix("Exit code "))?;
+        return Some(Reason { words: format!("the command ended with exit code {code}"), about: None });
+    };
     let line = line.strip_prefix("nucli: ").unwrap_or(line);
-    let end = [". ", ", which ", ": it is not in "].iter().filter_map(|mark| line.find(mark)).min();
-    Some(end.map_or(line, |end| &line[..end]).trim_end_matches('.').to_string())
+    let line = line.strip_prefix("Not started: ").unwrap_or(line);
+    let line = line.split(". ").next().unwrap_or(line).trim_end_matches('.');
+    let told = |words: String, about| Some(Reason { words, about });
+    if let Some((_, files)) = line.split_once("(conflicts in ") {
+        return told(format!("conflicts in {}", files.split(')').next().unwrap_or(files)), None);
+    }
+    let head = line.split_once(": ").map(|(head, _)| head).filter(|head| head.split(' ').count() > 2).unwrap_or(line);
+    let missing = |start: &str| Some(head.strip_prefix(start)?.trim_end_matches(" here"));
+    if let Some(id) = missing("No tab ") {
+        let kind = if hexadecimal(id) { "id" } else { "name" };
+        return told(format!("no open tab has the {kind} {{}}"), Some(Subject::Tab(id.into())));
+    }
+    if let Some(id) = missing("No idea ") {
+        return told("no idea has the id {}".into(), Some(Subject::Idea(id.into(), None)));
+    }
+    if let Some(rest) = missing("No ") {
+        return told(format!("there is no {rest}"), None);
+    }
+    if let Some((id, state)) = head.strip_prefix("Tab ").and_then(|rest| rest.split_once(' ')) {
+        let state = if state.starts_with(STATES[0]) { STATES[0] } else { state };
+        return told(format!("{{}} {state}"), Some(Subject::Tab(id.into())));
+    }
+    if let Some((id, state)) = head.strip_prefix("Idea ").and_then(|rest| rest.split_once(' ')) {
+        return told(format!("{{}} {state}"), Some(Subject::Idea(id.into(), None)));
+    }
+    if let Some(id) = head.strip_prefix("The message did not reach ") {
+        return told("the message did not arrive at {} within 5 seconds".into(), Some(Subject::Tab(id.into())));
+    }
+    if head == "That is your own tab" {
+        return told("this is the agent's own tab".into(), None);
+    }
+    let (first, rest) = head.split_once(' ').unwrap_or((head, ""));
+    let word = first.chars().skip(1).all(|letter| letter.is_lowercase() || letter == '\'') && first != "Nucli";
+    told(if word { format!("{} {rest}", first.to_lowercase()).trim_end().into() } else { head.into() }, None)
 }
 
 pub fn read(input: &str, output: &str) -> Vec<Act> {
@@ -176,6 +245,20 @@ pub fn read(input: &str, output: &str) -> Vec<Act> {
     settle(&mut acts, icons::CHECK, "Landing ", &landed, |act, branch| {
         act.done = format!("{{}} is on {branch}").into()
     });
+    let reached: Vec<&str> = lines("Sent to ")
+        .chain(lines("Typed into "))
+        .filter_map(|rest| rest.split([' ', ':', ';', '…']).next())
+        .collect();
+    settle(&mut acts, SENT, "Sending ", &reached, |act, id| {
+        if act.subject.unread() {
+            act.subject = Subject::Tab(id.into());
+        }
+    });
+    if let ([act], Some(Reason { about: Some(about), .. })) = (acts.as_mut_slice(), reason(output))
+        && act.subject.unread()
+    {
+        act.subject = about;
+    }
     acts
 }
 
@@ -277,7 +360,12 @@ fn started(rest: &[&str]) -> Act {
         [profile, others @ ..] if !profile.starts_with('-') => plain(others, &TAKES),
         _ => plain(rest, &TAKES),
     };
-    Act::new(icons::ADD, "Starting {}", "Started {}", "Could not start {}").on(subject).saying(prompt.join(" "))
+    let act = Act::new(icons::ADD, "Starting {}", "Started {}", "Could not start {}").on(subject);
+    let act = act.saying(prompt.join(" "));
+    match flag(rest, &["--title"]) {
+        Some(title) => act.titled(title),
+        None => act,
+    }
 }
 
 fn note(rest: &[&str]) -> Act {
@@ -685,7 +773,6 @@ impl Names {
                 Some((id, title, _)) => (title.to_string(), Some(Open::Idea(id.clone()))),
                 None => match told {
                     Some(title) => (title.to_string(), None),
-                    None if coded(id) => ("an idea".into(), None),
                     None => (id.clone(), None),
                 },
             },
@@ -701,25 +788,33 @@ impl Names {
                 match (self.ideas.iter().find(own), live) {
                     (Some((idea, title, _)), _) => (title.to_string(), open.or_else(|| Some(Open::Idea(idea.clone())))),
                     (None, Some((_, title))) => (title.to_string(), open),
-                    (None, None) => ("an agent".into(), None),
+                    (None, None) if id.is_empty() => ("a new agent".into(), None),
+                    (None, None) => (id.clone(), None),
                 }
             }
         }
     }
 
-    pub fn clear(&self, text: &str) -> String {
-        let id = |word: &&str| word.len() == 8 && word.chars().all(|letter| letter.is_ascii_hexdigit());
-        let Some(word) = text.split(|letter: char| !letter.is_ascii_alphanumeric()).find(id) else {
-            return text.into();
+    pub fn why(&self, reason: &Reason, row: Option<&Subject>) -> String {
+        let Some(about) = &reason.about else { return reason.words.clone() };
+        let same = |row: &Subject| match (row.id(), about.id()) {
+            (Some(row), Some(id)) => !row.is_empty() && (row.starts_with(id) || id.starts_with(row)),
+            _ => false,
         };
-        let name = short(&self.find(&Subject::Tab(word.into())).0);
-        let text = text.replace(&format!("Tab {word}"), &name).replace(word, &name);
-        key(&text)
+        if row.is_some_and(same) {
+            return reason
+                .words
+                .replace(" at {}", "")
+                .replace("the id {}", "this id")
+                .replace("the name {}", "this name")
+                .replace("{}", "it");
+        }
+        reason.words.replace("{}", &short(&self.find(about).0))
     }
 }
 
-fn coded(id: &str) -> bool {
-    id.is_empty() || id.contains('…') || id.len() == 8 && id.chars().all(|letter| letter.is_ascii_hexdigit())
+fn hexadecimal(id: &str) -> bool {
+    id.chars().all(|letter| letter.is_ascii_hexdigit() || letter == '-')
 }
 
 #[cfg(test)]
