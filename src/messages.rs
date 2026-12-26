@@ -736,19 +736,12 @@ impl Log {
         let detail = detail(input);
         let line = format!("{name} {detail}").trim().to_string();
         let server = crate::transcript::mcp_server(name).map(String::from);
-        let grouped = server.is_some()
-            && self.messages.last().and_then(|last| last.call.as_ref()).is_some_and(|call| call.server == server);
-        if grouped && let Some(last) = self.messages.last_mut() {
-            last.text.push('\n');
-            last.text.push_str(&line);
-        } else {
-            let shown = match &server {
-                Some(server) => format!("{server} · {}", name.rsplit("__").next().unwrap_or(name)),
-                None => name.to_string(),
-            };
-            let call = Call { name: shown, detail, server, input: capped(&full_input(input)), ..Default::default() };
-            self.messages.push(Message { call: Some(call), at: self.time, ..Message::new(Role::Tool, line) });
-        }
+        let shown = match &server {
+            Some(server) => format!("{server} · {}", name.rsplit("__").next().unwrap_or(name)),
+            None => name.to_string(),
+        };
+        let call = Call { name: shown, detail, server, input: capped(&full_input(input)), ..Default::default() };
+        self.messages.push(Message { call: Some(call), at: self.time, ..Message::new(Role::Tool, line) });
         let index = self.messages.len() - 1;
         if let Some(id) = id {
             self.calls.insert(id.to_string(), index);
@@ -2497,7 +2490,8 @@ mod tests {
             vec![
                 (Role::User, "/model opus"),
                 (Role::Tool, "Skill claude-in-chrome"),
-                (Role::Tool, "mcp__chrome__navigate https://a.b\nmcp__chrome__read_page"),
+                (Role::Tool, "mcp__chrome__navigate https://a.b"),
+                (Role::Tool, "mcp__chrome__read_page"),
                 (Role::Tool, "Edit /w/a.rs"),
                 (Role::Tool, "Bash false"),
             ]
@@ -2506,10 +2500,11 @@ mod tests {
         assert_eq!(plain(&messages[0].output), "Set model to Opus");
         let calls: Vec<_> = messages.iter().filter_map(|message| message.call.clone()).collect();
         assert_eq!(calls[0].result.as_deref(), Some("Loaded skill"));
-        assert_eq!((calls[1].name.as_str(), calls[1].count, calls[1].done), ("chrome · navigate", 2, 1));
-        assert_eq!(calls[2].result.as_deref(), Some("2 additions and 1 removal"));
-        assert_eq!((calls[2].added, calls[2].removed, calls[2].diff.len()), (2, 1, 4));
-        assert_eq!((calls[3].result.as_deref(), calls[3].failed), (Some("Exit code 1  +1 line"), true));
+        assert_eq!((calls[1].name.as_str(), &*calls[1].output), ("chrome · navigate", "ok"));
+        assert_eq!((calls[2].name.as_str(), calls[2].count, calls[2].done), ("chrome · read_page", 1, 0));
+        assert_eq!(calls[3].result.as_deref(), Some("2 additions and 1 removal"));
+        assert_eq!((calls[3].added, calls[3].removed, calls[3].diff.len()), (2, 1, 4));
+        assert_eq!((calls[4].result.as_deref(), calls[4].failed), (Some("Exit code 1  +1 line"), true));
     }
 
     #[test]
