@@ -266,7 +266,7 @@ fn summary(details: Option<Details>, bytes: u64) -> String {
     let sound = match details.sound {
         Sound::Plays => "",
         Sound::Silent => "  no sound",
-        Sound::Unsupported => "  played without sound",
+        Sound::Unsupported => "  install FFplay for sound",
     };
     format!("{}×{}  {weight}{sound}", details.width, details.height)
 }

@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use gpui::RenderImage;
@@ -14,6 +14,7 @@ const LONGEST: f64 = 1280.0;
 const FASTEST: f64 = 30.0;
 const RUN_UP: f64 = 10.0;
 const PROBE_LIMIT: Duration = Duration::from_secs(8);
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Info {
@@ -27,6 +28,11 @@ enum Note {
     Failed(String),
 }
 
+struct Voice {
+    times: Receiver<(f64, Instant)>,
+    asked: Instant,
+}
+
 pub struct Clip {
     path: PathBuf,
     notes: Receiver<Note>,
@@ -38,6 +44,8 @@ pub struct Clip {
     waiting: bool,
     wanted: Option<f64>,
     shown: bool,
+    muted: bool,
+    voice: Option<Voice>,
 }
 
 fn command(program: &str) -> Option<Command> {
@@ -53,6 +61,8 @@ fn command(program: &str) -> Option<Command> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    #[cfg(test)]
+    command.env("SDL_AUDIODRIVER", "dummy");
     command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
     Some(command)
 }
@@ -87,7 +97,11 @@ fn probe(path: &Path) -> Option<Info> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    parse(&reader.join().ok()??)
+    let mut info = parse(&reader.join().ok()??)?;
+    if info.details.sound == Sound::Plays && self::command("ffplay").is_none() {
+        info.details.sound = Sound::Unsupported;
+    }
+    Some(info)
 }
 
 fn parse(text: &str) -> Option<Info> {
@@ -110,7 +124,7 @@ fn parse(text: &str) -> Option<Info> {
         let (over, under) = rate.split_once('/')?;
         Some(over.parse::<f64>().ok()? / under.parse::<f64>().ok()?)
     });
-    let sound = if of("audio").is_some() { Sound::Unsupported } else { Sound::Silent };
+    let sound = if of("audio").is_some() { Sound::Plays } else { Sound::Silent };
     Some(Info {
         details: Details { width, height, duration, sound },
         rate: rate.filter(|rate| rate.is_finite()).unwrap_or(FASTEST).clamp(1.0, FASTEST),
@@ -155,6 +169,32 @@ fn decode(path: &Path, from: f64, known: Option<Info>, notes: &SyncSender<Note>)
     }
     let _ = child.kill();
     let _ = child.wait();
+    Some(())
+}
+
+fn speak(path: &Path, from: f64, times: &Sender<(f64, Instant)>) -> Option<()> {
+    let mut reader = command("ffmpeg")?;
+    reader.args(["-v", "error", "-nostdin", "-ss", &format!("{from:.3}")]);
+    input(&mut reader, path);
+    reader.args(["-map", "0:a:0", "-ac", "2", "-af", "aresample=async=1:first_pts=0", "-f", "wav", "-"]);
+    let mut player = command("ffplay")?;
+    player.args(["-v", "error", "-stats", "-nodisp", "-autoexit", "-f", "wav", "-i", "-"]);
+    let mut player = player.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ok()?;
+    let (mut stdin, stats) = (player.stdin.take()?, player.stderr.take()?);
+    let mut reader = reader.spawn().ok()?;
+    let mut sound = reader.stdout.take()?;
+    std::thread::spawn(move || std::io::copy(&mut sound, &mut stdin));
+    for line in BufReader::new(stats).split(b'\r').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
+        let time: f64 = line.split_whitespace().next().and_then(|time| time.parse().ok()).unwrap_or(f64::NAN);
+        if times.send((from + time.clamp(0.0, f64::MAX), Instant::now())).is_err() {
+            break;
+        }
+    }
+    for mut child in [player, reader] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     Some(())
 }
 
@@ -242,6 +282,8 @@ impl Clip {
             waiting: true,
             wanted: None,
             shown: false,
+            muted: false,
+            voice: None,
         }
     }
 
@@ -251,6 +293,34 @@ impl Clip {
         self.base = time;
         self.since = None;
         self.waiting = true;
+        self.voice = None;
+    }
+
+    fn run(&mut self) {
+        let heard = !self.muted && self.info.is_some_and(|info| info.details.sound == Sound::Plays);
+        self.since = (!heard).then(Instant::now);
+        self.voice = heard.then(|| {
+            let (sender, times) = channel();
+            let (path, from) = (self.path.clone(), self.base);
+            std::thread::spawn(move || speak(&path, from, &sender));
+            Voice { times, asked: Instant::now() }
+        });
+    }
+
+    fn follow_voice(&mut self) {
+        let Some(voice) = &self.voice else { return };
+        let gone = loop {
+            match voice.times.try_recv() {
+                Ok((time, _)) if time.is_nan() => {}
+                Ok((time, at)) => (self.base, self.since) = (time, Some(at)),
+                Err(TryRecvError::Empty) => break self.since.is_none() && voice.asked.elapsed() > PATIENCE,
+                Err(TryRecvError::Disconnected) => break true,
+            }
+        };
+        if gone {
+            self.voice = None;
+            self.since.get_or_insert_with(Instant::now);
+        }
     }
 }
 
@@ -260,6 +330,7 @@ impl super::Clip for Clip {
     }
 
     fn next(&mut self) -> Result<Option<Picture>, String> {
+        self.follow_voice();
         let mut picture = None;
         let ended = loop {
             if let Some((at, image)) = self.next.take() {
@@ -270,7 +341,9 @@ impl super::Clip for Clip {
                 if self.waiting {
                     self.waiting = false;
                     self.base = at;
-                    self.since = self.playing.then(Instant::now);
+                    if self.playing && self.wanted.is_none() {
+                        self.run();
+                    }
                 }
                 self.shown = true;
                 picture = Some(Picture::Pixels(image));
@@ -291,6 +364,7 @@ impl super::Clip for Clip {
             self.since = None;
             self.playing = false;
             self.waiting = false;
+            self.voice = None;
         }
         if !self.waiting
             && let Some(time) = self.wanted.take()
@@ -315,13 +389,16 @@ impl super::Clip for Clip {
 
     fn play(&mut self) {
         self.playing = true;
-        self.since = (!self.waiting).then(Instant::now);
+        if !self.waiting {
+            self.run();
+        }
     }
 
     fn pause(&mut self) {
         self.base = self.time();
         self.since = None;
         self.playing = false;
+        self.voice = None;
     }
 
     fn seek(&mut self, time: f64) {
@@ -329,6 +406,14 @@ impl super::Clip for Clip {
             self.wanted = Some(time);
         } else {
             self.restart(time);
+        }
+    }
+
+    fn mute(&mut self, muted: bool) {
+        self.muted = muted;
+        if self.playing && !self.waiting {
+            self.base = self.time();
+            self.run();
         }
     }
 }
@@ -343,7 +428,7 @@ mod tests {
         let text = r#"{"streams":[{"codec_type":"audio"},{"codec_type":"video","width":1920,"height":1080,
             "avg_frame_rate":"30000/1001","side_data_list":[{"rotation":-90}]}],"format":{"duration":"12.500000"}}"#;
         let info = parse(text).unwrap();
-        let details = Details { width: 1080, height: 1920, duration: 12.5, sound: Sound::Unsupported };
+        let details = Details { width: 1080, height: 1920, duration: 12.5, sound: Sound::Plays };
         assert_eq!(info.details, details);
         assert!((info.rate - 29.97).abs() < 0.01);
         assert_eq!(scaled(details, LONGEST), (720, 1280));
@@ -371,6 +456,7 @@ mod tests {
         };
         settle(&mut clip);
         assert_eq!((clip.time(), clip.playing()), (0.0, false));
+        clip.mute(true);
         clip.play();
         std::thread::sleep(Duration::from_millis(300));
         assert!(clip.next().unwrap().is_some() && clip.time() >= 0.3);
@@ -387,5 +473,51 @@ mod tests {
         clip.next().unwrap();
         clip.next().unwrap();
         assert_eq!((clip.time(), clip.playing()), (end, false));
+    }
+
+    #[test]
+    fn follows_the_sound_and_goes_on_without_it() {
+        let folder = std::env::temp_dir().join("nucli-tests").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("harbor.mp4");
+        let filmed = super::command("ffmpeg").is_some_and(|mut command| {
+            command.args(["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30:d=4"]);
+            command.args(["-f", "lavfi", "-i", "sine=d=2"]).arg(&path).status().is_ok_and(|status| status.success())
+        });
+        if !filmed || super::command("ffplay").is_none() || super::command("ffprobe").is_none() {
+            return;
+        }
+        let mut clip = Clip::open(&path);
+        let until = |clip: &mut Clip, done: &dyn Fn(&Clip) -> bool| {
+            let start = Instant::now();
+            while !done(clip) {
+                assert!(start.elapsed() < Duration::from_secs(10), "{} {}", clip.time(), clip.playing());
+                clip.next().unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut clip, &|clip| !clip.waiting());
+        assert_eq!(clip.details().unwrap().sound, Sound::Plays);
+        clip.play();
+        assert!(clip.voice.is_some() && clip.since.is_none());
+        until(&mut clip, &|clip| clip.time() > 0.5);
+        assert!(clip.voice.is_some());
+        clip.mute(true);
+        let time = clip.time();
+        assert!(clip.voice.is_none() && clip.since.is_some());
+        until(&mut clip, &|clip| clip.time() > time + 0.2);
+        clip.mute(false);
+        assert!(clip.voice.is_some() && clip.time() > time + 0.2);
+        clip.pause();
+        assert!(clip.voice.is_none());
+        clip.seek(1.5);
+        clip.play();
+        until(&mut clip, &|clip| !clip.waiting());
+        assert!(clip.voice.is_some() && clip.time() >= 1.5);
+        until(&mut clip, &|clip| clip.voice.is_none());
+        assert!(clip.playing() && clip.time() < 3.0, "{}", clip.time());
+        until(&mut clip, &|clip| !clip.playing());
+        assert_eq!(clip.time(), clip.details().unwrap().duration);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
