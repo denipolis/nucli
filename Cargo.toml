@@ -55,6 +55,32 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
+[profile.release.package]
+merman = { opt-level = "z", codegen-units = 1 }
+merman-core = { opt-level = "z", codegen-units = 1 }
+merman-core-flow = { opt-level = "z", codegen-units = 1 }
+merman-core-graph = { opt-level = "z", codegen-units = 1 }
+merman-core-preprocess = { opt-level = "z", codegen-units = 1 }
+merman-core-sequence = { opt-level = "z", codegen-units = 1 }
+merman-core-structured = { opt-level = "z", codegen-units = 1 }
+merman-layout-shoal = { opt-level = "z", codegen-units = 1 }
+merman-markup = { opt-level = "z", codegen-units = 1 }
+merman-model = { opt-level = "z", codegen-units = 1 }
+merman-render = { opt-level = "z", codegen-units = 1 }
+merman-render-charts = { opt-level = "z", codegen-units = 1 }
+merman-render-core = { opt-level = "z", codegen-units = 1 }
+merman-render-flow = { opt-level = "z", codegen-units = 1 }
+merman-render-graph = { opt-level = "z", codegen-units = 1 }
+merman-render-sequence = { opt-level = "z", codegen-units = 1 }
+merman-render-structured = { opt-level = "z", codegen-units = 1 }
+merman-theme-contract = { opt-level = "z", codegen-units = 1 }
+merman-unicode-linebreak = { opt-level = "z", codegen-units = 1 }
+ratex-font = { opt-level = "z", codegen-units = 1 }
+ratex-layout = { opt-level = "z", codegen-units = 1 }
+ratex-lexer = { opt-level = "z", codegen-units = 1 }
+ratex-parser = { opt-level = "z", codegen-units = 1 }
+ratex-svg = { opt-level = "z", codegen-units = 1 }
+
 [profile.dev]
 debug = "line-tables-only"
 

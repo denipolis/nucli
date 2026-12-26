@@ -324,6 +324,12 @@ The staged files go out twice: zipped as `Nucli-<target>.zip`, and as `Nucli-<ta
 - It deletes `.nucli-update` before copying files, so an update the updater staged earlier never replaces the fresh install at the next start. The uninstaller deletes `.nucli-update` and `grammars`, which can hold files the updater added, and the files the installer wrote. It never touches the settings and data folders.
 - Apps & features shows the version the installer wrote; an update the updater swaps in does not change it.
 
+## Release size
+
+What a release build does to stay small, and what to keep in mind when it changes:
+
+- The diagram library (`merman`) and the formula library (`ratex-*`) are compiled for size, listed one by one under `[profile.release.package]` in `Cargo.toml` because Cargo takes no name patterns there. Each draws one picture at a time on a background thread, so the smaller and slower code is not felt: a usual diagram takes about 1 ms and one of 37000 characters under 60 ms. A crate that a new version of these libraries adds needs its own line, or it is compiled for speed and takes about twice the room.
+
 ## Gotchas
 
 - **Motion**: GPUI has no transform for elements, so motion is opacity, a `relative` offset and margins. `appear` and `since` set `opacity`, `relative` and `top`, so wrap an element that sets any of them itself. `anchored` cancels an offset on its direct child, so put a `div` between them. An animation wrapper's id is part of its children's element ids, so a wrapper that goes away resets their state; rows of a list use `since`, which adds no id. GPUI drops an animation's state when its element is not drawn, so it plays again when the element returns and a list row must not be keyed on being visible. Every animation frame draws the whole window, and an animation asks for frames only until it ends. An idle window still draws about once a second, because the status poll notifies the views.
