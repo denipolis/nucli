@@ -390,7 +390,7 @@ fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
 pub fn by_user(acts: &[Act], id: String, index: usize, marked: bool, look: &Look) -> Div {
     let rows = acts.iter().enumerate().map(|(at, act)| {
         let row = said(act, format!("{id}-{at}"), look);
-        if marked && at + 1 == acts.len() { apart(react_view::under(row, index, look)) } else { apart(row) }
+        if marked && at + 1 == acts.len() { apart(react_view::before(row, index, look)) } else { apart(row) }
     });
     let column = div().min_w_0().flex().flex_col().items_end().children(rows);
     div()

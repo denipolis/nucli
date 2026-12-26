@@ -18,6 +18,7 @@ const FONT: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
 } else {
     "Noto Color Emoji"
 };
+const RISE: f32 = if cfg!(any(target_os = "macos", target_os = "ios")) { 0.1 } else { 0.0 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reaction {
@@ -179,6 +180,10 @@ pub fn search(query: &str) -> Vec<&'static Emoji> {
 
 pub fn glyph(emoji: &'static str, size: Pixels) -> Div {
     div().flex_none().font_family(FONT).text_size(size).line_height(size * 1.2).child(emoji)
+}
+
+pub fn centered(emoji: &'static str, size: Pixels) -> Div {
+    glyph(emoji, size).relative().top(size * RISE)
 }
 
 #[cfg(test)]

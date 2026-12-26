@@ -322,7 +322,7 @@ fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
         })
 }
 
-const REACTION: f32 = 26.0;
+const REACTION: f32 = 16.0;
 
 pub struct Look<'a> {
     pub theme: &'a Theme,
@@ -402,7 +402,7 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
     let own = message.role == ChatRole::User;
     let reaction = look.reaction.map(|emoji| {
         let place = div().absolute().child(react::glyph(emoji, px(REACTION)));
-        if own { place.bottom(px(-10.0)).left(px(-22.0)) } else { place.bottom(px(-20.0)).right(px(-6.0)) }
+        if own { place.bottom(px(-6.0)).left(px(-17.0)) } else { place.bottom(px(-12.0)).right(px(-4.0)) }
     });
     match message.role {
         ChatRole::User => {
@@ -464,7 +464,7 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
         }
         _ => div()
             .px(px(12.0))
-            .when(reaction.is_some(), |this| this.pb(px(10.0)))
+            .when(reaction.is_some(), |this| this.pb(px(6.0)))
             .child(
                 div()
                     .flex()

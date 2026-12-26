@@ -13,11 +13,11 @@ use crate::session::{Activity, Session};
 use crate::theme::Theme;
 use crate::{icons, motion, ui};
 
-const CORNER: f32 = 1.85;
-const INSIDE: f32 = 10.0;
-const HANG: f32 = 11.0;
-const ROW: f32 = 1.4;
-const ROW_HANG: f32 = 9.0;
+const CORNER: f32 = 1.1;
+const INSIDE: f32 = 6.0;
+const HANG: f32 = 0.38;
+const REACH: f32 = 4.0;
+const ROW: f32 = 0.85;
 const ABOVE: Point<Pixels> = point(px(150.0), px(62.0));
 
 #[derive(Clone, Copy, PartialEq)]
@@ -168,15 +168,13 @@ fn mark(index: usize, size: f32, look: &Look) -> Option<Stateful<Div>> {
     let &Mark { emoji, state } = look.marks.get(&index)?;
     let kept = state == State::Kept;
     let session = look.paint.session.clone();
-    let glyph = react::glyph(emoji, px(size.round())).when(state != State::Placed, |this| this.opacity(0.5));
-    let mark = pop(div(), index, look)
-        .id(SharedString::from(format!("chat-reaction-{index}")))
-        .flex()
-        .justify_center()
-        .w(width(size))
-        .child(glyph)
-        .when(kept, |this| {
-            this.cursor_pointer()
+    let glyph = react::centered(emoji, px(size.round())).when(state != State::Placed, |this| this.opacity(0.5));
+    let mark = pop(div(), index, look).id(SharedString::from(format!("chat-reaction-{index}"))).child(glyph).when(
+        kept,
+        |this| {
+            this.p(px(REACH))
+                .m(px(-REACH))
+                .cursor_pointer()
                 .tooltip(ui::tooltip("Goes with your next message, click to take it back"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -185,7 +183,8 @@ fn mark(index: usize, size: f32, look: &Look) -> Option<Stateful<Div>> {
                         cx.notify();
                     });
                 })
-        });
+        },
+    );
     Some(mark)
 }
 
@@ -193,13 +192,18 @@ pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
     let Some(mark) = mark(index, size(look), look) else { return bubble };
     let outside = outside(look);
     let place = div().absolute().bottom_0();
-    let place = if own { place.left(-outside) } else { place.right(-outside) };
-    div().relative().min_w_0().pb(px(HANG)).child(bubble).child(place.child(mark))
+    let place = if own { place.left(-outside).flex().justify_end() } else { place.right(-outside) };
+    div()
+        .relative()
+        .min_w_0()
+        .pb(px((size(look) * HANG).round()))
+        .child(bubble)
+        .child(place.w(width(size(look))).child(mark))
 }
 
-pub fn under(row: Stateful<Div>, index: usize, look: &Look) -> Div {
+pub fn before(row: Stateful<Div>, index: usize, look: &Look) -> Div {
     let mark = mark(index, look.paint.size * ROW, look);
-    let place = div().absolute().right_full().mr(-super::TOOL_PAD).bottom(px(-ROW_HANG));
+    let place = div().absolute().right_full().mr(-super::TOOL_PAD).top_0().h_full().flex().items_center();
     div().relative().max_w_full().min_w_0().child(row).children(mark.map(|mark| place.child(mark)))
 }
 
@@ -223,7 +227,7 @@ pub fn waiting(session: &Session, theme: &Theme, cx: &mut Context<Session>) -> O
         true => format!("with your next message, {} now", icons::KEY_ENTER),
         false => "with this message".into(),
     };
-    let size = px(crate::settings::here(cx).chat_text().0 * 1.25);
+    let size = px(crate::settings::here(cx).chat_text().0 * ROW).round();
     let row = motion::born(div(), born, motion::FAST, px(0.0))
         .flex()
         .items_center()
@@ -233,7 +237,7 @@ pub fn waiting(session: &Session, theme: &Theme, cx: &mut Context<Session>) -> O
         .pl(px(8.0))
         .border_l_2()
         .border_color(theme.accent)
-        .children(kept.iter().take(12).map(|(_, emoji)| react::glyph(emoji, size)))
+        .children(kept.iter().take(12).map(|(_, emoji)| react::centered(emoji, size)))
         .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(about))
         .child(div().flex_none().text_color(theme.faint).child(hint))
         .child(
