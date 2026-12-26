@@ -16,6 +16,7 @@ mod menus;
 mod mirror;
 mod nearby;
 mod nucleus;
+mod page_view;
 mod pair;
 mod picker;
 mod prefs;

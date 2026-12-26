@@ -33,7 +33,7 @@ pub fn reveal() {
     REVEAL.set(true);
 }
 
-fn focusable(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+pub fn focusable(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let id = id.into();
     let handle = FOCUS.with_borrow(|focus| focus.get(&id).cloned());
     let (selection, text, watched) = (theme.selection, theme.text, id.clone());

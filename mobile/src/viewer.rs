@@ -2,15 +2,17 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, Hsla, IntoElement, ListHorizontalSizingBehavior, ParentElement, SharedString, Styled,
-    div, px, uniform_list,
+    AnyElement, Context, Div, Hsla, IntoElement, ListHorizontalSizingBehavior, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{LineKind, Response};
 use nucli_core::uplink::wire::Key;
 
 use crate::home::Home;
-use crate::ui;
+use crate::page_view::is_markdown;
+use crate::ui::SMALL;
+use crate::{prefs, ui};
 
 const CODE: f32 = 13.0;
 const LINE: f32 = 20.0;
@@ -75,12 +77,30 @@ impl Home {
     }
 
     pub fn file(&mut self, path: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let markdown = is_markdown(path);
+        let formatted = markdown && prefs::get(cx).formatted;
+        let page = if formatted { self.page(cx) } else { None };
+        let side = |label: &'static str, value: bool| {
+            let on = value == formatted;
+            ui::focusable(label, theme)
+                .flex_none()
+                .px(px(8.0))
+                .py(px(6.0))
+                .text_size(px(SMALL))
+                .text_color(if on { theme.on_accent } else { theme.muted })
+                .when(on, |this| this.bg(theme.accent))
+                .child(label)
+                .on_click(move |_, _, cx| prefs::update(cx, |prefs| prefs.formatted = value))
+        };
+        let switch =
+            markdown.then(|| div().flex().flex_none().child(side("Formatted", true)).child(side("Source", false)));
         let body = match &self.view {
             None => self.loading(theme).into_any_element(),
             Some(Response::Failed { reason }) => notice(reason.clone(), theme).into_any_element(),
             Some(Response::File { binary: true, .. }) => notice("This is a binary file.", theme).into_any_element(),
             Some(Response::File { text, truncated, .. }) => {
-                let lines: Vec<Line> = text
+                let source = if page.is_none() { text.as_str() } else { "" };
+                let lines: Vec<Line> = source
                     .lines()
                     .enumerate()
                     .map(|(index, line)| Line {
@@ -103,7 +123,10 @@ impl Home {
                             .border_b_1()
                             .border_color(theme.border),
                     )
-                    .child(lines_view("file", lines, gutter, theme))
+                    .child(match page {
+                        Some(page) => div().flex_1().min_h_0().child(page).into_any_element(),
+                        None => lines_view("file", lines, gutter, theme),
+                    })
                     .when(*truncated, |this| {
                         this.child(
                             ui::hint("Only the first megabyte is shown.", theme)
@@ -115,7 +138,8 @@ impl Home {
             }
             Some(_) => div().into_any_element(),
         };
-        self.viewer(name_of(path), body, theme, cx)
+        let bar = self.back_bar(name_of(path), theme, cx).children(switch);
+        div().flex_1().min_h_0().flex().flex_col().child(bar).child(body).into_any_element()
     }
 
     pub fn diff(&mut self, path: &str, commit: Option<String>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

@@ -24,6 +24,7 @@ pub struct Prefs {
     pub agent: String,
     pub shell: String,
     pub notifications: bool,
+    pub formatted: bool,
 }
 
 impl Default for Prefs {
@@ -38,6 +39,7 @@ impl Default for Prefs {
             agent: String::new(),
             shell: String::new(),
             notifications: true,
+            formatted: true,
         }
     }
 }

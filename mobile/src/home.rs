@@ -79,6 +79,8 @@ pub struct Home {
     pub conversations: Option<Response>,
     pub folders: Option<Response>,
     pub view: Option<Response>,
+    pub page: Option<crate::page_view::Page>,
+    pub heading: Option<String>,
     pub drawer: Option<Drawer>,
     pub notice: Option<String>,
     pub busy: Option<&'static str>,
@@ -171,6 +173,8 @@ impl Home {
             conversations: None,
             folders: None,
             view: None,
+            page: None,
+            heading: None,
             drawer: None,
             notice: None,
             busy: None,
@@ -241,6 +245,7 @@ impl Home {
             }
             Screen::File { key, project, path } => {
                 self.view = None;
+                self.page = None;
                 self.fetch(
                     key,
                     Request::File { project, path },
@@ -256,6 +261,7 @@ impl Home {
                 let moves = self.moves;
                 let current = move |home: &Home| current(home) && home.moves == moves;
                 self.view = None;
+                self.page = None;
                 let whole = commit.is_none().then(|| Request::File { project: project.clone(), path: path.clone() });
                 let diff = self.link.update(cx, |link, cx| link.ask(key, Request::Diff { project, path, commit }, cx));
                 cx.spawn(async move |this, cx| {
