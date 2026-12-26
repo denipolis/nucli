@@ -13,8 +13,8 @@ use crate::session::{Activity, Session};
 use crate::theme::Theme;
 use crate::{icons, motion, ui};
 
-const CORNER: f32 = 1.85;
-const INSIDE: f32 = 10.0;
+const BADGE: f32 = 2.3;
+const INSIDE: f32 = 8.0;
 const HANG: f32 = 11.0;
 const ABOVE: Point<Pixels> = point(px(150.0), px(62.0));
 
@@ -145,8 +145,12 @@ impl Session {
     }
 }
 
+fn size(look: &Look) -> Pixels {
+    px((look.paint.size * BADGE).round())
+}
+
 fn outside(look: &Look) -> Pixels {
-    px((look.paint.size * CORNER * 1.25).round() - INSIDE)
+    size(look) - px(INSIDE)
 }
 
 pub fn beside(actions: Div, own: bool, index: usize, look: &Look) -> Div {
@@ -158,15 +162,10 @@ pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
     let Some(&Mark { emoji, state }) = look.marks.get(&index) else { return bubble };
     let kept = state == State::Kept;
     let session = look.paint.session.clone();
-    let size = (look.paint.size * CORNER).round();
     let outside = outside(look);
-    let glyph = react::glyph(emoji, px(size)).when(state != State::Placed, |this| this.opacity(0.5));
     let mark = pop(div(), index, look)
         .id(SharedString::from(format!("chat-reaction-{index}")))
-        .flex()
-        .justify_center()
-        .w(outside + px(INSIDE))
-        .child(glyph)
+        .child(react::badge(emoji, size(look), state != State::Placed, look.theme))
         .when(kept, |this| {
             this.cursor_pointer()
                 .tooltip(ui::tooltip("Goes with your next message, click to take it back"))
