@@ -246,7 +246,7 @@ pub type Shown = (Line, String, Vec<Swap>);
 
 pub struct Event {
     pub acts: Vec<Act>,
-    pub reports: Vec<crate::acts::Report>,
+    pub reports: Vec<crate::acts::Act>,
     pub acts_first: bool,
 }
 

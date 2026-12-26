@@ -202,8 +202,8 @@ fn reads_a_reply_on_a_card() {
     }
 }
 
-pub(crate) fn read_out(report: &Report) -> String {
-    let pieces = line(std::slice::from_ref(&report.act), Outcome::Done);
+pub(crate) fn read_out(report: &Act) -> String {
+    let pieces = line(std::slice::from_ref(report), Outcome::Done);
     let word = |piece| match piece {
         Piece::Words(words) => words,
         Piece::Name(Subject::Idea(id, title)) => title.unwrap_or(id),

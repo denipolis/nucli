@@ -28,6 +28,7 @@ pub struct Act {
     pub subject: Subject,
     pub text: Option<String>,
     pub about: Option<String>,
+    pub title: Option<String>,
 }
 
 impl Act {
@@ -41,6 +42,7 @@ impl Act {
             subject: Subject::None,
             text: None,
             about: None,
+            title: None,
         }
     }
 
@@ -60,6 +62,11 @@ impl Act {
 
     fn idea(self, id: &str) -> Self {
         self.on(Subject::Idea(id.into(), None))
+    }
+
+    fn titled(mut self, title: &str) -> Self {
+        self.title = Some(title.into());
+        self
     }
 
     fn saying(mut self, text: impl Into<String>) -> Self {
@@ -409,12 +416,6 @@ fn idea(rest: &[&str]) -> Act {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Report {
-    pub act: Act,
-    pub title: Option<String>,
-}
-
 fn brief(text: &str) -> String {
     let text = text.replace("**", "").replace('`', "");
     let short = crate::ideas::preview(&text, "");
@@ -425,12 +426,11 @@ fn brief(text: &str) -> String {
     }
 }
 
-pub fn report(line: &str) -> Report {
+pub fn report(line: &str) -> Act {
     let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
     let line = line.split(" See it with `nucli ").next().unwrap_or(line);
     let line = line.split_once(crate::nucleus::report::MARK).map_or(line, |(head, _)| head);
     let line = unhinted(line);
-    let plain = |act| Report { act, title: None };
     if let Some(report) = idea_report(line) {
         return report;
     }
@@ -440,10 +440,10 @@ pub fn report(line: &str) -> Report {
         (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
     };
     let Some((id, title, rest)) = about_tab() else {
-        return plain(match line.starts_with("Started ") {
+        return match line.starts_with("Started ") {
             true => mine(icons::ADD, "Started an agent"),
             false => mine(icons::AGENT, brief(line)),
-        });
+        };
     };
     let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
     let did = did.filter(|at| !rest[..*at].contains(['.', ',']));
@@ -464,23 +464,21 @@ pub fn report(line: &str) -> Report {
         _ if did.is_some() => icons::CHECK,
         _ => icons::AGENT,
     };
-    Report { act: mine(icon, words).tab(id), title: Some(title.into()) }
+    mine(icon, words).tab(id).titled(title)
 }
 
-fn idea_report(line: &str) -> Option<Report> {
+fn idea_report(line: &str) -> Option<Act> {
     let rest = line.strip_prefix("idea ")?;
-    let plain = |act| Some(Report { act, title: None });
     if let Some((_, asked)) = rest.split_once(": tab ") {
         let (id, asked) = asked.split_once(" (")?;
         let (title, asked) = asked.split_once(") asks")?;
         let (_, question) = asked.split_once(": ")?;
-        let act = mine(icons::QUESTION, format!("{{}} asks: {}", brief(question))).tab(id);
-        return Some(Report { act, title: Some(title.into()) });
+        return Some(mine(icons::QUESTION, format!("{{}} asks: {}", brief(question))).tab(id).titled(title));
     }
     if let Some((id, after)) = rest.split_once(' ')
         && after.starts_with("is assigned to you.")
     {
-        return plain(mine(icons::AGENT, "Assigned {}").idea(id));
+        return Some(mine(icons::AGENT, "Assigned {}").idea(id));
     }
     let (subject, blocker) = rest.split_once(" is blocked: ")?;
     let (id, title) = match subject.split_once(" (") {
@@ -488,7 +486,7 @@ fn idea_report(line: &str) -> Option<Report> {
         None => (subject, None),
     };
     let act = mine(icons::WARNING, format!("{{}} is blocked: {}", brief(blocker)));
-    plain(act.on(Subject::Idea(id.into(), title)))
+    Some(act.on(Subject::Idea(id.into(), title)))
 }
 
 pub fn from_user(text: &str) -> (Vec<Act>, String) {
@@ -575,10 +573,10 @@ fn quoted_idea(text: &str) -> Option<(Subject, &str)> {
     Some((Subject::Idea(id.into(), Some(title.into())), rest))
 }
 
-fn quoted_tab(text: &str) -> Option<(Subject, &str)> {
+fn quoted_tab(text: &str) -> Option<(&str, &str, &str)> {
     let (id, rest) = text.strip_prefix("tab ")?.split_once(" (")?;
-    let (_, rest) = rest.split_once("): ").or_else(|| rest.rsplit_once(')'))?;
-    Some((Subject::Tab(id.into()), rest))
+    let (title, rest) = rest.split_once("): ").or_else(|| rest.rsplit_once(')'))?;
+    Some((id, title, rest))
 }
 
 fn user_act(event: &str) -> Option<Act> {
@@ -623,14 +621,14 @@ fn user_act(event: &str) -> Option<Act> {
         let id = rest.strip_prefix("the idea ")?.split(' ').next()?;
         return Some(mine(icons::AGENT, "Assigned {}").idea(id));
     }
-    if let Some((tab, rest)) = quoted_tab(rest) {
+    if let Some((tab, title, rest)) = quoted_tab(rest) {
         let act = match verb {
             "sent" => mine(SENT, "Sent to {}").saying(rest),
             "closed" => mine(icons::CLOSE, "Closed {}"),
             "landed" => mine(icons::CHECK, "Landed {}"),
             _ => return None,
         };
-        return Some(act.on(tab));
+        return Some(act.tab(tab).titled(title));
     }
     if let Some(rest) = rest.strip_prefix("an agent for ") {
         return Some(mine(icons::ADD, "Started an agent for {}").on(quoted_idea(rest)?.0));

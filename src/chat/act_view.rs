@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::{Look, react_view};
-use crate::acts::{self, Act, Names, Open, Outcome, Piece, Report, Subject};
+use crate::acts::{self, Act, Names, Open, Outcome, Piece, Subject};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
 use crate::{icons, spinner, ui};
@@ -287,7 +287,16 @@ fn toggled(row: Stateful<Div>, index: usize, look: &Look) -> Stateful<Div> {
 }
 
 pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
-    let line = acts::line(std::slice::from_ref(act), Outcome::Done);
+    let mut line = acts::line(std::slice::from_ref(act), Outcome::Done);
+    if let Some(title) = &act.title
+        && look.known.names.find(&act.subject).1.is_none()
+    {
+        for piece in &mut line {
+            if let Piece::Name(subject) = piece {
+                *subject = Subject::Named(title.clone());
+            }
+        }
+    }
     row(id.clone())
         .when_some(act.about.as_ref(), |this, about| {
             let about = about.lines().next().unwrap_or_default().to_string();
@@ -299,20 +308,12 @@ pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
 pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Look) -> Div {
     let rows = acts.iter().enumerate().map(|(at, act)| said(act, format!("chat-deed-{index}-{at}"), look));
     let column = div().min_w_0().flex().flex_col().items_start().children(rows);
-    let column = if marked { react_view::corner(column, true, index, look) } else { column };
+    let column = if marked { react_view::corner(column.pl(px(14.0)), true, index, look) } else { column };
     div().w_full().px(px(14.0)).pt(gap).flex().justify_end().child(div().max_w(relative(0.8)).min_w_0().child(column))
 }
 
-pub fn reports(reports: &[Report], index: usize, gap: Pixels, look: &Look) -> Div {
-    let rows = reports.iter().enumerate().map(|(at, report)| {
-        let mut act = report.act.clone();
-        if let Some(title) = &report.title
-            && look.known.names.find(&act.subject).1.is_none()
-        {
-            act.subject = Subject::Named(title.clone());
-        }
-        said(&act, format!("chat-report-{index}-{at}"), look)
-    });
+pub fn reports(reports: &[Act], index: usize, gap: Pixels, look: &Look) -> Div {
+    let rows = reports.iter().enumerate().map(|(at, act)| said(act, format!("chat-report-{index}-{at}"), look));
     let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
     div().w_full().px(px(14.0)).pt(gap).child(column)
 }
