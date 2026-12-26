@@ -469,7 +469,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("new_tab_without_project", "home scratch"),
     ("restart_nucleus", "resume"),
     ("choose_nucleus_agent", "profile"),
-    ("nucleus_memory", "memories remembers knows facts learned preferences decisions"),
+    ("nucleus_memory", "memories remembers knows facts learned decisions"),
     ("show_projects", "sidebar"),
     ("show_agents", "sidebar running"),
 ];
