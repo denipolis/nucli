@@ -1471,6 +1471,7 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
         && (!media || here)
         && !crate::markup::open::targets(view, cx).is_empty();
     let page = data.is_page().then(|| data.is_formatted());
+    let focus = data.focus.clone();
     let (previous, next) = (editor.clone(), editor.clone());
     let (default_app, reveal) = (full.clone(), full.clone());
     div()
@@ -1482,6 +1483,10 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
         .py(px(2.0))
         .border_b_1()
         .border_color(theme.border)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.focus(&focus, cx);
+            window.prevent_default();
+        })
         .child(
             div()
                 .id("crumbs")
