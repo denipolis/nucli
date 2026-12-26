@@ -92,7 +92,7 @@ impl Picker {
         };
         let (asking, silent, unused) = (named(State::Asking), named(State::Silent), named(State::Unused));
         if !asking.is_empty() {
-            format!("Asking {asking} for the models")
+            format!("{} Asking {asking} for the models", crate::spinner::MARK)
         } else if !silent.is_empty() && self.agents.len() == 1 {
             format!("No list from {silent}. Type a name")
         } else if !unused.is_empty() && self.agents.len() == 1 {

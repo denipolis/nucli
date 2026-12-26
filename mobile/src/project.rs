@@ -82,16 +82,7 @@ impl Home {
 
     pub fn notice_row(&self, theme: &Theme) -> Option<Div> {
         let notice = self.notice.as_ref()?;
-        Some(
-            div()
-                .flex()
-                .gap(px(8.0))
-                .px(px(16.0))
-                .py(px(8.0))
-                .text_color(theme.yellow)
-                .when(notice.ends_with('…'), |this| this.text_color(theme.accent).child(spinner::spinner()))
-                .child(notice.clone()),
-        )
+        Some(div().px(px(16.0)).py(px(8.0)).text_color(theme.yellow).child(notice.clone()))
     }
 
     pub fn launch_rows(

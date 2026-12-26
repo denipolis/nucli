@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyView, App, AppContext, Context, Div, ElementId, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Stateful, Styled, Window, div, px,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::motion::{self, Appear};
@@ -98,6 +98,11 @@ pub fn cache_line(info: Option<&crate::agent_info::AgentInfo>) -> Option<String>
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
+pub fn loading(id: impl Into<ElementId>, word: &'static str, theme: &Theme) -> Div {
+    let mark = div().id(id).flex_none().text_color(theme.accent).child(crate::spinner::loading(word));
+    div().flex().child(mark.tooltip(tooltip(word)))
 }
 
 pub fn tab_strip(id: &'static str, cx: &App) -> Stateful<Div> {

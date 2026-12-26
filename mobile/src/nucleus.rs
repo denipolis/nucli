@@ -266,7 +266,7 @@ impl Home {
             .child(div().h(px(12.0)));
         let profile = nucleus.profile.clone().unwrap_or_else(|| "the nucleus".into());
         if nucleus.starting || nucleus.tab.is_some() {
-            return body.child(line(format!("{} starting {profile}…", spinner::MARK), theme.accent)).into_any_element();
+            return body.child(line(format!("{} starting {profile}", spinner::MARK), theme.accent)).into_any_element();
         }
         if !control {
             return body.child(line("not running; this phone can only watch".into(), theme.faint)).into_any_element();

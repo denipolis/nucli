@@ -670,19 +670,14 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
 }
 
 fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Rows {
-    let note = |text: &str, color: Hsla| {
-        (
-            SharedString::from(text.to_string()),
-            div().p(px(10.0)).text_color(color).child(text.to_string()).into_any_element(),
-        )
-    };
     if view.state(cx).is_some_and(|state| state.host.is_some()) {
         let rows = crate::uplink::remote_actions::history_rows(view, query, cx);
         return rows.into_iter().enumerate().map(|(index, row)| (index.to_string().into(), row)).collect();
     }
     let theme = ui::theme(cx);
     let Some(list) = view.store(cx).history.clone() else {
-        return vec![note("loading…", theme.faint)];
+        let mark = div().p(px(10.0)).child(ui::loading("history-loading", "Loading", &theme));
+        return vec![("loading".into(), mark.into_any_element())];
     };
     let mut rows = Vec::new();
     for (index, conversation) in list.into_iter().enumerate() {
@@ -727,7 +722,8 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
         ));
     }
     if rows.is_empty() {
-        rows.push(note("no conversations", theme.faint));
+        let empty = div().p(px(10.0)).text_color(theme.faint).child("no conversations").into_any_element();
+        rows.push(("no conversations".into(), empty));
     }
     rows
 }

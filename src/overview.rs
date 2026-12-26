@@ -228,7 +228,9 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     }
     let loaded = conversations.is_some();
     match conversations {
-        None => content = content.child(div().px(px(8.0)).text_color(theme.faint).child("loading…")),
+        None => {
+            content = content.child(div().px(px(8.0)).child(ui::loading("conversations-loading", "Loading", &theme)))
+        }
         Some(list) if list.is_empty() => {
             content =
                 content.child(div().px(px(8.0)).text_color(theme.faint).child("no conversations in this folder yet"))
@@ -296,7 +298,7 @@ fn remote_conversations(
     let theme = ui::theme(cx);
     let project = path.to_string_lossy().into_owned();
     let Some(list) = crate::uplink::remote_actions::conversations(view, cx) else {
-        return content.child(div().px(px(8.0)).text_color(theme.faint).child("loading…"));
+        return content.child(div().px(px(8.0)).child(ui::loading("conversations-loading", "Loading", &theme)));
     };
     let list: Vec<_> = list.into_iter().filter(|item| item.project == project).take(12).collect();
     if list.is_empty() {

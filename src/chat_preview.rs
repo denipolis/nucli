@@ -211,7 +211,7 @@ impl Render for FilePreview {
             images: &[],
         };
         let body = match &self.lines {
-            None => vec![div().px(px(6.0)).text_color(theme.faint).child("reading…")],
+            None => vec![div().px(px(6.0)).text_color(theme.accent).child(crate::spinner::loading("Reading"))],
             Some(Err(reason)) => vec![div().px(px(6.0)).text_color(theme.faint).child(reason.clone())],
             Some(Ok((_, lines))) if lines.is_empty() => {
                 vec![div().px(px(6.0)).text_color(theme.faint).child("empty")]

@@ -1019,7 +1019,8 @@ impl Render for Palette {
         }
         if self.width.is_some() {
             let note = div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.muted);
-            return body.when(!self.note.is_empty(), |body| body.child(note.child(self.note.clone())));
+            return body
+                .when(!self.note.is_empty(), |body| body.child(note.child(crate::spinner::text(self.note.clone()))));
         }
         let hints = self.hints(choices, count);
         body.child(

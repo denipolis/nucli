@@ -480,7 +480,7 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
     }
 }
 
-pub fn pending(text: &str, theme: &Theme) -> AnyElement {
+pub fn pending(text: &str, sending: bool, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .justify_end()
@@ -496,7 +496,10 @@ pub fn pending(text: &str, theme: &Theme) -> AnyElement {
                 .border_color(theme.border)
                 .text_color(theme.muted)
                 .child(div().flex_1().min_w_0().child(text.to_string()))
-                .child(div().flex_none().text_color(theme.faint).child(icons::CLOCK)),
+                .child(div().flex_none().map(|this| match sending {
+                    true => this.text_color(theme.accent).child(spinner::loading("Sending")),
+                    false => this.text_color(theme.faint).child(icons::CLOCK),
+                })),
         )
         .into_any_element()
 }

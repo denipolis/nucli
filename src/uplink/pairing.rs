@@ -385,7 +385,9 @@ fn section(title: &'static str, theme: &Theme) -> Div {
 fn number(sas: Option<&str>, theme: &Theme) -> Div {
     let shown = match sas {
         Some(sas) => div().text_size(px(40.0)).line_height(px(52.0)).text_color(theme.accent).child(sas.to_string()),
-        None => div().flex().gap(px(8.0)).child(spinner(theme)).child("connecting…"),
+        None => {
+            div().h(px(52.0)).flex().items_center().child(crate::ui::loading("pairing-connecting", "Connecting", theme))
+        }
     };
     group(theme).px(px(16.0)).py(px(12.0)).child(div().text_color(theme.faint).child("both screens show")).child(shown)
 }

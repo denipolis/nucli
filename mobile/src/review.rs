@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
+use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{Catalog, NucleusAction, RemoteReview};
 use nucli_core::uplink::wire::Key;
@@ -68,7 +69,10 @@ impl Home {
         let from = if review.from.is_empty() { String::new() } else { format!(" · from {}", review.from) };
         let title = format!("review · {}{from}", board::project_name(catalog, &review.project));
         let files: Vec<AnyElement> = match &review.files {
-            None => vec![ui::hint("reading changes…", theme).px(px(0.0)).into_any_element()],
+            None => {
+                let mark = div().py(px(8.0)).text_size(px(ui::SMALL)).text_color(theme.accent);
+                vec![mark.child(spinner::loading("Reading changes")).into_any_element()]
+            }
             Some(files) if files.is_empty() => {
                 vec![ui::hint("no uncommitted changes", theme).px(px(0.0)).into_any_element()]
             }

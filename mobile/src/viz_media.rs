@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, App, Entity, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
+use nucli_core::spinner;
 use nucli_core::uplink::{protocol::RemoteTab, wire::Key};
 
 use crate::link::Link;
@@ -102,6 +103,7 @@ fn load(link: &Entity<Link>, origin: &Origin, path: &str, video: bool, cx: &mut 
         };
         let request = link.next_ask + 1;
         chat.media.insert(cache_key.clone(), MediaState::Loading(request));
+        chat.remeasure_media();
         let target = std::env::temp_dir().join(format!("nucli-viz-{}-{request}", std::process::id())).join(name);
         let done = link.download_to(
             key,
@@ -205,7 +207,13 @@ impl Preview<'_> {
             Some(MediaState::Image(image)) => {
                 body = body.child(img(image.clone()).w_full().h(px(220.)).object_fit(ObjectFit::Contain))
             }
-            Some(MediaState::Loading(_)) => body = body.child(if video { "Loading video" } else { "Loading image" }),
+            Some(MediaState::Loading(_)) => {
+                let mark = div().flex().text_color(accent);
+                body = body.child(match video {
+                    true => mark.child(spinner::loading("Loading video")),
+                    false => mark.h(px(220.)).items_center().justify_center().child(spinner::loading("Loading image")),
+                })
+            }
             unavailable => {
                 if let Some(MediaState::Failed(reason)) = unavailable {
                     body = body.child(reason.clone()).child(path.clone());

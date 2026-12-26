@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, SharedString, Styled, TextAlign,
-    TransformationMatrix, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, radians, size,
+    InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled,
+    TextAlign, TransformationMatrix, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, radians,
+    size,
 };
 
 use crate::icons;
@@ -218,6 +219,20 @@ pub fn text(text: impl Into<SharedString>) -> AnyElement {
                 .into_any_element()
         }
         None => text.into_any_element(),
+    }
+}
+
+pub fn loading(word: impl Into<SharedString>) -> Loading {
+    Loading(word.into())
+}
+
+#[derive(IntoElement)]
+pub struct Loading(SharedString);
+
+impl RenderOnce for Loading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let word = cx.reduce_motion().then(|| div().min_w_0().child(self.0.to_lowercase()));
+        div().flex().gap(px(6.0)).child(div().flex_none().child(spinner())).children(word)
     }
 }
 

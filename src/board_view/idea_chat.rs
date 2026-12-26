@@ -175,7 +175,7 @@ fn transcript(
         ))
     });
     let status = if fork.starting {
-        Some((format!("{} starting…", spinner::MARK), theme.faint))
+        Some((format!("{} starting", spinner::MARK), theme.faint))
     } else if let Some(error) = &fork.error {
         Some((error.clone(), theme.red))
     } else {

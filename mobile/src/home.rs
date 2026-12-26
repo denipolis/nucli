@@ -81,6 +81,7 @@ pub struct Home {
     pub view: Option<Response>,
     pub drawer: Option<Drawer>,
     pub notice: Option<String>,
+    pub busy: Option<&'static str>,
     pub scroll: ScrollHandle,
     pub drawer_scroll: ScrollHandle,
     pub drawer_focus: FocusHandle,
@@ -172,6 +173,7 @@ impl Home {
             view: None,
             drawer: None,
             notice: None,
+            busy: None,
             scroll: ScrollHandle::new(),
             drawer_scroll: ScrollHandle::new(),
             drawer_focus: cx.focus_handle(),
@@ -362,6 +364,7 @@ impl Home {
         }
         self.forgetting = None;
         self.notice = None;
+        self.busy = None;
         self.slide = None;
         self.review_diff = None;
         self.history.push(std::mem::replace(&mut self.screen, screen));
@@ -398,6 +401,7 @@ impl Home {
         }
         self.forgetting = None;
         self.notice = None;
+        self.busy = None;
         self.slide = None;
         self.review_diff = None;
         self.screen = self.history.pop().unwrap_or(Screen::Computers);
@@ -507,11 +511,12 @@ impl Home {
         cx: &mut Context<Self>,
     ) {
         self.go(Screen::Project { key, project }, window, cx);
-        self.notice = Some("resuming…".into());
+        self.busy = Some("Resuming");
         self.fetch(
             key,
             Request::Resume { conversation },
             |home, response| {
+                home.busy = None;
                 home.notice = match response {
                     Response::Failed { reason } => Some(reason),
                     _ => None,
@@ -854,7 +859,7 @@ impl Render for Home {
             Screen::File { .. } | Screen::Diff { .. } | Screen::Commit { .. } => self.view.is_none(),
             Screen::Project { .. } | Screen::Workspace { .. } => {
                 self.any_working(cx)
-                    || self.notice.is_some()
+                    || self.busy.is_some()
                     || self.drawer.as_ref().is_some_and(|drawer| drawer.data.is_none())
             }
             Screen::Terminal => self.any_working(cx) || self.sending(cx),

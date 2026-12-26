@@ -12,7 +12,7 @@ use crate::chat::{Chat, Look, Row};
 use crate::chat_text::Paint;
 use crate::messages::{Message, Role};
 use crate::session::Session;
-use crate::{icons, spinner, ui};
+use crate::{icons, ui};
 
 pub struct AgentView {
     pub id: String,
@@ -249,10 +249,9 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
         .child(div().min_w_0().truncate().child(agent.label.clone()))
         .child(div().flex_none().text_color(theme.faint).child(agent.kind.clone()))
         .child(div().flex_1())
-        .child(div().flex_none().text_color(if running { theme.accent } else { theme.faint }).child(if running {
-            spinner::text(format!("{} running", spinner::MARK))
-        } else {
-            "finished".into_any_element()
+        .child(div().flex_none().text_color(theme.faint).map(|this| match running {
+            true => this.child(ui::loading("chat-agent-running", "Running", theme)),
+            false => this.child("finished"),
         }));
     let empty = agent.loaded && agent.rows.is_empty();
     Some(

@@ -43,7 +43,7 @@ impl Home {
                             .child("If the numbers are not the same, cancel."),
                     ),
                 None => {
-                    div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("connecting…")
+                    div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("connecting")
                 }
             };
             status = status.child(waiting).child(

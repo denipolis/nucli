@@ -433,7 +433,10 @@ pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<S
                         cx.defer(move |cx| crate::store::store(cx).update(cx, |store, cx| store.show_tab(&parent, cx)));
                     })),
             )
-            .child(div().flex_1().text_color(theme.faint).child(if running { "running" } else { "finished" }))
+            .child(div().flex_1().text_color(theme.faint).map(|this| match running {
+                true => this.child(crate::ui::loading("subagent-running", "Running", theme)),
+                false => this.child("finished"),
+            }))
             .when(stoppable, |this| {
                 this.child(
                     div()

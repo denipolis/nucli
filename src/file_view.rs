@@ -1538,8 +1538,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
             .flex()
             .items_center()
             .justify_center()
-            .text_color(theme.faint)
-            .child("loading…")
+            .child(ui::loading("file-loading", "Loading", &theme))
             .into_any_element(),
         Content::Text => editor.clone().into_any_element(),
     }

@@ -495,7 +495,10 @@ pub fn cards(
             let root = review.project.clone();
             let project = review.project.clone();
             let files: Vec<AnyElement> = match &review.files {
-                None => vec![div().text_color(theme.faint).child("reading changes…").into_any_element()],
+                None => vec![
+                    ui::loading(SharedString::from(format!("review-{id}-reading")), "Reading changes", &theme)
+                        .into_any_element(),
+                ],
                 Some(files) if files.is_empty() => {
                     vec![div().text_color(theme.faint).child("no uncommitted changes").into_any_element()]
                 }

@@ -31,17 +31,14 @@ impl Home {
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
             )
             .child(ui::title(title))
+            .children(
+                self.busy
+                    .map(|word| div().flex_none().px(px(10.0)).text_color(theme.accent).child(spinner::loading(word))),
+            )
     }
 
     pub fn loading(&self, theme: &Theme) -> Div {
-        div()
-            .flex()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(24.0))
-            .text_color(theme.muted)
-            .child(div().text_color(theme.accent).child(spinner::spinner()))
-            .child("loading…")
+        div().px(px(16.0)).py(px(24.0)).text_color(theme.accent).child(spinner::loading("Loading"))
     }
 
     pub fn computer(&mut self, key: Key, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

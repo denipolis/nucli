@@ -148,11 +148,12 @@ impl Home {
 
     pub fn open_workspace(&mut self, key: Key, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Screen::Workspace { key, workspace: name.to_string() }, window, cx);
-        self.notice = Some("opening…".into());
+        self.busy = Some("Opening");
         self.fetch(
             key,
             Request::OpenWorkspace { workspace: name.to_string() },
             |home, response| {
+                home.busy = None;
                 home.notice = match response {
                     Response::Failed { reason } => Some(reason),
                     _ => None,

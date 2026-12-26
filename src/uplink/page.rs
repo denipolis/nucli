@@ -244,7 +244,10 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
             let online = format!("{} of {} devices online", uplink.links.len(), uplink.devices.len());
             sheet.text(format!("{online}, {shared} of {total} open tabs shared"), theme.muted);
         }
-        (None, None) => sheet.text("Starting…", theme.muted),
+        (None, None) => {
+            let mark = crate::ui::loading("uplink-starting", "Starting", &theme);
+            sheet.place("uplink-starting", div().pl(px(12.0)).py(px(4.0)).child(mark));
+        }
     }
     if let Some(note) = &uplink.note {
         sheet.text(note.clone(), theme.orange);

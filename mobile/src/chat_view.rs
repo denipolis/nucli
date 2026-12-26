@@ -316,7 +316,10 @@ impl Home {
                     bubbles::bubble(index, item, index + 1 == shown.len(), &look)
                 }
                 None => match chat.unsent(index - shown.len()) {
-                    Some(text) => bubbles::pending(text, &theme),
+                    Some(text) => {
+                        let sending = !working && index - shown.len() >= chat.waiting.len();
+                        bubbles::pending(text, sending, &theme)
+                    }
                     None => div().into_any_element(),
                 },
             };

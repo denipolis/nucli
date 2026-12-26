@@ -38,7 +38,7 @@ const LANE_COLORS: [ItemColor; 8] = [
 enum Row {
     Commit(usize),
     File(usize, Change),
-    Note(&'static str),
+    Loading,
 }
 
 pub struct CommitsPanel {
@@ -221,7 +221,7 @@ impl CommitsPanel {
             if self.expanded == Some(index) {
                 match &self.files {
                     Some(files) => rows.extend(files.iter().cloned().map(|file| Row::File(index, file))),
-                    None => rows.push(Row::Note("loading…")),
+                    None => rows.push(Row::Loading),
                 }
             }
         }
@@ -625,7 +625,7 @@ impl Render for CommitsPanel {
         }
         let theme = ui::theme(cx);
         if !self.loaded {
-            return div().p(px(10.0)).text_color(theme.faint).child("loading…").into_any_element();
+            return div().p(px(10.0)).child(ui::loading("commits-loading", "Loading", &theme)).into_any_element();
         }
         if !self.is_repo {
             return div().p(px(10.0)).text_color(theme.faint).child("not a git repository").into_any_element();
@@ -644,13 +644,12 @@ impl Render for CommitsPanel {
                 let age_width = px((crate::settings::here(cx).ui_font_size() * 0.6 * 4.0).ceil());
                 range
                     .map(|index| match rows[index].clone() {
-                        Row::Note(text) => div()
+                        Row::Loading => div()
                             .id(("commit-row", index))
                             .h(line)
                             .w_full()
                             .pl(px(28.0))
-                            .text_color(theme.faint)
-                            .child(text)
+                            .child(ui::loading("commit-loading", "Loading", &theme))
                             .into_any_element(),
                         Row::File(commit, change) => {
                             let hash = panel.commits[commit].hash.clone();

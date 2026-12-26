@@ -150,7 +150,7 @@ impl Sent {
         let codex = self.codex.as_ref()?;
         Some(match (codex.queued, codex.dispatch.get()) {
             (true, _) => "queued",
-            (_, Dispatch::Sending) => "sending…",
+            (_, Dispatch::Sending) => "sending",
             (_, Dispatch::Unconfirmed) => "unconfirmed",
             (_, Dispatch::Failed) => "dispatch failed",
         })
@@ -3649,7 +3649,7 @@ fn own(
             let actions = actions(&copied, index, false, group, look);
             this.child(react_view::beside(actions, true, index, look))
         })
-        .when(pending, |this| this.children(waiting(index, look)))
+        .when(pending, |this| this.child(waiting(index, look).pt(px(6.0))))
         .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().children(label).child(bubble))
         .when(!pending && !told, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
@@ -3700,13 +3700,16 @@ fn message_menu(
     }
 }
 
-fn waiting(index: usize, look: &Look) -> Vec<AnyElement> {
+fn waiting(index: usize, look: &Look) -> gpui::Div {
     let theme = look.theme;
-    let label = look.pending_label.unwrap_or(if look.live == usize::MAX { "sending…" } else { "queued" });
-    let mut marks = vec![div().flex_none().text_color(theme.faint).child(label).into_any_element()];
-    if look.queue {
+    let label = look.pending_label.unwrap_or(if look.live == usize::MAX { "sending" } else { "queued" });
+    let marks = div().flex().flex_none().items_start().gap(px(6.0)).child(match label {
+        "sending" => ui::loading(SharedString::from(format!("chat-sending-{index}")), "Sending", theme),
+        label => div().text_color(theme.faint).child(label),
+    });
+    marks.when(look.queue, |this| {
         let session = look.paint.session.clone();
-        marks.push(
+        this.child(
             div()
                 .id(SharedString::from(format!("chat-edit-queued-{index}")))
                 .flex_none()
@@ -3720,11 +3723,9 @@ fn waiting(index: usize, look: &Look) -> Vec<AnyElement> {
                         session.edit_queued(cx);
                         session.focus_view(window, cx);
                     });
-                })
-                .into_any_element(),
-        );
-    }
-    marks
+                }),
+        )
+    })
 }
 
 fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
@@ -3790,7 +3791,7 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
         .justify_end()
         .gap(px(6.0))
         .group(group)
-        .when(pending, |this| this.children(waiting(index, look)))
+        .when(pending, |this| this.child(waiting(index, look).pt(px(2.0))))
         .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().child(strip).children(output))
         .when(!pending, |this| this.nucleus_menu(message_menu(index, look.paint.session.clone())))
         .into_any_element()
@@ -4007,7 +4008,7 @@ fn status(
             Some(text) => Some((format!("{} {text}", spinner::MARK), theme.red)),
             None => return working.map(|working| (Status::Working(working), theme.accent)),
         },
-        _ if session.is_starting() => Some(("starting…".into(), theme.faint)),
+        _ if session.is_starting() => Some((format!("{} starting", spinner::MARK), theme.faint)),
         _ => None,
     }?;
     Some((Status::Text(text), color))

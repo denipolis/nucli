@@ -939,7 +939,7 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .child(div().h(px(12.0)))
         .child(if starting {
             line(
-                &format!("{} starting {}…", spinner::MARK, profile.unwrap_or_else(|| "the nucleus".into())),
+                &format!("{} starting {}", spinner::MARK, profile.unwrap_or_else(|| "the nucleus".into())),
                 theme.accent,
             )
             .into_any_element()

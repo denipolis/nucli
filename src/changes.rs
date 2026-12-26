@@ -484,8 +484,12 @@ impl Render for ChangesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
         let Some(status) = self.status.clone() else {
-            let text = if self.loaded { "not a git repository" } else { "loading…" };
-            return div().p(px(10.0)).text_color(theme.faint).child(text).into_any_element();
+            let body = div().p(px(10.0)).text_color(theme.faint);
+            return match self.loaded {
+                true => body.child("not a git repository"),
+                false => body.child(ui::loading("changes-loading", "Loading", &theme)),
+            }
+            .into_any_element();
         };
         let staged: Vec<Change> = status.changes.iter().filter(|change| change.staged).cloned().collect();
         let unstaged: Vec<Change> = status.changes.iter().filter(|change| !change.staged).cloned().collect();

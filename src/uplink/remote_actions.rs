@@ -589,7 +589,9 @@ pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<Workspac
     };
     let theme = crate::ui::theme(cx);
     let Some(list) = conversations(view, cx) else {
-        return vec![div().p(px(10.0)).text_color(theme.faint).child("loading…").into_any_element()];
+        return vec![
+            div().p(px(10.0)).child(crate::ui::loading("history-loading", "Loading", &theme)).into_any_element(),
+        ];
     };
     let key = host(&view.workspace, cx);
     let control = control(&view.workspace, cx);

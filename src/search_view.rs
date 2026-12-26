@@ -466,14 +466,14 @@ impl SearchPanel {
         cx.stop_propagation();
     }
 
-    fn summary(&self, theme: &Theme) -> (String, gpui::Hsla) {
+    fn summary(&self, theme: &Theme) -> Option<(String, gpui::Hsla)> {
         let count: usize = self.files.iter().map(|file| file.found.len()).sum();
-        if let Some(error) = &self.error {
+        Some(if let Some(error) = &self.error {
             (error.lines().next().unwrap_or("invalid").to_string(), theme.red)
         } else if let Some(notice) = &self.notice {
             (notice.clone(), theme.green)
         } else if self.searching {
-            ("searching…".to_string(), theme.muted)
+            return None;
         } else if !self.searched {
             (String::new(), theme.muted)
         } else if count == 0 {
@@ -481,7 +481,7 @@ impl SearchPanel {
         } else {
             let capped = if self.capped { format!(" (first {})", search::LIMIT) } else { String::new() };
             (format!("{} in {}{capped}", plural(count, "result"), plural(self.files.len(), "file")), theme.muted)
-        }
+        })
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -555,11 +555,14 @@ impl SearchPanel {
                 .child(line().child(gutter()).child(field(&self.include, false)))
                 .child(line().child(gutter()).child(field(&self.exclude, false)))
         });
-        let (summary, color) = self.summary(&theme);
+        let summary = div().flex_1().min_w_0().map(|this| match self.summary(&theme) {
+            Some((text, color)) => this.truncate().text_color(color).child(text),
+            None => this.child(ui::loading("search-running", "Searching", &theme)),
+        });
         let collapse = if self.collapsed.is_empty() { icons::COLLAPSE_ALL } else { icons::EXPAND_ALL };
         let status = line()
             .child(gutter())
-            .child(div().flex_1().min_w_0().truncate().text_color(color).child(summary))
+            .child(summary)
             .child(
                 find_toggle("search-details", icons::ELLIPSIS, "Toggle Search Details", saved.details, &theme)
                     .on_click(cx.listener(|panel, _, _, cx| panel.change(|saved| saved.details = !saved.details, cx))),
