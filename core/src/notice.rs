@@ -329,6 +329,11 @@ pub fn post(workspace: &str, mut notices: Vec<Notice>) -> Option<Posted> {
     })
 }
 
+pub fn shared(workspace: &str, notices: Vec<Notice>) -> Vec<Posted> {
+    let (replies, news): (Vec<_>, Vec<_>) = notices.into_iter().partition(|notice| notice.kind == Kind::Reply);
+    [news, replies].into_iter().filter_map(|group| post(workspace, group)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +473,17 @@ mod tests {
         assert!(run(&state, &away(), &mut sent).is_empty());
         state.agents[0].answered = true;
         assert_eq!(run(&state, &away(), &mut sent).len(), 1);
+    }
+
+    #[test]
+    fn a_reply_is_shared_apart_from_the_news_of_its_turn() {
+        let mut state = live();
+        state.tasks.get_mut("login").unwrap().standing = Standing::Review;
+        state.agents.push(Agent { typed: 1, answered: true, ..agent("n", Role::Nucleus) });
+        let found: Vec<_> =
+            shared("Garden", items(&state)).into_iter().map(|posted| (posted.event, posted.body)).collect();
+        let review = (Event::Review, "Login is ready for review".to_string());
+        assert_eq!(found, [review, (Event::Reply, "The Nucleus replied to your message".to_string())]);
     }
 
     #[test]

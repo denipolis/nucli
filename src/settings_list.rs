@@ -554,7 +554,7 @@ pub static SETTINGS: &[Setting] = &[
     alert("notify.events.failed", "Agent fails").note("An error cuts its turn or ends its program").words("crash exit error stop banner sound silent"),
     alert("notify.events.limited", "Usage limit is hit").words("quota rate banner sound silent"),
     alert("notify.events.review", "Work is ready for review").note("From the Nucleus or nucli review"),
-    alert("notify.events.reply", "Nucleus replies").note("To a message you typed").words("answer chat banner sound silent"),
+    alert("notify.events.reply", "Nucleus replies").note("To a message you typed").help("Paired phones follow this switch.").words("answer chat banner sound silent"),
     alert("notify.events.bell", "Program rings the bell").words("beep terminal banner sound silent"),
     alert("notify.events.program", "Program sends its own").note("With the escape codes OSC 9 and 777").words("terminal osc script banner sound silent"),
     Setting::new(Page::Uplink, "", "uplink.enabled", "Uplink", Control::Switch)

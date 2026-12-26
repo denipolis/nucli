@@ -187,26 +187,24 @@ impl Store {
                 notices.iter().filter(|notice| own.alert(notice.event()) != Alert::Off).cloned().collect();
             let loudest = heard.iter().map(Notice::event).max_by_key(|event| own.alert(*event));
             let shown = notice::post(&workspace, heard);
-            let Some(posted) = notice::post(&workspace, notices) else { continue };
             let target = |posted: &notice::Posted| match (&posted.idea, &posted.tab) {
                 (Some(idea), _) => format!("idea:{id}:{idea}"),
                 (None, Some(tab)) => tab.clone(),
                 (None, None) => String::new(),
             };
-            let tab =
-                posted.tab.clone().or_else(|| self.workspaces.iter().find(|known| known.id == id)?.nucleus.tab.clone());
-            self.notices.recent.push((
-                now,
-                workspace,
-                RemoteNotice {
+            let nucleus =
+                self.workspaces.iter().find(|known| known.id == id).and_then(|known| known.nucleus.tab.clone());
+            for posted in notice::shared(&workspace, notices) {
+                let notice = RemoteNotice {
                     id: format!("{} {}", target(&posted), posted.body),
-                    title: posted.title.clone(),
-                    body: posted.body.clone(),
-                    tab: tab.unwrap_or_default(),
-                    idea: posted.idea.clone(),
+                    title: posted.title,
+                    body: posted.body,
+                    tab: posted.tab.or_else(|| nucleus.clone()).unwrap_or_default(),
+                    idea: posted.idea,
                     event: Some(posted.event),
-                },
-            ));
+                };
+                self.notices.recent.push((now, workspace.clone(), notice));
+            }
             if let (Some(shown), Some(loudest)) = (shown, loudest) {
                 let body = if own.text { shown.body.as_str() } else { shown.event.text() };
                 let banner = Banner { title: &shown.title, place: "", text: body, id: &target(&shown) };

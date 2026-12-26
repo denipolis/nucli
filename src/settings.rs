@@ -139,6 +139,12 @@ pub enum Alert {
     Sound,
 }
 
+impl Alert {
+    fn usual(event: Event) -> Alert {
+        if event == Event::Reply { Alert::Off } else { Alert::Sound }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct NotifySettings {
@@ -156,14 +162,14 @@ impl Default for NotifySettings {
             text: true,
             badge: true,
             min_work_seconds: 0,
-            events: Event::ALL.into_iter().map(|event| (event, Alert::Sound)).collect(),
+            events: Event::ALL.into_iter().map(|event| (event, Alert::usual(event))).collect(),
         }
     }
 }
 
 impl NotifySettings {
     pub fn alert(&self, event: Event) -> Alert {
-        self.events.get(&event).copied().unwrap_or_default()
+        self.events.get(&event).copied().unwrap_or(Alert::usual(event))
     }
 }
 
@@ -1730,6 +1736,17 @@ mod tests {
         assert_eq!(LimitSettings::default().refresh().as_secs(), 300);
         assert_eq!(settings.nucleus.decide_after().as_secs(), 30);
         assert_eq!(NucleusSettings::default().decide_after().as_secs(), 120);
+    }
+
+    #[test]
+    fn only_replies_are_off_until_the_file_turns_them_on() {
+        let alerts = |json: Value| Event::ALL.map(|event| read(json.clone()).notify.alert(event));
+        let usual = Event::ALL.map(|event| if event == Event::Reply { Alert::Off } else { Alert::Sound });
+        assert_eq!(alerts(json!({})), usual);
+        assert_eq!(alerts(json!({"notify": {"events": {"reply": null}}})), usual);
+        assert_eq!(alerts(json!({"notify": {"events": {"reply": "sound"}}})), [Alert::Sound; 8]);
+        let quiet = read(json!({"notify": {"events": {"bell": "off"}}})).notify;
+        assert_eq!([Event::Bell, Event::Reply].map(|event| quiet.alert(event)), [Alert::Off; 2]);
     }
 
     #[test]

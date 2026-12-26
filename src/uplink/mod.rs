@@ -22,10 +22,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
+use nucli_core::notice::Event;
 
 use crate::notices::Banner;
 use crate::session::{Remote, Session};
-use crate::settings;
+use crate::settings::{self, Alert};
 use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
 use devices::{Access, Device};
@@ -1382,6 +1383,10 @@ fn agent_launchers(settings: &settings::Settings) -> Vec<RemoteLauncher> {
     settings.offered().map(launcher).collect()
 }
 
+fn reaches(device: &Device, event: Option<Event>, reply: Alert) -> bool {
+    event != Some(Event::Reply) || device.os != "ios" || reply != Alert::Off
+}
+
 fn catalog(device: &Device, cx: &App) -> Catalog {
     if device.blocked {
         return Catalog::default();
@@ -1412,8 +1417,11 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
             .notices
             .recent
             .iter()
-            .filter(|(_, name, _)| {
-                store.workspaces.iter().any(|workspace| &workspace.name == name && visible(workspace))
+            .filter(|(_, name, notice)| {
+                store.workspaces.iter().any(|workspace| {
+                    let reply = settings::of(cx, &workspace.id).notify.alert(Event::Reply);
+                    &workspace.name == name && visible(workspace) && reaches(device, notice.event, reply)
+                })
             })
             .map(|(_, _, notice)| notice.clone())
             .collect(),
@@ -1480,6 +1488,14 @@ mod tests {
         assert_eq!(sibling_id("uplink:0123456789ab:child", "parent"), "uplink:0123456789ab:parent");
         assert_eq!(sibling_id("child", "parent"), "parent");
         assert_eq!(plain_id(&sibling_id("uplink:0123456789ab:child", "parent")), "parent");
+    }
+
+    #[test]
+    fn a_reply_reaches_a_phone_only_when_it_notifies_here() {
+        let [phone, computer] = ["ios", "macos"].map(|os| Device { os: os.into(), ..Default::default() });
+        let reply = Some(Event::Reply);
+        assert!(!reaches(&phone, reply, Alert::Off) && reaches(&phone, reply, Alert::Silent));
+        assert!(reaches(&phone, Some(Event::Review), Alert::Off) && reaches(&computer, reply, Alert::Off));
     }
 
     #[test]
