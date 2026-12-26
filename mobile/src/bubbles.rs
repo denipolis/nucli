@@ -328,7 +328,7 @@ pub struct Look<'a> {
     pub reaction: Option<&'static str>,
 }
 
-pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElement {
+pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
     let message = &shown.message;
     let id = format!("message-{index}");
@@ -361,7 +361,7 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
     }
     if let Some(call) = &message.call {
         let open = look.expanded.contains(&index);
-        let live = last && look.working && call.result.is_none();
+        let live = latest && look.working && call.result.is_none();
         let expand = look.expand.clone();
         let detail = open.then(|| {
             let lines: Vec<String> = if call.diff.is_empty() {

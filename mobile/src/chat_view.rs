@@ -313,7 +313,8 @@ impl Home {
                         reaction: chat.placed.shown.get(&index).copied(),
                         working,
                     };
-                    bubbles::bubble(index, item, index + 1 == shown.len(), &look)
+                    let latest = shown[index..].iter().all(|item| item.message.call.is_some());
+                    bubbles::bubble(index, item, latest, &look)
                 }
                 None => match chat.unsent(index - shown.len()) {
                     Some(text) => {
