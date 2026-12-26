@@ -60,7 +60,10 @@ enum Step {
 
 impl Session {
     pub fn cut_at(&self) -> Option<u64> {
-        let working = self.kind == Kind::Agent && self.is_agent_at_work() && self.limited_until().is_none();
+        let working = self.kind == Kind::Agent
+            && self.is_agent_at_work()
+            && self.limited_until().is_none()
+            && self.asked(&self.terminal.screen_lines()).is_none();
         self.cut.map(|cut| cut.at).or_else(|| working.then(crate::terminal::now_ms))
     }
 
