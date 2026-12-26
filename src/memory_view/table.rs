@@ -23,7 +23,6 @@ const GAP: f32 = 20.0;
 const TITLE: (usize, usize) = (16, 40);
 const CHANGED: usize = 14;
 const SEARCH: f32 = 42.0;
-const LEAST: (usize, usize) = (90, 6);
 const BEFORE: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,30 +92,9 @@ fn within(line: String, query: &str, room: usize) -> String {
     format!("\u{2026}{}", &line[start..])
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub struct Fit {
-    title: usize,
-    line: usize,
-    rows: usize,
-}
-
-impl Fit {
-    fn grown(self, name: &str, facts: &[Fact]) -> Fit {
-        let longest = |text: fn(&Fact) -> &str| facts.iter().map(|fact| text(fact).chars().count()).max().unwrap_or(0);
-        Fit {
-            title: self.title.max(name.chars().count()).max(longest(|fact| &fact.title)),
-            line: self.line.max(longest(|fact| &fact.line)),
-            rows: self.rows.max(facts.len()),
-        }
-    }
-
-    fn sized(self, char: f32, most: f32) -> (f32, f32) {
-        let half = (most * 0.4 / char) as usize;
-        let title = self.title.clamp(TITLE.0, TITLE.1).min(half.max(TITLE.0)) as f32 * char + GAP;
-        let line = self.line as f32 * char + GAP;
-        let needed = LEFT + title + line + CHANGED as f32 * char + END + RIGHT + 2.0;
-        (title, needed.max(LEAST.0 as f32 * char).min(most).ceil())
-    }
+fn title_width(chars: usize, char: f32, most: f32) -> f32 {
+    let half = (most * 0.4 / char) as usize;
+    chars.clamp(TITLE.0, TITLE.1).min(half.max(TITLE.0)) as f32 * char + GAP
 }
 
 pub struct Sheet {
@@ -128,18 +106,19 @@ pub struct Sheet {
     name: String,
 }
 
-pub fn sheet(view: &WorkspaceView, window: &Window, cx: &App) -> Option<(Sheet, f32)> {
+pub fn sheet(view: &WorkspaceView, window: &Window, cx: &App) -> Option<Sheet> {
     let dialog = view.memory.dialog.as_ref()?;
     let name = view.store(cx).workspace(&dialog.workspace).map(|state| state.name.clone()).unwrap_or_default();
     let name = format!("Memory of {name}");
     let facts = view.memory.facts(&dialog.workspace).unwrap_or_default();
-    let fit = dialog.fit.get().grown(&name, &facts);
-    dialog.fit.set(fit);
+    let longest = facts.iter().map(|fact| fact.title.chars().count()).max().unwrap_or(0);
+    let chars = dialog.chars.get().max(longest).max(name.chars().count());
+    dialog.chars.set(chars);
     let settings = settings::here(cx);
     let (char, row) = (settings.ui_font_size() * 0.6, settings.ui_line(1.5) + 8.0);
-    let (title, width) = fit.sized(char, settings_view::dialog_width(false, window, cx).0);
-    let height = row * (fit.rows.max(LEAST.1) + 2) as f32 + 24.0;
-    Some((Sheet { theme: ui::theme(cx), width, title, row, char, name }, height.ceil()))
+    let width = settings_view::dialog_width(false, window, cx).0;
+    let title = title_width(chars, char, width);
+    Some(Sheet { theme: ui::theme(cx), width, title, row, char, name })
 }
 
 pub fn quiet(id: &'static str, glyph: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
@@ -469,20 +448,5 @@ mod tests {
             (vec!["Bees".into(), "gate".into(), "pond".into()], icons::ARROW_UP)
         );
         assert_eq!(titles(named.toward(Column::Line)), ["gate", "pond", "Bees"]);
-    }
-
-    #[test]
-    fn the_dialog_is_as_wide_as_its_table_and_never_shrinks() {
-        let few = Fit::default().grown("Memory of Pond", &sample(&[("a.md", "Gate", "closed at night", "x")]));
-        let (title, width) = few.sized(8.0, 1000.0);
-        assert_eq!((title, width), (16.0 * 8.0 + GAP, 720.0));
-        let long = "closed at night, and also by day when the wind comes from the sea and the birds are inside";
-        let more = few.grown("Memory of Pond", &sample(&[("a.md", "The gate behind the pump house", long, "x")]));
-        let (title, width) = more.sized(8.0, 1200.0);
-        assert_eq!(title, 30.0 * 8.0 + GAP);
-        assert!(width > 720.0 && width < 1200.0);
-        assert_eq!(more.sized(8.0, 1000.0).1, 1000.0);
-        assert_eq!(more.grown("", &[]), more);
-        assert!(more.sized(8.0, 480.0).0 < 480.0 * 0.45);
     }
 }

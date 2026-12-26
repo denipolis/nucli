@@ -434,10 +434,12 @@ pub fn page(view: &WorkspaceView, sheet: &Sheet, cx: &mut Context<WorkspaceView>
     let back = div()
         .id("memory-back")
         .relative()
+        .ml(px(-16.0))
+        .pl(px(16.0))
         .flex_1()
         .min_w_0()
         .hover(|style| style.text_color(theme.accent))
-        .child(div().absolute().left(px(-16.0)).text_color(theme.muted).child(icons::CHEVRON_LEFT))
+        .child(div().absolute().left_0().text_color(theme.muted).child(icons::CHEVRON_LEFT))
         .child(sheet.name())
         .on_click(cx.listener(|view, _, window, cx| back(view, window, cx)));
     let bar = sheet.bar().child(back);

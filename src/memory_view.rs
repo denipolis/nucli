@@ -19,7 +19,7 @@ use crate::settings_view::{self, undo};
 use crate::text_input::{InputEvent, SelectAll, TextInput};
 use crate::window::WorkspaceView;
 use crate::{actions, icons, menu, nucleus, ui};
-use table::{Fit, Sort};
+use table::Sort;
 
 const EVERY: Duration = Duration::from_secs(2);
 const PAGE: isize = 10;
@@ -54,7 +54,7 @@ struct Dialog {
     search: Entity<TextInput>,
     selected: Option<PathBuf>,
     sort: Sort,
-    fit: Cell<Fit>,
+    chars: Cell<usize>,
     scroll: ScrollHandle,
     grabbed: Option<Pixels>,
     open: Option<open::Open>,
@@ -185,7 +185,7 @@ fn present(view: &mut WorkspaceView, workspace: String, window: &mut Window, cx:
         search,
         selected: None,
         sort: Default::default(),
-        fit: Default::default(),
+        chars: Default::default(),
         scroll: ScrollHandle::new(),
         grabbed: None,
         open: None,
@@ -349,7 +349,7 @@ fn render(
     }
     name_search(view, cx);
     let theme = ui::theme(cx);
-    let (sheet, height) = table::sheet(view, window, cx)?;
+    let sheet = table::sheet(view, window, cx)?;
     let reads = view.memory.dialog.as_ref()?.open.is_some();
     let content = if reads { open::page(view, &sheet, cx) } else { table::page(view, &sheet, cx) }?;
     let undo = undo::render(view, STRIP, table::LEFT, window, cx);
@@ -361,8 +361,7 @@ fn render(
         .flex()
         .flex_col()
         .w(px(sheet.width))
-        .h(px(height))
-        .max_h(gpui::relative(if tall { 1.0 } else { 0.88 }))
+        .h(gpui::relative(if tall { 1.0 } else { 0.88 }))
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)
