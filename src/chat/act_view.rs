@@ -8,6 +8,7 @@ use gpui::{
 
 use super::{Look, react_view};
 use crate::acts::{self, Act, Names, Open, Outcome, Piece, Subject};
+use crate::hover_card::{self, Spot};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
 use crate::{icons, settings, spinner, ui};
@@ -111,7 +112,7 @@ pub fn known(session: &Session, cx: &App) -> Known {
     Known { names, tabs }
 }
 
-pub fn link(element: Stateful<Div>, open: Open, full: &str, look: &Look) -> Stateful<Div> {
+pub fn link(element: Stateful<Div>, id: String, open: Open, full: &str, look: &Look) -> Stateful<Div> {
     let theme = look.theme;
     let session = look.paint.session.clone();
     let tab = match &open {
@@ -121,9 +122,12 @@ pub fn link(element: Stateful<Div>, open: Open, full: &str, look: &Look) -> Stat
     element
         .cursor_pointer()
         .hover(|style| style.text_color(theme.accent).underline())
-        .map(|this| match tab {
-            Some(tab) => this.tooltip(move |_, cx| super::preview(&tab, cx)),
-            None => this.tooltip(ui::tooltip(format!("Open card: {full}"))),
+        .map(|this| match (tab, &open) {
+            (Some(tab), Open::Tab(target)) => this.when_some(look.paint.hover, |this, card| {
+                let build = super::on_tab(&look.paint.session, &tab, target.clone());
+                this.relative().child(hover_card::area(card, Spot { key: id.into(), build }))
+            }),
+            _ => this.tooltip(ui::tooltip(format!("Open card: {full}"))),
         })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -143,9 +147,11 @@ fn name(id: String, subject: &Subject, color: Hsla, look: &Look) -> AnyElement {
     let (title, open) = look.known.names.find(subject);
     let shown = acts::short(&title);
     let cut = shown != title;
-    let base = div().id(SharedString::from(id)).min_w_0().truncate().text_color(color).child(shown);
+    let base = div().id(SharedString::from(id.clone())).min_w_0().truncate().text_color(color).child(shown);
     match open {
-        Some(open) => link(base, open, &title, look).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        Some(open) => {
+            link(base, id, open, &title, look).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        }
         None => base.when(cut, |this| this.tooltip(ui::tooltip(title))),
     }
     .into_any_element()

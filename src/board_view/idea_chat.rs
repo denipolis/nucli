@@ -324,7 +324,7 @@ pub(super) fn render(
     card: &Card,
     mention: Option<String>,
     scroll: &ScrollHandle,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> (Option<AnyElement>, Option<AnyElement>) {
     if state.host.is_some() || nucleus::watch_only(view, cx) {

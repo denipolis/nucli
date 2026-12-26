@@ -24,7 +24,7 @@ impl Composer {
 pub(super) fn render(
     view: &mut WorkspaceView,
     mention: Option<String>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<AnyElement> {
     let Some(session) = nucleus::session(view, cx).filter(|_| !nucleus::watch_only(view, cx)) else {

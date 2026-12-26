@@ -179,7 +179,7 @@ impl Detail {
         state: &Workspace,
         card: &Card,
         row: usize,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<WorkspaceView>,
     ) -> AnyElement {
         let family = card.family(state);

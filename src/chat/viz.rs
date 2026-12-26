@@ -2,14 +2,9 @@ use crate::theme::Theme;
 use gpui::{AnyElement, IntoElement};
 use nucli_core::viz::Viz;
 
-pub fn render(
-    viz: Viz,
-    theme: &Theme,
-    id: String,
-    index: usize,
-    session: gpui::WeakEntity<crate::session::Session>,
-) -> AnyElement {
-    let media = |path, caption, id| super::media::Media { index, path, caption, id, session }.into_any_element();
+pub fn render(viz: Viz, theme: &Theme, id: String, index: usize, paint: &crate::chat_text::Paint) -> AnyElement {
+    let (session, hover) = (paint.session.clone(), paint.hover.cloned());
+    let media = |path, caption, id| super::media::Media { index, path, caption, id, session, hover }.into_any_element();
     match viz {
         Viz::Media { path, caption, .. } => media(path, caption, id),
         viz => nucli_core::viz_view::render(viz, theme, id, 1., |_, path, caption, id| media(path, caption, id)),

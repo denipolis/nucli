@@ -14,6 +14,7 @@ pub struct Media {
     pub caption: String,
     pub id: String,
     pub session: gpui::WeakEntity<crate::session::Session>,
+    pub hover: Option<gpui::WeakEntity<crate::hover_card::HoverCard>>,
 }
 
 fn resolve(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
@@ -242,10 +243,15 @@ impl RenderOnce for Media {
         let text = label(&self.caption, &self.path);
         let line = div().id(key).flex();
         let line = match found.read(cx).clone() {
-            Some(Some(file)) => line.child(
-                link(text, file.clone(), self.session, &theme)
-                    .tooltip(move |_, cx| crate::chat_preview::file(file.clone(), None, None, cx)),
-            ),
+            Some(Some(file)) => {
+                let build = crate::chat_preview::on_file(&self.session, file.clone(), None, true);
+                let spot = crate::hover_card::Spot { key: format!("media-{}-{}", self.index, self.id).into(), build };
+                line.child(
+                    link(text, file, self.session, &theme)
+                        .relative()
+                        .children(self.hover.map(|card| crate::hover_card::area(&card, spot))),
+                )
+            }
             Some(None) => {
                 let missing = format!("{text}: file unavailable ({})", self.path);
                 line.text_color(theme.faint).child(div().min_w_0().child(missing))

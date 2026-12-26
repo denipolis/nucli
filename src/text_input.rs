@@ -1,16 +1,16 @@
 use std::ops::Range;
-use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Style, Styled,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, px, relative, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollEvent, SharedString, Size, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
+    Window, WrappedLine, actions, div, fill, point, px, relative, size,
 };
 
 use gpui::prelude::FluentBuilder;
 
+use crate::hover_card::{self, Build, HoverCard, Spot};
 use crate::settings::{self, FONT};
 use crate::ui;
 
@@ -140,10 +140,8 @@ pub enum InputEvent {
 pub struct Atom {
     pub range: Range<usize>,
     pub label: SharedString,
-    pub tip: Tip,
+    pub build: Build,
 }
-
-pub type Tip = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
 type Swaps = Vec<(Range<usize>, Range<usize>)>;
 
@@ -194,6 +192,7 @@ pub struct TextInput {
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     typing: bool,
+    pub hover: Option<WeakEntity<HoverCard>>,
     atoms: Vec<Atom>,
     atoms_for: String,
 }
@@ -306,6 +305,7 @@ impl TextInput {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            hover: None,
             atoms: Vec::new(),
             atoms_for: String::new(),
         }
@@ -1065,22 +1065,23 @@ impl Element for InputElement {
 
 impl TextInput {
     fn tips(&self) -> Vec<AnyElement> {
-        let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return Vec::new() };
+        let (Some(layout), Some(bounds), Some(card)) = (&self.layout, self.bounds, &self.hover) else {
+            return Vec::new();
+        };
         self.atoms()
             .iter()
             .enumerate()
             .flat_map(|(index, atom)| {
                 let quads = layout.quads(&atom.range, bounds.size.width);
                 quads.into_iter().enumerate().map(move |(part, quad)| {
-                    let tip = atom.tip.clone();
+                    let key = SharedString::from(format!("input-atom-{index}-{part}"));
                     div()
-                        .id(SharedString::from(format!("input-atom-{index}-{part}")))
                         .absolute()
                         .left(quad.origin.x)
                         .top(quad.origin.y - layout.scroll)
                         .w(quad.size.width)
                         .h(quad.size.height)
-                        .tooltip(move |window, cx| tip(window, cx))
+                        .child(hover_card::area(card, Spot { key, build: atom.build.clone() }))
                         .into_any_element()
                 })
             })
@@ -1216,7 +1217,7 @@ mod tests {
         let written = |cx: &mut gpui::VisualTestContext,
                        start: usize,
                        add: fn(&mut TextInput, &mut Window, &mut Context<TextInput>)| {
-            let atom = |range| Atom { range, label: "Image #1".into(), tip: std::rc::Rc::new(|_, _| unreachable!()) };
+            let atom = |range| Atom { range, label: "Image #1".into(), build: std::rc::Rc::new(|_, _| unreachable!()) };
             cx.update(|window, cx| {
                 let input = cx.new(|cx| TextInput::new("", cx).multiline().with_text(path));
                 input.update(cx, |input, cx| {

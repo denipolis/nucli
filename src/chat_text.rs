@@ -5,12 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Entity, FontFeatures, FontWeight, HighlightStyle, Hsla, InteractiveText, IntoElement,
-    ParentElement, RenderOnce, Rgba, SharedString, StyledText, TextRun, TextStyle, UnderlineStyle, WeakEntity, Window,
-    div, px,
+    ParentElement, RenderOnce, Rgba, SharedString, Styled, StyledText, TextRun, TextStyle, UnderlineStyle, WeakEntity,
+    Window, div, px,
 };
 
 use crate::acts::Act;
 use crate::highlight::Token;
+use crate::hover_card::{self, HoverCard};
 use crate::messages::{Command, Message, Picture, Role, bare, command};
 use crate::session::{Session, SessionEvent};
 use crate::terminal::links::{Target, tokens};
@@ -289,6 +290,7 @@ pub struct Paint<'a> {
     pub current: Option<Spot>,
     pub code: &'a Code,
     pub images: &'a [(usize, Picture)],
+    pub hover: Option<&'a WeakEntity<HoverCard>>,
 }
 
 pub type Colors = Vec<Vec<(Range<usize>, Token)>>;
@@ -537,6 +539,34 @@ enum Hit {
     Tab(String, Entity<Session>),
 }
 
+fn spots(
+    targets: &[(Range<usize>, Hit)],
+    key: Option<Key>,
+    text: &str,
+    paint: &Paint,
+) -> Vec<(Range<usize>, hover_card::Spot)> {
+    if paint.hover.is_none() {
+        return Vec::new();
+    }
+    let place = key.map_or_else(|| text.to_string(), |key| format!("{key:?}"));
+    let session = &paint.session;
+    targets
+        .iter()
+        .filter_map(|(range, hit)| {
+            let build = match hit {
+                Hit::Link(Target::File(path, line)) => {
+                    crate::chat_preview::on_file(session, path.clone(), *line, false)
+                }
+                Hit::Image(Some(picture)) => crate::chat_preview::on_picture(session, picture.clone()),
+                Hit::Tab(id, tab) => crate::chat::on_tab(session, tab, id.clone()),
+                _ => return None,
+            };
+            let key = format!("words-{place}-{}", range.start).into();
+            Some((range.clone(), hover_card::Spot { key, build }))
+        })
+        .collect()
+}
+
 fn draw(
     text: &str,
     key: Option<Key>,
@@ -640,15 +670,12 @@ fn draw(
     let text = SharedString::from(shown);
     let styled_text = StyledText::new(text.clone());
     let layout = styled_text.layout().clone();
+    let spots = spots(&targets, key, &text, paint);
     let element = if targets.is_empty() {
         deferred(move |window| styled(styled_text, text, highlights, &plain, window).into_any_element())
     } else {
         let session = paint.session.clone();
         let (ranges, targets): (Vec<Range<usize>>, Vec<Hit>) = targets.into_iter().unzip();
-        let targets = Rc::new(targets);
-        let tips = targets.clone();
-        let hovered = session.clone();
-        let spans = ranges.clone();
         deferred(move |window| {
             InteractiveText::new(id, styled(styled_text, text, highlights, &plain, window))
                 .on_click(ranges, move |index, window, cx| {
@@ -672,20 +699,14 @@ fn draw(
                         }
                     });
                 })
-                .tooltip(move |at, _, cx| {
-                    let index = spans.iter().position(|range| range.contains(&at))?;
-                    match &tips[index] {
-                        Hit::Link(Target::File(path, line)) => {
-                            let remote = crate::chat_preview::host(&hovered, cx);
-                            Some(crate::chat_preview::file(path.clone(), *line, remote, cx))
-                        }
-                        Hit::Image(Some(picture)) => Some(crate::chat_preview::picture(picture.clone(), cx)),
-                        Hit::Tab(_, tab) => Some(crate::chat::preview(tab, cx)),
-                        _ => None,
-                    }
-                })
                 .into_any_element()
         })
+    };
+    let element = match paint.hover.filter(|_| !spots.is_empty()) {
+        Some(card) => {
+            div().relative().child(element).child(hover_card::words(card, layout.clone(), spots)).into_any_element()
+        }
+        None => element,
     };
     let Some(key) = key else { return element };
     let runs = paint.runs.clone();

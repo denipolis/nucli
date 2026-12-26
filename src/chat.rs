@@ -16,7 +16,7 @@ use nucli_core::react::{self, Reaction};
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
-use crate::hover_card::HoverCard;
+use crate::hover_card::{self, Act, Build, HoverCard, Preview, Spot};
 use crate::markup::export::Made;
 use crate::messages::{Call, Command, Message, NOTE, Role, bare, command, is_note, plain, unnoted};
 use crate::nucleus_menu::NucleusMenu;
@@ -308,6 +308,7 @@ pub struct Chat {
     printed: bool,
     peek: Peek,
     pub selection: Selection,
+    pub hover: Option<gpui::WeakEntity<HoverCard>>,
     pub reply: Option<String>,
     placed: std::rc::Rc<react::Placed>,
     reacting: Vec<(usize, &'static str)>,
@@ -1086,17 +1087,15 @@ impl Session {
             .map(str::to_string)
             .collect();
         self.resolve(wanted, cx);
+        let owner = cx.entity().downgrade();
         let images = image_words(&text);
         let mut atoms: Vec<crate::text_input::Atom> = images
             .iter()
             .enumerate()
-            .map(|(index, (range, path))| {
-                let path = path.clone();
-                crate::text_input::Atom {
-                    range: range.clone(),
-                    label: crate::chat_text::image_label(index + 1).into(),
-                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::image(path.clone(), cx)),
-                }
+            .map(|(index, (range, path))| crate::text_input::Atom {
+                range: range.clone(),
+                label: crate::chat_text::image_label(index + 1).into(),
+                build: crate::chat_preview::on_file(&owner, path.clone(), None, true),
             })
             .collect();
         for (range, token) in crate::terminal::links::tokens(&text) {
@@ -1104,13 +1103,9 @@ impl Session {
             if let (false, true, Some(crate::terminal::links::Target::File(path, line))) =
                 (inside, token.starts_with('@'), self.chat.links.get(token))
             {
-                let (label, path, line) = (crate::chat_text::file_label(token, path), path.clone(), *line);
-                let remote = self.remote.as_ref().map(|remote| remote.key);
-                atoms.push(crate::text_input::Atom {
-                    range,
-                    label: label.into(),
-                    tip: std::rc::Rc::new(move |_, cx| crate::chat_preview::file(path.clone(), line, remote, cx)),
-                });
+                let label = crate::chat_text::file_label(token, path);
+                let build = crate::chat_preview::on_file(&owner, path.clone(), *line, false);
+                atoms.push(crate::text_input::Atom { range, label: label.into(), build });
             }
         }
         atoms.sort_by_key(|atom| atom.range.start);
@@ -2431,13 +2426,7 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
                 let source = raw_source.unwrap_or_default().to_string();
                 let group = SharedString::from(format!("viz-group-{index}-{start}"));
                 if matches!(visual, nucli_core::viz::Viz::Media { .. }) {
-                    column = column.child(viz::render(
-                        visual,
-                        theme,
-                        format!("viz-{index}-{start}"),
-                        index,
-                        paint.session.clone(),
-                    ));
+                    column = column.child(viz::render(visual, theme, format!("viz-{index}-{start}"), index, paint));
                     at += 1;
                     continue;
                 }
@@ -2467,7 +2456,7 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
                     div()
                         .group(group)
                         .relative()
-                        .child(viz::render(visual, theme, format!("viz-{index}-{start}"), index, paint.session.clone()))
+                        .child(viz::render(visual, theme, format!("viz-{index}-{start}"), index, paint))
                         .child(buttons),
                 );
                 at += 1;
@@ -2653,7 +2642,7 @@ fn chevron(open: bool, color: gpui::Hsla) -> gpui::Div {
     div().flex_none().text_color(color).child(if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT })
 }
 
-fn title(call: &Call, whole: bool, look: &Look) -> gpui::Div {
+fn title(call: &Call, index: usize, whole: bool, look: &Look) -> gpui::Div {
     let file = call_file(call, look);
     let detail = match &file {
         Some((path, _)) => crate::chat_text::file_label(&call.detail, path),
@@ -2669,12 +2658,10 @@ fn title(call: &Call, whole: bool, look: &Look) -> gpui::Div {
                     .when(!whole, |this| this.truncate())
                     .text_color(look.theme.muted)
                     .child(format!("({detail})"))
-                    .when_some(file, |this, (path, line)| {
-                        let session = look.paint.session.clone();
-                        this.tooltip(move |_, cx| {
-                            let remote = crate::chat_preview::host(&session, cx);
-                            crate::chat_preview::file(path.clone(), line, remote, cx)
-                        })
+                    .when_some(file.zip(look.paint.hover), |this, ((path, line), card)| {
+                        let build = crate::chat_preview::on_file(&look.paint.session, path, line, false);
+                        let key = SharedString::from(format!("call-{index}"));
+                        this.relative().child(hover_card::area(card, Spot { key, build }))
                     }),
             )
         },
@@ -2688,16 +2675,19 @@ fn pictures(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
     let theme = look.theme;
     (!message.images.is_empty()).then(|| {
         div().flex().flex_wrap().gap(px(6.0)).children(message.images.iter().enumerate().map(|(at, picture)| {
-            let (session, image, preview) = (look.paint.session.clone(), picture.image.clone(), picture.clone());
+            let (session, image) = (look.paint.session.clone(), picture.image.clone());
+            let key = SharedString::from(format!("chat-image-{index}-{at}"));
+            let build = crate::chat_preview::on_picture(&session, picture.clone());
             let (width, height) = thumbnail(picture.width, picture.height);
             div()
-                .id(SharedString::from(format!("chat-image-{index}-{at}")))
+                .id(key.clone())
+                .relative()
                 .border_1()
                 .border_color(theme.border)
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme.accent))
                 .child(img(image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))
-                .tooltip(move |_, cx| crate::chat_preview::picture(preview.clone(), cx))
+                .children(look.paint.hover.map(|card| hover_card::area(card, Spot { key, build })))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     let _ = session.update(cx, |session, cx| session.open_image(image.clone(), cx));
@@ -2859,7 +2849,7 @@ fn call(message: &Message, index: usize, row: usize, alone: Option<(usize, bool)
                 .min_w_0()
                 .gap(act_view::ICON_GAP)
                 .child(act_view::Mark(bullet, color))
-                .child(title(&call, whole, look).min_w_0().when(!whole, |this| this.truncate())),
+                .child(title(&call, index, whole, look).min_w_0().when(!whole, |this| this.truncate())),
         )
         .children(counts(call.added, call.removed, theme))
         .when(more, |this| this.child(chevron(open, if alone.is_some() { theme.muted } else { theme.faint })))
@@ -2983,6 +2973,7 @@ fn diff_card(
         current: None,
         code: &session.chat.code,
         images: &[],
+        hover: None,
     };
     let (path, peek) = (PathBuf::from(file), peek.clone());
     div()
@@ -3084,6 +3075,7 @@ pub(crate) fn transcript(
             current: None,
             code,
             images: &[],
+            hover: None,
         },
     };
     let shown = messages.iter().enumerate().filter(|(index, _)| !placed.hidden.contains(index));
@@ -3129,6 +3121,7 @@ pub(crate) fn sample(
             current: None,
             code: &code,
             images: &[],
+            hover: None,
         },
     };
     rows(messages)
@@ -3143,17 +3136,80 @@ pub(crate) fn sample(
         .collect()
 }
 
-const PREVIEW_ROWS: usize = 12;
+const PREVIEW_ROWS: usize = 40;
 
 struct ChatPreview {
     session: Entity<Session>,
+    open: Act,
+    runs: crate::chat_text::Runs,
+    scroll: gpui::ScrollHandle,
+    count: usize,
+    picking: bool,
 }
 
-pub fn preview(tab: &Entity<Session>, cx: &mut App) -> gpui::AnyView {
-    let id = tab.read(cx).id.clone();
-    crate::uplink::watch(&id, cx);
-    let session = tab.clone();
-    cx.new(|_| ChatPreview { session }).into()
+pub fn on_tab(owner: &gpui::WeakEntity<Session>, tab: &Entity<Session>, id: String) -> Build {
+    let (owner, tab) = (owner.clone(), tab.clone());
+    std::rc::Rc::new(move |close, cx| {
+        let (owner, id, shut) = (owner.clone(), id.clone(), close.clone());
+        let open: Act = std::rc::Rc::new(move |cx| {
+            let _ = owner.update(cx, |_, cx| cx.emit(crate::session::SessionEvent::Watch(id.clone())));
+            shut(cx);
+        });
+        let watched = tab.read(cx).id.clone();
+        crate::uplink::watch(&watched, cx);
+        let view = cx.new(|cx| ChatPreview::new(tab.clone(), open, close, cx));
+        let picked = view.clone();
+        Preview { view: view.into(), selected: std::rc::Rc::new(move |cx| picked.read(cx).selected(cx)) }
+    })
+}
+
+impl ChatPreview {
+    fn new(session: Entity<Session>, open: Act, close: Act, cx: &mut Context<Self>) -> Self {
+        cx.observe(&session, |this, session, cx| {
+            let count = session.read(cx).chat.messages.len();
+            let left = this.scroll.max_offset().y + this.scroll.offset().y;
+            if count != std::mem::replace(&mut this.count, count) && left < px(2.0) {
+                this.scroll.scroll_to_bottom();
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&session, move |_, _, event, cx| {
+            use crate::session::SessionEvent::{OpenPath, ShowIdea, Watch};
+            if matches!(event, OpenPath(..) | Watch(_) | ShowIdea(_)) {
+                close(cx);
+            }
+        })
+        .detach();
+        cx.on_release(|this, cx| {
+            if this.picking {
+                this.session.update(cx, |session, _| session.chat.selection.clear());
+            }
+        })
+        .detach();
+        let scroll = gpui::ScrollHandle::new();
+        scroll.scroll_to_bottom();
+        let count = session.read(cx).chat.messages.len();
+        ChatPreview { session, open, runs: Default::default(), scroll, count, picking: false }
+    }
+
+    fn selected(&self, cx: &App) -> Option<String> {
+        self.session.read(cx).selected_text().filter(|_| self.picking)
+    }
+}
+
+impl crate::chat_preview::Select for ChatPreview {
+    fn select(&mut self, act: impl FnOnce(&mut Selection), cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            let selection = &mut session.chat.selection;
+            let before = selection.range;
+            std::mem::swap(&mut selection.runs, &mut self.runs);
+            act(selection);
+            std::mem::swap(&mut selection.runs, &mut self.runs);
+            self.picking |= selection.pressed.is_some() || selection.range != before;
+            cx.notify();
+        });
+    }
 }
 
 impl gpui::Render for ChatPreview {
@@ -3164,7 +3220,8 @@ impl gpui::Render for ChatPreview {
         let session = self.session.read(cx);
         let chat = &session.chat;
         let (glyph, color) = crate::sidebar::tab_glyph(session);
-        let runs = crate::chat_text::Runs::default();
+        self.runs.borrow_mut().clear();
+        let options = crate::settings::here(cx).chat;
         let (edits, tabs) = (std::collections::HashMap::new(), Default::default());
         let marks = chat.marks();
         let look = Look {
@@ -3183,11 +3240,11 @@ impl gpui::Render for ChatPreview {
             replies: true,
             reacts: false,
             marks: &marks,
-            options: crate::settings::here(cx).chat,
+            options,
             paint: Paint {
                 theme: &theme,
-                range: None,
-                runs: &runs,
+                range: chat.selection.ordered().filter(|_| self.picking),
+                runs: &self.runs,
                 links: &chat.links,
                 tabs: &tabs,
                 size,
@@ -3196,22 +3253,40 @@ impl gpui::Render for ChatPreview {
                 current: None,
                 code: &chat.code,
                 images: &[],
+                hover: None,
             },
         };
-        let rows: Vec<AnyElement> = chat.rows[chat.rows.len().saturating_sub(PREVIEW_ROWS)..]
+        let rows: Vec<AnyElement> = chat
+            .rows
             .iter()
             .enumerate()
+            .skip(chat.rows.len().saturating_sub(PREVIEW_ROWS))
             .map(|(at, row)| match *row {
                 Row::Message(index) => bubble(&chat.messages[index], index, false, &look),
-                Row::Tools(start, end) => tools(&chat.messages[start..end], start, at, false, &look, entity.clone()),
+                Row::Tools(start, end) => {
+                    let open = options.run_open(chat.expanded.contains(&start));
+                    tools(&chat.messages[start..end], start, at, open, &look, entity.clone())
+                }
             })
             .collect();
+        let empty = rows.is_empty();
+        let body = div()
+            .id("chat-preview")
+            .min_h_0()
+            .max_h(px(400.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .pb(px(8.0))
+            .when(empty, |this| {
+                this.child(div().px(px(6.0)).pt(px(8.0)).text_color(theme.faint).child("no messages yet"))
+            })
+            .children(rows);
         div()
-            .occlude()
             .font_family(crate::settings::FONT)
             .text_size(px(size))
             .line_height(px((size * 1.5).round()))
             .w(px(560.0))
+            .min_h_0()
             .flex()
             .flex_col()
             .bg(theme.elevated)
@@ -3221,6 +3296,7 @@ impl gpui::Render for ChatPreview {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .gap(px(8.0))
                     .px(px(6.0))
                     .border_b_1()
@@ -3234,25 +3310,9 @@ impl gpui::Render for ChatPreview {
                     .child(div().min_w_0().truncate().child(session.display_title()))
                     .child(div().flex_none().text_color(theme.muted).child(crate::control::status(session)))
                     .child(div().flex_1())
-                    .child(div().flex_none().text_color(theme.faint).child(format!(
-                        "{} open {}",
-                        icons::OPEN,
-                        icons::CLICK
-                    ))),
+                    .child(crate::chat_preview::open_button(&self.open, &theme)),
             )
-            .child(
-                div()
-                    .max_h(px(400.0))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .pb(px(8.0))
-                    .when(rows.is_empty(), |this| {
-                        this.child(div().px(px(6.0)).pt(px(8.0)).text_color(theme.faint).child("no messages yet"))
-                    })
-                    .children(rows),
-            )
+            .child(crate::chat_preview::selectable(body, cx))
     }
 }
 
@@ -3457,12 +3517,13 @@ pub fn tools(
     let head = || div().max_w_full().flex().gap(px(8.0));
     let now = if live && !open { at_work(messages) } else { Vec::new() };
     let mut rows: Vec<gpui::Div> = Vec::new();
-    for message in now.into_iter().map(|at| &messages[at]) {
+    for at in now {
+        let message = &messages[at];
         let Some(call) = &message.call else { continue };
         let first = rows.is_empty();
         rows.push(
             head()
-                .child(line(spinner::MARK, theme.accent, title(call, false, look)))
+                .child(line(spinner::MARK, theme.accent, title(call, start + at, false, look)))
                 .children(counts(call.added, call.removed, theme))
                 .when(first, |this| this.child(chevron(open, theme.muted)))
                 .children(running_for(message.at, theme)),
@@ -4397,6 +4458,7 @@ fn attachment(
     path: &std::path::Path,
     index: usize,
     label: Option<String>,
+    hover: Option<&gpui::WeakEntity<HoverCard>>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Session>,
 ) -> AnyElement {
@@ -4404,7 +4466,8 @@ fn attachment(
     let (glyph, color) =
         if path.is_dir() { (icons::FOLDER, None) } else { (icons::file(&name).0, Some(icons::file(&name).1)) };
     let target = path.to_path_buf();
-    let preview = path.to_path_buf();
+    let build = crate::chat_preview::on_file(&cx.entity().downgrade(), path.to_path_buf(), None, true);
+    let spot = Spot { key: SharedString::from(format!("chat-attached-{index}")), build };
     div()
         .id(SharedString::from(format!("chat-attachment-{index}")))
         .flex()
@@ -4473,11 +4536,11 @@ fn attachment(
         })
         .child(
             div()
-                .id(SharedString::from(format!("chat-attached-{index}")))
+                .relative()
                 .min_w_0()
                 .truncate()
-                .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, None, cx))
-                .child(label.unwrap_or(name)),
+                .child(label.unwrap_or(name))
+                .children(hover.map(|card| hover_card::area(card, spot))),
         )
         .child(
             div()
@@ -4643,7 +4706,7 @@ fn composer_box(
     let attachments: Vec<AnyElement> = files
         .chain(images)
         .enumerate()
-        .map(|(index, (path, label))| attachment(&path, index, label, theme, cx))
+        .map(|(index, (path, label))| attachment(&path, index, label, session.chat.hover.as_ref(), theme, cx))
         .collect();
     let working = session.activity == Activity::Working;
     let ready = !composer.read(cx).text.trim().is_empty()
@@ -4721,14 +4784,28 @@ fn composer_box(
         .into_any_element()
 }
 
+fn hover_layer(
+    session: &mut Session,
+    composer: &Entity<TextInput>,
+    window: &mut Window,
+    cx: &mut Context<Session>,
+) -> AnyElement {
+    let key = SharedString::from(format!("chat-hover-{}", session.id));
+    let card = window.use_keyed_state(key, cx, |window, _| HoverCard::new(window));
+    session.chat.hover = Some(card.downgrade());
+    composer.update(cx, |composer, _| composer.hover = Some(card.downgrade()));
+    hover_card::layer(&card, window, cx)
+}
+
 pub(crate) fn board_composer(
     session: &mut Session,
     mention: Option<String>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<Session>,
 ) -> (Entity<TextInput>, AnyElement) {
     session.chat.board_mention = mention;
     let composer = session.composer(cx);
+    let hover = hover_layer(session, &composer, window, cx);
     let theme = session.view.theme.clone().unwrap_or_else(|| ui::theme(cx));
     let asking = matches!(session.chat.cache_gate, CacheGate::Asking(_));
     let stale = session
@@ -4755,6 +4832,7 @@ pub(crate) fn board_composer(
     let body = div()
         .children(notice)
         .child(composer_box(session, composer.clone(), None, true, &theme, cx))
+        .child(hover)
         .into_any_element();
     (composer, body)
 }
@@ -4774,6 +4852,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         composer.max_lines = options.input_lines();
         composer.scale = options.scale();
     });
+    let hover_layer = hover_layer(session, &composer, window, cx);
+    let hover = session.chat.hover.clone();
     let lines = session.terminal.screen_lines();
     if let Some(query) = session.chat.mirror.clone() {
         let items = match (session.agent(), session.input_box(&lines)) {
@@ -4945,6 +5025,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 current,
                 code: &code,
                 images: &[],
+                hover: hover.as_ref(),
             },
         };
         let row = match rows.get(index) {
@@ -5254,6 +5335,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                 .children(selecting.map(|(position, pose)| selection_menu(position, pose, &theme, cx))),
         )
         .children(session.find_bar(window, cx))
+        .child(hover_layer)
         .key_context("Chat")
         .on_action(cx.listener(|session, _: &PageUp, _, cx| page(session, false, cx)))
         .on_action(cx.listener(|session, _: &PageDown, _, cx| page(session, true, cx)))

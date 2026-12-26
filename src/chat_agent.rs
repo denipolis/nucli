@@ -158,6 +158,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
     let opened = agent.opened.clone();
     let subagents = session.subagents.clone();
     let links = session.chat.links.clone();
+    let hover = session.chat.hover.clone();
     let code = session.chat.code.clone();
     let known = std::rc::Rc::new(crate::chat::act_view::known(session, cx));
     let project = format!("{}/", session.project.display());
@@ -198,6 +199,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
                 current: None,
                 code: &code,
                 images: &[],
+                hover: hover.as_ref(),
             },
         };
         let row = match rows.get(index) {
