@@ -3,6 +3,7 @@ use std::time::Duration;
 use gpui::Context;
 
 use super::{Chat, Sent, words};
+use crate::messages::unnoted;
 use crate::persist::Waiting;
 use crate::session::{Activity, Session};
 use crate::uplink::wire::Key;
@@ -61,7 +62,7 @@ impl Chat {
     }
 
     pub fn held_texts(&self) -> Vec<String> {
-        self.outgoing.iter().filter(|sent| sent.held).map(Sent::typed).collect()
+        self.outgoing.iter().filter(|sent| sent.held).map(|sent| unnoted(&sent.typed())).collect()
     }
 
     pub fn own_texts(&self) -> Vec<String> {
@@ -69,8 +70,8 @@ impl Chat {
     }
 
     pub fn show_held(&mut self, texts: Vec<String>) {
-        let known: Vec<String> = texts.iter().map(|text| words(text)).collect();
-        self.outgoing.retain(|sent| !sent.held && !known.contains(&words(&sent.typed())));
+        let known: Vec<String> = texts.iter().map(|text| words(&unnoted(text))).collect();
+        self.outgoing.retain(|sent| !sent.held && !known.contains(&words(&unnoted(&sent.typed()))));
         let at = crate::terminal::now_ms();
         self.hold(texts.into_iter().map(|text| Waiting { text, at, images: Vec::new() }).collect());
         self.relist(self.rows.len());
@@ -136,8 +137,11 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use super::super::{listed, noted, shell_word};
     use super::*;
-    use crate::messages::{Message, Role};
+    use crate::messages::{Message, NOTE, Role};
     use crate::persist::SavedTab;
 
     fn texts(waiting: &[Waiting]) -> Vec<&str> {
@@ -150,6 +154,36 @@ mod tests {
         let mut chat = Chat::default();
         chat.hold(tab.waiting);
         chat
+    }
+
+    #[test]
+    fn the_note_of_a_marked_video_is_typed_but_never_shown() {
+        let (path, note) = ("/tmp/a b/tour-marked.mp4", format!("{NOTE}0:06.0 long. 1 at 0:01.5."));
+        let mut chat = Chat::default();
+        chat.notes.insert(path.into(), note.clone());
+        let file = shell_word(path.as_ref());
+        let text = noted(&format!("Keep it open\n\n{}", listed(std::slice::from_ref(&file), &chat.notes)), &chat.notes);
+        assert_eq!(text, format!("Keep it open\n\n{file}\n{note}"));
+        assert_eq!(noted(&text, &chat.notes), text);
+        chat.outgoing = vec![Sent { held: true, ..Sent::new(&text) }];
+        assert_eq!(chat.outgoing[0].typed(), text);
+        assert_eq!(chat.held_texts(), [format!("Keep it open\n\n{file}")]);
+
+        let mut chat = restarted(&chat);
+        assert_eq!(chat.outgoing[0].typed(), text);
+        let line = serde_json::json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
+        let folder = std::env::temp_dir().join("nucli-tests").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("chat.jsonl"), line + "\n").unwrap();
+        let read = crate::messages::read(&folder.join("chat.jsonl"), crate::transcript::Format::Claude);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(read[0].text, format!("Keep it open\n\n{file}"));
+        assert!(chat.outgoing[0].taken_by(&read[0]));
+
+        let sent = chat.outgoing.remove(0);
+        assert_eq!(chat.learn(&sent.text, false), format!("Keep it open\n\n{file}"));
+        assert_eq!(chat.learn(&sent.text, true), "Keep it open");
+        assert_eq!((chat.attachments.as_slice(), &chat.notes[Path::new(path)]), ([path.into()].as_slice(), &note));
     }
 
     #[test]

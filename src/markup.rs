@@ -14,6 +14,7 @@ const SMALLEST_FONT: f32 = 11.0;
 const SAME_MOMENT: f64 = 0.05;
 const BEFORE: f64 = 0.5;
 const AFTER: f64 = 1.0;
+const LEFT_OUT: u32 = 0x8A8F98;
 const MOSAIC: [u32; 4] = [0xC9CCD4, 0xE8EAEE, 0xAEB3BF, 0xD9DCE2];
 
 pub type Spot = Point<f32>;
@@ -74,10 +75,6 @@ impl Mark {
         matches!(self.form, Form::Hide(_))
     }
 
-    pub fn shows_in(&self, (from, to): (f64, f64)) -> bool {
-        self.at.is_some_and(|at| at + AFTER > from && at - BEFORE < to)
-    }
-
     fn shows(&self, moment: Option<f64>) -> bool {
         match (self.at, moment) {
             _ if self.hides() => true,
@@ -101,6 +98,23 @@ pub struct Page {
 impl Page {
     pub fn frame(&self, natural: Spot) -> Area {
         self.crop.unwrap_or(bounds(point(0.0, 0.0), size(natural.x, natural.y)))
+    }
+
+    pub fn sends(&self, mark: &Mark) -> bool {
+        match (mark.at, self.cut) {
+            (Some(at), Some((from, to))) => mark.hides() || at + AFTER > from && at - BEFORE < to,
+            _ => true,
+        }
+    }
+
+    pub fn number(&self, index: usize) -> Option<usize> {
+        let counts = |mark: &&Mark| mark.numbered() && self.sends(mark);
+        self.marks.get(index).filter(counts)?;
+        Some(self.marks[..=index].iter().filter(counts).count())
+    }
+
+    fn color(&self, mark: &Mark) -> u32 {
+        if self.sends(mark) { mark.color } else { LEFT_OUT }
     }
 
     pub fn moments(&self) -> Vec<f64> {
@@ -216,14 +230,16 @@ pub fn labels(page: &Page, natural: Spot, moment: Option<f64>) -> Vec<Label> {
     let frame = page.frame(natural);
     let font = font(frame);
     let edge = stroke(font) / 2.0;
-    let mut number = 0;
     let mut found = Vec::new();
     for (index, mark) in page.marks.iter().enumerate() {
-        number += usize::from(mark.numbered());
         if !mark.labelled() || !mark.shows(moment) {
             continue;
         }
-        let text = if mark.numbered() { format!("{number} {}", mark.label) } else { mark.label.clone() };
+        let text = match page.number(index) {
+            Some(number) => format!("{number} {}", mark.label),
+            None if page.sends(mark) => mark.label.clone(),
+            None => format!("{} (outside the cut)", mark.label),
+        };
         let lines = wrap(&text, (frame.size.width * 0.5 / font).max(12.0 * ADVANCE));
         let widest = lines.iter().map(|line| wide(line)).fold(ADVANCE, f32::max);
         let (width, height) = ((widest + 0.8) * font, lines.len().max(1) as f32 * LINE * font);
@@ -314,14 +330,14 @@ pub fn shapes(page: &Page, natural: Spot, moment: Option<f64>, without: Option<u
     }
     for mark in shown() {
         match &mark.form {
-            Form::Box(area) => shapes.extend(outline(*area, stroke, mark.color)),
-            Form::Arrow(tail, head) => shapes.extend(arrow(*tail, *head, stroke, mark.color)),
-            Form::Pen(spots) => shapes.push(Shape::Line(spots.clone(), stroke, mark.color)),
+            Form::Box(area) => shapes.extend(outline(*area, stroke, page.color(mark))),
+            Form::Arrow(tail, head) => shapes.extend(arrow(*tail, *head, stroke, page.color(mark))),
+            Form::Pen(spots) => shapes.push(Shape::Line(spots.clone(), stroke, page.color(mark))),
             Form::Text(_) | Form::Hide(_) => {}
         }
     }
     for label in labels(page, natural, moment).into_iter().filter(|label| Some(label.mark) != without) {
-        shapes.extend(tag(label.area, &label.lines, font, page.marks[label.mark].color));
+        shapes.extend(tag(label.area, &label.lines, font, page.color(&page.marks[label.mark])));
     }
     shapes
 }
@@ -400,6 +416,18 @@ mod tests {
         assert!(page.spans((4.0, 9.0)).is_empty() && page.only(true).spans((0.0, 9.0)).is_empty());
         assert!(!shapes(&page, NATURAL, Some(5.0), None).is_empty());
         assert_eq!(page.moments(), [1.0, 2.0]);
+        let numbers = |cut| -> Vec<Option<usize>> {
+            let page = Page { cut, ..page.clone() };
+            (0..4).map(|index| page.number(index)).collect()
+        };
+        assert_eq!(numbers(None), [Some(1), Some(2), Some(3), None]);
+        assert_eq!(numbers(Some((0.0, 1.2))), [None, Some(1), None, None]);
+        assert_eq!(numbers(Some((2.5, 9.0))), [Some(1), None, Some(2), None]);
+        let page = Page { cut: Some((2.5, 9.0)), ..page };
+        assert_eq!(labels(&page, NATURAL, Some(1.0))[0].lines.join(" "), "b (outside the cut)");
+        assert!(page.sends(&page.marks[3]));
+        let drawn = shapes(&page, NATURAL, Some(1.0), None);
+        assert!(!drawn.iter().any(|shape| matches!(shape, Shape::Fill(_, color) if *color == COLORS[0])));
     }
 
     #[test]

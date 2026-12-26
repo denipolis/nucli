@@ -348,6 +348,7 @@ pub struct Palette {
     typed: Option<Typed>,
     typed_shown: bool,
     note: SharedString,
+    enter: (&'static str, &'static str),
     _subscription: Subscription,
     _watch: Option<Subscription>,
 }
@@ -448,6 +449,7 @@ impl Palette {
             typed: None,
             typed_shown: false,
             note: SharedString::default(),
+            enter: (icons::OPEN, "open"),
             _subscription: subscription,
             _watch: None,
         };
@@ -504,6 +506,11 @@ impl Palette {
             self.input.update(cx, |input, cx| input.insert(">", cx));
         }
         self.filter(cx);
+        self
+    }
+
+    pub fn on_enter(mut self, glyph: &'static str, word: &'static str) -> Self {
+        self.enter = (glyph, word);
         self
     }
 
@@ -712,7 +719,7 @@ impl Palette {
         }
         let mut hints = vec![hint(icons::KEY_UP_DOWN, "move", "")];
         if !self.everything {
-            hints.extend([hint(icons::OPEN, "open", enter), close]);
+            hints.extend([hint(self.enter.0, self.enter.1, enter), close]);
             return hints.join("  ");
         }
         let kind = self.current().and_then(|item| item.kind);

@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img, list, px, relative,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -17,7 +17,7 @@ use nucli_core::working::{Working, tool_phrase};
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::hover_card::HoverCard;
 use crate::markup::export::Made;
-use crate::messages::{Call, Command, Message, Role, bare, command, plain};
+use crate::messages::{Call, Command, Message, NOTE, Role, bare, command, is_note, plain, unnoted};
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session};
 use crate::settings::{ChatSend, ChatSettings};
@@ -115,8 +115,8 @@ impl Sent {
                     })
             }
         };
-        let (reactions, own) = lifted(&self.text);
-        let (received, text) = lifted(&message.written());
+        let (reactions, own) = lifted(&unnoted(&self.text));
+        let (received, text) = lifted(&unnoted(&message.written()));
         let after = after && reactions.iter().all(|reaction| received.contains(reaction));
         let mut text = untag(&text);
         for path in &self.images {
@@ -226,13 +226,28 @@ fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> St
     out + &text[at..]
 }
 
-fn listed(files: &[(String, Option<String>)]) -> String {
-    let noted = files.iter().any(|(_, note)| note.is_some());
-    let line = |(file, note): &(String, Option<String>)| match note {
-        Some(note) => format!("{file}\n{note}"),
-        None => file.clone(),
-    };
-    files.iter().map(line).collect::<Vec<_>>().join(if noted { "\n" } else { " " })
+type Notes = BTreeMap<PathBuf, String>;
+
+fn listed(files: &[String], notes: &Notes) -> String {
+    let noted = files.iter().any(|file| notes.contains_key(&PathBuf::from(unquote(file))));
+    files.join(if noted { "\n" } else { " " })
+}
+
+fn noted(text: &str, notes: &Notes) -> String {
+    let own = unnoted(text);
+    let known: Vec<(String, &String)> = notes.iter().map(|(path, note)| (shell_word(path), note)).collect();
+    let mut lines = Vec::new();
+    for line in own.split('\n') {
+        lines.push(line);
+        lines.extend(known.iter().filter(|(path, _)| line.contains(path)).map(|(_, note)| note.as_str()));
+    }
+    lines.join("\n")
+}
+
+fn told(text: &str) -> Vec<(PathBuf, String)> {
+    let pairs = text.lines().zip(text.lines().skip(1)).filter(|(_, note)| is_note(note));
+    let pairs = pairs.map(|(path, note)| (PathBuf::from(unquote(path.trim())), note.trim().to_string()));
+    pairs.filter(|(path, _)| path.is_absolute()).collect()
 }
 
 fn insert_word(composer: &mut TextInput, word: &str, cx: &mut Context<TextInput>) {
@@ -296,7 +311,7 @@ pub struct Chat {
     pub asking: bool,
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
-    pub notes: HashMap<PathBuf, String>,
+    notes: Notes,
     pub unsent: bool,
     cache_gate: CacheGate,
     cache_told: bool,
@@ -458,6 +473,7 @@ fn recall_step(
 fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let shown = squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›']));
+    let shown = shown.split(&squash(NOTE)).next().unwrap_or_default().to_string();
     let sent = messages.iter().rev().filter(|message| message.role == Role::User && !shown.is_empty());
     sent.map(Message::written).find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
 }
@@ -561,6 +577,20 @@ impl Chat {
     pub(crate) fn replies(&self) -> impl Iterator<Item = &str> {
         let taken = self.replies.iter().rev().filter_map(|&at| self.messages.get(at));
         self.outgoing.iter().rev().map(|sent| sent.text.as_str()).chain(taken.map(|message| &*message.text))
+    }
+
+    fn learn(&mut self, text: &str, attach: bool) -> String {
+        let told = told(text);
+        let mut lines: Vec<&str> = text.lines().filter(|line| !is_note(line)).collect();
+        if attach {
+            lines.retain(|line| !told.iter().any(|(path, _)| shell_word(path) == line.trim()));
+            let missing = told.iter().map(|(path, _)| path).filter(|path| !self.attachments.contains(path));
+            let missing: Vec<PathBuf> = missing.cloned().collect();
+            self.attachments.extend(missing);
+        }
+        let own = if text.contains(NOTE) { lines.join("\n").trim_end().to_string() } else { text.to_string() };
+        self.notes.extend(told);
+        own
     }
 
     pub fn update(&mut self, length: u64, mut messages: Vec<Message>) {
@@ -1143,10 +1173,9 @@ impl Session {
         let found = image_words(&typed);
         let text = without_images(&typed, &found).trim().to_string();
         let images: Vec<PathBuf> = found.into_iter().map(|(_, path)| path).collect();
-        let noted = |path: &PathBuf| (path.clone(), self.chat.notes.get(path).cloned());
-        let files: Vec<(PathBuf, Option<String>)> = self.chat.attachments.iter().map(noted).collect();
+        let files = self.chat.attachments.clone();
         let (uploads, files) = if self.remote.is_some() { (files, Vec::new()) } else { (Vec::new(), files) };
-        let files: Vec<_> = files.into_iter().map(|(path, note)| (shell_word(&path), note)).collect();
+        let files: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
         let quote = self.chat.reply.as_deref().map(reply_prefix);
         let text = match (text.is_empty(), files.is_empty()) {
             (true, true)
@@ -1155,8 +1184,8 @@ impl Session {
                 return;
             }
             (_, true) => text,
-            (true, false) => listed(&files),
-            (false, false) => format!("{text}\n\n{}", listed(&files)),
+            (true, false) => listed(&files, &self.chat.notes),
+            (false, false) => format!("{text}\n\n{}", listed(&files, &self.chat.notes)),
         };
         if self.subagent.is_some() {
             composer.update(cx, |composer, cx| composer.clear(cx));
@@ -1204,6 +1233,9 @@ impl Session {
         let mut text = text.trim_end().to_string();
         if !text.starts_with(['/', '!']) {
             text = react::write(&self.take_reacting(fresh), &text);
+        }
+        if !text.starts_with('!') {
+            text = noted(&text, &self.chat.notes);
         }
         self.chat.reply = None;
         let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
@@ -1428,7 +1460,7 @@ impl Session {
     fn take_back(&mut self, mut sent: Vec<Sent>, cx: &mut Context<Self>) {
         for sent in &mut sent {
             let (reactions, text) = lifted(&sent.text);
-            sent.text = text;
+            sent.text = self.chat.learn(&text, self.remote.is_none());
             self.chat.keep(&reactions);
         }
         let aside = self.chat.recall.take().map(|(_, draft)| draft);
@@ -2012,7 +2044,7 @@ impl Session {
         }
     }
 
-    fn send_remote(&mut self, mut sent: Sent, files: Vec<(PathBuf, Option<String>)>, cx: &mut Context<Self>) {
+    fn send_remote(&mut self, mut sent: Sent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         sent.after = Some(self.chat.messages.len());
         if sent.images.is_empty() && files.is_empty() {
             self.send(sent, cx);
@@ -2020,8 +2052,8 @@ impl Session {
         }
         let images = std::mem::take(&mut sent.images);
         let count = images.len();
-        let notes: Vec<Option<String>> = files.iter().map(|(_, note)| note.clone()).collect();
-        let uploads: Vec<PathBuf> = images.iter().chain(files.iter().map(|(path, _)| path)).cloned().collect();
+        let notes: Vec<Option<String>> = files.iter().map(|path| self.chat.notes.get(path).cloned()).collect();
+        let uploads: Vec<PathBuf> = images.iter().chain(&files).cloned().collect();
         let entity = cx.entity();
         cx.spawn(async move |session, cx| {
             let texts = cx.update(|cx| crate::uplink::files::deliver(entity, uploads, cx)).await;
@@ -2034,10 +2066,11 @@ impl Session {
             let _ = session.update(cx, |session, cx| {
                 let (shots, files) = texts.split_at(count.min(texts.len()));
                 sent.images = shots.iter().flatten().map(|text| PathBuf::from(unquote(text))).collect();
-                let files: Vec<_> =
-                    files.iter().zip(notes).filter_map(|(text, note)| Some((text.clone()?, note))).collect();
+                let there = files.iter().zip(notes).filter_map(|(file, note)| Some((file.as_ref()?, note?)));
+                session.chat.notes.extend(there.map(|(file, note)| (PathBuf::from(unquote(file)), note)));
+                let files: Vec<String> = files.iter().flatten().cloned().collect();
                 if !files.is_empty() {
-                    let files = listed(&files);
+                    let files = noted(&listed(&files, &session.chat.notes), &session.chat.notes);
                     sent.text = if sent.text.is_empty() { files } else { format!("{}\n\n{files}", sent.text) };
                 }
                 if sent.text.is_empty() && sent.images.is_empty() {
@@ -2148,7 +2181,7 @@ impl Session {
             .iter()
             .filter(|message| message.role == Role::User && !marker(&message.text))
             .map(|message| message.text.clone())
-            .chain(self.chat.outgoing.iter().map(|sent| lifted(&sent.text).1))
+            .chain(self.chat.outgoing.iter().map(|sent| unnoted(&lifted(&sent.text).1)))
             .filter(|text| !text.is_empty())
             .collect();
         let Some(composer) = self.chat.composer.clone() else { return };
@@ -2173,6 +2206,7 @@ impl Session {
             format!("message {}", self.agent_label().unwrap_or("the agent"))
         };
         let draft = self.chat.draft.clone();
+        let draft = self.chat.learn(&draft, self.remote.is_none());
         let composer = cx.new(|cx| {
             let mut composer = TextInput::new(&placeholder, cx).multiline();
             composer.insert(&draft, cx);
@@ -4879,7 +4913,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             }
             None => match outgoing.get(index - rows.len()) {
                 Some(sent) => {
-                    let text = lifted(&sent.text).1;
+                    let text = unnoted(&lifted(&sent.text).1);
                     if text.is_empty() && sent.images.is_empty() {
                         return div().into_any_element();
                     }
@@ -5695,10 +5729,11 @@ mod tests {
     }
 
     #[test]
-    fn the_note_of_a_marked_video_follows_its_path() {
-        let file = |name: &str, note: Option<&str>| (name.to_string(), note.map(str::to_string));
-        assert_eq!(listed(&[file("/a.txt", None), file("/b.txt", None)]), "/a.txt /b.txt");
-        assert_eq!(listed(&[file("/a.txt", None), file("/b.mp4", Some("Marks"))]), "/a.txt\n/b.mp4\nMarks");
+    fn a_note_follows_the_path_of_its_file() {
+        let notes = Notes::from([(PathBuf::from("/b.mp4"), "Marks".to_string())]);
+        let list = |files: &[&str]| listed(&files.iter().map(|file| file.to_string()).collect::<Vec<_>>(), &notes);
+        assert_eq!(list(&["/a.txt", "/b.txt"]), "/a.txt /b.txt");
+        assert_eq!(noted(&list(&["/a.txt", "/b.mp4"]), &notes), "/a.txt\n/b.mp4\nMarks");
     }
 
     #[test]

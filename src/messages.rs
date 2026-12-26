@@ -115,6 +115,8 @@ pub enum Command {
     Slash,
 }
 
+pub const NOTE: &str = "[nucli] Marked video, ";
+
 pub fn command(text: &str) -> Option<Command> {
     if text.starts_with('!') {
         return Some(Command::Shell);
@@ -890,7 +892,18 @@ pub fn user_text(text: &str) -> Option<String> {
     if text.starts_with('<') && !text.starts_with("<pasted_content id=\"") {
         return None;
     }
-    Some(unpasted(text).trim().to_string()).filter(|text| !text.is_empty())
+    Some(unnoted(&unpasted(text)).trim().to_string()).filter(|text| !text.is_empty())
+}
+
+pub fn is_note(line: &str) -> bool {
+    line.trim_start().starts_with(NOTE)
+}
+
+pub fn unnoted(text: &str) -> String {
+    match text.contains(NOTE) {
+        true => text.lines().filter(|line| !is_note(line)).collect::<Vec<_>>().join("\n").trim_end().to_string(),
+        false => text.to_string(),
+    }
 }
 
 fn unpasted(text: &str) -> String {

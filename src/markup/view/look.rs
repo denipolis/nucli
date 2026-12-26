@@ -123,7 +123,7 @@ impl MarkupView {
         let page = self.shown_page();
         let labels = labels(&page, natural, self.moment());
         let label = labels.iter().find(|label| label.mark == editing.mark)?;
-        let number = self.history.page.marks[..=editing.mark].iter().filter(|mark| mark.numbered()).count();
+        let number = self.history.page.number(editing.mark);
         let at = place.point(label.area.origin);
         let (view, index) = (cx.entity(), editing.mark);
         Some(
@@ -140,7 +140,7 @@ impl MarkupView {
                         .border_color(rgb(mark.color))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when(mark.numbered(), |this| {
+                        .when_some(number, |this, number| {
                             this.child(
                                 div()
                                     .flex_none()
@@ -150,7 +150,7 @@ impl MarkupView {
                                     .child(number.to_string()),
                             )
                         })
-                        .when(!mark.numbered(), |this| this.pl(px(6.0)))
+                        .when(number.is_none(), |this| this.pl(px(6.0)))
                         .child(div().flex_1().min_w_0().child(editing.input.clone()))
                         .child(
                             div()
@@ -187,11 +187,12 @@ impl MarkupView {
             .moments()
             .into_iter()
             .map(|moment| {
-                let mark = |mark: &&Mark| mark.at.is_some_and(|at| same_moment(at, moment));
-                let mark = self.history.page.marks.iter().find(mark);
+                let page = &self.history.page;
+                let here = |mark: &&Mark| mark.at.is_some_and(|at| same_moment(at, moment));
+                let sent = page.marks.iter().filter(here).find(|mark| page.sends(mark));
+                let mark = sent.or_else(|| page.marks.iter().find(here));
                 let color: gpui::Hsla = rgb(mark.map_or(COLORS[0], |mark| mark.color)).into();
-                let kept = mark.is_some_and(|mark| mark.shows_in((from, to)));
-                (moment, if kept { color } else { color.opacity(0.3) })
+                (moment, if sent.is_some() { color } else { color.opacity(0.3) })
             })
             .collect();
         let (shared, cells) = (film.bar.clone(), film.cells.clone());

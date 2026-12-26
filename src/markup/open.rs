@@ -159,7 +159,8 @@ pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
     if items.is_empty() {
         items.push(palette::Item::new("No agent is open", |_, _, _| {}));
     }
-    let palette = cx.new(|cx| Palette::new("attach to agent", "which agent?", items, 0, cx));
+    let palette =
+        cx.new(|cx| Palette::new("attach to agent", "which agent?", items, 0, cx).on_enter(icons::ATTACH, "attach"));
     view.show_palette(palette, window, cx);
 }
 

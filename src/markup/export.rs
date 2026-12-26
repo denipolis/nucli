@@ -8,6 +8,7 @@ use gpui::{AssetSource, DevicePixels, RenderImage, SharedString, SvgRenderer, Sv
 use image::{RgbaImage, imageops};
 
 use super::{Area, Form, LINE, Page, Shape, Spot, shapes};
+use crate::messages::NOTE;
 use crate::video::{self, Details, Edit, Layer};
 
 const LARGEST: u32 = 2560;
@@ -191,11 +192,10 @@ fn edit(page: &Page, details: Details, renderer: &SvgRenderer) -> Option<Edit> {
 
 fn note(page: &Page, duration: f64) -> Option<String> {
     let (from, to) = page.cut.unwrap_or((0.0, duration));
-    let mut number = 0;
     let mut told = Vec::new();
-    for mark in &page.marks {
-        number += usize::from(mark.numbered());
-        let Some(at) = mark.at.filter(|_| !mark.hides() && mark.shows_in((from, to))) else { continue };
+    for (index, mark) in page.marks.iter().enumerate() {
+        let Some(at) = mark.at.filter(|_| !mark.hides() && page.sends(mark)) else { continue };
+        let number = page.number(index).unwrap_or_default();
         let name = match (&mark.form, mark.label.as_str()) {
             (Form::Pen(_), _) => "a drawn line".to_string(),
             (_, "") => number.to_string(),
@@ -209,16 +209,13 @@ fn note(page: &Page, duration: f64) -> Option<String> {
     let marks: Vec<String> = told.into_iter().map(|(at, name)| format!("{name} at {}", clock(at))).collect();
     let mut parts = Vec::new();
     if !marks.is_empty() {
-        parts.push(format!(
-            "The user drew marks into this {} video, each shows for about a second: {}.",
-            clock(to - from),
-            marks.join(", ")
-        ));
+        parts.push(format!(" The user drew marks into it, each shows for about a second: {}.", marks.join(", ")));
     }
     if page.marks.iter().any(|mark| mark.hides()) {
-        parts.push("The user covered something with the grey pattern.".to_string());
+        parts.push(" The user covered something with the grey pattern.".to_string());
     }
-    (!parts.is_empty()).then(|| parts.join(" "))
+    let told = (!parts.is_empty()).then(|| format!("{NOTE}{} long.{}", clock(to - from), parts.concat()));
+    told.map(|told| told.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 pub fn run(job: Job) -> Result<Made, String> {
@@ -302,18 +299,21 @@ mod tests {
         let area = bounds(point(10.0, 10.0), size(40.0, 30.0));
         let at = |form: Form, label: &str, at: f64| Mark { at: Some(at), ..mark(form, label) };
         let marks = vec![
+            at(Form::Box(area), "cut away", 0.5),
             at(Form::Box(area), "goes away too fast", 7.1),
             at(Form::Arrow(area.origin, area.center()), "", 4.0),
-            at(Form::Box(area), "cut away", 0.5),
             at(Form::Text(area.origin), "why?", 2.2),
             at(Form::Pen(vec![area.origin, area.center()]), "", 5.0),
         ];
         let mut page = Page { marks, crop: None, cut: Some((2.5, 8.5)) };
-        let told = "The user drew marks into this 0:06.0 video, each shows for about a second: \"why?\" at 0:00.0, 2 at 0:01.5, a drawn line at 0:02.5, \
+        let told = "[nucli] Marked video, 0:06.0 long. The user drew marks into it, each shows for about a second: \"why?\" at 0:00.0, 2 at 0:01.5, a drawn line at 0:02.5, \
                     1 \"goes away too fast\" at 0:04.6.";
         assert_eq!(note(&page, 10.0).unwrap(), told);
         page.marks = vec![mark(Form::Hide(area), "")];
-        assert_eq!(note(&page, 10.0).unwrap(), "The user covered something with the grey pattern.");
+        assert_eq!(
+            note(&page, 10.0).unwrap(),
+            "[nucli] Marked video, 0:06.0 long. The user covered something with the grey pattern."
+        );
         page.marks.clear();
         assert_eq!(note(&page, 10.0), None);
         assert_eq!((clock(7.24), clock(59.97), clock(3725.5)), ("0:07.2".into(), "1:00.0".into(), "1:02:05.5".into()));
