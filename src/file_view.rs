@@ -20,6 +20,7 @@ use crate::splits_view::DropTarget;
 use crate::store::{self, FilePlace};
 use crate::ui;
 use crate::window::WorkspaceView;
+use nucli_core::page::{Place, place};
 
 #[derive(Default)]
 pub struct Files {
@@ -110,10 +111,40 @@ fn editor_in(
             let word = word.clone();
             with_window(view, cx, move |view, window, cx| references(view, word, None, window, cx));
         }
+        EditorEvent::Open(url) => {
+            let url = url.clone();
+            with_window(view, cx, move |view, window, cx| follow(view, &editor, &url, window, cx));
+        }
     })
     .detach();
     view.files.open.insert(id, editor.clone());
     editor
+}
+
+fn follow(
+    view: &mut WorkspaceView,
+    from: &Entity<Editor>,
+    url: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let Place::File { path, anchor } = place(url) else { return };
+    let data = from.read(cx);
+    let target = crate::editor::page::target(&data.project, data.full.parent().unwrap_or(Path::new("")), &path);
+    if !data.backend.is_remote() && target.is_dir() {
+        dir_picker(target, None, None, window, cx);
+        return;
+    }
+    let anchor = anchor.unwrap_or_default();
+    let line = anchor.strip_prefix('L').and_then(|line| line.split(['-', 'C']).next()?.parse().ok());
+    push_spot(view, cx);
+    open_path(view, &target, line, window, cx);
+    if line.is_none()
+        && !anchor.is_empty()
+        && let Some(editor) = active_editor(view, cx)
+    {
+        editor.update(cx, |editor, cx| editor.show_heading(&anchor, cx));
+    }
 }
 
 fn with_window(
@@ -511,7 +542,14 @@ pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
     view.files.open.get(&key(project, file)).cloned()
 }
 
-pub fn reference(editor: &Editor) -> String {
+pub fn reference(editor: &Editor, cx: &App) -> String {
+    if editor.is_formatted() {
+        return match editor.page_lines(cx) {
+            Some((first, last)) if first == last => format!("{}:{first}", editor.path),
+            Some((first, last)) => format!("{}:{first}-{last}", editor.path),
+            None => editor.path.clone(),
+        };
+    }
     match editor.selection() {
         Some((start, end)) => {
             let last = if end.col == 0 && end.row > start.row { end.row } else { end.row + 1 };
@@ -552,7 +590,7 @@ pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
         .and_then(|session| session.read(cx).terminal.selection_text());
     let reference = match quoted {
         Some(_) => None,
-        None => active_editor(view, cx).filter(|_| view.file_shown(cx)).map(|editor| reference(editor.read(cx))),
+        None => active_editor(view, cx).filter(|_| view.file_shown(cx)).map(|editor| reference(editor.read(cx), cx)),
     };
     if quoted.is_none() && reference.is_none() {
         return;
@@ -623,6 +661,13 @@ impl Open {
     pub fn plain(self) -> bool {
         self == Open::File
     }
+
+    fn show(self, editor: &mut Editor, cx: &mut Context<Editor>) {
+        match self {
+            Open::File => editor.open_formatted(cx),
+            Open::Changes => editor.set_formatted(false, cx),
+        }
+    }
 }
 
 fn open_as(
@@ -639,7 +684,10 @@ fn open_as(
     if crate::nucleus::shown(view, cx) {
         let plain = open.plain();
         let editor = editor_in(view, project, relative, plain, cx);
-        editor.update(cx, |editor, cx| editor.set_plain(plain, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_plain(plain, cx);
+            open.show(editor, cx);
+        });
         crate::nucleus::select_tab(view, Tab::file(project, relative), window, cx);
         if let Some(line) = line
             && let Some(editor) = active_editor(view, cx)
@@ -668,12 +716,13 @@ fn open_as(
         store.changed(cx);
     });
     let editor = editor_for(view, project, relative, cx);
-    if let Some(line) = line {
-        editor.update(cx, |editor, cx| {
+    editor.update(cx, |editor, cx| {
+        open.show(editor, cx);
+        if let Some(line) = line {
             editor.goto_line(line);
             cx.notify();
-        });
-    }
+        }
+    });
     let focus = editor.read(cx).focus.clone();
     window.focus(&focus, cx);
     cx.notify();
@@ -1095,7 +1144,9 @@ pub fn file_menu(view: &WorkspaceView, full: &Path, relative: &str, cx: &App) ->
 
 fn editor_menu(view: &WorkspaceView, editor: &Entity<Editor>, cx: &App) -> Vec<Item> {
     let data = editor.read(cx);
-    let (editable, selected) = (data.is_editable(), data.selection().is_some());
+    let formatted = data.is_formatted();
+    let editable = data.is_editable() && !formatted;
+    let selected = if formatted { data.page_lines(cx).is_some() } else { data.selection().is_some() };
     let mut items = Vec::new();
     if editable && data.can_undo() {
         items.push(menu::command("Undo", "undo", cx));
@@ -1120,6 +1171,10 @@ fn editor_menu(view: &WorkspaceView, editor: &Entity<Editor>, cx: &App) -> Vec<I
     items.push(menu::command("Find", "find", cx));
     if editable {
         items.push(menu::command("Replace", "replace", cx));
+    }
+    if data.is_page() {
+        let label = if formatted { "Show Source" } else { "Show Formatted" };
+        items.push(menu::command(label, "toggle_formatted", cx));
     }
     if data.added + data.removed > 0 {
         items.push(menu::command("Next Change", "next_change", cx));
@@ -1415,6 +1470,7 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
         && content != Content::Missing
         && (!media || here)
         && !crate::markup::open::targets(view, cx).is_empty();
+    let page = data.is_page().then(|| data.is_formatted());
     let (previous, next) = (editor.clone(), editor.clone());
     let (default_app, reveal) = (full.clone(), full.clone());
     div()
@@ -1440,12 +1496,35 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
         .when(changes > 0, |this| {
             this.child(
                 button("change-previous", icons::ARROW_UP)
-                    .on_click(move |_, _, cx| previous.update(cx, |editor, cx| editor.jump_change(false, cx))),
+                    .on_click(move |_, _, cx| previous.update(cx, |editor, cx| editor.go_to_change(false, cx))),
             )
             .child(
                 button("change-next", icons::ARROW_DOWN)
-                    .on_click(move |_, _, cx| next.update(cx, |editor, cx| editor.jump_change(true, cx))),
+                    .on_click(move |_, _, cx| next.update(cx, |editor, cx| editor.go_to_change(true, cx))),
             )
+        })
+        .when_some(page, |this, formatted| {
+            let key = crate::commands::key_for("toggle_formatted", cx);
+            let side = |id: &'static str, label: &'static str, on: bool| {
+                let editor = editor.clone();
+                let tip = if key.is_empty() { format!("Show {label}") } else { format!("Show {label} ({key})") };
+                div()
+                    .id(id)
+                    .px(px(6.0))
+                    .when(on, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .when(!on, |this| {
+                        this.text_color(theme.muted)
+                            .hover(|style| style.text_color(theme.accent))
+                            .tooltip(ui::tooltip(tip))
+                            .on_click(move |_, _, cx| editor.update(cx, |editor, cx| editor.toggle_formatted(cx)))
+                    })
+                    .child(label)
+            };
+            this.child(div().flex().flex_none().child(side("page-formatted", "Formatted", formatted)).child(side(
+                "page-source",
+                "Source",
+                !formatted,
+            )))
         })
         .when(attaches, |this| {
             let key = crate::commands::key_for("add_to_chat", cx);

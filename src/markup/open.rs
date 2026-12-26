@@ -128,7 +128,7 @@ pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
     let Some((project, editor)) = crate::file_view::shown_editor(view, cx) else { return };
     let editor = editor.read(cx);
     let media = editor.media_here().then(|| editor.full.clone());
-    let reference = crate::file_view::reference(editor);
+    let reference = crate::file_view::reference(editor, cx);
     let mut items: Vec<palette::Item> = targets(view, cx)
         .into_iter()
         .map(|session| {

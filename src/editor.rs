@@ -28,6 +28,7 @@ use crate::video::is_video;
 use crate::video_view::VideoView;
 
 pub(crate) mod find_bar;
+pub(crate) mod page;
 mod wrap;
 
 actions!(
@@ -436,19 +437,7 @@ pub(crate) fn highlights(language: Option<&str>, rows: &[Row]) -> Vec<Vec<(Range
 }
 
 pub(crate) fn token_color(token: Token, theme: &Theme) -> Hsla {
-    let syntax = &theme.syntax;
-    match token {
-        Token::Keyword => syntax.keyword,
-        Token::String => syntax.string,
-        Token::Number => syntax.number,
-        Token::Comment => syntax.comment,
-        Token::Type => syntax.kind,
-        Token::Function => syntax.function,
-        Token::Constant => syntax.constant,
-        Token::Attribute => syntax.attribute,
-        Token::Punctuation => syntax.punctuation,
-        Token::Property | Token::Tag | Token::Variable => syntax.attribute,
-    }
+    theme.syntax.color(token)
 }
 
 pub struct FindState {
@@ -467,6 +456,7 @@ pub enum EditorEvent {
     Menu(Point<Pixels>),
     Navigate { outcome: Outcome, side: bool, position: Option<Point<Pixels>> },
     References(String),
+    Open(String),
 }
 
 struct TextCache {
@@ -599,6 +589,9 @@ pub struct Editor {
     pub language: Option<&'static str>,
     pub backend: Backend,
     writable: bool,
+    formatted: bool,
+    exact: bool,
+    page: Option<page::Shown>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -617,6 +610,7 @@ impl Editor {
         let writable = writable(&backend, &path, cx);
         let focus = cx.focus_handle();
         let viewer = cx.new(|_| ImageView::new(focus.clone()));
+        let formatted = commit.is_none() && crate::store::store(cx).read(cx).ui.formatted;
         let mut editor = Editor {
             find: None,
             find_left: None,
@@ -676,6 +670,9 @@ impl Editor {
             language,
             backend,
             writable,
+            formatted,
+            exact: false,
+            page: None,
         };
         editor.reload(cx);
         let mut ignoring = settings::get(cx).diff.ignore_whitespace;
@@ -1348,7 +1345,7 @@ impl Editor {
         self.removed = self.rows.iter().filter(|row| row.kind == LineKind::Removed).count();
         if let Some((target, cols)) = self.pending_line.take() {
             self.goto(target, cols);
-        } else if self.first_load && !self.plain {
+        } else if self.first_load && !self.plain && !self.is_formatted() {
             if let Some(first) = self.rows.iter().position(|row| row.kind != LineKind::Context) {
                 self.cursor = Pos { row: first, col: 0 };
                 self.reveal(self.cursor, ScrollStrategy::Center);
@@ -1924,6 +1921,9 @@ impl Render for Editor {
                 }),
             ];
         }
+        if self.is_formatted() {
+            return self.render_page(window, cx);
+        }
         let (font_size, cell) = cell(settings::here(cx), window);
         calibrate(window, cx, cell.width);
         let options = settings::here(cx).editor.clone();
@@ -1953,7 +1953,10 @@ impl Render for Editor {
         if (measured || !options.wrap)
             && let Some((pos, strategy)) = self.reveal.take()
         {
-            self.scroll.scroll_to_item(self.line_at(pos), strategy);
+            match std::mem::take(&mut self.exact) {
+                true => self.scroll.scroll_to_item_strict(self.line_at(pos), strategy),
+                false => self.scroll.scroll_to_item(self.line_at(pos), strategy),
+            }
         }
         let count = if self.lines.is_empty() { self.rows.len() } else { self.lines.len() };
         let widest = match self.lines.is_empty() {
@@ -2342,6 +2345,7 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &commands::FindNext, _, cx| editor.find_step(1, cx)))
             .on_action(cx.listener(|editor, _: &commands::FindPrevious, _, cx| editor.find_step(-1, cx)))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(|editor, _: &commands::ToggleFormatted, _, cx| editor.toggle_formatted(cx)))
             .on_action(cx.listener(|editor, _: &NextChange, _, cx| editor.jump_change(true, cx)))
             .on_action(cx.listener(|editor, _: &commands::GoToDefinition, _, cx| {
                 editor.go_to_definition(editor.cursor, false, None, cx)
@@ -2519,6 +2523,7 @@ impl Render for Editor {
                 .absolute()
                 .size_0(),
             )
+            .into_any_element()
     }
 }
 

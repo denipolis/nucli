@@ -66,6 +66,7 @@ pub struct Ui {
     pub settings_page: Page,
     pub find: crate::find::Options,
     pub search: crate::search::Options,
+    pub formatted: bool,
 }
 
 impl Default for Ui {
@@ -75,6 +76,7 @@ impl Default for Ui {
             settings_page: Page::General,
             find: crate::find::Options::default(),
             search: crate::search::Options::default(),
+            formatted: true,
         }
     }
 }

@@ -6,21 +6,7 @@ use nucli_grammars::*;
 use tree_sitter::Language;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Token {
-    Keyword,
-    String,
-    Number,
-    Comment,
-    Type,
-    Function,
-    Constant,
-    Attribute,
-    Punctuation,
-    Property,
-    Tag,
-    Variable,
-}
+pub use nucli_core::theme::Token;
 
 const MAX_SIZE: usize = 2 * 1024 * 1024;
 

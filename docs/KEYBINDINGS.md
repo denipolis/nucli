@@ -76,6 +76,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Go to symbol in file | `go_to_symbol` | `cmd-shift-o` | `ctrl-shift-o` |
 | Go to line (`line` or `line:column`) | `go_to_line` | `ctrl-g` | `ctrl-g` |
 | Browse the folder of the shown file (the breadcrumbs' list) | `browse_folder` | `cmd-shift-.` | `ctrl-shift-.` |
+| Show the Markdown file formatted or as source | `toggle_formatted` | `cmd-shift-v` | `ctrl-alt-v` |
 | Go back / forward (also the mouse's back and forward buttons) | `go_back` / `go_forward` | `ctrl--` / `ctrl-shift--` | `alt-left` / `alt-right` |
 | Hide the file view | `hide_file_view` | `escape` | `escape` |
 | Settings (opens and closes) | `open_settings` | `cmd-,` | `ctrl-,` |
