@@ -182,7 +182,10 @@ pub fn turns(messages: &[Message]) -> Vec<Turn<'_>> {
     let speaker = |message: &Message| match message.role {
         Role::Tool => Speaker::Other,
         _ if message.error || message.task.is_some() => Speaker::Other,
-        Role::User if marker(&message.text) || message.text.starts_with("[nucli]") => Speaker::Event,
+        Role::User if marker(&message.text) => Speaker::Event,
+        Role::User if message.text.starts_with("[nucli]") && crate::acts::from_user(&message.text).0.is_empty() => {
+            Speaker::Event
+        }
         Role::User => Speaker::User,
         Role::Assistant => Speaker::Agent,
     };

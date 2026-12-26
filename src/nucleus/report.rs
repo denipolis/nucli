@@ -348,7 +348,7 @@ mod tests {
         let line = format!("[nucli] tab ab (docs): Claude finished. Skill: nucli-x.{MARK} (data):\n> Done.");
         let asks = "[nucli] tab cd (site): Claude is waiting. See it with `nucli screen cd`. Skill: nucli-x.";
         let shown = crate::chat_text::event(&format!("{line}\n{asks}")).unwrap();
-        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        let lines: Vec<String> = shown.reports.iter().map(crate::acts::tests::read_out).collect();
         assert_eq!(lines, ["docs finished", "site is waiting"]);
     }
 }

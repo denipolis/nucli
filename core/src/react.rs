@@ -118,13 +118,10 @@ impl Turn<'_> {
 
 pub fn target(turns: &[Turn], from: Speaker, quote: Option<&str>) -> Option<usize> {
     let to = if from == Speaker::User { Speaker::Agent } else { Speaker::User };
-    let answers = |turn: &Turn| to == Speaker::User && turn.speaker == to && !turn.reactions.is_empty();
-    let mut before = turns.iter().enumerate().rev().filter(|(_, turn)| !turn.empty() || answers(turn));
+    let mut before = turns.iter().enumerate().rev().filter(|(_, turn)| !turn.empty() && turn.speaker == to);
     match quote {
-        Some(quote) => before.find(|(_, turn)| turn.speaker == to && gist(turn.text).starts_with(quote)),
-        None => before
-            .find(|(_, turn)| turn.speaker == to || to == Speaker::User && turn.speaker == Speaker::Event)
-            .filter(|(_, turn)| turn.speaker == to && !turn.empty()),
+        Some(quote) => before.find(|(_, turn)| gist(turn.text).starts_with(quote)),
+        None => before.next(),
     }
     .map(|(index, _)| index)
 }
@@ -144,14 +141,12 @@ pub struct Placed {
 pub fn place(turns: &[Turn]) -> Placed {
     let mut placed = Placed::default();
     for (index, turn) in turns.iter().enumerate().filter(|(_, turn)| !turn.reactions.is_empty()) {
-        let mut found = 0;
         for reaction in turn.reactions {
             if let Some(target) = target(&turns[..index], turn.speaker, reaction.quote.as_deref()) {
                 placed.shown.insert(target, reaction.emoji);
-                found += 1;
             }
         }
-        if turn.empty() && found == turn.reactions.len() {
+        if turn.empty() {
             placed.hidden.insert(index);
         }
     }
@@ -222,10 +217,13 @@ mod tests {
         ];
         let placed = place(&turns);
         assert_eq!(placed.shown, HashMap::from([(5, "👍"), (2, "👍"), (1, "🔥")]));
-        assert_eq!(placed.hidden, HashSet::from([3, 6, 8]));
+        assert_eq!(placed.hidden, HashSet::from([3, 6, 7, 8]));
         turns.push(turn(Event, "[nucli] tab ab: finished"));
         turns.push(reacts(Agent, &thumb));
-        assert!(!place(&turns).hidden.contains(&10));
+        let placed = place(&turns);
+        assert_eq!(placed.shown.get(&2), Some(&"👍"));
+        assert!(placed.hidden.contains(&10));
+        assert_eq!(place(&[reacts(Agent, &thumb)]).hidden, HashSet::from([0]));
     }
 
     #[test]

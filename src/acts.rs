@@ -409,6 +409,88 @@ fn idea(rest: &[&str]) -> Act {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub act: Act,
+    pub title: Option<String>,
+}
+
+fn brief(text: &str) -> String {
+    let text = text.replace("**", "").replace('`', "");
+    let short = crate::ideas::preview(&text, "");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match short.strip_suffix('…') {
+        Some(bare) if bare.ends_with(['?', '!']) || flat[bare.len()..].starts_with('.') => bare.into(),
+        _ => short,
+    }
+}
+
+pub fn report(line: &str) -> Report {
+    let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
+    let line = line.split(" See it with `nucli ").next().unwrap_or(line);
+    let line = line.split_once(crate::nucleus::report::MARK).map_or(line, |(head, _)| head);
+    let line = unhinted(line);
+    let plain = |act| Report { act, title: None };
+    if let Some(report) = idea_report(line) {
+        return report;
+    }
+    let about_tab = || {
+        let (id, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
+        let (title, rest) = rest.split_once("): ")?;
+        (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
+    };
+    let Some((id, title, rest)) = about_tab() else {
+        return plain(match line.starts_with("Started ") {
+            true => mine(icons::ADD, "Started an agent"),
+            false => mine(icons::AGENT, brief(line)),
+        });
+    };
+    let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
+    let did = did.filter(|at| !rest[..*at].contains(['.', ',']));
+    let words = match () {
+        _ if rest.starts_with("the user did not answer in ") => {
+            let waited = rest.trim_start_matches("the user did not answer in ").split(',').next().unwrap_or_default();
+            format!("{{}}: no answer in {waited}, the Nucleus decides")
+        }
+        _ => match did {
+            Some(at) => format!("{{}}{}", &rest[at..]),
+            None => format!("{{}}: {rest}"),
+        },
+    };
+    let icon = match () {
+        _ if rest.contains("usage limit") || rest.starts_with("Usage limit") => icons::LIMITS,
+        _ if rest.starts_with("exited") => icons::CLOSE,
+        _ if rest.starts_with("the user did not answer") || rest.contains(" is waiting") => icons::QUESTION,
+        _ if did.is_some() => icons::CHECK,
+        _ => icons::AGENT,
+    };
+    Report { act: mine(icon, words).tab(id), title: Some(title.into()) }
+}
+
+fn idea_report(line: &str) -> Option<Report> {
+    let rest = line.strip_prefix("idea ")?;
+    let plain = |act| Some(Report { act, title: None });
+    if let Some((_, asked)) = rest.split_once(": tab ") {
+        let (id, asked) = asked.split_once(" (")?;
+        let (title, asked) = asked.split_once(") asks")?;
+        let (_, question) = asked.split_once(": ")?;
+        let act = mine(icons::QUESTION, format!("{{}} asks: {}", brief(question))).tab(id);
+        return Some(Report { act, title: Some(title.into()) });
+    }
+    if let Some((id, after)) = rest.split_once(' ')
+        && after.starts_with("is assigned to you.")
+    {
+        return plain(mine(icons::AGENT, "Assigned {}").idea(id));
+    }
+    let (subject, blocker) = rest.split_once(" is blocked: ")?;
+    let (id, title) = match subject.split_once(" (") {
+        Some((id, title)) => (id, title.strip_suffix(')').map(String::from)),
+        None => (subject, None),
+    };
+    let act = mine(icons::WARNING, format!("{{}} is blocked: {}", brief(blocker)));
+    plain(act.on(Subject::Idea(id.into(), title)))
+}
+
 pub fn from_user(text: &str) -> (Vec<Act>, String) {
     let mut acts: Vec<Act> = Vec::new();
     let mut rest: Vec<&str> = Vec::new();
@@ -434,6 +516,10 @@ pub fn from_user(text: &str) -> (Vec<Act>, String) {
                     rest.push(line);
                 }
             },
+            None if line.starts_with("Project: ") && line.contains(" · Requested by: ") => {
+                open = false;
+                rest.push(line);
+            }
             None if open && (acts.last().is_some_and(|act| act.about.is_some()) || !line.starts_with("> ")) => {
                 if let Some(text) = acts.last_mut().and_then(|act| act.text.as_mut()) {
                     text.push('\n');
@@ -506,6 +592,11 @@ fn user_act(event: &str) -> Option<Act> {
             _ => return None,
         };
         return Some(act.idea(id));
+    }
+    if let Some(rest) = event.strip_prefix("handoff ") {
+        let (_, rest) = rest.split_once(" from idea ")?;
+        let (id, _) = rest.split_once(": ")?;
+        return Some(mine(SENT, "Handed over from {}").idea(id));
     }
     if let Some(rest) = event.strip_prefix("review ") {
         let (_, rest) = rest.split_once(' ')?;
@@ -632,4 +723,4 @@ fn coded(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

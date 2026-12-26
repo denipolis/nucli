@@ -244,20 +244,15 @@ pub fn table_start(line: &str, next: Option<&&str>) -> bool {
 
 pub type Shown = (Line, String, Vec<Swap>);
 
-pub struct EventLine {
-    pub text: String,
-    pub tab: Option<(String, String)>,
-}
-
 pub struct Event {
     pub acts: Vec<Act>,
-    pub lines: Vec<EventLine>,
+    pub reports: Vec<crate::acts::Report>,
     pub acts_first: bool,
 }
 
 impl Event {
     pub fn said(&self) -> impl Iterator<Item = (usize, &Act, &str)> {
-        let mut next = self.lines.len();
+        let mut next = 0;
         self.acts.iter().filter_map(move |act| {
             let text = act.text.as_deref()?;
             let first = next;
@@ -276,9 +271,12 @@ pub fn event(text: &str) -> Option<Event> {
     if !told && acts.is_empty() {
         return None;
     }
-    let rest = unasked(&rest);
-    let lines = crate::nucleus::report::headlines(&rest).map(event_line).filter(|line| !line.text.is_empty()).collect();
-    Some(Event { acts_first: text.lines().next() != rest.lines().next(), acts, lines })
+    let asked = unasked(&rest);
+    let reports = crate::nucleus::report::headlines(&asked)
+        .filter(|line| line.starts_with("[nucli]"))
+        .map(crate::acts::report)
+        .collect();
+    Some(Event { acts_first: text.lines().next() != rest.lines().next(), acts, reports })
 }
 
 fn unasked(text: &str) -> String {
@@ -291,69 +289,18 @@ fn unasked(text: &str) -> String {
     text
 }
 
-fn about_idea(line: &str) -> Option<EventLine> {
-    let said = |text: String| Some(EventLine { text, tab: None });
-    if let Some(rest) = line.strip_prefix("handoff ") {
-        let (_, rest) = rest.split_once(" from idea ")?;
-        let (_, titled) = rest.split_once(": ")?;
-        return said(titled.to_string());
-    }
-    let rest = line.strip_prefix("idea ")?;
-    if let Some((_, asked)) = rest.split_once(": tab ") {
-        let (id, asked) = asked.split_once(" (")?;
-        let (title, asked) = asked.split_once(") asks")?;
-        let (_, question) = asked.split_once(": ")?;
-        let text = format!("{} asks: {question}", crate::acts::short(title));
-        return Some(EventLine { text, tab: Some((id.to_string(), title.to_string())) });
-    }
-    if rest.split_once(' ').is_some_and(|(_, rest)| rest.starts_with("is assigned to you.")) {
-        return said("An idea is assigned to you".into());
-    }
-    if let Some((title, blocker)) = rest.split_once(" (").and_then(|(_, rest)| rest.split_once(") is blocked: ")) {
-        return said(format!("{} is blocked: {blocker}", crate::acts::short(title)));
-    }
-    let (_, blocker) = rest.split_once(" is blocked: ")?;
-    said(format!("Blocked: {blocker}"))
-}
-
-fn event_line(line: &str) -> EventLine {
-    let line = line.strip_prefix("[nucli]").unwrap_or(line).trim();
-    let line = line.split(" See it with `nucli ").next().unwrap_or(line);
-    let line = line.split_once(crate::nucleus::report::MARK).map_or(line, |(head, _)| head);
-    let line = crate::acts::unhinted(line);
-    if let Some(told) = about_idea(line) {
-        return told;
-    }
-    let about_tab = || {
-        let (id, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
-        let (title, rest) = rest.split_once("): ")?;
-        (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
-    };
-    let Some((id, title, rest)) = about_tab() else { return EventLine { text: line.to_string(), tab: None } };
-    let name = crate::acts::short(title);
-    let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
-    let text = match did.filter(|at| !rest[..*at].contains(['.', ','])) {
-        Some(at) => format!("{name}{}", &rest[at..]),
-        None => format!("{name}: {rest}"),
-    };
-    EventLine { text, tab: Some((id.to_string(), title.to_string())) }
-}
-
 pub fn shown(message: &Message, links: &HashMap<String, Target>) -> Vec<Shown> {
     if message.role != Role::User {
         return rendered(&message.text, 0, links);
     }
     let slash = command(&message.text) == Some(Command::Slash);
     if let Some(event) = event(&message.text) {
-        let said = event.said().flat_map(|(_, _, text)| text.lines()).map(|line| quoted(line).unwrap_or(line));
         return event
-            .lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .chain(said)
+            .said()
+            .flat_map(|(_, _, text)| text.lines())
             .enumerate()
             .map(|(at, line)| {
-                let (text, swaps) = display(line, links);
+                let (text, swaps) = display(quoted(line).unwrap_or(line), links);
                 ((at, 0), text, swaps)
             })
             .collect();
@@ -936,27 +883,26 @@ mod tests {
     #[test]
     fn no_line_of_nucli_shows_ids_or_instructions() {
         let told = [
-            "[nucli] idea beds: tab 1234abcd (Autumn beds) asks about idea soil: Which dot?\nOr none (options: 1 | 2). Answer it with `nucli idea answer beds dot <answer>` once the user decides or when it is routine. Skill: nucli-ideas.",
+            "[nucli] idea beds: tab 1234abcd (Autumn beds) asks about idea soil: Which **dot**? All are in `beds.png`.\n- **Left:** 1 or 2.\nOr none (options: 1 | 2). Answer it with `nucli idea answer beds dot <answer>` once the user decides or when it is routine. Skill: nucli-ideas.",
             "[nucli] tab 1234abcd (Rake): the user did not answer in 5m, decide now. Skill: nucli-agent-events.",
-            "[nucli] idea beds (Autumn beds) is blocked: no seeds",
+            "[nucli] idea beds (Autumn beds) is blocked: no seeds. Buy some first.\n- peas",
             "[nucli] idea beds is blocked: no seeds",
             "[nucli] idea beds is assigned to you. Your last message of a turn is recorded as its result.",
             "[nucli] handoff 9a8b from idea beds: Autumn beds: water them",
         ];
         let shown = event(&told.join("\n")).unwrap();
-        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        let lines: Vec<String> = shown.reports.iter().map(crate::acts::tests::read_out).collect();
         assert_eq!(
             lines,
             [
                 "Autumn beds asks: Which dot?",
-                "Or none",
-                "Rake: the user did not answer in 5m, decide now",
+                "Rake: no answer in 5m, the Nucleus decides",
                 "Autumn beds is blocked: no seeds",
-                "Blocked: no seeds",
-                "An idea is assigned to you",
-                "Autumn beds: water them",
+                "beds is blocked: no seeds",
+                "Assigned beds",
             ]
         );
+        assert_eq!(shown.acts.len(), 1);
     }
 
     #[test]
@@ -965,17 +911,10 @@ mod tests {
             Role::User,
             "[nucli] tab 1234abcd (Rake): done. See it with `nucli read 1234abcd`.\n[nucli] idea soil: the user answered question bed: The north one\nand the pond",
         );
-        assert_eq!(
-            texts(&event),
-            vec![
-                ((0, 0), "Rake: done".to_string()),
-                ((1, 0), "The north one".to_string()),
-                ((2, 0), "and the pond".to_string())
-            ]
-        );
-        let from = Spot { offset: 6, ..Spot::default() };
+        assert_eq!(texts(&event), vec![((0, 0), "The north one".to_string()), ((1, 0), "and the pond".to_string())]);
+        let from = Spot { offset: 4, ..Spot::default() };
         let to = Spot { line: 1, offset: 3, ..Spot::default() };
-        assert_eq!(copied(&[event], &HashMap::new(), from, to), "done\nThe");
+        assert_eq!(copied(&[event], &HashMap::new(), from, to), "north one\nand");
         let reply = Message::new(Role::User, "In reply to question: Which bed? on idea soil\n\n> old\nThe north one");
         assert_eq!(texts(&reply), vec![((0, 0), "old".to_string()), ((1, 0), "The north one".to_string())]);
         let typed = Message::new(Role::User, "In reply to your note\n\nyes");

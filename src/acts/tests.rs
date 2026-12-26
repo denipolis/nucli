@@ -201,3 +201,13 @@ fn reads_a_reply_on_a_card() {
         assert_eq!(from_user(typed), (vec![], typed.to_string()));
     }
 }
+
+pub(crate) fn read_out(report: &Report) -> String {
+    let pieces = line(std::slice::from_ref(&report.act), Outcome::Done);
+    let word = |piece| match piece {
+        Piece::Words(words) => words,
+        Piece::Name(Subject::Idea(id, title)) => title.unwrap_or(id),
+        Piece::Name(_) => report.title.clone().unwrap_or_default(),
+    };
+    pieces.into_iter().map(word).collect()
+}

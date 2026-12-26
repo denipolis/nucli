@@ -13,7 +13,6 @@ use crate::session::{Activity, Session};
 use crate::theme::Theme;
 use crate::{icons, motion, ui};
 
-const BIG: f32 = 2.15;
 const CORNER: f32 = 1.85;
 const INSIDE: f32 = 10.0;
 const HANG: f32 = 11.0;
@@ -144,10 +143,6 @@ impl Session {
         let running = fresh || self.activity == Activity::Working;
         kept.into_iter().map(|(at, emoji)| react::aim(&turns, at, emoji, running)).collect()
     }
-}
-
-pub fn big(emoji: &'static str, look: &Look) -> Div {
-    react::glyph(emoji, px((look.paint.size * BIG).round()))
 }
 
 fn outside(look: &Look) -> Pixels {

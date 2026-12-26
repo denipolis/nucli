@@ -6,8 +6,8 @@ use gpui::{
     Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
-use super::Look;
-use crate::acts::{self, Act, Names, Open, Outcome, Piece};
+use super::{Look, react_view};
+use crate::acts::{self, Act, Names, Open, Outcome, Piece, Report, Subject};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
 use crate::{icons, spinner, ui};
@@ -96,7 +96,7 @@ pub fn link(element: Stateful<Div>, open: Open, full: &str, look: &Look) -> Stat
         })
 }
 
-fn name(id: String, subject: &acts::Subject, color: Hsla, look: &Look) -> AnyElement {
+fn name(id: String, subject: &Subject, color: Hsla, look: &Look) -> AnyElement {
     let (title, open) = look.known.names.find(subject);
     let shown = acts::short(&title);
     let cut = shown != title;
@@ -115,6 +115,9 @@ fn sentence(id: &str, pieces: &[Piece], failed: bool, look: &Look) -> Div {
     };
     div().flex().min_w_0().overflow_hidden().whitespace_nowrap().text_color(words).children(
         pieces.iter().enumerate().map(|(at, piece)| match piece {
+            Piece::Words(words) if at > 0 && at + 1 == pieces.len() => {
+                div().min_w_0().truncate().child(words.clone()).into_any_element()
+            }
             Piece::Words(words) => div().flex_none().child(words.clone()).into_any_element(),
             Piece::Name(subject) => name(format!("{id}-name-{at}"), subject, named, look),
         }),
@@ -127,6 +130,7 @@ fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
         icons::QUESTION | icons::WARNING | icons::REVIEW => theme.yellow,
         icons::CLOSE | icons::CROSS | icons::TRASH | icons::EYE_CLOSED => theme.muted,
         icons::EYE => theme.faint,
+        icons::LIMITS => theme.orange,
         _ => theme.blue,
     }
 }
@@ -292,13 +296,23 @@ pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
         .child(item(&id, act.icon, &line, Outcome::Done, look))
 }
 
-pub fn by_user(acts: &[Act], index: usize, look: &Look) -> Div {
+pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Look) -> Div {
     let rows = acts.iter().enumerate().map(|(at, act)| said(act, format!("chat-deed-{index}-{at}"), look));
-    div()
-        .w_full()
-        .px(px(14.0))
-        .pt(px(10.0))
-        .flex()
-        .justify_end()
-        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_start().children(rows))
+    let column = div().min_w_0().flex().flex_col().items_start().children(rows);
+    let column = if marked { react_view::corner(column, true, index, look) } else { column };
+    div().w_full().px(px(14.0)).pt(gap).flex().justify_end().child(div().max_w(relative(0.8)).min_w_0().child(column))
+}
+
+pub fn reports(reports: &[Report], index: usize, gap: Pixels, look: &Look) -> Div {
+    let rows = reports.iter().enumerate().map(|(at, report)| {
+        let mut act = report.act.clone();
+        if let Some(title) = &report.title
+            && look.known.names.find(&act.subject).1.is_none()
+        {
+            act.subject = Subject::Named(title.clone());
+        }
+        said(&act, format!("chat-report-{index}-{at}"), look)
+    });
+    let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
+    div().w_full().px(px(14.0)).pt(gap).child(column)
 }
