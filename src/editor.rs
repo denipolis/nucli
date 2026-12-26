@@ -1271,12 +1271,19 @@ impl Editor {
         .detach();
     }
 
+    fn downloaded(&self) -> bool {
+        self.full.starts_with(crate::paths::cache_dir().join("remote"))
+    }
+
+    pub fn media_here(&self) -> bool {
+        matches!(self.content, Content::Image | Content::Video) && (!self.backend.is_remote() || self.downloaded())
+    }
+
     fn fetch_image(&mut self, cx: &mut Context<Self>) {
         let Ok((Backend::Remote { key, root }, path)) = source(&self.backend, &self.path, cx) else {
             return;
         };
-        let cache = crate::paths::cache_dir().join("remote");
-        if self.full.starts_with(&cache) {
+        if self.downloaded() {
             return;
         }
         let fetched = crate::uplink::files::download_media(key, &root, &path, u64::MAX, cx);

@@ -1399,10 +1399,10 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
     let button = |id: &'static str, glyph: &'static str| {
         div().id(id).px(px(5.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
     };
-    let media = is_media(data);
+    let (media, here) = (is_media(data), data.media_here());
     let sends = data.commit.is_none()
         && match media {
-            true => !crate::markup::open::targets(view, cx).is_empty(),
+            true => here && !crate::markup::open::targets(view, cx).is_empty(),
             false => {
                 content != Content::Missing
                     && view
@@ -1448,7 +1448,7 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
                     .on_click(move |_, _, cx| next.update(cx, |editor, cx| editor.jump_change(true, cx))),
             )
         })
-        .when(media, |this| {
+        .when(here, |this| {
             let key = crate::commands::key_for("mark_up", cx);
             this.child(labelled("file-mark-up", icons::EDIT, "Mark up", &key).on_click(
                 cx.listener(move |view, _, window, cx| crate::markup::open::mark_file(view, &marked, window, cx)),

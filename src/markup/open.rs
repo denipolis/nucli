@@ -167,7 +167,7 @@ fn shown_media(view: &WorkspaceView, cx: &gpui::App) -> Option<Entity<Editor>> {
         return None;
     }
     let editor = crate::file_view::active_editor(view, cx)?;
-    crate::file_view::is_media(editor.read(cx)).then_some(editor)
+    editor.read(cx).media_here().then_some(editor)
 }
 
 pub fn mark_file(
@@ -249,6 +249,9 @@ pub fn send_file(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context
 
 pub fn layer(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let (markup, pose) = view.markup_kept.follow(view.markup.as_ref(), |old, new| old == new, window, cx)?;
+    if !pose.open && markup.read(cx).plays() {
+        return None;
+    }
     let page = pose.place(div().size_full().child(markup), px(0.0));
     let page = div().absolute().top_0().left_0().size_full().occlude().child(page);
     Some(pose.veil(page).into_any_element())

@@ -114,6 +114,10 @@ pub struct MarkupView {
 impl EventEmitter<MarkupEvent> for MarkupView {}
 
 impl MarkupView {
+    pub fn plays(&self) -> bool {
+        self.film.is_some()
+    }
+
     pub fn new(draft: Draft, start: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| {
             let Some(film) = &mut view.film else { return };
