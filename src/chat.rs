@@ -18,7 +18,7 @@ use nucli_core::working::{Working, tool_phrase};
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::hover_card::{self, Act, Build, HoverCard, Preview, Spot};
 use crate::markup::export::Made;
-use crate::messages::{Call, Command, Message, NOTE, Role, bare, command, is_note, plain, unnoted};
+use crate::messages::{Call, Command, Message, NOTE, Role, assignment, bare, command, is_note, plain, unnoted};
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session};
 use crate::settings::{ChatSend, ChatSettings};
@@ -370,6 +370,7 @@ pub struct Chat {
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
     notes: Notes,
+    assigned: Option<String>,
     pub unsent: Option<&'static str>,
     taken: Option<(Option<crate::uplink::wire::Key>, Sent)>,
     rewound: Option<Message>,
@@ -540,11 +541,16 @@ fn recall_step(
     }
 }
 
-fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
+fn whole(text: String, task: Option<&str>) -> String {
+    task.filter(|task| unnoted(task).trim() == text.trim()).map_or(text, String::from)
+}
+
+fn restored(rows: &[String], messages: &[Message], task: Option<&str>) -> Option<String> {
     let shown = squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›']));
     let shown = shown.split(&squash(NOTE)).next().unwrap_or_default().to_string();
     let sent = messages.iter().rev().filter(|message| message.role == Role::User && !shown.is_empty());
-    sent.map(Message::written).find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
+    let mut sent = sent.map(|message| whole(message.written(), task));
+    sent.find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
 }
 
 fn pi_prints(command: &str) -> bool {
@@ -648,7 +654,18 @@ impl Chat {
         self.outgoing.iter().rev().map(|sent| sent.text.as_str()).chain(taken.map(|message| &*message.text))
     }
 
+    pub fn kept_draft(&self) -> Option<String> {
+        let draft = Some(self.draft.clone()).filter(|draft| !draft.trim().is_empty())?;
+        Some(match &self.assigned {
+            Some(line) if assignment(&draft).is_none() => format!("{draft}\n\n{line}"),
+            _ => draft,
+        })
+    }
+
     fn learn(&mut self, text: &str, attach: bool) -> String {
+        let parts = assignment(text);
+        self.assigned = parts.as_ref().map(|(_, line)| line.to_string()).or(self.assigned.take());
+        let text = parts.as_ref().map_or(text, |(own, _)| own);
         let told = told(text);
         let mut lines: Vec<&str> = text.lines().filter(|line| !is_note(line)).collect();
         if attach {
@@ -1322,6 +1339,11 @@ impl Session {
         if !text.starts_with('!') {
             text = noted(&text, &self.chat.notes);
         }
+        if command(&text).is_none()
+            && let Some(line) = self.chat.assigned.take()
+        {
+            text = format!("{text}\n\n{line}");
+        }
         self.chat.reply = None;
         let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
         self.chat.unsent = None;
@@ -1913,7 +1935,8 @@ impl Session {
                 let Some((top, bottom)) = session.input_box(&lines).filter(|_| session.chat.mirror.is_none()) else {
                     return;
                 };
-                let Some(text) = restored(&lines[top + 1..bottom], &session.chat.messages) else { return };
+                let rows = &lines[top + 1..bottom];
+                let Some(text) = restored(rows, &session.chat.messages, session.task.as_deref()) else { return };
                 let sent = [Sent::new(&text)];
                 session.clear_prompt(&sent);
                 session.take_back(sent.into(), cx);
@@ -5626,10 +5649,10 @@ mod tests {
     fn finds_the_prompt_a_rewind_puts_back() {
         let messages = [Message::new(Role::User, "fix the\nlong bug"), Message::new(Role::Assistant, "done")];
         let rows = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(restored(&rows("> fix the\n  long bug"), &messages).as_deref(), Some("fix the\nlong bug"));
-        assert_eq!(restored(&rows("> "), &messages), None);
-        assert_eq!(restored(&rows("> done"), &messages), None);
-        assert_eq!(restored(&rows("> Auto mode: edits auto-approved"), &messages), None);
+        assert_eq!(restored(&rows("> fix the\n  long bug"), &messages, None).as_deref(), Some("fix the\nlong bug"));
+        assert_eq!(restored(&rows("> "), &messages, None), None);
+        assert_eq!(restored(&rows("> done"), &messages, None), None);
+        assert_eq!(restored(&rows("> Auto mode: edits auto-approved"), &messages, None), None);
     }
 
     #[test]

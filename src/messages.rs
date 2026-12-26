@@ -901,10 +901,19 @@ pub fn is_note(line: &str) -> bool {
     line.trim_start().starts_with(NOTE)
 }
 
+pub fn assignment(text: &str) -> Option<(String, &str)> {
+    let start = text.rfind("\n\n[nucli] idea ")?;
+    let line = text[start + 2..].lines().next()?;
+    let (_, told) = line.strip_prefix("[nucli] idea ")?.split_once(' ')?;
+    let own = format!("{}{}", &text[..start], &text[start + 2 + line.len()..]);
+    (told.starts_with("is assigned to you.") && !own.trim().is_empty()).then_some((own, line))
+}
+
 pub fn unnoted(text: &str) -> String {
+    let text = assignment(text).map_or_else(|| text.to_string(), |(own, _)| own);
     match text.contains(NOTE) {
         true => text.lines().filter(|line| !is_note(line)).collect::<Vec<_>>().join("\n").trim_end().to_string(),
-        false => text.to_string(),
+        false => text,
     }
 }
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use alacritty_terminal::term::TermMode;
 use gpui::Context;
 
-use super::{Chat, Sent, codex, image_words, squash, untag, without_images};
+use super::{Chat, Sent, codex, image_words, squash, untag, whole, without_images};
 use crate::messages::{Message, Role};
 use crate::session::{Activity, Session};
 
@@ -112,7 +112,7 @@ impl Session {
             Some((Some(_), _)) => return,
             Some((None, sent)) => sent.clone(),
             None if self.remote.is_some() => return,
-            None => Sent::new(untag(&last.written()).trim()),
+            None => Sent::new(untag(&whole(last.written(), self.task.as_deref())).trim()),
         };
         if sent.is_command() || !self.stands(&sent.typed()) {
             return;

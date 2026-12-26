@@ -695,6 +695,20 @@ mod move_tests {
     use super::*;
 
     #[test]
+    fn the_assignment_after_a_prompt_is_not_part_of_the_words_shown() {
+        use crate::messages::user_text;
+        for line in [assigned_line("beds", true), assigned_line("beds", false)] {
+            let (own, picture) = ("Water the beds\n\nTwice a week", "\n\n[Image #1]");
+            assert_eq!(user_text(&format!("{own}\n\n{line}")).as_deref(), Some(own));
+            assert_eq!(user_text(&format!("{own}\n\n{line}{picture}")), Some(format!("{own}{picture}")));
+            assert_eq!(user_text(&line).as_deref(), Some(line.as_str()));
+        }
+        for text in ["Why [nucli] idea beds is assigned to you.", "Look\n\n[nucli] idea beds is blocked: no seeds"] {
+            assert_eq!(user_text(text).as_deref(), Some(text));
+        }
+    }
+
+    #[test]
     fn explicit_summary_is_validated_and_question_options_survive() {
         let long = "x".repeat(ideas::SUMMARY_LIMIT + 1);
         assert!(validate_summary(&long).unwrap_err().contains("120"));

@@ -168,6 +168,23 @@ mod tests {
     }
 
     #[test]
+    fn the_assignment_of_an_idea_never_shows_and_goes_along_when_the_prompt_is_sent_again() {
+        let (own, line) = ("Water the beds\n\nTwice a week", "[nucli] idea beds is assigned to you. Report on it.");
+        let task = format!("{own}\n\n{line}");
+        let rows: Vec<String> = format!("> {task}").lines().map(String::from).collect();
+        let restored = super::super::restored(&rows, &[Message::new(Role::User, own)], Some(&task));
+        assert_eq!(restored.as_deref(), Some(task.as_str()));
+
+        let mut chat = Chat { draft: task.clone(), ..Chat::default() };
+        assert_eq!(chat.kept_draft().as_deref(), Some(task.as_str()));
+        assert_eq!(chat.learn(&task, true), own);
+        assert_eq!(chat.assigned.as_deref(), Some(line));
+        assert_eq!(chat.kept_draft().as_deref(), Some(task.as_str()));
+        chat.draft = own.into();
+        assert_eq!(chat.kept_draft().as_deref(), Some(task.as_str()));
+    }
+
+    #[test]
     fn the_note_of_a_marked_video_is_typed_but_never_shown() {
         let (path, note) = ("/tmp/a b/tour-marked.mp4", format!("{NOTE}0:06.0 long. 1 at 0:01.5."));
         let mut chat = Chat::default();

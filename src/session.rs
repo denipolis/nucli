@@ -655,7 +655,7 @@ impl Session {
             supervised: self.supervised,
             launched_by: self.launched_by.clone(),
             task: self.task.clone(),
-            draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
+            draft: self.chat.kept_draft(),
             worktree: self.worktree.clone(),
             model: self.model.clone(),
             effort: self.effort.as_ref().map(|started| effort_now(started, self.agent_info.as_ref())),
