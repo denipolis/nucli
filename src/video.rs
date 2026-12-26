@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Bounds, Pixels, RenderImage, Window};
+use image::RgbaImage;
 
 mod ffmpeg;
 #[cfg(target_os = "macos")]
 mod native;
 
 const EXTENSIONS: [&str; 4] = ["mp4", "mov", "m4v", "webm"];
-const LAST_FRAME: f64 = 0.1;
+pub const LAST_FRAME: f64 = 0.1;
 
 pub fn is_video(path: &Path) -> bool {
     let extension = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -69,6 +70,14 @@ fn native(path: &Path) -> Option<Box<dyn Clip>> {
 #[cfg(not(target_os = "macos"))]
 fn native(_: &Path) -> Option<Box<dyn Clip>> {
     None
+}
+
+pub fn stills(path: &Path, times: &[f64], longest: u32) -> Vec<Option<RgbaImage>> {
+    #[cfg(target_os = "macos")]
+    if let Some(stills) = native::stills(path, times, longest) {
+        return stills;
+    }
+    ffmpeg::stills(path, times, longest)
 }
 
 pub struct Player {

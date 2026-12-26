@@ -59,6 +59,9 @@ pub struct WorkspaceView {
     pub settings: Option<crate::settings_view::SettingsPage>,
     pub settings_left: Option<crate::settings_view::SettingsPage>,
     pub settings_fade: Fade,
+    pub markup: Option<Entity<crate::markup::view::MarkupView>>,
+    pub markup_kept: Kept<Entity<crate::markup::view::MarkupView>>,
+    pub markup_drafts: Vec<crate::markup::view::Draft>,
     pub pairing_fade: Fade,
     pub nucleus_strip: gpui::ScrollHandle,
     pub board: crate::board_view::Board,
@@ -270,6 +273,9 @@ impl WorkspaceView {
             settings: None,
             settings_left: None,
             settings_fade: Fade::new(motion::BASE),
+            markup: None,
+            markup_kept: Kept::new(motion::BASE),
+            markup_drafts: Vec::new(),
             pairing_fade: Fade::new(motion::BASE),
             nucleus_strip: Default::default(),
             board: crate::board_view::Board::new(search, cx),
@@ -323,6 +329,10 @@ impl WorkspaceView {
             crate::settings_view::focus(page, window, cx);
             return;
         }
+        if let Some(markup) = self.markup.clone() {
+            markup.update(cx, |markup, cx| markup.focus(window, cx));
+            return;
+        }
         if crate::nucleus::shown(self, cx) {
             if let Some(index) = self.state(cx).and_then(|state| state.nucleus.tabs.active_index()) {
                 self.nucleus_strip.scroll_to_item(index + 1);
@@ -363,6 +373,7 @@ impl WorkspaceView {
         }
         let id = self.workspace.clone();
         crate::settings_view::leave(self, cx);
+        crate::markup::open::leave(self, cx);
         store::store(cx).update(cx, |store, cx| store.select(&id, selected, cx));
         if let Some(path) = self.current_project_path(cx) {
             let path = path.clone();
@@ -549,6 +560,7 @@ impl Render for WorkspaceView {
             crate::docks_view::render(self, viewport, window, cx)
         };
         let settings = crate::settings_view::layer(self, window, cx);
+        let markup = crate::markup::open::layer(self, window, cx);
         let mut root = div()
             .id("workspace")
             .key_context("Workspace")
@@ -593,8 +605,17 @@ impl Render for WorkspaceView {
                 view.dismiss_popup(window, cx);
             }))
             .child(crate::titlebar::render(self, window, cx))
-            .children(tabs)
-            .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(tabs)
+                    .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
+                    .children(markup),
+            )
             .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, nucleus, cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {

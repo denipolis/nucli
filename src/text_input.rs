@@ -412,6 +412,10 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.text.len(), cx);
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.text.clear();
         self.undo.clear();

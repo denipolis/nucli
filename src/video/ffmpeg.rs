@@ -116,9 +116,9 @@ fn parse(text: &str) -> Option<Info> {
     })
 }
 
-fn scaled(details: Details) -> (u32, u32) {
+fn scaled(details: Details, longest: f64) -> (u32, u32) {
     let (width, height) = (details.width as f64, details.height as f64);
-    let scale = (LONGEST / width.max(height)).min(1.0);
+    let scale = (longest / width.max(height)).min(1.0);
     ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32)
 }
 
@@ -134,7 +134,7 @@ fn decode(path: &Path, from: f64, known: Option<Info>, notes: &SyncSender<Note>)
             info
         }
     };
-    let (width, height) = scaled(info.details);
+    let (width, height) = scaled(info.details, LONGEST);
     command.args(["-v", "error", "-nostdin", "-ss", &format!("{from:.3}")]);
     input(&mut command, path);
     command.args(["-map", "0:v:0", "-an", "-sn", "-vf", &format!("fps={},scale={width}:{height}", info.rate)]);
@@ -155,6 +155,20 @@ fn decode(path: &Path, from: f64, known: Option<Info>, notes: &SyncSender<Note>)
     let _ = child.kill();
     let _ = child.wait();
     Some(())
+}
+
+pub fn stills(path: &Path, times: &[f64], longest: u32) -> Vec<Option<image::RgbaImage>> {
+    let Some(info) = probe(path) else { return vec![None; times.len()] };
+    let (width, height) = scaled(info.details, longest as f64);
+    let still = |time: &f64| {
+        let mut command = command("ffmpeg")?;
+        command.args(["-v", "error", "-nostdin", "-ss", &format!("{time:.3}")]);
+        input(&mut command, path);
+        command.args(["-map", "0:v:0", "-an", "-sn", "-frames:v", "1", "-vf", &format!("scale={width}:{height}")]);
+        command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        image::RgbaImage::from_raw(width, height, command.output().ok()?.stdout)
+    };
+    times.iter().map(still).collect()
 }
 
 fn start(path: &Path, from: f64, known: Option<Info>) -> Receiver<Note> {
@@ -281,7 +295,7 @@ mod tests {
         let details = Details { width: 1080, height: 1920, duration: 12.5, sound: Sound::Unsupported };
         assert_eq!(info.details, details);
         assert!((info.rate - 29.97).abs() < 0.01);
-        assert_eq!(scaled(details), (720, 1280));
+        assert_eq!(scaled(details, LONGEST), (720, 1280));
         for wrong in
             ["", "{}", r#"{"streams":[{"codec_type":"video","width":0,"height":9}],"format":{"duration":"1"}}"#]
         {

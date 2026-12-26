@@ -225,6 +225,26 @@ fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> St
     out + &text[at..]
 }
 
+fn with_images(text: &str, olds: &[PathBuf], images: &str, message: &str) -> String {
+    let (gone, _): (Vec<_>, Vec<_>) = image_words(text).into_iter().partition(|(_, path)| olds.contains(path));
+    let mut out = match gone.split_first() {
+        Some((first, rest)) => {
+            let shift = |(range, path): &(std::ops::Range<usize>, PathBuf)| {
+                (range.start - first.0.end..range.end - first.0.end, path.clone())
+            };
+            let after = without_images(&text[first.0.end..], &rest.iter().map(shift).collect::<Vec<_>>());
+            format!("{}{images}{after}", &text[..first.0.start])
+        }
+        None if text.is_empty() || text.ends_with(char::is_whitespace) => format!("{text}{images}"),
+        None => format!("{text} {images}"),
+    };
+    let message = message.trim();
+    if !out.ends_with(char::is_whitespace) {
+        out.push(' ');
+    }
+    out + message
+}
+
 fn insert_word(composer: &mut TextInput, word: &str, cx: &mut Context<TextInput>) {
     let before = composer.text[..composer.cursor_offset()].chars().next_back();
     let gap = before.is_some_and(|before| !before.is_whitespace());
@@ -983,6 +1003,49 @@ impl Session {
         cx.notify();
     }
 
+    pub(crate) fn attached(&self, cx: &App) -> Vec<PathBuf> {
+        let text = self.chat.composer.as_ref().map(|composer| composer.read(cx).text.clone()).unwrap_or_default();
+        self.chat.attachments.iter().cloned().chain(image_words(&text).into_iter().map(|(_, path)| path)).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn place_marked(
+        &mut self,
+        olds: &[PathBuf],
+        files: Vec<PathBuf>,
+        message: &str,
+        send: bool,
+        aside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_chat(window, cx);
+        let composer = self.composer(cx);
+        let kept = aside.then(|| {
+            let text = composer.read(cx).text.clone();
+            let draft = self.chat.recall.take().map_or(text, |(_, draft)| draft);
+            self.chat.recall = Some((0, draft));
+            composer.update(cx, |composer, cx| composer.clear(cx));
+            (std::mem::take(&mut self.chat.attachments), self.chat.reply.take())
+        });
+        self.chat.attachments.retain(|attached| !olds.contains(attached));
+        let words: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
+        composer.update(cx, |composer, cx| {
+            let text = with_images(&composer.text, olds, &words.join(" "), message);
+            composer.set_text(&text, cx);
+            composer.move_to_end(cx);
+            cx.emit(InputEvent::Changed);
+        });
+        self.focus_view(window, cx);
+        if send {
+            self.send_chat(cx);
+        }
+        if let Some((attachments, reply)) = kept {
+            (self.chat.attachments, self.chat.reply) = (attachments, reply);
+        }
+        cx.notify();
+    }
+
     fn attach_project_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match self.remote {
             Some(_) => self.mention(&shell_word(&path), window, cx),
@@ -1329,7 +1392,7 @@ impl Session {
         queued
     }
 
-    fn chat_settings(&self, cx: &App) -> ChatSettings {
+    pub(crate) fn chat_settings(&self, cx: &App) -> ChatSettings {
         let store = crate::store::store(cx).read(cx);
         store
             .shower_of(&self.id)
@@ -3956,7 +4019,7 @@ fn status(
     Some((Status::Text(text), color))
 }
 
-fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
+pub(crate) fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate::theme::ItemColor) {
     let agents = &crate::settings::get(cx).agents;
     let own = session.profile.as_ref().filter(|_| session.remote.is_none());
     match own.and_then(|name| agents.iter().find(|agent| &agent.id == name)) {
@@ -4310,14 +4373,58 @@ fn attachment(
         .gap(px(6.0))
         .px(px(6.0))
         .max_w(px(260.0))
-        .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, None, cx))
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
         .map(|this| {
-            if crate::editor::is_image(path) {
-                this.pl_0()
-                    .child(img(path.to_path_buf()).flex_none().w(px(48.0)).h(px(36.0)).object_fit(ObjectFit::Cover))
+            if crate::markup::open::can_mark(path) {
+                let (group, marked) = (SharedString::from(format!("chat-thumbnail-{index}")), path.to_path_buf());
+                this.pl_0().child(
+                    div()
+                        .id(SharedString::from(format!("chat-mark-up-{index}")))
+                        .group(group.clone())
+                        .relative()
+                        .flex_none()
+                        .w(px(48.0))
+                        .h(px(36.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(crate::ui::tooltip("Mark up"))
+                        .map(|this| match crate::editor::is_image(path) {
+                            true => this.child(img(path.to_path_buf()).size_full().object_fit(ObjectFit::Cover)),
+                            false => this
+                                .bg(theme.hover)
+                                .text_color(color.map_or(theme.muted, |color| color.color(theme.dark)))
+                                .child(glyph),
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui::black().opacity(0.6))
+                                .text_color(gpui::white())
+                                .invisible()
+                                .group_hover(group, |style| style.visible())
+                                .child(icons::EDIT),
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.stop_propagation();
+                            let (session, path) = (cx.entity(), marked.clone());
+                            let Some(root) = window.root::<crate::window::WorkspaceView>().flatten() else { return };
+                            window.defer(cx, move |window, cx| {
+                                root.update(cx, |view, cx| {
+                                    crate::markup::open::open(view, path, Some(session), None, window, cx)
+                                })
+                            });
+                        })),
+                )
             } else {
                 this.child(
                     div()
@@ -4327,7 +4434,14 @@ fn attachment(
                 )
             }
         })
-        .child(div().min_w_0().truncate().child(label.unwrap_or(name)))
+        .child(
+            div()
+                .id(SharedString::from(format!("chat-attached-{index}")))
+                .min_w_0()
+                .truncate()
+                .tooltip(move |_, cx| crate::chat_preview::file(preview.clone(), None, None, cx))
+                .child(label.unwrap_or(name)),
+        )
         .child(
             div()
                 .id(SharedString::from(format!("chat-detach-{index}")))
@@ -5612,6 +5726,16 @@ mod tests {
         assert!(chat.outgoing.is_empty());
         assert_eq!(unquote("'/tmp/a b/it'\\''s.png'"), "/tmp/a b/it's.png");
         assert_eq!(unquote("/tmp/x.png"), "/tmp/x.png");
+    }
+
+    #[test]
+    fn marked_pictures_take_the_place_of_the_old_ones() {
+        let old = [PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.png")];
+        let marked = |text: &str, message: &str| with_images(text, &old, "/tmp/a-marked.png", message);
+        assert_eq!(marked("", "fix 1"), "/tmp/a-marked.png fix 1");
+        assert_eq!(marked("see /tmp/a.png here", "fix 1"), "see /tmp/a-marked.png here fix 1");
+        assert_eq!(marked("/tmp/c.png /tmp/a.png /tmp/b.png now", ""), "/tmp/c.png /tmp/a-marked.png now ");
+        assert_eq!(marked("look", " "), "look /tmp/a-marked.png ");
     }
 
     #[test]

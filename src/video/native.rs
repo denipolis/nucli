@@ -5,7 +5,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_av_foundation::*;
-use objc2_core_foundation::CGAffineTransform;
+use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::*;
 use objc2_core_media::CMTime;
 use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
@@ -47,17 +48,62 @@ fn upright(transform: CGAffineTransform) -> bool {
     transform.a == 1.0 && transform.b == 0.0 && transform.c == 0.0 && transform.d == 1.0
 }
 
+fn asset(path: &Path) -> Option<Retained<AVURLAsset>> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+    let forbid = NSNumber::new_usize(AVAssetReferenceRestrictions::ForbidAll.0);
+    unsafe {
+        let options =
+            NSDictionary::<NSString, AnyObject>::from_slices(&[AVURLAssetReferenceRestrictionsKey], &[forbid.as_ref()]);
+        Some(AVURLAsset::URLAssetWithURL_options(&url, Some(&options)))
+    }
+}
+
+fn pixels(still: &CGImage) -> Option<image::RgbaImage> {
+    let (width, height) = (CGImage::width(Some(still)), CGImage::height(Some(still)));
+    let mut pixels = image::RgbaImage::new(width as u32, height as u32);
+    let whole =
+        CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: width as f64, height: height as f64 } };
+    unsafe {
+        let colors = CGColorSpace::with_name(Some(kCGColorSpaceSRGB))?;
+        let context = CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            Some(&colors),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )?;
+        CGContext::draw_image(Some(&context), whole, Some(still));
+    }
+    Some(pixels)
+}
+
+#[allow(deprecated)]
+pub fn stills(path: &Path, times: &[f64], longest: u32) -> Option<Vec<Option<image::RgbaImage>>> {
+    let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&*asset(path)?) };
+    let side = longest as f64;
+    unsafe {
+        generator.setAppliesPreferredTrackTransform(true);
+        generator.setMaximumSize(CGSize { width: side, height: side });
+        let none = CMTime::with_seconds(0.0, SCALE);
+        generator.setRequestedTimeToleranceBefore(none);
+        generator.setRequestedTimeToleranceAfter(none);
+    }
+    let still = |time: &f64| {
+        let time = unsafe { CMTime::with_seconds(*time, SCALE) };
+        let still = unsafe { generator.copyCGImageAtTime_actualTime_error(time, std::ptr::null_mut()) };
+        pixels(&*still.ok()?)
+    };
+    let stills: Vec<_> = times.iter().map(still).collect();
+    stills.iter().any(Option::is_some).then_some(stills)
+}
+
 impl Clip {
     pub fn open(path: &Path) -> Option<Self> {
         let main = MainThreadMarker::new()?;
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let asset = asset(path)?;
         unsafe {
-            let forbid = NSNumber::new_usize(AVAssetReferenceRestrictions::ForbidAll.0);
-            let options = NSDictionary::<NSString, AnyObject>::from_slices(
-                &[AVURLAssetReferenceRestrictionsKey],
-                &[forbid.as_ref()],
-            );
-            let asset = AVURLAsset::URLAssetWithURL_options(&url, Some(&options));
             let item = AVPlayerItem::playerItemWithAsset(&asset, main);
             let output = output()?;
             item.addOutput(&output);

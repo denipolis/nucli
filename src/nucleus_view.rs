@@ -1030,11 +1030,15 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
             let editor = crate::file_view::editor_for(view, project, file, cx);
             let data = editor.read(cx);
             let fallback_focus = (!data.content.tracks_focus()).then(|| data.focus.clone());
+            let media = crate::file_view::is_media(data);
             div()
                 .id("nucleus-file-body")
                 .size_full()
+                .flex()
+                .flex_col()
                 .when_some(fallback_focus, |this, focus| this.track_focus(&focus))
-                .child(crate::file_view::body(&editor, cx))
+                .when(media, |this| this.child(crate::file_view::path_bar(view, &editor, cx)))
+                .child(div().flex_1().min_h_0().child(crate::file_view::body(&editor, cx)))
                 .into_any_element()
         }
         Tab::Project(path) => crate::overview::project(view, path, cx),

@@ -75,6 +75,15 @@ impl VideoView {
         }
     }
 
+    pub fn time(&self) -> f64 {
+        self.player.time()
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.player.pause();
+        cx.notify();
+    }
+
     fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.player.playing() {
             self.player.pause();

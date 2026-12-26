@@ -517,7 +517,20 @@ fn reference(editor: &Editor) -> String {
     }
 }
 
+fn chat_target(
+    view: &WorkspaceView,
+    project: &crate::store::Project,
+    cx: &App,
+) -> Option<Entity<crate::session::Session>> {
+    let store = view.store(cx);
+    let tabs = project.active_tab.iter().chain(&project.tabs);
+    tabs.filter_map(|id| store.session(id).cloned()).find(|session| session.read(cx).chat.capable)
+}
+
 pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if crate::nucleus::shown(view, cx) && crate::markup::open::send_file(view, window, cx) {
+        return;
+    }
     let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else { return };
     let store = view.store(cx);
     let quoted = project
@@ -534,14 +547,10 @@ pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
     if quoted.is_none() && reference.is_none() {
         return;
     }
-    let store = view.store(cx);
-    let target = project
-        .active_tab
-        .iter()
-        .chain(&project.tabs)
-        .filter_map(|id| store.session(id).cloned())
-        .find(|session| session.read(cx).chat.capable);
-    let Some(session) = target else { return };
+    if quoted.is_none() && crate::markup::open::send_file(view, window, cx) {
+        return;
+    }
+    let Some(session) = chat_target(view, &project, cx) else { return };
     let id = session.read(cx).id.clone();
     view.select(Some(Selected::Tab(id)), window, cx);
     session.update(cx, |session, cx| match (quoted, reference) {
@@ -615,6 +624,7 @@ fn open_as(
     cx: &mut Context<WorkspaceView>,
 ) {
     crate::settings_view::leave(view, cx);
+    crate::markup::open::leave(view, cx);
     if crate::nucleus::shown(view, cx) {
         let plain = open.plain();
         let editor = editor_in(view, project, relative, plain, cx);
@@ -1375,7 +1385,11 @@ fn crumbs(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
     elements
 }
 
-fn path_bar(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
+pub fn is_media(editor: &Editor) -> bool {
+    matches!(editor.content, Content::Image | Content::Video)
+}
+
+pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
     let theme = ui::theme(cx);
     let crumbs = crumbs(editor, cx);
     let data = editor.read(cx);
@@ -1385,6 +1399,23 @@ fn path_bar(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl In
     let button = |id: &'static str, glyph: &'static str| {
         div().id(id).px(px(5.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
     };
+    let media = is_media(data);
+    let sends = data.commit.is_none()
+        && match media {
+            true => !crate::markup::open::targets(view, cx).is_empty(),
+            false => {
+                content != Content::Missing
+                    && view
+                        .state(cx)
+                        .and_then(|state| state.current_project())
+                        .is_some_and(|project| chat_target(view, project, cx).is_some())
+            }
+        };
+    let labelled = |id: &'static str, glyph: &'static str, label: &'static str, key: &str| {
+        let tip = if key.is_empty() { label.to_string() } else { format!("{label} ({key})") };
+        button(id, glyph).flex().flex_none().gap(px(5.0)).tooltip(ui::tooltip(tip)).child(label)
+    };
+    let marked = editor.clone();
     let (previous, next) = (editor.clone(), editor.clone());
     let (default_app, reveal) = (full.clone(), full.clone());
     div()
@@ -1415,6 +1446,19 @@ fn path_bar(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> impl In
             .child(
                 button("change-next", icons::ARROW_DOWN)
                     .on_click(move |_, _, cx| next.update(cx, |editor, cx| editor.jump_change(true, cx))),
+            )
+        })
+        .when(media, |this| {
+            let key = crate::commands::key_for("mark_up", cx);
+            this.child(labelled("file-mark-up", icons::EDIT, "Mark up", &key).on_click(
+                cx.listener(move |view, _, window, cx| crate::markup::open::mark_file(view, &marked, window, cx)),
+            ))
+        })
+        .when(sends, |this| {
+            let key = crate::commands::key_for("add_to_chat", cx);
+            this.child(
+                labelled("file-send", icons::SEND, "Send to agent", &key)
+                    .on_click(cx.listener(|view, _, window, cx| add_to_chat(view, window, cx))),
             )
         })
         .when(content != Content::Missing && local, |this| {
@@ -1619,7 +1663,7 @@ fn group_view(
             open_dropped(view, &external_project, &external_group, paths.paths(), window, cx)
         }))
         .child(strip)
-        .child(path_bar(&editor, cx))
+        .child(path_bar(view, &editor, cx))
         .child(
             div()
                 .flex_1()

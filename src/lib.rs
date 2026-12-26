@@ -48,6 +48,7 @@ mod image_view;
 mod import;
 mod instance;
 mod limit;
+mod markup;
 mod menu;
 mod messages;
 mod models;

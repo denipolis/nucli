@@ -27,6 +27,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-shift-j` |
 | Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-e` |
 | Add the file or its selected lines, or a terminal's selected text, to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-l` |
+| Mark up the shown picture or video, or the last one attached to the chat | `mark_up` | `cmd-shift-m` | `ctrl-shift-m` |
 | Copy the shown agent tab's conversation as Markdown | `copy_chat` | | |
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |
 | Nucleus: start an empty conversation | `new_nucleus_conversation` | | |
@@ -61,6 +62,8 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Font bigger / smaller / reset | `font_bigger` … | `cmd-=` / `cmd--` / `cmd-0` | `ctrl-=` / `ctrl--` / `ctrl-0` |
 | Image zoom in / out / fit (focused image view) | `font_bigger` … | `cmd-=` / `cmd--` / `cmd-0` | `ctrl-=` / `ctrl--` / `ctrl-0` |
 | Play or pause, back / forward 5 seconds, sound on or off (focused video view, fixed keys) | | `space`, `left` / `right`, `m` | `space`, `left` / `right`, `m` |
+| Markup editor: tools / colors, undo / redo, message, send, close (fixed keys) | | `1` to `6` / `7` to `9`, `cmd-z` / `cmd-shift-z`, `tab` or any letter, `cmd-enter`, `escape` | `1` to `6` / `7` to `9`, `ctrl-z` / `ctrl-shift-z`, `tab` or any letter, `ctrl-enter`, `escape` |
+| Markup editor of a video: play or pause, back / forward 1 second (with `shift` 0.1 second) (fixed keys) | | `space`, `left` / `right` | `space`, `left` / `right` |
 | Clear terminal and scrollback | `clear` | `cmd-k` | `ctrl-shift-k` |
 | Find / next / previous | `find` / `find_next` / `find_previous` | `cmd-f` / `cmd-g` / `cmd-shift-g` | `ctrl-f` / `f3` / `shift-f3` |
 | Replace in the file view | `replace` | `cmd-r` | `ctrl-r` |
