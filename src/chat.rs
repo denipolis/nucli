@@ -9,7 +9,7 @@ use gpui::{
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use nucli_core::quoted::unquote;
 use nucli_core::react::{self, Reaction};
@@ -22,6 +22,7 @@ use crate::messages::{Call, Command, Message, NOTE, Role, bare, command, is_note
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session};
 use crate::settings::{ChatSend, ChatSettings};
+use crate::store::PROGRESS_DELAY;
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, spinner, ui};
 
@@ -4000,7 +4001,9 @@ fn status(
             Some(text) => Some((format!("{} {text}", spinner::MARK), theme.red)),
             None => return working.map(|working| (Status::Working(working), theme.accent)),
         },
-        _ if session.is_starting() => Some((format!("{} starting", spinner::MARK), theme.faint)),
+        _ if session.is_starting() && !session.chat.fresh() => {
+            Some((format!("{} starting", spinner::MARK), theme.faint))
+        }
         _ => None,
     }?;
     Some((Status::Text(text), color))
@@ -4015,14 +4018,26 @@ pub(crate) fn profile_glyph(session: &Session, cx: &App) -> (&'static str, crate
     }
 }
 
-fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement {
+fn caption(silent: Option<Duration>, text: gpui::Div, theme: &crate::theme::Theme) -> gpui::Div {
+    match silent {
+        Some(age) if age >= PROGRESS_DELAY => ui::loading("chat-starting", "Starting", theme),
+        Some(_) => text.invisible(),
+        None => text,
+    }
+}
+
+fn empty(session: &Session, theme: &crate::theme::Theme, window: &mut Window, cx: &mut App) -> AnyElement {
+    let silent = session.silent_for();
+    let scope = SharedString::from(format!("chat-caption-{}", session.id));
+    let born = crate::motion::changed(scope, if silent.is_some() { "starting" } else { "ready" }, window, cx);
+    let caption = |text| crate::motion::born(caption(silent, text, theme), born, crate::motion::BASE, px(0.0));
     let column = div().flex().flex_col().items_center().gap(px(4.0)).pb(px(24.0));
     if !session.nucleus {
         let (glyph, color) = profile_glyph(session, cx);
         return column
             .child(div().text_size(px(32.0)).line_height(px(40.0)).text_color(color.color(theme.dark)).child(glyph))
             .child(div().font_weight(FontWeight::BOLD).child(session.display_title()))
-            .child(div().text_color(theme.faint).child("what should it do?"))
+            .child(caption(div().text_color(theme.faint).child("what should it do?")))
             .into_any_element();
     }
     let hints: Vec<(String, &str)> =
@@ -4034,11 +4049,11 @@ fn empty(session: &Session, theme: &crate::theme::Theme, cx: &App) -> AnyElement
     column
         .child(div().text_size(px(40.0)).line_height(px(48.0)).text_color(theme.accent).child(icons::NUCLEUS))
         .child(div().font_weight(FontWeight::BOLD).child("every agent orbits here"))
-        .child(div().pt(px(10.0)).flex().gap(px(16.0)).text_color(theme.faint).children(
+        .child(div().pt(px(10.0)).child(caption(div().flex().gap(px(16.0)).text_color(theme.faint).children(
             hints.into_iter().map(|(key, text)| {
                 div().flex().gap(px(6.0)).child(div().text_color(theme.accent).child(key)).child(text)
             }),
-        ))
+        ))))
         .into_any_element()
 }
 
@@ -4941,7 +4956,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .child(agent)
             .into_any_element()
     } else if fresh {
-        empty(session, &theme, cx)
+        empty(session, &theme, window, cx)
     } else {
         div()
             .relative()
@@ -5262,6 +5277,35 @@ mod tests {
     use crate::chat_text::Inline;
 
     mod visual_replay;
+
+    struct Start(Option<Duration>);
+
+    impl gpui::Render for Start {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let theme = crate::theme::resolve("nucli-dark", true, &[]);
+            let text = div().child("what should it do?").debug_selector(|| "text".into());
+            let line = caption(self.0, text, &theme).into_any_element();
+            div().flex().flex_col().items_center().child(div().debug_selector(|| "line".into()).child(line))
+        }
+    }
+
+    #[gpui::test]
+    fn the_start_of_an_empty_chat_moves_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Start(None));
+        let mut shown = |silent: Option<u64>| {
+            view.update(cx, |start, cx| {
+                start.0 = silent.map(Duration::from_millis);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (cx.debug_bounds("line").unwrap().size.height, cx.debug_bounds("text").is_some())
+        };
+        let (height, _) = shown(None);
+        assert!(height > px(0.0));
+        assert_eq!(shown(Some(50)).0, height);
+        assert_eq!(shown(Some(300)), (height, false));
+        assert_eq!(shown(None), (height, true));
+    }
 
     #[test]
     fn finds_the_prompt_a_rewind_puts_back() {

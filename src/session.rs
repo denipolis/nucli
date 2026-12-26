@@ -7,6 +7,7 @@ use nucli_core::notice;
 
 use crate::agents::{self, AgentKind, AgentProfile, CacheTime, ShellProfile};
 use crate::settings;
+use crate::store::PROGRESS_DELAY;
 use crate::terminal::{self, Event, GridSize, Launch, Terminal};
 use crate::theme::ItemColor;
 use crate::ui;
@@ -293,6 +294,11 @@ impl Session {
                 }
             })
             .detach();
+            cx.spawn(async move |this: gpui::WeakEntity<Session>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(PROGRESS_DELAY).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
             let mut session = Session {
                 id,
                 kind,
@@ -550,13 +556,16 @@ impl Session {
         if self.is_running() { self.foreground.clone().unwrap_or_else(shell) } else { shell() }
     }
 
-    pub fn is_starting(&self) -> bool {
-        let age = self.started.elapsed().unwrap_or_default();
-        self.is_running()
+    pub fn silent_for(&self) -> Option<Duration> {
+        let silent = self.is_running()
             && self.subagent.is_none()
-            && age >= crate::store::PROGRESS_DELAY
-            && age < std::time::Duration::from_secs(15)
-            && self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire) == 0
+            && self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire) == 0;
+        let age = self.started.elapsed().unwrap_or_default();
+        Some(age).filter(|age| silent && *age < Duration::from_secs(15))
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.silent_for().is_some_and(|age| age >= PROGRESS_DELAY)
     }
 
     pub fn apply_look(&mut self, workspace: Option<&str>, cx: &App) {
