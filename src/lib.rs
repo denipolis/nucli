@@ -50,6 +50,8 @@ mod import;
 mod instance;
 mod limit;
 mod markup;
+#[cfg(test)]
+mod measured;
 mod memory_view;
 mod menu;
 mod messages;

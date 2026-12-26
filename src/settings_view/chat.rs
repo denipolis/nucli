@@ -84,6 +84,7 @@ mod tests {
     use gpui::{Context, InteractiveElement, IntoElement, Render, StatefulInteractiveElement, TestAppContext, Window};
 
     use super::*;
+    use crate::measured;
 
     struct Page(f32, ChatWidth);
 
@@ -95,7 +96,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .w(px(self.0))
-                .child(div().debug_selector(|| "sample".into()).child(frame(chat, (13.0, 20.0), &theme)));
+                .child(measured::mark("sample", div().child(frame(chat, (13.0, 20.0), &theme))));
             div().size_full().child(div().id("page").h_full().overflow_y_scroll().child(div().child(content)))
         }
     }
@@ -104,8 +105,9 @@ mod tests {
     fn the_sample_is_not_squeezed(cx: &mut TestAppContext) {
         for width in [300.0, 500.0, 738.0, 1100.0] {
             for share in [ChatWidth::Narrow, ChatWidth::Normal, ChatWidth::Wide, ChatWidth::Full] {
-                let (_, cx) = cx.add_window_view(|_, _| Page(width, share));
-                let height = cx.debug_bounds("sample").unwrap().size.height;
+                measured::clear();
+                cx.add_window_view(|_, _| Page(width, share));
+                let height = measured::size("sample").unwrap().height;
                 assert!(height < px(400.0), "{width} {share:?} {height:?}");
             }
         }

@@ -412,12 +412,13 @@ mod tests {
     use gpui::{Context, Render, TestAppContext};
 
     use super::*;
+    use crate::measured;
 
     struct Line(f32);
 
     impl Render for Line {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let part = |name: &'static str, width: f32| div().w(px(width)).debug_selector(|| name.into());
+            let part = |name: &'static str, width: f32| measured::mark(name, div().w(px(width)));
             let named = vec![
                 part("before", 40.0).flex_none().into_any_element(),
                 part("name", 100.0).min_w_0().into_any_element(),
@@ -442,12 +443,13 @@ mod tests {
         for (width, name, question) in
             [(700.0, 100.0, 500.0), (300.0, 100.0, 140.0), (160.0, 100.0, 0.0), (120.0, 60.0, 0.0)]
         {
+            measured::clear();
             view.update(cx, |line, cx| {
                 line.0 = width;
                 cx.notify();
             });
             cx.run_until_parked();
-            let mut shown = |part: &'static str| cx.debug_bounds(part).map(|bounds| f32::from(bounds.size.width));
+            let shown = |part| measured::size(part).map(|size| f32::from(size.width));
             assert_eq!((shown("name"), shown("question")), (Some(name), Some(question)), "{width}");
         }
     }

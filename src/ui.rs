@@ -114,8 +114,7 @@ impl Render for Tooltip {
         }
         let theme = theme(cx);
         let size = settings::here(cx).ui_font_size();
-        div()
-            .debug_selector(|| "tooltip".into())
+        let tip = div()
             .font_family(FONT)
             .text_size(px(size))
             .line_height(px(settings::here(cx).ui_line(1.5)))
@@ -125,9 +124,10 @@ impl Render for Tooltip {
             .border_color(theme.border)
             .text_color(theme.text)
             .child(self.0.clone())
-            .child(crate::spinner::cover())
-            .appear("tooltip-appear", motion::FAST, px(0.0))
-            .into_any_element()
+            .child(crate::spinner::cover());
+        #[cfg(test)]
+        let tip = crate::measured::mark("tooltip", tip);
+        tip.appear("tooltip-appear", motion::FAST, px(0.0)).into_any_element()
     }
 }
 
@@ -241,9 +241,10 @@ mod tests {
     fn shown(cx: &mut VisualTestContext) -> bool {
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
+        crate::measured::clear();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        cx.debug_bounds("tooltip").is_some()
+        crate::measured::size("tooltip").is_some()
     }
 
     #[gpui::test]

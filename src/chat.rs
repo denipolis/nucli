@@ -5613,6 +5613,7 @@ pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
 mod tests {
     use super::*;
     use crate::chat_text::Inline;
+    use crate::measured;
 
     mod visual_replay;
 
@@ -5621,9 +5622,9 @@ mod tests {
     impl gpui::Render for Start {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let theme = crate::theme::resolve("nucli-dark", true, &[]);
-            let text = div().child("what should it do?").debug_selector(|| "text".into());
+            let text = measured::mark("text", div().child("what should it do?"));
             let line = caption(self.0, text, &theme).into_any_element();
-            div().flex().flex_col().items_center().child(div().debug_selector(|| "line".into()).child(line))
+            div().flex().flex_col().items_center().child(measured::mark("line", div().child(line)))
         }
     }
 
@@ -5631,12 +5632,13 @@ mod tests {
     fn the_start_of_an_empty_chat_moves_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| Start(None));
         let mut shown = |silent: Option<u64>| {
+            measured::clear();
             view.update(cx, |start, cx| {
                 start.0 = silent.map(Duration::from_millis);
                 cx.notify();
             });
             cx.run_until_parked();
-            (cx.debug_bounds("line").unwrap().size.height, cx.debug_bounds("text").is_some())
+            (measured::size("line").unwrap().height, measured::size("text").is_some())
         };
         let (height, _) = shown(None);
         assert!(height > px(0.0));
