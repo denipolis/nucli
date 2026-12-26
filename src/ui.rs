@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, AppContext, Context, Div, ElementId, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyView, App, AppContext, Context, Div, ElementId, Entity, Global, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::motion::{self, Appear};
@@ -137,7 +137,18 @@ pub fn cache_line(info: Option<&crate::agent_info::AgentInfo>) -> Option<String>
 
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let (text, layer) = (text.into(), LAYER.get());
-    move |_, cx| cx.new(|_| Tooltip(text.clone(), layer)).into()
+    move |window, cx| {
+        let tip = cx.new(|_| Tooltip(text.clone(), layer));
+        cx.new(|_| BelowBar(tip, window.mouse_position().y + px(1.0))).into()
+    }
+}
+
+struct BelowBar(Entity<Tooltip>, Pixels);
+
+impl Render for BelowBar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().pt((crate::titlebar::height(cx) - self.1).max(px(0.0))).child(self.0.clone())
+    }
 }
 
 pub fn loading(id: impl Into<ElementId>, word: &'static str, theme: &Theme) -> Div {

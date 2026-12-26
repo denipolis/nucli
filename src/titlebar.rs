@@ -355,8 +355,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     if messages.is_empty() && running == 0 && view.status_fade.pose().is_none() {
         return line;
     }
-    let failed: Vec<String> =
-        agents.iter().filter(|row| row.status == Status::Failed).map(|row| row.session.read(cx).id.clone()).collect();
+    let failed = agents.iter().filter(|row| row.status == Status::Failed).count();
     let mut chip = div()
         .id("status")
         .occlude()
@@ -373,7 +372,20 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             view.status_open = !view.status_open;
             cx.stop_propagation();
             cx.notify();
-        }));
+        }))
+        .tooltip(ui::tooltip("List the agents"))
+        .when(failed > 0, |this| {
+            this.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_color(theme.red)
+                    .child(icons::CROSS)
+                    .child(format!("{failed} failed")),
+            )
+        });
     if let Some(message) = messages.last() {
         let others = messages.len() - 1;
         chip = chip
@@ -419,40 +431,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     if let Some(pose) = view.status_fade.pose() {
         chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, hidden, cx)));
     }
-    line.children(failed_chip(failed, &theme, cx)).child(chip)
-}
-
-fn failed_chip(
-    failed: Vec<String>,
-    theme: &crate::theme::Theme,
-    cx: &mut Context<WorkspaceView>,
-) -> Option<AnyElement> {
-    let count = failed.len();
-    let first = failed.into_iter().next()?;
-    Some(
-        div()
-            .id("status-failed")
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.0))
-            .h_full()
-            .px(px(8.0))
-            .text_color(theme.red)
-            .hover(|style| style.bg(theme.hover))
-            .child(icons::CROSS)
-            .child(format!("{count} failed"))
-            .tooltip(ui::tooltip(if count == 1 { "Show the agent an error stopped" } else { "List the failed agents" }))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.status_open = count > 1;
-                if count == 1 {
-                    open_agent(view, &first, window, cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element(),
-    )
+    line.child(chip)
 }
 
 fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
@@ -638,6 +617,10 @@ fn menu_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     row
 }
 
+pub fn height(cx: &App) -> Pixels {
+    px(settings::here(cx).ui_line(2.4))
+}
+
 pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let _layer = ui::within(ui::Layer::Dialog);
     let theme = ui::theme(cx);
@@ -648,7 +631,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .is_some_and(|key| crate::uplink::uplink(cx).is_none_or(|uplink| !uplink.read(cx).links.contains_key(&key)));
     let name = view.state(cx).map(|state| state.title()).unwrap_or_default();
     let name = if offline { format!("{name} · offline") } else { name };
-    let height = px(settings::here(cx).ui_line(2.4));
+    let height = height(cx);
     let client_decorated = matches!(window.window_decorations(), gpui::Decorations::Client { .. });
     let settings = settings::here(cx);
     let shows = |part: &str| !settings.titlebar_hidden.iter().any(|hidden| hidden == part);
@@ -795,14 +778,6 @@ mod tests {
     }
 
     #[test]
-    fn a_line_goes_on_until_the_last_subagent_of_its_agent() {
-        let depths = [0, 1, 2, 1, 0, 0, 1];
-        let lines: Vec<_> = (0..depths.len()).map(|index| branches(&depths, index)).collect();
-        assert_eq!(lines[..4], [vec![true], vec![true, true], vec![true, false, false], vec![false, false]]);
-        assert_eq!(lines[4..], [vec![false], vec![true], vec![false, false]]);
-    }
-
-    #[test]
     fn agents_sort_by_status_and_keep_their_subagents() {
         let rows = vec![
             row("quiet", Status::Idle, 0, true),
@@ -817,5 +792,13 @@ mod tests {
         ];
         assert_eq!(titles(rows), ["asks", "retries", "done", "parent", "child", "working", "quiet"]);
         assert!(titles(vec![row("old", Status::Idle, 0, false)]).is_empty());
+    }
+
+    #[test]
+    fn a_line_goes_on_until_the_last_subagent_of_its_agent() {
+        let depths = [0, 1, 2, 1, 0, 0, 1];
+        let lines: Vec<_> = (0..depths.len()).map(|index| branches(&depths, index)).collect();
+        assert_eq!(lines[..4], [vec![true], vec![true, true], vec![true, false, false], vec![false, false]]);
+        assert_eq!(lines[4..], [vec![false], vec![true], vec![false, false]]);
     }
 }
