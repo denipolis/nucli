@@ -53,9 +53,17 @@ Settings > Nucleus, All workspaces, group **Shared workspaces**:
 
 `studio` asks like Uplink asks when a device connects: "Personal on macbook wants to connect with Shop", with `allow` and `deny`. The question waits until it is answered, also after a restart, and shows as a waiting mark in the table of `studio` as well. A refusal removes the mark on `macbook` and says so there once. Asking again needs a new click.
 
+The question shows in two places, and the first answer counts:
+
+- on `studio` itself,
+- in the remote window of `Shop` on every paired computer that has control on `studio`, so also on `macbook`. This is the way for a computer without a screen, such as a container that is reached only over Uplink. A click on the clock in the table opens this window with the question.
+
+Why control is enough: a device with control can already type into every shared terminal there, start agents and change files, so the yes gives its user nothing new. A device that may only watch does not see the question. A window on `studio` then says once which computer gave the yes, and the table there shows the mark, where it can be removed.
+
 Details:
 
-- The yes is given at the computer itself. A remote window cannot give it, and no `nucli` command sets a mark or answers this question.
+- The yes is a click of a person. No `nucli` command sets a mark or answers this question, at home or with `-w`, and the question is not an idea, a note or a card of an agent, so no Nucleus sees it or can answer it. The remote window sends the click as a request of its own, which `studio` accepts only from a device with control.
+- Limit: when the same person gives both, the second yes protects against a wrong click and against agents, not against someone who sits at `macbook`. `studio` trusts Nucli on `macbook` that a person clicked, as it does for everything typed in a remote window. An agent that is allowed to move the mouse could click it, there as in the table at home.
 - Each computer saves its own marks in `state.json`, by the key of the other computer and the ID of the workspace, so a new name changes nothing. They are not in `settings.json`: Nucli reloads that file while it runs, so an agent that edits files could connect workspaces by itself. `state.json` is read only at the start, and the running app writes over it.
 - A connection never exceeds Uplink. A project or tab that is excluded from sharing stays invisible, also to a workspace on the same computer. A workspace that is excluded as a whole is not in the table of the other computer.
 - Uplink proves which computer calls. Which of its workspaces calls is what that computer says, and it keeps its own marks.
@@ -145,7 +153,7 @@ nucli note shop --workspace shop            the live card beside the chat
 ## What today's code already gives
 
 - Uplink sends every paired computer the tabs, statuses, projects, ideas with their history, notes and reviews of the shared workspaces, in both directions over one connection. The table, the card and most of the reading need no new data.
-- `nucli` is one function that takes words and returns text. Over Uplink it needs one new request that carries these words.
+- `nucli` is one function that takes words and returns text. Over Uplink it needs one new request that carries these words, and a second one for the click that gives the yes.
 - All `[nucli]` lines are typed at one place, where the turn of a guest can be marked.
 
 What has to change first:
@@ -156,11 +164,11 @@ What has to change first:
 
 ## Order of building
 
-1. **See.** The table with the yes on the other computer, `nucli workspaces`, `-w` on the reading commands, the card, the last known state when offline, and the two refusals above. Useful alone: "what is going on on studio?" gets an answer.
+1. **See.** The table with the yes on the other computer, also from its remote window, `nucli workspaces`, `-w` on the reading commands, the card, the last known state when offline, and the two refusals above. Useful alone: "what is going on on studio?" gets an answer.
 2. **Ask.** `talk` and `reply`, the marked turn, the three rounds, ideas marked with a talk, results sent by Nucli, waiting answers. Work there now gets done through its Nucleus.
 3. **Everything else.** `-w` on the commands that change something, the instructions added there, reports to the guest.
 
-Each step is released alone. Until step 3 is released, the text above the table says what a mark gives. The phone needs nothing for step 1.
+Each step is released alone. Until step 3 is released, the text above the table says what a mark gives. The phone needs nothing for step 1 and does not show the question.
 
 ## Tried
 
