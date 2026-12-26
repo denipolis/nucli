@@ -107,13 +107,12 @@ pub(super) fn queue(lines: &[String]) -> Option<Vec<String>> {
             }
             _ if section => {
                 if let Some(text) = line.trim_start().strip_prefix("↳ ") {
-                    entries.push(super::words(text));
+                    entries.push(super::squash(text));
                 } else if let Some(text) = line.strip_prefix("    ")
                     && !text.ends_with(" edit last queued message")
                     && let Some(entry) = entries.last_mut()
                 {
-                    entry.push(' ');
-                    entry.push_str(&super::words(text));
+                    entry.push_str(&super::squash(text));
                 } else if !line.trim().is_empty() && !(entries.is_empty() && line.starts_with(char::is_whitespace)) {
                     section = false;
                 }
@@ -133,8 +132,7 @@ pub(super) fn draft(lines: &[String]) -> Option<String> {
     let continued = lines[prompt + 1..].iter().take_while(|line| {
         line.starts_with(char::is_whitespace) && !line.trim().is_empty() && !crate::strip::is_rule(line)
     });
-    let draft = std::iter::once(first).chain(continued.map(|line| line.trim())).collect::<Vec<_>>().join(" ");
-    Some(super::words(&draft))
+    Some(std::iter::once(first).chain(continued.map(String::as_str)).map(super::squash).collect())
 }
 
 pub(super) fn receipt<'a>(sent: &str, line: &'a str) -> Option<Result<(), &'a str>> {

@@ -171,6 +171,10 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
 fn said(text: &str) -> String {
     let text = words(text);
     let bangs = text.len() - text.trim_start_matches('!').len();
@@ -454,7 +458,6 @@ fn recall_step(
 }
 
 fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
-    let squash = |text: &str| text.split_whitespace().collect::<String>();
     let shown = squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›']));
     let shown = shown.split(&squash(NOTE)).next().unwrap_or_default().to_string();
     let sent = messages.iter().rev().filter(|message| message.role == Role::User && !shown.is_empty());
@@ -705,8 +708,13 @@ impl Chat {
                 *count = count.saturating_sub(1);
             }
         }
+        let shown = |sent: &Sent| {
+            let text = squash(&sent.typed());
+            let starts = |shown: &&String| shown.strip_suffix('…').is_some_and(|start| text.starts_with(start));
+            self.codex_queue.iter().find(starts).cloned().unwrap_or(text)
+        };
         for sent in self.outgoing.iter_mut().rev() {
-            let text = words(&sent.typed());
+            let text = shown(sent);
             if let Some(codex) = sent.codex.as_mut().filter(|codex| codex.queued) {
                 if let Some(count) = available.get_mut(text.as_str()).filter(|count| **count > 0) {
                     *count -= 1;
@@ -717,7 +725,7 @@ impl Chat {
             }
         }
         for sent in &mut self.outgoing {
-            let text = words(&sent.typed());
+            let text = shown(sent);
             if let Some(codex) =
                 sent.codex.as_mut().filter(|codex| !codex.queued && codex.dispatch.get() != Dispatch::Failed)
                 && let Some(count) = additions.get_mut(text.as_str()).filter(|count| **count > 0)
@@ -741,7 +749,7 @@ impl Chat {
         let index = self
             .outgoing
             .iter()
-            .position(|sent| sent.codex.as_ref().is_some_and(|codex| codex.queued) && words(&sent.typed()) == draft)?;
+            .position(|sent| sent.codex.as_ref().is_some_and(|codex| codex.queued) && squash(&sent.typed()) == draft)?;
         Some(self.outgoing.remove(index))
     }
 
@@ -1849,7 +1857,7 @@ impl Session {
         unsent.extend(recovered);
         if !unsent.is_empty() {
             if let Some(draft) = codex::draft(&self.chat.codex_screen)
-                && unsent.iter().any(|sent| words(&sent.typed()) == draft)
+                && unsent.iter().any(|sent| squash(&sent.typed()) == draft)
             {
                 self.terminal.write(&clear_input(&unsent));
             }
@@ -2074,6 +2082,7 @@ impl Session {
         } else {
             self.type_sent(sent, cx);
         }
+        self.scan_links(cx);
         cx.defer(|cx| crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx)));
         crate::uplink::chat::tell_waiting(self, cx);
     }
@@ -2082,7 +2091,6 @@ impl Session {
         if self.is_codex() {
             self.follow_codex_output(cx);
             self.chat.codex_screen = self.terminal.screen_lines();
-        self.scan_links(cx);
             if self.chat.outgoing.is_empty() {
                 self.chat.codex_queue = codex::queue(&self.chat.codex_screen).unwrap_or_default();
             }
@@ -5662,6 +5670,14 @@ mod tests {
         );
         assert_eq!(chat.recover_codex_draft(&returned).unwrap().text, text);
         assert!(chat.outgoing.is_empty());
+        for (text, rows) in [
+            ("'/tmp/work/pond walk.mp4'", "'/tmp/work/\n    pond walk.mp4'"),
+            ("/tmp/nucli-paste/gate.mp4\nlong note", "/tmp/nucli-\n    paste/gate.mp4\n    …"),
+        ] {
+            let mut chat = Chat { outgoing: vec![Sent::for_codex(text, true)], ..Chat::default() };
+            chat.codex_screen(screen(&format!("• Queued follow-up inputs\n  ↳ {rows}\n› Ask Codex to do anything")));
+            assert!(chat.outgoing[0].queued(), "{text}");
+        }
     }
 
     #[test]
