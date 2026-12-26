@@ -7,11 +7,13 @@ use gpui::{
 };
 use nucli_core::theme::Theme;
 
+use crate::haptic;
 use crate::home::Home;
 use crate::sheet::Run;
 
 const ACTION: f32 = 88.0;
 const FULL: f32 = 0.55;
+pub const REPLY: f32 = 56.0;
 
 pub struct Slide {
     id: SharedString,
@@ -81,6 +83,41 @@ impl Home {
                         .on_click(cx.listener(|home, _, _, cx| home.unslide(cx))),
                 )
             })
+    }
+
+    pub fn slid_by(&self, id: &str) -> f32 {
+        self.slide.as_ref().filter(|slide| slide.id == id).map_or(0.0, |slide| slide.offset)
+    }
+
+    pub fn nudged(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let delta = event.delta.pixel_delta(px(1.0));
+        if event.source != ScrollSource::Touch || delta.y != px(0.0) {
+            return false;
+        }
+        let from = self.slide.as_ref().filter(|slide| slide.id == id && slide.dragging).map(|slide| slide.offset);
+        let to = (from.unwrap_or_default() + f32::from(delta.x)).clamp(-REPLY * 1.4, 0.0);
+        let slide = Slide { id: id.to_string().into(), offset: to, dragging: true };
+        let done = match (event.touch_phase, from) {
+            (TouchPhase::Started, _) if delta.x < px(0.0) => {
+                self.slide = Some(slide);
+                false
+            }
+            (TouchPhase::Moved, Some(from)) => {
+                if from > -REPLY && to <= -REPLY {
+                    haptic::select();
+                }
+                self.slide = Some(slide);
+                false
+            }
+            (TouchPhase::Ended, Some(from)) => {
+                self.slide = None;
+                from <= -REPLY
+            }
+            _ => return false,
+        };
+        cx.stop_propagation();
+        cx.notify();
+        done
     }
 
     pub fn unslide(&mut self, cx: &mut Context<Self>) {

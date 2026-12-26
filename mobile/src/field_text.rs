@@ -83,10 +83,11 @@ impl Element for FieldText {
         let theme = ui::theme(window, cx);
         let (text, size) = (shown(&self.field, cx), font_size(window));
         let runs = runs(self.field.read(cx), &theme, window);
+        let most = if self.field.read(cx).fixed { usize::MAX } else { ROWS };
         let layout = window.request_measured_layout(style, move |known, space, window, _| {
             let width = available(known.width, space.width);
             let rows = TextLines::shape(text.clone(), &runs, size, width, line_height, window).rows();
-            Size { width: width.unwrap_or_default(), height: line_height * rows.clamp(1, ROWS) }
+            Size { width: width.unwrap_or_default(), height: line_height * rows.clamp(1, most) }
         });
         (layout, ())
     }
@@ -151,13 +152,16 @@ impl Element for FieldText {
     ) {
         let focus = self.field.read(cx).focus.clone();
         let focused = focus.is_focused(window);
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
+        let fixed = self.field.read(cx).fixed;
+        if !fixed {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if focused {
                 prepaint.selection.drain(..).for_each(|quad| window.paint_quad(quad));
             }
             prepaint.lines.paint(bounds.origin - prepaint.scroll, window, cx);
-            if let Some(caret) = prepaint.caret.take().filter(|_| focused) {
+            if let Some(caret) = prepaint.caret.take().filter(|_| focused && !fixed) {
                 window.paint_quad(caret);
             }
         });

@@ -4,12 +4,14 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use gpui::{Image, ImageFormat, ListAlignment, ListState, px};
+use nucli_core::acts::{self, Act, Event};
 use nucli_core::prompt;
 use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
 use nucli_core::strip;
 use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatRole, RemoteChat, RemoteSubagent};
 
 use crate::bubbles::command;
+use crate::runs;
 
 const STUCK: Duration = Duration::from_secs(6);
 
@@ -19,6 +21,8 @@ pub struct Shown {
     pub reactions: Vec<Reaction>,
     pub origin: Option<crate::viz_media::Origin>,
     pub pictures: Vec<(Arc<Image>, u32, u32)>,
+    pub acts: Vec<Act>,
+    pub event: Option<Event>,
 }
 
 pub struct Sent {
@@ -42,6 +46,8 @@ pub struct Chat {
     told: Vec<String>,
     pub placed: Placed,
     pub expanded: HashSet<usize>,
+    pub unfolded: HashSet<usize>,
+    pub unseen: usize,
     pub word: Option<(Option<u64>, String)>,
     pub mode: Option<String>,
     pub media: HashMap<String, crate::viz_media::MediaState>,
@@ -62,14 +68,19 @@ fn shown(mut message: ChatMessage, origin: Option<crate::viz_media::Origin>) -> 
         _ => react::take(&message.text),
     }
     .unwrap_or_else(|| (Vec::new(), message.text.clone()));
-    Shown { message, text, reactions, pictures, origin }
+    let acts = match &message.call {
+        Some(call) if call.server.is_none() => acts::read(&call.input, &call.output),
+        _ => Vec::new(),
+    };
+    let event = (message.role == ChatRole::User).then(|| acts::event(&text)).flatten();
+    Shown { message, text, reactions, pictures, origin, acts, event }
 }
 
-fn turn(shown: &Shown) -> Turn<'_> {
+pub fn turn(shown: &Shown) -> Turn<'_> {
     let speaker = match shown.message.role {
         ChatRole::Tool => Speaker::Other,
         _ if shown.message.error || shown.message.task.is_some() => Speaker::Other,
-        ChatRole::User if shown.text.starts_with("[nucli]") => Speaker::Event,
+        ChatRole::User if shown.event.as_ref().is_some_and(|event| event.acts.is_empty()) => Speaker::Event,
         ChatRole::User => Speaker::User,
         ChatRole::Assistant => Speaker::Agent,
     };
@@ -121,6 +132,7 @@ impl Chat {
 
     fn relist(&mut self, first: usize) {
         let count = self.rows();
+        let first = if first < self.shown().len() { runs::around(self.shown(), first).start } else { first };
         if let Some(list) = &self.list {
             let old = list.item_count();
             let first = first.min(old).min(count);
@@ -169,7 +181,7 @@ impl Chat {
             replace_messages(&mut self.agent_messages, agent.start, agent.messages, &origin);
         }
         if let Some(added) = chat.messages {
-            self.expanded.retain(|index| *index < chat.start);
+            let (old, away) = (self.messages.len(), self.away());
             if self.agent.is_none() {
                 first = first.min(chat.start.min(self.messages.len()));
             }
@@ -177,6 +189,12 @@ impl Chat {
             self.messages.extend(self.rewound.take());
             replace_messages(&mut self.messages, chat.start, added, &origin);
             let messages = &self.messages;
+            if away {
+                let news = messages.iter().skip(old).filter(|shown| shown.message.role == ChatRole::Assistant);
+                self.unseen += news.count();
+            }
+            self.expanded.retain(|index| *index < messages.len());
+            self.unfolded.retain(|index| *index < messages.len());
             for sent in self.sent.extract_if(.., |sent| {
                 let after = messages.iter().skip(sent.after);
                 let mut users = after.filter(|shown| shown.message.role == ChatRole::User);
@@ -201,10 +219,32 @@ impl Chat {
         }
     }
 
+    pub fn away(&self) -> bool {
+        self.list.as_ref().is_some_and(|list| list.is_scrolled_to_end() == Some(false))
+    }
+
+    pub fn latest(&mut self) {
+        self.unseen = 0;
+        if let Some(list) = &self.list {
+            list.scroll_to_end();
+        }
+    }
+
+    pub fn toggle(&mut self, index: usize, run: bool) {
+        let open = if run { &mut self.unfolded } else { &mut self.expanded };
+        if !open.remove(&index) {
+            open.insert(index);
+        }
+        if index < self.shown().len() {
+            self.remeasure(runs::around(self.shown(), index).start);
+        }
+    }
+
     pub fn show_agent(&mut self, agent: Option<String>) {
         self.agent = agent;
         self.agent_messages.clear();
         self.expanded.clear();
+        self.unfolded.clear();
         self.place();
         if let Some(list) = &self.list {
             list.reset(self.rows());
@@ -214,9 +254,7 @@ impl Chat {
     pub fn send(&mut self, text: &str) {
         self.sent.push(Sent { text: text.to_string(), after: self.messages.len(), at: Instant::now() });
         self.relist(self.messages.len());
-        if let Some(list) = &self.list {
-            list.scroll_to_end();
-        }
+        self.latest();
     }
 
     pub fn unsent(&self, index: usize) -> Option<&str> {

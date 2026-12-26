@@ -42,6 +42,7 @@ pub struct Field {
     reversed: bool,
     pub marked: Option<Range<usize>>,
     pub wrap: bool,
+    pub fixed: bool,
     pub lines: Option<TextLines>,
     pub bounds: Option<Bounds<Pixels>>,
     pub scroll: Point<Pixels>,
@@ -71,6 +72,7 @@ impl Field {
             reversed: false,
             marked: None,
             wrap: false,
+            fixed: false,
             lines: None,
             bounds: None,
             scroll: Point::default(),
@@ -120,6 +122,9 @@ impl Field {
     }
 
     fn insert(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if self.fixed {
+            return;
+        }
         let text = if self.wrap { text.to_string() } else { text.replace('\n', " ") };
         self.text.replace_range(range.clone(), &text);
         let end = range.start + text.len();
@@ -354,12 +359,12 @@ impl Field {
         let some = !self.selected.is_empty();
         let all = self.selected == (0..self.text.len());
         let items: [(&'static str, bool, fn(&mut Field, &mut Context<Field>)); 4] = [
-            ("Cut", some, |field, cx| {
+            ("Cut", some && !self.fixed, |field, cx| {
                 field.copy(cx);
                 field.change(field.selected.clone(), "", cx);
             }),
             ("Copy", some, |field, cx| field.copy(cx)),
-            ("Paste", true, |field, cx| field.paste_text(cx)),
+            ("Paste", !self.fixed, |field, cx| field.paste_text(cx)),
             ("Select all", !self.text.is_empty() && !all, |field, cx| field.select(0..field.text.len(), false, cx)),
         ];
         let bar = div()
@@ -422,12 +427,14 @@ impl Render for Field {
             .relative()
             .flex()
             .items_center()
-            .when(!self.wrap, |this| this.h(px(ui::ROW - 4.0)))
-            .when(self.wrap, |this| this.min_h(px(40.0)).py(px(8.0)))
-            .px(px(12.0))
-            .border_1()
-            .border_color(if focused { theme.accent } else { theme.border })
-            .bg(theme.surface)
+            .when(!self.fixed, |this| {
+                this.when(!self.wrap, |this| this.h(px(ui::ROW - 4.0)))
+                    .when(self.wrap, |this| this.min_h(px(40.0)).py(px(8.0)))
+                    .px(px(12.0))
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+                    .bg(theme.surface)
+            })
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|field, _, window, _| field.ready = field.focus.is_focused(window)))
             .on_key_down(cx.listener(Self::key_down))

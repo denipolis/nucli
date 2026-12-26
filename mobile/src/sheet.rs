@@ -14,6 +14,7 @@ use nucli_core::theme::{ItemColor, Theme};
 use nucli_core::uplink::protocol::RemoteLauncher;
 
 use crate::home::{Home, Screen};
+use crate::message_menu::React;
 use crate::{haptic, prefs, ui};
 
 const CLOSING: Duration = Duration::from_millis(200);
@@ -32,12 +33,15 @@ pub enum Item {
     Action { label: String, danger: bool, run: Run },
     Header(String),
     Colors { current: Option<ItemColor>, run: Paint },
+    Reactions { current: Option<&'static str>, run: React },
 }
 
 pub enum Sheet {
     Menu { title: String, items: Vec<Item> },
     Confirm { title: String, detail: String, button: String, run: Run },
     Ask { title: String, run: Answer },
+    Emoji { run: React },
+    Read,
     Places,
     Create,
 }
@@ -128,7 +132,10 @@ impl Home {
     }
 
     pub fn ask(&mut self, title: String, value: String, run: Answer, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |field, cx| field.set(value, cx));
+        self.input.update(cx, |field, cx| {
+            field.placeholder = "";
+            field.set(value, cx)
+        });
         self.show(Sheet::Ask { title, run }, cx);
         window.focus(&self.input.focus_handle(cx), cx);
     }
@@ -183,7 +190,7 @@ impl Home {
         let sheet = self.sheet.as_ref()?;
         let pulled = px(self.pulled);
         let far = window.viewport_size().height;
-        let panel = self.panel(sheet, bottom, theme, cx).track_focus(&self.sheet_focus);
+        let panel = self.panel(sheet, bottom, theme, cx).occlude().track_focus(&self.sheet_focus);
         let panel = panel.on_scroll(cx.listener(|home, event, window, cx| home.pull(event, window, cx)));
         let panel = panel.with_animation(("sheet", self.moves), ui::motion(), move |this, delta| {
             let height = if delta == 0.0 { far } else { HEIGHT.get() };
@@ -219,6 +226,8 @@ impl Home {
             Sheet::Menu { title, items } => (title.clone(), self.items(items, theme, cx)),
             Sheet::Places => ("Workspaces".into(), self.places_view(theme, cx)),
             Sheet::Create => ("New tab".into(), self.create_view(theme, cx)),
+            Sheet::Emoji { run } => ("React".into(), self.emoji_view(run, theme, cx)),
+            Sheet::Read => ("Select text".into(), self.read_view(theme)),
             Sheet::Confirm { title, detail, button, run } => {
                 let run = run.clone();
                 let sure = ui::primary("sheet-confirm", "", button.clone(), theme)
@@ -347,6 +356,7 @@ impl Home {
         for (index, item) in items.iter().enumerate() {
             list = match item {
                 Item::Header(text) => list.child(ui::section(text.clone(), theme)),
+                Item::Reactions { current, run } => list.child(self.reactions_row(*current, run, theme, cx)),
                 Item::Action { label, danger, run } => {
                     let run = run.clone();
                     list.child(

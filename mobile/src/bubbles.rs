@@ -8,20 +8,22 @@ use gpui::{
     ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage,
     StyledText, UnderlineStyle, Window, div, img, px, rems,
 };
+use nucli_core::acts::{self, Names};
 use nucli_core::icons;
 use nucli_core::markdown::{Block, alignments, block, cells, image_label, image_tags, marked, quoted};
 use nucli_core::react;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{ChatCall, ChatLink, ChatRole, ChatTaskKind};
+use nucli_core::uplink::protocol::{ChatLink, ChatRole, ChatTaskKind};
 
 use crate::chat::Shown;
-use crate::ui;
+use crate::{runs, ui};
 
 pub type Open = Rc<dyn Fn(ChatLink, &mut Window, &mut App)>;
 pub type Tap = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type Media<'a> = dyn Fn(bool, String, String, String) -> AnyElement + 'a;
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type Follow = Rc<dyn Fn(acts::Open, &mut Window, &mut App)>;
 
 const PICTURE: f32 = 220.0;
 const CELL: usize = 24;
@@ -199,7 +201,7 @@ pub fn markdown(
                         lines.insert(0, opening.to_string());
                         lines.push(line.to_string());
                     }
-                    body = body.child(code_block(std::mem::take(lines), theme));
+                    body = body.child(fenced(&id, opening, std::mem::take(lines), theme));
                 }
                 code = None;
             } else {
@@ -301,7 +303,40 @@ fn table(
         .into_any_element()
 }
 
-fn code_block(lines: Vec<String>, theme: &Theme) -> Div {
+fn fenced(id: &str, opening: &str, lines: Vec<String>, theme: &Theme) -> Div {
+    let language = opening.trim_start().trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("code");
+    let source = lines.join("\n");
+    let copy = div()
+        .id(SharedString::from(format!("{id}-copy")))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h_full()
+        .px(px(10.0))
+        .active(|style| style.bg(theme.hover))
+        .child(icons::COPY)
+        .child("Copy")
+        .on_click(move |_, _, cx| {
+            crate::haptic::success();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()));
+        });
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(32.0))
+        .pl(px(8.0))
+        .border_1()
+        .border_b_0()
+        .border_color(theme.border)
+        .text_size(ui::small())
+        .text_color(theme.faint)
+        .child(language.to_string())
+        .child(copy);
+    div().flex().flex_col().child(head).child(code_block(lines, theme))
+}
+
+pub fn code_block(lines: Vec<String>, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
@@ -338,44 +373,6 @@ pub fn command(text: &str) -> Option<&str> {
     (!name.is_empty() && !name.contains('/')).then_some(text)
 }
 
-fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
-    let theme = look.theme;
-    let detail = look.links.get(&call.detail).map_or_else(|| call.detail.clone(), label);
-    let (dot, color) = if live {
-        (spinner::MARK, theme.accent)
-    } else if call.failed {
-        (icons::DOT, theme.red)
-    } else {
-        (icons::DOT, theme.green)
-    };
-    let count = if call.count > 1 { format!(" ×{}", call.count) } else { String::new() };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .min_w_0()
-        .child(div().flex_none().text_color(color).child(spinner::text(dot)))
-        .child(div().flex_none().font_weight(FontWeight::BOLD).child(call.name.clone()))
-        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(if detail.is_empty() {
-            count
-        } else {
-            format!("({detail}){count}")
-        }))
-        .when(call.added > 0, |this| {
-            this.child(div().flex_none().text_color(theme.green).child(format!("+{}", call.added)))
-        })
-        .when(call.removed > 0, |this| {
-            this.child(div().flex_none().text_color(theme.red).child(format!("-{}", call.removed)))
-        })
-        .when(!call.diff.is_empty() || call.result.is_some(), |this| {
-            this.child(div().flex_none().text_color(theme.faint).child(if open {
-                icons::CHEVRON_DOWN
-            } else {
-                icons::CHEVRON_RIGHT
-            }))
-        })
-}
-
 const REACTION: f32 = 16.0;
 
 pub struct Look<'a> {
@@ -385,13 +382,20 @@ pub struct Look<'a> {
     pub media: &'a Media<'a>,
     pub visual_scale: f32,
     pub expand: Tap,
+    pub unfold: Tap,
+    pub files: Tap,
+    pub hold: Tap,
+    pub follow: Follow,
     pub agent: Pick,
     pub expanded: &'a HashSet<usize>,
+    pub unfolded: &'a HashSet<usize>,
+    pub names: &'a Names,
     pub working: bool,
     pub reaction: Option<&'static str>,
+    pub waiting: bool,
 }
 
-pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElement {
+pub fn bubble(index: usize, shown: &Shown, look: &Look) -> AnyElement {
     let theme = look.theme;
     let message = &shown.message;
     let id = format!("message-{index}");
@@ -422,29 +426,6 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
         }
         return row.into_any_element();
     }
-    if let Some(call) = &message.call {
-        let open = look.expanded.contains(&index);
-        let live = latest && look.working && call.result.is_none();
-        let expand = look.expand.clone();
-        let detail = open.then(|| {
-            let lines: Vec<String> = if call.diff.is_empty() {
-                call.result.clone().unwrap_or_default().lines().take(40).map(String::from).collect()
-            } else {
-                call.diff.clone()
-            };
-            code_block(lines, theme)
-        });
-        return div()
-            .id(SharedString::from(id))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .px(px(12.0))
-            .child(call_line(call, live, open, look))
-            .children(detail)
-            .on_click(move |_, window, cx| expand(index, window, cx))
-            .into_any_element();
-    }
     if shown.text.is_empty() && shown.pictures.is_empty() && !shown.reactions.is_empty() {
         return div()
             .flex()
@@ -453,11 +434,16 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
             .children(shown.reactions.iter().map(|reaction| react::glyph(reaction.emoji, px(REACTION))))
             .into_any_element();
     }
-    let own = message.role == ChatRole::User;
+    let mine = message.role == ChatRole::User;
     let reaction = look.reaction.map(|emoji| {
-        let place = div().absolute().child(react::glyph(emoji, px(REACTION)));
-        if own { place.bottom(px(-6.0)).left(px(-17.0)) } else { place.bottom(px(-12.0)).right(px(-4.0)) }
+        let glyph = react::glyph(emoji, px(REACTION)).when(look.waiting, |this| this.opacity(0.5));
+        let place = div().absolute().child(glyph);
+        if mine { place.bottom(px(-6.0)).left(px(-17.0)) } else { place.bottom(px(-12.0)).right(px(-4.0)) }
     });
+    if let Some(event) = &shown.event {
+        let said = |id: String, text: String, reaction| own(&id, &text, None, reaction, look);
+        return runs::event(index, event, look, reaction, said);
+    }
     match message.role {
         ChatRole::User => {
             if let Some(line) = command(&shown.text) {
@@ -487,34 +473,7 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
                     .children(output)
                     .into_any_element();
             }
-            let text = shown
-                .text
-                .lines()
-                .map(|line| quoted(line).map_or(line.to_string(), |quote| format!("> {quote}")))
-                .collect::<Vec<_>>()
-                .join("\n");
-            div()
-                .flex()
-                .justify_end()
-                .pl(px(40.0))
-                .pr(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .bg(theme.accent.opacity(0.14))
-                        .relative()
-                        .children(pictures(shown))
-                        .when(!text.trim().is_empty(), |this| {
-                            this.child(markdown(&id, &text, look.links, theme, &look.open, None, look.media))
-                        })
-                        .children(reaction),
-                )
-                .into_any_element()
+            own(&id, &shown.text, pictures(shown), reaction, look)
         }
         _ => div()
             .px(px(12.0))
@@ -545,7 +504,51 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
     }
 }
 
-pub fn pending(text: &str, sending: bool, theme: &Theme) -> AnyElement {
+fn brief(text: &str) -> String {
+    let quote: Vec<&str> = text.lines().map_while(quoted).collect();
+    let rest = text.lines().skip(quote.len());
+    let first = quote.iter().find(|line| !line.trim().is_empty() && !line.starts_with("```"));
+    let shown = match first {
+        Some(first) if quote.len() > 2 => vec![format!("> {first}"), format!("> +{} lines", quote.len() - 1)],
+        _ => quote.iter().map(|line| format!("> {line}")).collect(),
+    };
+    let rest = rest.map(|line| quoted(line).map_or(line.to_string(), |quote| format!("> {quote}")));
+    shown.into_iter().chain(rest).collect::<Vec<_>>().join("\n")
+}
+
+fn own(id: &str, text: &str, pictures: Option<Div>, reaction: Option<Div>, look: &Look) -> AnyElement {
+    let theme = look.theme;
+    let text = brief(text);
+    div()
+        .flex()
+        .justify_end()
+        .pl(px(40.0))
+        .pr(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .min_w_0()
+                .px(px(10.0))
+                .py(px(8.0))
+                .bg(theme.accent.opacity(0.14))
+                .relative()
+                .children(pictures)
+                .when(!text.trim().is_empty(), |this| {
+                    this.child(markdown(id, &text, look.links, theme, &look.open, None, look.media))
+                })
+                .children(reaction),
+        )
+        .into_any_element()
+}
+
+pub fn pending(index: usize, text: &str, sending: bool, look: &Look) -> AnyElement {
+    let theme = look.theme;
+    let taken = react::take(text);
+    let text = taken.as_ref().map_or(text, |(_, text)| text);
+    let emoji =
+        taken.iter().flat_map(|(reactions, _)| reactions).map(|reaction| react::glyph(reaction.emoji, px(REACTION)));
     div()
         .flex()
         .justify_end()
@@ -555,12 +558,17 @@ pub fn pending(text: &str, sending: bool, theme: &Theme) -> AnyElement {
             div()
                 .flex()
                 .gap(px(6.0))
+                .min_w_0()
                 .px(px(10.0))
                 .py(px(8.0))
                 .border_1()
                 .border_color(theme.border)
                 .text_color(theme.muted)
-                .child(div().flex_1().min_w_0().child(text.to_string()))
+                .children(emoji)
+                .when(!text.is_empty(), |this| {
+                    let id = format!("pending-{index}");
+                    this.child(markdown(&id, &brief(text), look.links, theme, &look.open, None, look.media))
+                })
                 .child(div().flex_none().map(|this| match sending {
                     true => this.text_color(theme.accent).child(spinner::loading("Sending")),
                     false => this.text_color(theme.faint).child(icons::CLOCK),
@@ -572,6 +580,12 @@ pub fn pending(text: &str, sending: bool, theme: &Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_quote_shows_its_first_line() {
+        assert_eq!(brief("> a\n> b\n\nyes"), "> a\n> b\n\nyes");
+        assert_eq!(brief("> ```\n> a\n> b\n> c\n\nyes\n> no"), "> a\n> +3 lines\n\nyes\n> no");
+    }
 
     #[test]
     fn mixed_report_renders_media_only_after_complete_assistant_fences() {

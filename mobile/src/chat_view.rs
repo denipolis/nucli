@@ -3,28 +3,34 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, ClipboardEntry, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+    AnyElement, App, ClipboardEntry, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, px,
 };
+use nucli_core::acts;
 use nucli_core::icons;
 use nucli_core::modes;
 use nucli_core::prompt::{self, Aside};
+use nucli_core::react;
 use nucli_core::retry;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{ChatLink, ChatRole, NucleusAction, RemoteProject, RemoteTab, Response, TabAction};
+use nucli_core::uplink::protocol::{
+    ChatLink, ChatRole, NucleusAction, RemoteNucleus, RemoteProject, RemoteTab, Response, TabAction,
+};
 use nucli_core::uplink::wire::Key;
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::bubbles::{self, Look};
-use crate::chat::Shown;
+use crate::chat::{Shown, turn};
+use crate::draft::Draft;
 use crate::home::{Home, Screen};
 use crate::mirror::Mirror;
 use crate::question::{self, Question};
 use crate::sheet::{self, Item, Sheet};
-use crate::ui;
+use crate::swipe::REPLY;
+use crate::{runs, ui};
 
 const CARD_KEYS: [(&str, &str); 6] =
     [("up", "↑"), ("down", "↓"), ("space", "space"), ("tab", "tab"), ("enter", icons::KEY_ENTER), ("escape", "esc")];
@@ -90,6 +96,46 @@ fn mode_menu(key: Key, tab: &str, cycle: &[String], now: &str) -> Sheet {
     Sheet::Menu { title: "Permission mode".into(), items: modes::choices(cycle, now).into_iter().map(item).collect() }
 }
 
+fn replying(
+    index: usize,
+    bubble: Div,
+    text: String,
+    weak: &WeakEntity<Home>,
+    slides: &Option<WeakEntity<Home>>,
+    theme: &Theme,
+    cx: &App,
+) -> Div {
+    let id = format!("reply-{index}");
+    let offset = slides.as_ref().and_then(|home| home.read_with(cx, |home, _| home.slid_by(&id)).ok()).unwrap_or(0.0);
+    let weak = weak.clone();
+    div()
+        .relative()
+        .on_scroll(move |event, window, cx| {
+            let _ = weak.update(cx, |home, cx| {
+                if home.nudged(&id, event, cx) {
+                    home.reply_to(text.clone(), window, cx);
+                }
+            });
+        })
+        .when(offset < 0.0, |this| {
+            let color = if offset <= -REPLY { theme.accent } else { theme.faint };
+            let glyph = div().text_color(color).opacity((-offset / REPLY).min(1.0)).child(icons::REPLY);
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(REPLY))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph),
+            )
+        })
+        .child(bubble.left(px(offset)))
+}
+
 impl Home {
     pub fn chat_screen(
         &mut self,
@@ -113,7 +159,13 @@ impl Home {
             .into_any_element()
     }
 
-    pub fn chat_body(&mut self, mirror: Entity<Mirror>, theme: &Theme, _: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn chat_body(
+        &mut self,
+        mirror: Entity<Mirror>,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (key, tab) = {
             let mirror = mirror.read(cx);
             (mirror.key, mirror.tab.clone())
@@ -136,6 +188,7 @@ impl Home {
             (chat.list(), back)
         });
         self.link.update(cx, |link, _| link.tell_waiting(key, &tab));
+        self.talk_to(key, &tab, cx);
         if let Some((text, why)) = unsent {
             mirror.update(cx, |mirror, cx| mirror.erase(&text, cx));
             self.talk.update(cx, |field, cx| {
@@ -156,7 +209,7 @@ impl Home {
         });
         let active = remote.as_ref().is_some_and(|remote| remote.running && remote.activity != Activity::Idle);
         let thought = doing.thought.clone().filter(|_| active);
-        let messages = self.messages(key, &tab, state, working, thought, cx);
+        let messages = self.messages(key, &tab, state, working, thought, control, window, cx);
         let chat = self.link.read(cx).chats.get(&(key, tab.clone()));
         let agent = chat.and_then(|chat| chat.agent.clone());
         let subagents = chat.filter(|chat| chat.agent.is_none()).map(|chat| chat.subagents.clone()).unwrap_or_default();
@@ -270,29 +323,54 @@ impl Home {
         state: gpui::ListState,
         working: bool,
         thought: Option<String>,
+        control: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let place = (key, tab.to_string());
         let weak = cx.entity().downgrade();
         let link = self.link.clone();
         let tab = tab.to_string();
         let open: bubbles::Open = {
-            let tab = tab.clone();
+            let (weak, tab) = (weak.clone(), tab.clone());
             Rc::new(move |target, window, cx| {
                 let _ = weak.update(cx, |home, cx| home.open_link(key, &tab, target, window, cx));
             })
         };
-        let expand: bubbles::Tap = {
+        let toggle = |run: bool| -> bubbles::Tap {
             let (link, tab) = (link.clone(), tab.clone());
             Rc::new(move |index, _, cx| {
                 link.update(cx, |link, cx| {
                     if let Some(chat) = link.chats.get_mut(&(key, tab.clone())) {
-                        if !chat.expanded.remove(&index) {
-                            chat.expanded.insert(index);
-                        }
-                        chat.remeasure(index);
+                        chat.toggle(index, run);
                     }
                     cx.notify();
                 })
+            })
+        };
+        let (expand, unfold) = (toggle(false), toggle(true));
+        let files: bubbles::Tap = {
+            let (weak, tab) = (weak.clone(), tab.clone());
+            Rc::new(move |index, window, cx| {
+                let _ = weak.update(cx, |home, cx| home.turn_files(key, &tab, index, window, cx));
+            })
+        };
+        let hold: bubbles::Tap = {
+            let (weak, tab) = (weak.clone(), tab.clone());
+            Rc::new(move |index, _, cx| {
+                let _ = weak.update(cx, |home, cx| home.message_menu(key, &tab, index, cx));
+            })
+        };
+        let (workspace, names) = self.names(key, &tab, cx);
+        let follow: bubbles::Follow = {
+            let weak = weak.clone();
+            Rc::new(move |target, window, cx| {
+                let _ = weak.update(cx, |home, cx| match target {
+                    acts::Open::Tab(tab) => home.open(key, tab, window, cx),
+                    acts::Open::Idea(idea) => {
+                        home.go(Screen::Idea { key, workspace: workspace.clone(), idea }, window, cx)
+                    }
+                });
             })
         };
         let agent: bubbles::Pick = {
@@ -305,57 +383,146 @@ impl Home {
             })
         };
         let link_entity = link.clone();
-        list(state, move |index, window, cx| {
+        let reacting = self.draft().map(|draft| draft.reacting.clone()).unwrap_or_default();
+        let slides = self.slide.is_some().then(|| cx.entity().downgrade());
+        let replies = control && self.link.read(cx).chats.get(&place).is_some_and(|chat| chat.agent.is_none());
+        let bottom = state.clone();
+        let list = list(state, move |index, window, cx| {
             let theme = ui::theme(window, cx);
             let link = link.read(cx);
             let Some(chat) = link.chats.get(&(key, tab.clone())) else { return div().into_any_element() };
             let shown = chat.shown();
-            let content = match shown.get(index) {
+            let item = shown.get(index);
+            let preview = crate::viz_media::Preview {
+                link: &link_entity,
+                origin: item.and_then(|item| item.origin.clone()),
+                media: &chat.media,
+                accent: theme.accent,
+            };
+            let media = |video, path, caption, id| preview.render(video, path, caption, id);
+            let waiting = reacting.get(&index).copied();
+            let look = Look {
+                theme: &theme,
+                links: &chat.links,
+                open: open.clone(),
+                media: &media,
+                visual_scale: (crate::prefs::get(cx).ui_font_size / 13.).max(1.),
+                expand: expand.clone(),
+                unfold: unfold.clone(),
+                files: files.clone(),
+                hold: hold.clone(),
+                follow: follow.clone(),
+                agent: agent.clone(),
+                expanded: &chat.expanded,
+                unfolded: &chat.unfolded,
+                names: &names,
+                reaction: waiting.or(chat.placed.shown.get(&index).copied()),
+                waiting: waiting.is_some(),
+                working,
+            };
+            let mut last = index;
+            let rows = item.is_some_and(|item| item.message.call.is_some() || item.event.is_some());
+            let content = match item {
                 Some(_) if chat.placed.hidden.contains(&index) => return div().into_any_element(),
+                Some(item) if item.message.call.is_some() => {
+                    let run = runs::around(shown, index);
+                    last = run.end - 1;
+                    let start = run.start;
+                    match runs::run(shown, run, &look).filter(|_| start == index) {
+                        Some(run) => run,
+                        None => return div().into_any_element(),
+                    }
+                }
                 Some(item) => {
-                    let preview = crate::viz_media::Preview {
-                        link: &link_entity,
-                        origin: item.origin.clone(),
-                        media: &chat.media,
-                        accent: theme.accent,
+                    let bubble = bubbles::bubble(index, item, &look);
+                    let said = item.message.task.is_none() && item.event.is_none();
+                    let footer = runs::turn_end(shown, index, working).then(|| {
+                        let edits = runs::edits(shown, index, &chat.changed);
+                        runs::footer(index, item.message.took, &edits, &look)
+                    });
+                    let held = hold.clone();
+                    let bubble = div()
+                        .relative()
+                        .child(bubble)
+                        .when(said, |this| this.child(ui::hold(move |_, window, cx| held(index, window, cx))));
+                    let bubble = match said && replies {
+                        true => replying(index, bubble, item.text.clone(), &weak, &slides, &theme, cx),
+                        false => bubble,
                     };
-                    let media = |video, path, caption, id| preview.render(video, path, caption, id);
-                    let look = Look {
-                        theme: &theme,
-                        links: &chat.links,
-                        open: open.clone(),
-                        media: &media,
-                        visual_scale: (crate::prefs::get(cx).ui_font_size / 13.).max(1.),
-                        expand: expand.clone(),
-                        agent: agent.clone(),
-                        expanded: &chat.expanded,
-                        reaction: chat.placed.shown.get(&index).copied(),
-                        working,
-                    };
-                    let latest = shown[index..].iter().all(|item| item.message.call.is_some());
-                    bubbles::bubble(index, item, latest, &look)
+                    div().child(bubble).children(footer.flatten()).into_any_element()
                 }
                 None => match chat.unsent(index - shown.len()) {
                     Some(text) => {
                         let sending = !working && index - shown.len() >= chat.waiting.len();
-                        bubbles::pending(text, sending, &theme)
+                        bubbles::pending(index, text, sending, &look)
                     }
                     None => div().into_any_element(),
                 },
             };
-            let thought = thought.clone().filter(|_| chat.agent.is_none() && index + 1 == shown.len());
+            let thought = thought.clone().filter(|_| chat.agent.is_none() && last + 1 == shown.len());
             div()
                 .when(index == 0, |this| this.pt(px(12.0)))
-                .pb(px(10.0))
+                .pb(px(if rows { 2.0 } else { 10.0 }))
                 .child(content)
                 .children(
                     thought.map(|text| div().px(px(12.0)).pt(px(10.0)).italic().text_color(theme.muted).child(text)),
                 )
                 .into_any_element()
         })
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+        .size_full();
+        let theme = ui::theme(window, cx);
+        let away = bottom.is_scrolled_to_end() == Some(false);
+        let unseen = self.link.update(cx, |link, _| {
+            let chat = link.chats.entry(place.clone()).or_default();
+            if !away {
+                chat.unseen = 0;
+            }
+            chat.unseen
+        });
+        let latest = away.then(|| {
+            div()
+                .id("latest")
+                .absolute()
+                .right(px(12.0))
+                .bottom(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(40.0))
+                .px(px(13.0))
+                .bg(theme.elevated)
+                .border_1()
+                .border_color(if unseen > 0 { theme.accent } else { theme.border })
+                .occlude()
+                .when(unseen > 0, |this| {
+                    this.child(div().text_size(ui::small()).child(ui::count(unseen, "new message")))
+                })
+                .child(div().text_color(theme.accent).child(icons::CHEVRON_DOWN))
+                .on_click(cx.listener(move |home, _, _, cx| {
+                    home.link.update(cx, |link, _| link.chats.entry(place.clone()).or_default().latest());
+                    cx.notify();
+                }))
+        });
+        div().relative().flex_1().min_h_0().child(list).children(latest).into_any_element()
+    }
+
+    fn names(&self, key: Key, tab: &str, cx: &Context<Self>) -> (String, acts::Names) {
+        let Some(online) = self.link.read(cx).online.get(&key) else { return Default::default() };
+        let catalog = &online.catalog;
+        let has = |nucleus: &RemoteNucleus| nucleus.tab.as_ref().is_some_and(|main| main.id == tab);
+        let own = catalog.workspaces.iter().find(|space| space.nucleus.as_ref().is_some_and(has));
+        let space = own.or_else(|| {
+            let place = &catalog.tab(tab)?.workspace;
+            catalog.workspaces.iter().find(|space| space.name == *place)
+        });
+        let nucleus = space.and_then(|space| space.nucleus.as_ref());
+        let ideas = nucleus.and_then(|nucleus| nucleus.ideas.as_ref()).into_iter().flatten();
+        let names = acts::Names {
+            nucleus: nucleus.and_then(|nucleus| nucleus.tab.as_ref()).map(|main| main.id.clone()),
+            tabs: catalog.tabs.iter().map(|tab| (tab.id.clone(), tab.title.clone())).collect(),
+            ideas: ideas.map(|idea| (idea.id.clone(), idea.title.clone(), idea.tab.clone())).collect(),
+        };
+        (space.map(|space| space.name.clone()).unwrap_or_default(), names)
     }
 
     fn asks(
@@ -396,7 +563,9 @@ impl Home {
         let attach_tab = tab.to_string();
         let running = remote.is_some_and(|remote| remote.running);
         let mode = remote.filter(|_| running).and_then(|remote| self.mode_chip(key, remote, theme, cx));
-        let ready = !self.talk.read(cx).value().trim().is_empty();
+        let bare = self.draft().is_none_or(Draft::bare);
+        let ready = !bare || !self.talk.read(cx).value().trim().is_empty();
+        let attached = self.attached_line(theme, cx);
         let row = div()
             .flex()
             .flex_none()
@@ -422,6 +591,7 @@ impl Home {
             .border_color(theme.border)
             .bg(theme.surface)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .children(attached)
             .child(row)
             .children(mode)
     }
@@ -445,20 +615,25 @@ impl Home {
             let mirror = mirror.read(cx);
             (mirror.key, mirror.tab.clone())
         };
-        let text = self.talk.read(cx).value().trim().to_string();
+        let typed = self.talk.read(cx).value().trim().to_string();
+        let mut draft = self.draft().cloned().unwrap_or_default();
+        let link = self.link.read(cx);
+        let state = link.online.get(&key).and_then(|online| online.catalog.tab(&tab));
+        let running = state.map(|tab| tab.running);
+        let working = state.is_some_and(|tab| tab.activity == Activity::Working);
+        let agent = state.and_then(|tab| tab.agent.clone()).unwrap_or_default();
+        let pending = link.chats.get(&(key, tab.clone())).is_some_and(|chat| !chat.sent.is_empty());
+        let turns: Vec<_> =
+            link.chats.get(&(key, tab.clone())).into_iter().flat_map(|chat| &chat.messages).map(turn).collect();
+        let text = draft.message(&typed, |index, emoji| react::aim(&turns, index, emoji, working));
+        drop(turns);
         if text.is_empty() {
             return;
         }
-        let link = self.link.read(cx);
-        let remote = link.online.get(&key).and_then(|online| online.catalog.tab(&tab));
-        let agent = remote.and_then(|remote| remote.agent.clone()).unwrap_or_default();
-        let running = remote.map(|remote| remote.running);
-        let pending = link.chats.get(&(key, tab.clone())).is_some_and(|chat| !chat.sent.is_empty());
         if let (Screen::Main, Some((_, workspace)), Some(false)) = (&self.screen, self.here(cx), running) {
             let action = NucleusAction::Restart { fresh: false, prompt: Some(text) };
             self.nucleus_act(key, &workspace, action, cx);
-            self.talk.update(cx, |field, cx| field.set("", cx));
-            return;
+            return self.sent(draft, cx);
         }
         match running {
             Some(true) => {}
@@ -487,7 +662,14 @@ impl Home {
             link.tell_waiting(key, &tab);
             cx.notify();
         });
-        self.talk.update(cx, |field, cx| field.set(rest.unwrap_or_default(), cx));
+        draft.text = rest.unwrap_or_default();
+        self.sent(draft, cx);
+    }
+
+    fn sent(&mut self, left: Draft, cx: &mut Context<Self>) {
+        self.talk.update(cx, |field, cx| field.set(left.text.clone(), cx));
+        self.change_draft(|draft| *draft = left, cx);
+        self.keep_draft(cx);
     }
 
     pub fn open_link(&mut self, key: Key, tab: &str, target: ChatLink, window: &mut Window, cx: &mut Context<Self>) {

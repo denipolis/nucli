@@ -17,6 +17,7 @@ use nucli_core::uplink::wire::{self, Key};
 
 use crate::agents::asking;
 use crate::board::Lane;
+use crate::draft::Drafts;
 use crate::field::{Field, FieldEvent};
 use crate::link::Link;
 use crate::menus::Clip;
@@ -117,6 +118,9 @@ pub struct Home {
     pub find: Entity<Field>,
     pub message: Entity<Field>,
     pub talk: Entity<Field>,
+    pub reader: Entity<Field>,
+    pub drafts: Drafts,
+    pub talking: Option<(Key, String)>,
     pub clip: Option<Clip>,
     pub toast: Option<(String, Instant)>,
     focus: FocusHandle,
@@ -155,6 +159,14 @@ impl Home {
         let talk = field("Message", Autocapitalize::Sentences, TextInputAction::Enter, cx);
         let find = field("Find a tab, project or workspace", Autocapitalize::None, TextInputAction::Search, cx);
         talk.update(cx, |field, _| field.wrap = true);
+        let reader = field("", Autocapitalize::None, TextInputAction::Done, cx);
+        reader.update(cx, |field, _| (field.wrap, field.fixed) = (true, true));
+        cx.observe_window_activation(window, |home, window, cx| {
+            if !window.is_window_active() {
+                home.keep_draft(cx);
+            }
+        })
+        .detach();
         cx.observe(&find, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&talk, window, |home, _, _: &FieldEvent, window, cx| home.send_chat(window, cx)).detach();
         cx.subscribe_in(&input, window, |home, _, _: &FieldEvent, window, cx| home.answer(window, cx)).detach();
@@ -222,6 +234,9 @@ impl Home {
             find,
             message,
             talk,
+            reader,
+            drafts: crate::draft::load(),
+            talking: None,
             clip: None,
             toast: None,
             focus: cx.focus_handle(),
@@ -740,6 +755,20 @@ impl Home {
                 (_, Some((key, workspace))) => self.new_tab(key, "", &workspace, rest != "shell", cx),
                 _ => {}
             },
+            "message" => {
+                if let (Some(mirror), Ok(index)) = (mirror, rest.parse()) {
+                    let (key, tab) = (mirror.read(cx).key, mirror.read(cx).tab.clone());
+                    self.message_menu(key, &tab, index, cx);
+                }
+            }
+            "react" => {
+                if let (Some((index, code)), true) = (rest.split_once(' '), self.talking.is_some()) {
+                    let found = nucli_core::react::search(code).first().map(|emoji| emoji.as_str());
+                    if let (Ok(index), Some(emoji)) = (index.parse(), found) {
+                        self.change_draft(|draft| draft.react(index, emoji), cx);
+                    }
+                }
+            }
             "say" if matches!(self.sheet, Some(Sheet::Ask { .. })) => {
                 self.input.update(cx, |field, cx| field.set(rest, cx));
                 self.answer(window, cx);
