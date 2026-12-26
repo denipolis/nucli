@@ -356,6 +356,11 @@ pub static SETTINGS: &[Setting] = &[
         .note("With their agent conversations")
         .words("restore session startup launch open again remember")
         .scope(Scope::Workspace),
+    Setting::new(Page::General, "Start", "continue_after_restart", "Continue cut work", Control::Switch)
+        .note("Tells agents a restart cut to go on")
+        .help("When Nucli quits, restarts or updates while an agent works, it types a message into its tab after the start, so the agent continues.")
+        .words("resume restart update interrupted agent turn go on auto")
+        .scope(Scope::Workspace),
     Setting::new(
         Page::General,
         "Start",

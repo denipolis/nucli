@@ -440,9 +440,10 @@ pub fn report(line: &str) -> Act {
         (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
     };
     let Some((id, title, rest)) = about_tab() else {
-        return match line.starts_with("Started ") {
-            true => mine(icons::ADD, "Started an agent"),
-            false => mine(icons::AGENT, brief(line)),
+        return match () {
+            _ if line.starts_with("Started ") => mine(icons::ADD, "Started an agent"),
+            _ if crate::resume::MESSAGE.ends_with(line) => mine(icons::RESTART, "Continued after a restart of Nucli"),
+            _ => mine(icons::AGENT, brief(line)),
         };
     };
     let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
@@ -459,6 +460,7 @@ pub fn report(line: &str) -> Act {
     };
     let icon = match () {
         _ if rest.contains("usage limit") || rest.starts_with("Usage limit") => icons::LIMITS,
+        _ if rest.starts_with("a restart cut its turn") => icons::RESTART,
         _ if rest.starts_with("exited") => icons::CLOSE,
         _ if rest.starts_with("the user did not answer") || rest.contains(" is waiting") => icons::QUESTION,
         _ if did.is_some() => icons::CHECK,

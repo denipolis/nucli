@@ -251,6 +251,7 @@ impl Store {
         target.nucleus.launch = Some(id.clone());
         target.nucleus.profile = Some(profile.id.clone());
         let saved = target.nucleus.saved.clone();
+        let cut = saved.as_ref().and_then(|tab| tab.cut);
         let legacy = saved.as_ref().and_then(|tab| {
             let name = tab.profile.as_ref()?;
             Some((profiles.iter().find(|profile| &profile.id == name)?.clone(), tab.conversation.clone()?))
@@ -276,6 +277,7 @@ impl Store {
                 spec.nucleus = true;
                 spec.model = model;
                 spec.prompt = prompt;
+                spec.cut = cut;
                 (continuity, spec, ready)
             }).await;
             let _ = this.update(cx, |store, cx| {
@@ -342,7 +344,7 @@ impl Store {
             if let Some(target) = self.workspace_mut(workspace) {
                 target.nucleus.saved = match fresh {
                     true => kept_for_fresh(tab),
-                    false => Some(tab),
+                    false => Some(SavedTab { cut: None, ..tab }),
                 };
             }
         } else if fresh && let Some(target) = self.workspace_mut(workspace) {
@@ -598,11 +600,12 @@ impl Store {
         let waiting = self.sessions.iter().fold(0u64, |sum, (id, session)| {
             let session = session.read(cx);
             let texts: Vec<String> = session.waiting().into_iter().map(|waiting| waiting.text).collect();
-            if session.remote.is_some() || session.inbox.is_empty() && texts.is_empty() {
+            let cut = session.cut_at().is_some();
+            if session.remote.is_some() || session.inbox.is_empty() && texts.is_empty() && !cut {
                 return sum;
             }
             let mut hasher = DefaultHasher::new();
-            (id, &session.inbox, texts).hash(&mut hasher);
+            (id, &session.inbox, texts, cut).hash(&mut hasher);
             sum.wrapping_add(hasher.finish())
         });
         if std::mem::replace(&mut self.waiting, waiting) != waiting {

@@ -168,10 +168,13 @@ impl Session {
 
     pub fn holds_inbox(&self) -> bool {
         let now = SystemTime::now();
-        self.limit.is_some_and(|limit| {
-            now < limit.reset + self.limit_grace
-                || self.ping.is_some_and(|ping| ping.reset == limit.reset && ping.tries > 0 && now < ping.at + RETRY)
-        })
+        self.cut.is_some()
+            || self.limit.is_some_and(|limit| {
+                now < limit.reset + self.limit_grace
+                    || self
+                        .ping
+                        .is_some_and(|ping| ping.reset == limit.reset && ping.tries > 0 && now < ping.at + RETRY)
+            })
     }
 
     fn autoping(&mut self, now: SystemTime, message: &str, cx: &mut Context<Self>) -> (Step, bool) {

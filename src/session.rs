@@ -54,6 +54,7 @@ pub struct Spec {
     pub idea_fork: bool,
     pub cache: Option<CacheTime>,
     pub model: Option<String>,
+    pub cut: Option<u64>,
 }
 
 pub struct Session {
@@ -112,6 +113,7 @@ pub struct Session {
     pub limit: Option<crate::limit::Limited>,
     pub limit_grace: std::time::Duration,
     pub ping: Option<crate::limit::Ping>,
+    pub cut: Option<crate::resume::Cut>,
     pub cache: Option<CacheTime>,
     pub heartbeat: Option<crate::heartbeat::Heartbeat>,
     pub chat: crate::chat::Chat,
@@ -234,6 +236,7 @@ impl Session {
             session.heartbeat = heartbeat;
             session.model = spec.model.clone();
             session.task = spec.prompt.clone();
+            session.cut = spec.cut.filter(|_| spec.resume).map(crate::resume::Cut::new);
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
                 crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some()
             });
@@ -345,6 +348,7 @@ impl Session {
                 limit: None,
                 limit_grace: nucli_core::chips::LIMIT_GRACE,
                 ping: None,
+                cut: None,
                 cache: None,
                 heartbeat: None,
                 label: None,
@@ -608,6 +612,7 @@ impl Session {
             model: self.model.clone(),
             replies: self.inbox.clone(),
             waiting: self.waiting(),
+            cut: self.cut_at(),
         }
     }
 
@@ -765,7 +770,7 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
     }
     let log = spec.profile.as_ref().map(crate::antigravity::log_arguments).unwrap_or_default();
     let own = |profile: &AgentProfile| [crate::pi::arguments(profile), crate::claude::arguments(profile)].concat();
-    let extra: Vec<String> = kind
+    let mut extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| {
             let skills = spec
@@ -785,6 +790,9 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         .chain(more.iter().cloned())
         .chain(prompt.into_iter().flatten())
         .collect();
+    if spec.cut.is_some() && kind == Some(AgentKind::Codex) && extra.iter().any(|argument| argument == "-c") {
+        extra.splice(0..0, ["-c".to_string(), "check_for_update_on_startup=false".to_string()]);
+    }
     let own_model = spec.model.is_none();
     let cache = spec.profile.as_ref().zip(spec.cache).and_then(|(profile, choice)| profile.cache_variable(choice));
     match (&spec.profile, spec.kind) {
@@ -923,6 +931,7 @@ mod tests {
             idea_fork: false,
             cache: None,
             model: Some("opus".into()),
+            cut: None,
         };
         let (_, args, _) = command(&spec, true, &[]);
         let line = args.last().unwrap();
@@ -971,6 +980,7 @@ mod tests {
                 idea_fork: false,
                 cache: started.then_some(CacheTime::ShortKept),
                 model: None,
+                cut: None,
             };
             let (_, _, env) = command(&spec, false, &[]);
             env.contains(&("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "5m".into()))
@@ -1009,6 +1019,7 @@ mod tests {
             idea_fork: false,
             cache: None,
             model: Some("model-name".into()),
+            cut: None,
         };
         let marker = "nucli_chat_visualization";
         for (agent, flag) in [
@@ -1039,6 +1050,14 @@ mod tests {
                 assert!(!args.join(" ").contains(flag));
             }
         }
+        spec.profile = Some(AgentProfile { executable: "codex".into(), ..Default::default() });
+        let asks = |spec: &Spec, visuals| {
+            !command(spec, visuals, &[]).1.join(" ").contains("check_for_update_on_startup=false")
+        };
+        assert!(asks(&spec, true));
+        spec.cut = Some(1);
+        assert!(!asks(&spec, true) && asks(&spec, false));
+        spec.cut = None;
         spec.profile = Some(AgentProfile { executable: "gemini".into(), ..Default::default() });
         for resume in [false, true] {
             spec.resume = resume;

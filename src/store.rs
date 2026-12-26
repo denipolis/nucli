@@ -1320,6 +1320,7 @@ impl Store {
                     spec.prompt = prompt;
                     draft = restored_draft;
                     spec.model = tab.model.clone();
+                    spec.cut = tab.cut;
                     spec
                 }
                 _ => {
@@ -1396,7 +1397,10 @@ impl Store {
             return;
         }
         let state = self.snapshot(true, cx);
-        let Some(file) = state.workspaces.into_iter().find(|file| file.id == workspace) else { return };
+        let Some(mut file) = state.workspaces.into_iter().find(|file| file.id == workspace) else { return };
+        if self.windows.len() > 1 {
+            file.forget_cuts();
+        }
         let ids: Vec<String> = self
             .workspace(workspace)
             .map(|workspace| {
@@ -1528,6 +1532,7 @@ pub fn spec(
         idea_fork: false,
         cache: None,
         model: None,
+        cut: None,
     }
 }
 

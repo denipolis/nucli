@@ -84,11 +84,12 @@ pub fn parse_line(format: Format, line: &str, parsed: &mut Parsed) {
                 || line.contains("compact_boundary")
                 || line.contains(EFFORT_SET)
                 || line.contains(MODEL_SET)
+                || line.contains("\"type\":\"user\"") && !line.contains("\"tool_result\"")
         }
         Format::Codex => !line.contains("\"function_call_output\"") && !line.contains("\"reasoning\""),
         Format::Pi => !line.contains("\"role\":\"toolResult\""),
         Format::Gemini => !line.starts_with("{\"$"),
-        Format::Antigravity => line.contains("\"PLANNER_RESPONSE\""),
+        Format::Antigravity => line.contains("\"PLANNER_RESPONSE\"") || line.contains("\"USER_INPUT\""),
     };
     if !wanted {
         return;
@@ -214,6 +215,9 @@ fn claude(json: &Value, parsed: &mut Parsed) {
     match json["type"].as_str().unwrap_or_default() {
         "assistant" => {
             let message = &json["message"];
+            if json["isApiErrorMessage"] == true || message["model"] != "<synthetic>" {
+                parsed.turn = Some(message["stop_reason"] == "tool_use");
+            }
             if let Some(model) = message["model"].as_str().filter(|model| !model.starts_with('<')) {
                 parsed.model = Some(model.to_string());
             }
@@ -246,6 +250,11 @@ fn claude(json: &Value, parsed: &mut Parsed) {
         "attachment" => claude_attachment(&json["attachment"], parsed),
         "user" if json["isMeta"] != true => {
             let text = text(&json["message"]["content"]);
+            if json["isCompactSummary"] != true
+                && !["<local-command", "<command-"].iter().any(|tag| text.starts_with(tag))
+            {
+                parsed.turn = Some(!crate::messages::marker(&text));
+            }
             if let Some((_, rest)) = text.split_once(EFFORT_SET) {
                 parsed.effort = rest.split([' ', ':']).next().filter(|level| !level.is_empty()).map(String::from);
             }
@@ -524,7 +533,9 @@ fn pi(json: &Value, parsed: &mut Parsed) {
                         parsed.skills = skills;
                     }
                 }
+                "user" => parsed.turn = Some(true),
                 "assistant" => {
+                    parsed.turn = Some(message["stopReason"] == "toolUse");
                     if let Some(model) = message["model"].as_str() {
                         parsed.model = Some(model.to_string());
                     }
@@ -588,6 +599,13 @@ fn gemini(json: &Value, parsed: &mut Parsed) {
 }
 
 fn antigravity(json: &Value, parsed: &mut Parsed) {
+    match json["type"].as_str() {
+        Some("USER_INPUT") => parsed.turn = Some(true),
+        Some("PLANNER_RESPONSE") => {
+            parsed.turn = Some(json["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty()));
+        }
+        _ => {}
+    }
     if json["type"] != "PLANNER_RESPONSE" {
         return;
     }
@@ -783,6 +801,41 @@ mod tests {
         assert_eq!(turn(&[started, complete, started]), Some(true));
         assert_eq!(turn(&[started, aborted]), Some(false));
         assert_eq!(parse(Format::Codex, &[started, complete, started, aborted]).turns, 2);
+    }
+
+    #[test]
+    fn tells_an_open_turn_from_a_finished_one() {
+        let claude = |lines: &[&str]| parse(Format::Claude, lines).turn;
+        let ask = r#"{"type":"user","message":{"role":"user","content":"Water the beds"}}"#;
+        let call = r#"{"type":"assistant","message":{"model":"claude-opus-5-6","stop_reason":"tool_use","usage":{}}}"#;
+        let done = r#"{"type":"assistant","message":{"model":"claude-opus-5-6","stop_reason":"end_turn","usage":{}}}"#;
+        let stop = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+        let slash = r#"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>"}}"#;
+        assert_eq!(claude(&[ask]), Some(true));
+        assert_eq!(claude(&[ask, call]), Some(true));
+        assert_eq!(claude(&[ask, call, done]), Some(false));
+        assert_eq!(claude(&[ask, call, stop]), Some(false));
+        assert_eq!(claude(&[ask, done, slash]), Some(false));
+
+        let pi = |lines: &[&str]| parse(Format::Pi, lines).turn;
+        let ask = r#"{"type":"message","message":{"role":"user","content":"Water the beds"}}"#;
+        let reply = |reason: &str| {
+            format!(r#"{{"type":"message","message":{{"role":"assistant","content":[],"stopReason":"{reason}"}}}}"#)
+        };
+        assert_eq!(pi(&[ask]), Some(true));
+        assert_eq!(pi(&[ask, &reply("toolUse")]), Some(true));
+        assert_eq!(pi(&[ask, &reply("toolUse"), &reply("stop")]), Some(false));
+        assert_eq!(pi(&[ask, &reply("aborted")]), Some(false));
+
+        let agy = |lines: &[&str]| parse(Format::Antigravity, lines).turn;
+        let ask = r#"{"type":"USER_INPUT","content":"<USER_REQUEST>Water the beds</USER_REQUEST>"}"#;
+        let call = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{}}]}"#;
+        let result = r#"{"type":"GENERIC","content":"grep \"USER_INPUT\""}"#;
+        let done = r#"{"type":"PLANNER_RESPONSE","content":"Done."}"#;
+        assert_eq!(agy(&[ask]), Some(true));
+        assert_eq!(agy(&[ask, call, result]), Some(true));
+        assert_eq!(agy(&[ask, call, result, done]), Some(false));
+        assert_eq!(agy(&[ask, done, result]), Some(false));
     }
 
     #[test]

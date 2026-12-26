@@ -91,7 +91,7 @@ impl Session {
         self.remote.is_none() && self.chat.holds()
     }
 
-    fn knows_transcript(&self) -> bool {
+    pub(crate) fn knows_transcript(&self) -> bool {
         let absent = || {
             let path = self.agent_info.as_ref().and_then(|info| info.transcript.as_ref());
             self.started.elapsed().is_ok_and(|age| age >= UNREAD) && path.is_none_or(|path| !path.exists())

@@ -78,6 +78,7 @@ mod programs;
 mod prompt;
 mod reactions;
 mod resize;
+mod resume;
 mod review;
 mod screen_model;
 mod search;

@@ -658,8 +658,11 @@ impl Log {
             return;
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
-        let parse_time =
-            if format == Format::Codex { crate::usage::parse_time_precise } else { crate::usage::parse_time };
+        let parse_time = if matches!(format, Format::Codex | Format::Pi) {
+            crate::usage::parse_time_precise
+        } else {
+            crate::usage::parse_time
+        };
         self.time = json["timestamp"].as_str().or(json["created_at"].as_str()).and_then(parse_time);
         match format {
             Format::Claude => claude(&json, self),

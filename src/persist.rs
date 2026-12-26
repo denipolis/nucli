@@ -131,6 +131,8 @@ pub struct SavedTab {
     pub replies: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
@@ -245,6 +247,14 @@ pub struct NucleusFile {
     pub ideas: Vec<crate::ideas::Idea>,
     #[serde(skip_serializing_if = "is_zero")]
     pub version: u32,
+}
+
+impl WorkspaceFile {
+    pub fn forget_cuts(&mut self) {
+        let projects = self.projects.iter_mut().chain([&mut self.scratch]);
+        let tabs = projects.flat_map(|project| project.tabs.iter_mut()).chain(&mut self.nucleus.tab);
+        tabs.for_each(|tab| tab.cut = None);
+    }
 }
 
 fn is_zero(value: &u32) -> bool {

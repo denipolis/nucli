@@ -433,6 +433,7 @@ impl Store {
                 store.settle(cx);
                 store.refresh_forks(cx);
                 store.autoping(cx);
+                store.go_on(cx);
                 store.heartbeat(cx);
                 store.remind(cx);
                 store.deliver(cx);

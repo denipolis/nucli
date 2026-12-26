@@ -889,6 +889,8 @@ mod tests {
             "[nucli] idea beds is blocked: no seeds",
             "[nucli] idea beds is assigned to you. Your last message of a turn is recorded as its result.",
             "[nucli] handoff 9a8b from idea beds: Autumn beds: water them",
+            crate::resume::MESSAGE,
+            "[nucli] tab 1234abcd (Rake): a restart cut its turn, Nucli told it to continue. See it with `nucli read 1234abcd`.",
         ];
         let shown = event(&told.join("\n")).unwrap();
         let lines: Vec<String> = shown.reports.iter().map(crate::acts::tests::read_out).collect();
@@ -900,6 +902,8 @@ mod tests {
                 "Autumn beds is blocked: no seeds",
                 "beds is blocked: no seeds",
                 "Assigned beds",
+                "Continued after a restart of Nucli",
+                "Rake: a restart cut its turn, Nucli told it to continue",
             ]
         );
         assert_eq!(shown.acts.len(), 1);
