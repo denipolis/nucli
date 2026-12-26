@@ -122,10 +122,11 @@ fn active<'a>(nucleus: &'a NucleusSettings) -> impl Iterator<Item = (&'static Sk
     SKILLS.iter().map(|skill| (skill, body(skill, nucleus))).filter(|(_, text)| !text.trim().is_empty())
 }
 
-pub fn core(workspace: &str, path: &str, nucleus: &NucleusSettings) -> String {
+pub fn core(workspace: &str, path: &str, memory: &Path, nucleus: &NucleusSettings) -> String {
     let list: Vec<String> = active(nucleus).map(|(skill, _)| format!("- `{}`: {}", skill.name, skill.when)).collect();
     render(CORE, nucleus)
         .replace("{path}", path)
+        .replace("{memory}", &memory.to_string_lossy())
         .replace("{skills}", &list.join("\n"))
         .replace("{workspace}", workspace)
 }
@@ -277,7 +278,7 @@ mod tests {
     }
 
     fn every_text(nucleus: &NucleusSettings) -> Vec<(String, String)> {
-        let mut texts = vec![("core".to_string(), core("Work", " Path.", nucleus))];
+        let mut texts = vec![("core".to_string(), core("Work", " Path.", Path::new("/memory"), nucleus))];
         texts.extend(active(nucleus).map(|(skill, text)| (skill.name.to_string(), text)));
         texts
     }
@@ -334,7 +335,12 @@ mod tests {
             for (name, text) in every_text(&nucleus) {
                 let label = format!("{name} {mask:b}");
                 assert!(!text.contains("{{") && !text.contains("}}"), "{label}");
-                assert!(!text.contains("{skills}") && !text.contains("{path}") && !text.contains("{workspace}"));
+                assert!(
+                    !text.contains("{skills}")
+                        && !text.contains("{path}")
+                        && !text.contains("{memory}")
+                        && !text.contains("{workspace}")
+                );
                 assert!(!text.contains("\n\n\n") && !text.starts_with('\n') && text.ends_with("\n"), "{label}");
                 assert!(!text.ends_with("\n\n") && !text.contains(" \n"), "{label}");
                 for (feature, forbidden) in [
@@ -351,7 +357,10 @@ mod tests {
                 }
             }
             assert_eq!(topic(REVIEW, &nucleus).is_some(), nucleus.on(Feature::Reviews));
-            assert_eq!(core("Work", "", &nucleus).contains("`nucli-review`"), nucleus.on(Feature::Reviews));
+            assert_eq!(
+                core("Work", "", Path::new("/memory"), &nucleus).contains("`nucli-review`"),
+                nucleus.on(Feature::Reviews)
+            );
             assert!(topic(START_AGENTS, &nucleus).is_some() && topic(AGENT_EVENTS, &nucleus).is_some());
         }
     }
@@ -377,8 +386,8 @@ mod tests {
     #[test]
     fn describes_every_skill_for_all_agents() {
         let nucleus = NucleusSettings::default();
-        let core = core("Work", "", &nucleus);
-        assert!(core.len() <= 4300, "{}", core.len());
+        let core = core("Work", "", Path::new("/memory"), &nucleus);
+        assert!(core.len() <= 5100, "{}", core.len());
         for (index, skill) in SKILLS.iter().enumerate() {
             let name = skill.name;
             assert!(name.starts_with(PREFIX) && name.len() <= 64, "{name}");

@@ -87,8 +87,8 @@ impl Heartbeat {
     }
 
     fn command(&self, conversation: String, model: String, effort: Option<String>) -> Option<Launch> {
-        let settings = crate::paths::cache_dir().join("heartbeat.json");
-        crate::paths::write_atomic(&settings, SETTINGS.as_bytes()).ok()?;
+        let nucleus = self.spec.nucleus.then_some(self.spec.cwd.as_path());
+        let settings = crate::claude::settings_file("heartbeat", SETTINGS, nucleus)?;
         let mut spec = self.spec.clone();
         let configured = spec.model.take().or_else(|| spec.profile.as_ref().map(|profile| profile.model.clone()));
         spec.model = Some(configured.filter(|own| own.starts_with(&model)).unwrap_or(model));
@@ -342,6 +342,23 @@ mod tests {
             assert!(command.contains(part), "{part} in {command}");
         }
         assert!(launch.env.iter().any(|(name, value)| name == "CLAUDE_CODE_PROMPT_CACHE_TTL" && value == "1h"));
+    }
+
+    #[test]
+    fn a_heartbeat_of_the_nucleus_names_the_same_memory_folder() {
+        let dir = std::env::temp_dir().join(format!("heartbeat-{}", uuid::Uuid::new_v4()));
+        let memory = crate::nucleus::memory::folder(&dir);
+        std::fs::create_dir_all(&memory).unwrap();
+        let mut beat = heartbeat(CacheTime::LongKept).unwrap();
+        (beat.spec.nucleus, beat.spec.cwd) = (true, dir.clone());
+        let command = beat.command("c-1".into(), "claude-opus-5-5".into(), None).unwrap().args.join(" ");
+        let name = format!("heartbeat-{}.json", dir.file_name().unwrap().to_string_lossy());
+        assert!(command.contains(&name), "{command}");
+        let settings = std::fs::read_to_string(crate::paths::cache_dir().join(name)).unwrap();
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["autoMemoryDirectory"], memory.to_string_lossy().as_ref());
+        assert_eq!(settings["disableAllHooks"], true);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

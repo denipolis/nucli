@@ -1,5 +1,6 @@
 mod conversation;
 pub mod handoff;
+pub mod memory;
 pub mod report;
 pub mod skills;
 pub mod visualization;
@@ -204,7 +205,7 @@ fn generated(workspace: &Workspace, nucleus: &NucleusSettings) -> String {
     let path = crate::session::nucli_path()
         .map(|path| format!(" If your shell does not find `nucli`, run it by its full path: `{path}`."))
         .unwrap_or_default();
-    skills::core(&workspace.name, &path, nucleus)
+    skills::core(&workspace.name, &path, &memory::folder(&folder(&workspace.id)), nucleus)
 }
 
 pub fn folder(workspace: &str) -> PathBuf {
@@ -216,8 +217,10 @@ pub(crate) fn prepare(
     kind: Option<agents::AgentKind>,
     text: &str,
     nucleus: &NucleusSettings,
+    profiles: &[AgentProfile],
 ) -> std::io::Result<()> {
-    skills::write(dir, kind, text, nucleus)
+    skills::write(dir, kind, text, nucleus)?;
+    memory::prepare(dir, profiles)
 }
 
 pub fn profiles(cx: &App) -> Vec<AgentProfile> {
@@ -256,6 +259,7 @@ impl Store {
             let name = tab.profile.as_ref()?;
             Some((profiles.iter().find(|profile| &profile.id == name)?.clone(), tab.conversation.clone()?))
         });
+        let allowed = Agents::of(target, settings::of(cx, workspace)).allowed;
         let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
         let text = brief(target, settings::of(cx, workspace));
@@ -270,9 +274,9 @@ impl Store {
                 let launch = continuity.plan(&profile, &dir, legacy.as_ref().map(|(profile, id)| (profile, id.as_str())));
                 let mut text = text;
                 if launch.handoff {
-                    text.push_str("\nUse `nucli idea tree`, `nucli notes` and `nucli tabs` to recover this workspace's current plan and tasks.\n");
+                    text.push_str("\nAnother agent ran the Nucleus since: read the memory index again, and use `nucli idea tree`, `nucli notes` and `nucli tabs` to recover this workspace's current plan and tasks.\n");
                 }
-                let ready = prepare(&dir, kind, &text, &nucleus);
+                let ready = prepare(&dir, kind, &text, &nucleus, &allowed);
                 let mut spec = store::spec(Kind::Agent, Some(profile), None, launch.conversation, launch.resume, dir);
                 spec.nucleus = true;
                 spec.model = model;

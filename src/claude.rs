@@ -14,17 +14,30 @@ use crate::history;
 const SETTINGS: &str = r#"{"showThinkingSummaries":true}"#;
 pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
-pub fn arguments(profile: &AgentProfile) -> Vec<String> {
+pub fn arguments(profile: &AgentProfile, nucleus: Option<&Path>) -> Vec<String> {
     if profile.kind() != Some(AgentKind::Claude) || profile.arguments.contains("--settings") {
         return Vec::new();
     }
-    let path = crate::paths::cache_dir().join("claude-settings.json");
-    if fs::read_to_string(&path).ok().as_deref() != Some(SETTINGS)
-        && crate::paths::write_atomic(&path, SETTINGS.as_bytes()).is_err()
-    {
-        return Vec::new();
+    settings_file("claude-settings", SETTINGS, nucleus)
+        .map(|path| vec!["--settings".into(), path.to_string_lossy().into_owned()])
+        .unwrap_or_default()
+}
+
+pub fn settings_file(name: &str, settings: &str, nucleus: Option<&Path>) -> Option<PathBuf> {
+    let memory = nucleus.map(|dir| (dir, crate::nucleus::memory::folder(dir))).filter(|(_, memory)| memory.is_dir());
+    let (name, settings) = match memory {
+        Some((dir, memory)) => {
+            let mut settings: Value = serde_json::from_str(settings).ok()?;
+            settings["autoMemoryDirectory"] = memory.to_string_lossy().into();
+            (format!("{name}-{}.json", dir.file_name()?.to_string_lossy()), settings.to_string())
+        }
+        None => (format!("{name}.json"), settings.to_string()),
+    };
+    let path = crate::paths::cache_dir().join(name);
+    if fs::read_to_string(&path).ok().as_ref() != Some(&settings) {
+        crate::paths::write_atomic(&path, settings.as_bytes()).ok()?;
     }
-    vec!["--settings".into(), path.to_string_lossy().into_owned()]
+    Some(path)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -285,11 +298,27 @@ mod tests {
             arguments: arguments.into(),
             ..Default::default()
         };
-        let asked = arguments(&profile("claude", "--verbose"));
+        let asked = arguments(&profile("claude", "--verbose"), None);
         assert_eq!(asked[0], "--settings");
         assert_eq!(fs::read_to_string(&asked[1]).unwrap(), SETTINGS);
-        assert!(arguments(&profile("claude", "--settings mine.json")).is_empty());
-        assert!(arguments(&profile("codex", "")).is_empty());
+        assert!(arguments(&profile("claude", "--settings mine.json"), None).is_empty());
+        assert!(arguments(&profile("codex", ""), None).is_empty());
+    }
+
+    #[test]
+    fn the_nucleus_keeps_its_memory_in_its_own_folder() {
+        let nucleus = temp_dir("nucleus");
+        let plain = settings_file("claude-test", SETTINGS, None).unwrap();
+        assert_eq!(settings_file("claude-test", SETTINGS, Some(&nucleus)).as_ref(), Some(&plain));
+        let memory = crate::nucleus::memory::folder(&nucleus);
+        fs::create_dir_all(&memory).unwrap();
+        let path = settings_file("claude-test", SETTINGS, Some(&nucleus)).unwrap();
+        assert_ne!(path, plain);
+        let settings: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(settings["autoMemoryDirectory"], memory.to_string_lossy().as_ref());
+        assert_eq!(settings["showThinkingSummaries"], true);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(nucleus).unwrap();
     }
 
     #[test]

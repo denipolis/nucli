@@ -830,7 +830,9 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         visualization = crate::nucleus::visualization::arguments(profile, &spec.cwd, &executable, cache);
     }
     let log = spec.profile.as_ref().map(crate::antigravity::log_arguments).unwrap_or_default();
-    let own = |profile: &AgentProfile| [crate::pi::arguments(profile), crate::claude::arguments(profile)].concat();
+    let nucleus = spec.nucleus.then_some(spec.cwd.as_path());
+    let own =
+        |profile: &AgentProfile| [crate::pi::arguments(profile), crate::claude::arguments(profile, nucleus)].concat();
     let mut extra: Vec<String> = kind
         .filter(|_| spec.nucleus || spec.idea_fork)
         .map(|kind| {
