@@ -18,6 +18,12 @@ serde_json = "1"
 snow = "0.10.0"
 spake2 = "0.4.0"
 emojis = "0.9.1"
+comrak = { version = "1.4.0", default-features = false, features = ["shortcodes"] }
+merman = "0.14.0"
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-types = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 keyring = { version = "3.6", features = ["apple-native"] }

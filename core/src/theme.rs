@@ -47,6 +47,38 @@ pub struct Syntax {
     pub punctuation: Hsla,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Token {
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Type,
+    Function,
+    Constant,
+    Attribute,
+    Punctuation,
+    Property,
+    Tag,
+    Variable,
+}
+
+impl Syntax {
+    pub fn color(&self, token: Token) -> Hsla {
+        match token {
+            Token::Keyword => self.keyword,
+            Token::String => self.string,
+            Token::Number => self.number,
+            Token::Comment => self.comment,
+            Token::Type => self.kind,
+            Token::Function => self.function,
+            Token::Constant => self.constant,
+            Token::Punctuation => self.punctuation,
+            Token::Attribute | Token::Property | Token::Tag | Token::Variable => self.attribute,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     id: &'static str,

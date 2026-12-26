@@ -1,10 +1,9 @@
-use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
-use gpui::{AssetSource, DevicePixels, RenderImage, SharedString, SvgRenderer, SvgSize, point, size};
+use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, point, size};
 use image::{RgbaImage, imageops};
 
 use super::{Area, Form, LINE, Page, Shape, Spot, shapes};
@@ -30,18 +29,6 @@ pub struct Job {
 pub struct Made {
     pub path: PathBuf,
     pub note: Option<String>,
-}
-
-struct Fonts;
-
-impl AssetSource for Fonts {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(path.contains("IBMPlex").then(|| nucli_core::fonts::bundled().swap_remove(0)))
-    }
-
-    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(Vec::new())
-    }
 }
 
 pub fn clock(seconds: f64) -> String {
@@ -222,7 +209,7 @@ pub fn run(job: Job) -> Result<Made, String> {
     if job.page == Page::default() {
         return Ok(Made { path: job.path, note: None });
     }
-    let renderer = SvgRenderer::new(Arc::new(Fonts));
+    let renderer = nucli_core::fonts::svg_renderer();
     let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let stem = job.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -231,7 +218,7 @@ pub fn run(job: Job) -> Result<Made, String> {
             let file = folder.join(format!("{stem}-marked.png"));
             let marked = straight(picture).and_then(|picture| {
                 let natural = point(picture.width() as f32, picture.height() as f32);
-                compose(picture, natural, &job.page, None, LARGEST, &renderer)
+                compose(picture, natural, &job.page, None, LARGEST, renderer)
             });
             let marked = marked.ok_or_else(|| "could not save the marked picture".to_string());
             marked.and_then(|marked| marked.save(&file).map_err(|error| error.to_string())).map(|_| (file, None))
@@ -242,7 +229,7 @@ pub fn run(job: Job) -> Result<Made, String> {
                 let percent = (part.clamp(0.0, 1.0) * 100.0) as u32;
                 job.percent.upgrade().map(|shared| shared.fetch_max(percent, Ordering::Relaxed)).is_some()
             };
-            let edit = edit(&job.page, *details, &renderer).ok_or_else(|| "could not draw the marks".to_string());
+            let edit = edit(&job.page, *details, renderer).ok_or_else(|| "could not draw the marks".to_string());
             edit.and_then(|edit| video::make(&job.path, &edit, &file, &going))
                 .map(|_| (file, note(&job.page, details.duration)))
         }
@@ -321,9 +308,9 @@ mod tests {
 
     #[test]
     fn a_made_video_has_even_sides_and_fits_the_cropped_part() {
-        let renderer = SvgRenderer::new(Arc::new(Fonts));
+        let renderer = nucli_core::fonts::svg_renderer();
         let details = Details { width: 3456, height: 2234, duration: 9.0, sound: crate::video::Sound::Silent };
-        let sized = |crop: Option<Area>| edit(&Page { crop, ..Default::default() }, details, &renderer).unwrap();
+        let sized = |crop: Option<Area>| edit(&Page { crop, ..Default::default() }, details, renderer).unwrap();
         let whole = sized(None);
         assert_eq!(
             (whole.size, whole.corner, whole.whole, whole.cut),
