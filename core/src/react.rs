@@ -1,10 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use emojis::{Emoji, EmojiVersion, Group};
-use gpui::prelude::FluentBuilder;
-use gpui::{Div, ParentElement, Pixels, Styled, div, px};
+use gpui::{Div, ParentElement, Pixels, Styled, div};
 
-use crate::theme::Theme;
 use crate::viz::{closing_fence, fence};
 
 pub const ROW: [&str; 8] = ["👍", "❤️", "🔥", "🎉", "😂", "🤔", "👀", "👎"];
@@ -12,9 +10,6 @@ pub const ROW: [&str; 8] = ["👍", "❤️", "🔥", "🎉", "😂", "🤔", "�
 const OPEN: &str = "[react ";
 const QUOTE: usize = 40;
 const NEWEST: EmojiVersion = EmojiVersion::new(15, 0);
-const BADGE_EMOJI: f32 = 0.42;
-const BADGE_GAP: Pixels = px(2.0);
-const BADGE_DROP: f32 = if cfg!(any(target_os = "macos", target_os = "ios")) { 0.09 } else { 0.0 };
 const FONT: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
     "Helvetica"
 } else if cfg!(windows) {
@@ -175,19 +170,6 @@ pub fn search(query: &str) -> Vec<&'static Emoji> {
 
 pub fn glyph(emoji: &'static str, size: Pixels) -> Div {
     div().flex_none().font_family(FONT).text_size(size).line_height(size * 1.2).child(emoji)
-}
-
-pub fn badge(emoji: &'static str, size: Pixels, faded: bool, theme: &Theme) -> Div {
-    let glyph = glyph(emoji, size * BADGE_EMOJI).when(faded, |this| this.opacity(0.5));
-    let circle = div().size_full().flex().items_center().justify_center().rounded_full().bg(theme.border);
-    div()
-        .flex_none()
-        .size(size + BADGE_GAP * 2.0)
-        .m(-BADGE_GAP)
-        .p(BADGE_GAP)
-        .rounded_full()
-        .bg(theme.background)
-        .child(circle.child(glyph.relative().top(size * BADGE_EMOJI * BADGE_DROP)))
 }
 
 #[cfg(test)]

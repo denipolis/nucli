@@ -310,7 +310,7 @@ fn call_line(call: &ChatCall, live: bool, open: bool, look: &Look) -> Div {
         })
 }
 
-const REACTION: f32 = 28.0;
+const REACTION: f32 = 26.0;
 
 pub struct Look<'a> {
     pub theme: &'a Theme,
@@ -384,13 +384,13 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
             .flex()
             .px(px(12.0))
             .when(message.role == ChatRole::User, |this| this.justify_end())
-            .children(shown.reactions.iter().map(|reaction| react::badge(reaction.emoji, px(REACTION), false, theme)))
+            .children(shown.reactions.iter().map(|reaction| react::glyph(reaction.emoji, px(REACTION))))
             .into_any_element();
     }
     let own = message.role == ChatRole::User;
     let reaction = look.reaction.map(|emoji| {
-        let place = div().absolute().child(react::badge(emoji, px(REACTION), false, theme));
-        if own { place.bottom(px(-10.0)).left(px(-20.0)) } else { place.bottom(px(-22.0)).right(px(-6.0)) }
+        let place = div().absolute().child(react::glyph(emoji, px(REACTION)));
+        if own { place.bottom(px(-10.0)).left(px(-22.0)) } else { place.bottom(px(-20.0)).right(px(-6.0)) }
     });
     match message.role {
         ChatRole::User => {
@@ -432,7 +432,6 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
                 .justify_end()
                 .pl(px(40.0))
                 .pr(px(12.0))
-                .when(reaction.is_some(), |this| this.pb(px(4.0)))
                 .child(
                     div()
                         .flex()
@@ -453,7 +452,7 @@ pub fn bubble(index: usize, shown: &Shown, last: bool, look: &Look) -> AnyElemen
         }
         _ => div()
             .px(px(12.0))
-            .when(reaction.is_some(), |this| this.pb(px(16.0)))
+            .when(reaction.is_some(), |this| this.pb(px(10.0)))
             .child(
                 div()
                     .flex()

@@ -350,19 +350,12 @@ pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Loo
     let rows = acts.iter().enumerate().map(|(at, act)| {
         let row = said(act, format!("chat-deed-{index}-{at}"), look);
         if marked && at + 1 == acts.len() {
-            react_view::middle(row, index, look).into_any_element()
+            react_view::under(row, index, look).into_any_element()
         } else {
             row.into_any_element()
         }
     });
-    let column = div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(px(2.0))
-        .children(rows)
-        .when(marked, |this| this.pl(px(14.0)));
+    let column = div().min_w_0().flex().flex_col().items_end().children(rows);
     div()
         .w_full()
         .px(super::EDGE)
