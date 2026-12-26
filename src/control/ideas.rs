@@ -4,7 +4,7 @@ use serde::Serialize;
 use super::{caller_place, find, find_tab_id};
 use crate::ideas::{self, Actor, Event, Idea, PLAN, Recorded, Status};
 use crate::session::Kind;
-use crate::store::{self, Store};
+use crate::store;
 
 pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, their steps and the agents on them.
 `list` and `show` reply in JSON.
@@ -51,7 +51,7 @@ The plan card lists each piece of work by status. A direct child with steps or a
 card beside the chat. Click its line in the plan to find it. The Board shows all pieces of work.
 An agent works on the ideas assigned to it and may move and describe them; the user and the Nucleus on all.
 Messages sent to or by an idea's agent with nucli send, and the [nucli] lines it gets, join its activity.
-IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique across workspaces; step, blocker
+IDs are up to 64 ASCII letters, digits, - and _. Idea IDs are unique; step, blocker
 and question IDs within their idea. Repeating a command changes nothing.
 Use --summary for a single sentence (up to 120 characters) visible to the user. Keep full Markdown details in text.
 Put every user decision on its idea with nucli idea ask. Keep decision options out of idea text and notes.
@@ -148,10 +148,17 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
-        ["list"] => list(caller, &actor, false, cx),
-        ["list", "--all"] => list(caller, &actor, true, cx),
-        ["tree"] => tree(caller, &actor, false, cx),
-        ["tree", "--all"] => tree(caller, &actor, true, cx),
+        ["list" | "tree"] | ["list" | "tree", "--all"] => {
+            let store = store::store(cx).read(cx);
+            let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+            let open = |state: &&store::Workspace| !state.closed && own.as_ref().is_none_or(|own| *own == state.id);
+            let ideas: Vec<&[Idea]> =
+                store.workspaces.iter().filter(open).map(|state| state.nucleus.ideas.as_slice()).collect();
+            let status = |tab: &str| {
+                store.session(tab).map(|session| super::status(session.read(cx))).unwrap_or("closed".into())
+            };
+            reading(&words, &ideas, &actor, &status).unwrap_or_else(|| Err("Run `nucli idea help`.".into()))
+        }
         ["add", idea, title, rest @ ..] => add(caller, &actor, idea, title, rest, cx),
         ["title", idea, words] => {
             let title = text(words)?.trim().to_string();
@@ -247,8 +254,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             let workspace = workspace_of_idea(caller, idea, &actor, cx)?;
             let store = store::store(cx).read(cx);
             let ideas = &store.workspace(&workspace).ok_or("The workspace is closed.")?.nucleus.ideas;
-            let idea = ideas.iter().find(|known| known.id == *idea).cloned().ok_or("The idea is gone.")?;
-            json(full_idea(idea))
+            reading(&["show", idea], &[ideas], &actor, &|_| String::new()).ok_or("The idea is gone.")?
         }
         ["assign", idea, tab, note @ ..] if note.len() <= 1 => {
             if !actor.manages() {
@@ -297,6 +303,25 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
         }
         _ => Err("Run `nucli idea help` for the commands.".into()),
     }
+}
+
+pub(super) fn reading(
+    words: &[&str],
+    ideas: &[&[Idea]],
+    actor: &Actor,
+    status: &dyn Fn(&str) -> String,
+) -> Option<Result<String, String>> {
+    Some(match words {
+        ["list"] => list(ideas, actor, false),
+        ["list", "--all"] => list(ideas, actor, true),
+        ["tree"] => Ok(tree(ideas, actor, false, status)),
+        ["tree", "--all"] => Ok(tree(ideas, actor, true, status)),
+        ["show", id] => match ideas.iter().flat_map(|ideas| ideas.iter()).find(|known| known.id == *id) {
+            Some(idea) => json(full_idea(idea.clone())),
+            None => Err(format!("No idea {id} here. Run `nucli idea list`.")),
+        },
+        _ => return None,
+    })
 }
 
 fn question_event(args: &[&str]) -> Result<Event, String> {
@@ -458,13 +483,16 @@ fn add(
         }
         None => super::note_workspace(caller, cx)?,
     };
-    let taken = store::store(cx)
+    let holder = store::store(cx)
         .read(cx)
         .workspaces
         .iter()
-        .any(|state| state.nucleus.ideas.iter().any(|known| known.id == fresh.id));
-    if taken {
-        return Err(format!("Idea {} exists. Run `nucli idea tree`.", fresh.id));
+        .find(|state| state.nucleus.ideas.iter().any(|known| known.id == fresh.id));
+    if let Some(holder) = holder {
+        return Err(match holder.id == workspace || *actor == Actor::User {
+            true => format!("Idea {} exists. Run `nucli idea tree`.", fresh.id),
+            false => reserved(&fresh.id),
+        });
     }
     let (id, tab, by) = (fresh.id.clone(), fresh.tab.clone(), actor.clone());
     ideas::change(&workspace, cx, |nucleus| {
@@ -477,6 +505,10 @@ fn add(
         tell_assigned(&id, &tab, cx);
     }
     Ok(format!("Added idea {id}."))
+}
+
+fn reserved(id: &str) -> String {
+    format!("The ID {id} cannot be used. Choose another one.")
 }
 
 pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
@@ -506,22 +538,15 @@ fn left_out(count: usize) -> Option<String> {
     (count > 0).then(|| format!("{count} {ideas} left out: `nucli idea tree --all` or `nucli idea show <idea>`."))
 }
 
-fn tree(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<String, String> {
-    let store = store::store(cx).read(cx);
-    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+fn tree(groups: &[&[Idea]], actor: &Actor, all: bool, status: &dyn Fn(&str) -> String) -> String {
     let (mut lines, mut seen) = (Vec::new(), 0);
-    for workspace in store
-        .workspaces
-        .iter()
-        .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
-    {
-        let ideas = &workspace.nucleus.ideas;
+    for ideas in groups {
         seen += ideas.iter().filter(|idea| idea.visible_to(actor)).count();
         let roots = ideas
             .iter()
             .filter(|idea| idea.parent.is_none() || !ideas.iter().any(|known| Some(&known.id) == idea.parent.as_ref()));
         for root in roots {
-            lines.extend(branch(ideas, root, 0, actor, all, store, cx));
+            lines.extend(branch(ideas, root, 0, actor, all, status));
         }
     }
     let hidden = seen - lines.len();
@@ -529,10 +554,17 @@ fn tree(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<Stri
         lines.push(if hidden > 0 { "No open ideas.".into() } else { "No ideas.".into() });
     }
     lines.extend(left_out(hidden));
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
-fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, all: bool, store: &Store, cx: &App) -> Vec<String> {
+fn branch(
+    ideas: &[Idea],
+    idea: &Idea,
+    depth: usize,
+    actor: &Actor,
+    all: bool,
+    status: &dyn Fn(&str) -> String,
+) -> Vec<String> {
     if !all && !stands(ideas, idea) {
         return Vec::new();
     }
@@ -542,10 +574,7 @@ fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, all: bool, s
         let summary = idea.summary();
         parts.extend((!summary.is_empty()).then_some(summary));
         parts.extend((idea.status != Status::Todo).then(|| idea.status.name().to_string()));
-        parts.extend(idea.tab.as_ref().map(|tab| {
-            let state = store.session(tab).map(|session| super::status(session.read(cx))).unwrap_or("closed".into());
-            format!("tab {} {state}", crate::control::short(tab))
-        }));
+        parts.extend(idea.tab.as_ref().map(|tab| format!("tab {} {}", crate::control::short(tab), status(tab))));
         let (done, total) = ideas::progress(&ideas::family(ideas, idea));
         parts.extend((total > 0).then(|| format!("{done}/{total}")));
         parts.extend(idea.checking().then(|| "checking".to_string()));
@@ -556,12 +585,12 @@ fn branch(ideas: &[Idea], idea: &Idea, depth: usize, actor: &Actor, all: bool, s
         lines.push(parts.join(" · "));
     }
     for child in ideas::children(ideas, &idea.id) {
-        lines.extend(branch(ideas, child, depth + 1, actor, all, store, cx));
+        lines.extend(branch(ideas, child, depth + 1, actor, all, status));
     }
     lines
 }
 
-fn list(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<String, String> {
+fn list(groups: &[&[Idea]], actor: &Actor, all: bool) -> Result<String, String> {
     #[derive(Serialize)]
     struct Pending<'a> {
         id: &'a str,
@@ -583,16 +612,9 @@ fn list(caller: Option<&str>, actor: &Actor, all: bool, cx: &App) -> Result<Stri
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         hidden: bool,
     }
-    let store = store::store(cx).read(cx);
-    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
-    let ideas: Vec<Summary> = store
-        .workspaces
+    let ideas: Vec<Summary> = groups
         .iter()
-        .filter(|workspace| !workspace.closed && own.as_ref().is_none_or(|own| *own == workspace.id))
-        .flat_map(|workspace| {
-            let ideas = &workspace.nucleus.ideas;
-            ideas.iter().filter(move |idea| all || stands(ideas, idea))
-        })
+        .flat_map(|ideas| ideas.iter().filter(move |idea| all || stands(ideas, idea)))
         .filter(|idea| idea.visible_to(actor))
         .map(|idea| Summary {
             id: &idea.id,
@@ -644,7 +666,10 @@ fn assign(
         .iter()
         .any(|state| state.id != workspace && state.nucleus.ideas.iter().any(|known| known.id == idea));
     if elsewhere {
-        return Err(format!("Idea {idea} is used in another workspace."));
+        return Err(match actor {
+            Actor::User => format!("Idea {idea} is used in another workspace."),
+            _ => reserved(&idea),
+        });
     }
     let known = store
         .read(cx)
@@ -825,7 +850,13 @@ pub(super) fn fork(tab: &str, args: &[String], cx: &mut App) -> Result<String, S
     let actor = Actor::Fork(fork.id.clone());
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(FORK_HELP.into()),
-        ["tree"] => Ok(branch(&state.nucleus.ideas, root, 0, &Actor::Nucleus, true, store.read(cx), cx).join("\n")),
+        ["tree"] => {
+            let status = |tab: &str| {
+                let session = store.read(cx).session(tab);
+                session.map(|session| super::status(session.read(cx))).unwrap_or("closed".into())
+            };
+            Ok(branch(&state.nucleus.ideas, root, 0, &Actor::Nucleus, true, &status).join("\n"))
+        }
         ["list"] => json(
             family
                 .iter()

@@ -199,10 +199,11 @@ fn waited(wait: Duration) -> String {
     }
 }
 
-pub fn brief(workspace: &Workspace, settings: &settings::Settings) -> String {
+pub fn brief(workspace: &Workspace, settings: &settings::Settings, connected: bool) -> String {
     let prompt = settings.nucleus.prompt.trim();
     let own = if prompt.is_empty() { String::new() } else { format!("\n## The user's instructions\n\n{prompt}\n") };
-    format!("{}{own}", generated(workspace, &settings.nucleus))
+    let shared = if connected { crate::connections::brief() } else { "" };
+    format!("{}{shared}{own}", generated(workspace, &settings.nucleus))
 }
 
 fn generated(workspace: &Workspace, nucleus: &NucleusSettings) -> String {
@@ -249,6 +250,7 @@ impl Store {
     ) {
         crate::models::ensure(crate::models::HOUR, cx);
         let profiles = &settings::get(cx).agents;
+        let connected = !self.ends(workspace).is_empty();
         let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
         if target.nucleus.tab.is_some() {
             return;
@@ -266,7 +268,7 @@ impl Store {
         let remembered = Agents::of(target, settings::of(cx, workspace)).remembered(&profile);
         let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
-        let text = brief(target, settings::of(cx, workspace));
+        let text = brief(target, settings::of(cx, workspace), connected);
         let kind = profile.kind();
         let nucleus = settings::of(cx, workspace).nucleus.clone();
         let model =
@@ -1310,10 +1312,10 @@ mod tests {
             ..Default::default()
         };
         let agents = Agents::of(&work, &settings);
-        assert!(!brief(&work, &settings).contains("## The user's instructions"));
+        assert!(!brief(&work, &settings, false).contains("## The user's instructions"));
         let mut own = settings.clone();
         own.nucleus.prompt = "  Answer in German.\n".into();
-        assert!(brief(&work, &own).ends_with("\n## The user's instructions\n\nAnswer in German.\n"));
+        assert!(brief(&work, &own, false).ends_with("\n## The user's instructions\n\nAnswer in German.\n"));
         assert_eq!(agents.default.as_deref(), Some("claude-work"));
         assert_eq!(agents.allowed.len(), 2);
         assert_eq!(agents.tags("claude-work"), ["default", "runs the Nucleus"]);
@@ -1330,7 +1332,7 @@ mod tests {
         let mut chosen = settings.clone();
         chosen.nucleus.default_agent = Some("claude-personal".into());
         assert_eq!(Agents::of(&work, &chosen).default.as_deref(), Some("claude-personal"));
-        let text = brief(&work, &settings);
+        let text = brief(&work, &settings, false);
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli-agent-events"));
         assert!(!text.contains("- [ ]"));
     }

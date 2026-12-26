@@ -21,6 +21,7 @@ mod claude;
 mod cli;
 mod commands;
 mod commits;
+mod connections;
 mod control;
 #[cfg(debug_assertions)]
 mod devtools;

@@ -578,6 +578,7 @@ pub struct Store {
     pub watchers: crate::watcher::Watchers,
     pub notices: crate::notices::Notices,
     pub subagent_closed: std::collections::HashSet<String>,
+    pub connections: Vec<crate::connections::Connection>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -639,6 +640,7 @@ impl Store {
             watchers: Default::default(),
             notices: Default::default(),
             subagent_closed: Default::default(),
+            connections: state.connections,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -1259,6 +1261,7 @@ impl Store {
             skip_close_confirm_until: self.skip_close_confirm_until,
             picks: self.picks.clone(),
             keep_awake: crate::awake::is_on(cx),
+            connections: self.connections.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);

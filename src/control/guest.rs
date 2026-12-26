@@ -1,0 +1,284 @@
+use gpui::App;
+
+use super::{Answer, done, later, run};
+use crate::connections::{self, Look, Reach};
+use crate::ideas::{Actor, Idea};
+use crate::store;
+use crate::uplink::protocol::{Catalog, RemoteWorkspace, Request, Response};
+use crate::uplink::{self, nucleus::idea_in, wire::Key};
+
+pub const HELP: &str = "
+Connected workspaces (the user connects them in Settings › Nucleus):
+  nucli workspaces                        the connected workspaces: computer, online or not, whether a Nucleus
+                                          runs there, running and waiting agents, open questions to the user
+  nucli <command> -w <workspace>          run a command for that workspace. These work there: tabs, projects,
+                                          agents, read, screen, notes, idea tree, idea list and idea show.
+                                          <workspace> is its name in lower case with hyphens, or
+                                          <computer>/<workspace> when two have the same name
+  nucli note <name> --workspace <workspace>
+                                          show a live card beside the chat: the agents there and what
+                                          waits for the user
+IDs of tabs and ideas belong to one workspace: without -w a command only knows your own.
+";
+
+const PREFIX: &str = "guest:";
+const READING: &str = "Only these work in another workspace: tabs, projects, agents, read, screen, notes, idea tree, idea list and idea show.";
+
+pub struct Guest<'a> {
+    pub workspace: &'a str,
+    pub remote: bool,
+}
+
+pub fn parse(caller: &str) -> Option<Guest<'_>> {
+    let (workspace, computer) = caller.strip_prefix(PREFIX)?.split_once('/')?;
+    Some(Guest { workspace, remote: !computer.starts_with('/') })
+}
+
+fn caller(workspace: &str, computer: Option<&str>, from: &str) -> String {
+    format!("{PREFIX}{workspace}/{}/{from}", computer.unwrap_or_default())
+}
+
+pub fn sees_tab(caller: Option<&str>, tab: &str, cx: &App) -> bool {
+    let Some(guest) = caller.and_then(parse) else { return true };
+    if guest.remote {
+        return uplink::shared(tab, cx);
+    }
+    let store = store::store(cx).read(cx);
+    let project = store.workspace_of(tab).and_then(|state| state.project_of(tab)?.uplink);
+    store.session(tab).and_then(|session| session.read(cx).uplink).or(project) != Some(false)
+}
+
+pub fn sees_project(caller: Option<&str>, project: &store::Project, cx: &App) -> bool {
+    let Some(guest) = caller.and_then(parse) else { return true };
+    let shared = match guest.remote {
+        true => uplink::project_shared(&project.path, cx),
+        false => project.uplink != Some(false),
+    };
+    project.is_scratch() || shared || project.tabs.iter().any(|tab| sees_tab(caller, tab, cx))
+}
+
+fn reads(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["tabs" | "projects" | "agents" | "read" | "screen" | "notes", ..] | ["idea", "tree" | "list" | "show", ..]
+    )
+}
+
+pub fn answer(workspace: &str, computer: Option<&str>, from: &str, args: &[String], cx: &mut App) -> Answer {
+    let store = store::store(cx).read(cx);
+    if store.workspaces.iter().all(|state| state.id != workspace || state.closed) {
+        return done(Err("The workspace is closed, so nothing runs there.".into()));
+    }
+    if !reads(args) {
+        return done(Err(READING.into()));
+    }
+    run(Some(&caller(workspace, computer, from)), &args[0], &args[1..], cx)
+}
+
+fn split(args: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let at = args.iter().position(|arg| arg == "-w")?;
+    let mut words = args.to_vec();
+    let wanted = words.drain(at..(at + 2).min(args.len())).nth(1);
+    Some((words, wanted))
+}
+
+pub fn route(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
+    let workspace = store::store(cx).read(cx).nucleus_of(caller).filter(|state| state.host.is_none())?.id.clone();
+    let all = connections::reach(&workspace, cx);
+    if all.is_empty() {
+        return None;
+    }
+    let Some((words, wanted)) = split(args) else {
+        return (args.first()? == "workspaces").then(|| done(Ok(connections::listing(&workspace, cx))));
+    };
+    let reach = match wanted.ok_or("-w needs a workspace: run `nucli workspaces`.".to_string()) {
+        Ok(wanted) => connections::pick(all, &wanted),
+        Err(error) => Err(error),
+    };
+    let reach = match reach {
+        Ok(reach) => reach,
+        Err(error) => return Some(done(Err(error))),
+    };
+    let full = reach.full();
+    let answer = match reach.end.key() {
+        _ if !reads(&words) => done(Err(READING.into())),
+        None => self::answer(&reach.end.id, None, &workspace, &words, cx),
+        Some(key) => ask(key, reach, workspace, words, cx),
+    };
+    Some(Box::new(move || match answer() {
+        Ok(text) => Ok(format!("{full}:\n{text}")),
+        Err(error) => Err(format!("{full}: {error}")),
+    }))
+}
+
+fn ask(key: Key, reach: Reach, from: String, args: Vec<String>, cx: &mut App) -> Answer {
+    let device = reach.device.clone();
+    let Some(uplink) = uplink::uplink(cx) else { return done(Err("Uplink is off.".into())) };
+    let Some((catalog, since)) = uplink.read(cx).known(&key) else {
+        return done(Err(format!("{device} is offline, and nothing is known yet since Nucli started.")));
+    };
+    let Some(there) = connections::there(catalog, &reach.end.id) else {
+        return done(Err(format!("{device} does not share it any more.")));
+    };
+    if let Some(at) = since {
+        let at = connections::since(at);
+        return done(match saved(&args, catalog, there, connections::look(&reach.end, cx).as_ref(), &key) {
+            Some(text) => text.map(|text| format!("({device} is offline since {at}, this is from then)\n{text}")),
+            None => Err(format!(
+                "{device} is offline since {at}. Only tabs, projects, idea tree, idea list and idea show answer from what was known then."
+            )),
+        });
+    }
+    if !catalog.control {
+        return done(Err(format!(
+            "{device} lets this computer only watch. The user can allow control there in Settings › Uplink."
+        )));
+    }
+    later(
+        async move |cx| {
+            let request = Request::Command { workspace: reach.end.id, from, args };
+            let answered = cx.update(|cx| uplink.update(cx, |uplink, _| uplink.ask(key, request)));
+            match answered.await {
+                Ok(Response::Answer { value }) => Ok(value.as_str().unwrap_or_default().to_string()),
+                Ok(Response::Failed { reason }) => Err(reason),
+                _ => Err(format!("{device} did not answer.")),
+            }
+        },
+        cx,
+    )
+}
+
+fn saved(
+    args: &[String],
+    catalog: &Catalog,
+    there: &RemoteWorkspace,
+    look: Option<&Look>,
+    key: &Key,
+) -> Option<Result<String, String>> {
+    let projects = catalog.projects.iter().filter(|project| project.workspace == there.name);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["projects"] => {
+            let lines: Vec<String> = projects
+                .filter(|project| !project.name.is_empty())
+                .map(|project| format!("{} · {}", project.name, project.path))
+                .collect();
+            Some(Ok(if lines.is_empty() { "No projects.".into() } else { lines.join("\n") }))
+        }
+        ["tabs"] => {
+            let mut lines = Vec::new();
+            for project in projects {
+                let rows: Vec<String> = catalog
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.workspace == there.name && tab.project == project.path && !tab.panel)
+                    .map(|tab| {
+                        let program = tab.program.as_deref().or(tab.agent.as_deref()).unwrap_or("-");
+                        let id = super::short(&tab.id);
+                        format!("  {id}  {program:<14} {:<10} {}", connections::status(tab), tab.title)
+                    })
+                    .collect();
+                match project.name.is_empty() {
+                    true if rows.is_empty() => continue,
+                    true => lines.push("no project".into()),
+                    false => lines.push(format!("{} · {}", project.name, project.path)),
+                }
+                if rows.is_empty() {
+                    lines.push("  no tabs".into());
+                }
+                lines.extend(rows);
+            }
+            Some(Ok(if lines.is_empty() { "No tabs.".into() } else { lines.join("\n") }))
+        }
+        ["idea", words @ ..] => {
+            let shared = there.nucleus.as_ref().and_then(|nucleus| nucleus.ideas.as_ref());
+            let ideas: Vec<Idea> =
+                shared.into_iter().flatten().map(|idea| Idea { tab: idea.tab.clone(), ..idea_in(idea, key) }).collect();
+            let state = |id: &str| {
+                let tab = look.and_then(|look| look.agents.iter().find(|tab| tab.id == id));
+                tab.map(connections::status).unwrap_or("closed".into())
+            };
+            super::ideas::reading(words, &[&ideas], &Actor::Nucleus, &state)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uplink::protocol::{RemoteIdea, RemoteNucleus, RemoteProject, RemoteTab};
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_workspace_is_taken_out_of_a_command_wherever_it_stands() {
+        assert_eq!(split(&words("tabs")), None);
+        assert_eq!(split(&words("tabs -w shop")), Some((words("tabs"), Some("shop".into()))));
+        assert_eq!(split(&words("read -w shop ab12 3")), Some((words("read ab12 3"), Some("shop".into()))));
+        assert_eq!(split(&words("tabs -w")), Some((words("tabs"), None)));
+    }
+
+    #[test]
+    fn a_guest_only_reads() {
+        for text in ["tabs", "projects", "agents", "read ab", "screen ab", "notes", "idea tree --all", "idea show plan"]
+        {
+            assert!(reads(&words(text)), "{text}");
+        }
+        for text in
+            ["send ab hi", "keys ab y", "new", "close ab", "note a b", "idea add a b", "idea", "workspaces", "help"]
+        {
+            assert!(!reads(&words(text)), "{text}");
+        }
+        assert!(!reads(&[]));
+    }
+
+    #[test]
+    fn a_guest_carries_where_it_comes_from() {
+        let here = caller("shop", None, "personal");
+        let away = caller("shop", Some("key"), "personal");
+        assert!(parse(&here).is_some_and(|guest| guest.workspace == "shop" && !guest.remote));
+        assert!(parse(&away).is_some_and(|guest| guest.workspace == "shop" && guest.remote));
+        assert!(parse("shop").is_none());
+    }
+
+    #[test]
+    fn an_offline_computer_answers_from_what_was_known() {
+        let idea = RemoteIdea { id: "login".into(), title: "Login page".into(), ..Default::default() };
+        let there = RemoteWorkspace {
+            id: "s".into(),
+            name: "Shop".into(),
+            nucleus: Some(RemoteNucleus { ideas: Some(vec![idea]), ..Default::default() }),
+            ..Default::default()
+        };
+        let project = |name: &str, workspace: &str| RemoteProject {
+            path: format!("/work/{name}"),
+            name: name.into(),
+            workspace: workspace.into(),
+            ..Default::default()
+        };
+        let tab = RemoteTab {
+            id: "0123456789".into(),
+            title: "Checkout".into(),
+            project: "/work/web".into(),
+            workspace: "Shop".into(),
+            activity: crate::session::Activity::Waiting,
+            ..Default::default()
+        };
+        let catalog = Catalog {
+            projects: vec![project("web", "Shop"), project("diary", "Home")],
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        let ask = |text: &str| saved(&words(text), &catalog, &there, None, &[0; 32]);
+        assert_eq!(ask("projects"), Some(Ok("web · /work/web".into())));
+        let tabs = ask("tabs").unwrap().unwrap();
+        assert!(tabs.contains("01234567") && tabs.contains("waiting") && !tabs.contains("diary"), "{tabs}");
+        assert_eq!(ask("idea tree"), Some(Ok("login · Login page".into())));
+        assert!(ask("idea show login").unwrap().unwrap().contains("Login page"));
+        assert_eq!(ask("read 0123"), None);
+    }
+}

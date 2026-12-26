@@ -294,12 +294,33 @@ pub struct RemoteProject {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct RemoteWorkspace {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub open: bool,
     pub muted: bool,
     pub nucleus: Option<RemoteNucleus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<RemoteLauncher>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<RemoteConnection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<RemoteAsk>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteConnection {
+    pub workspace: String,
+    pub agreed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RemoteAsk {
+    pub id: String,
+    pub workspace: String,
+    pub device: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -616,6 +637,20 @@ pub enum Request {
     Nucleus {
         workspace: String,
         action: NucleusAction,
+    },
+    Connect {
+        workspace: String,
+        ask: String,
+        allow: bool,
+    },
+    Refused {
+        workspace: String,
+        by: String,
+    },
+    Command {
+        workspace: String,
+        from: String,
+        args: Vec<String>,
     },
     #[serde(other)]
     Unknown,

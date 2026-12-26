@@ -288,6 +288,8 @@ pub struct Note {
     pub tab: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub side: Side,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
@@ -359,6 +361,8 @@ pub struct StateFile {
     pub picks: crate::picks::Picks,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_awake: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<crate::connections::Connection>,
 }
 
 impl StateFile {

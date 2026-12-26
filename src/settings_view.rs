@@ -11,6 +11,7 @@ mod notifications;
 mod nucleus;
 pub mod row;
 mod search;
+mod shared;
 mod terminal;
 pub mod undo;
 
@@ -76,6 +77,7 @@ pub struct SettingsPage {
     undo: undo::Strip,
     pub device: Option<String>,
     agents: agents::State,
+    shared: shared::State,
     _filter_subscription: Subscription,
 }
 
@@ -143,6 +145,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             undo: Default::default(),
             device: None,
             agents: Default::default(),
+            shared: Default::default(),
             _filter_subscription: subscription,
         });
     }
@@ -922,6 +925,9 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     }
     if page == Page::Notifications {
         notifications::quiet(sheet, cx);
+    }
+    if page == Page::Nucleus && sheet.workspace.is_none() {
+        shared::table(view, sheet, cx);
     }
     if page == Page::Git {
         git::projects(view, sheet, window, cx);

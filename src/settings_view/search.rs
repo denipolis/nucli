@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::row::{Press, Row, Sheet, act, link};
-use super::{SettingsPage, agents, keys, memory, open_page, query, shared_line};
+use super::{SettingsPage, agents, keys, memory, open_page, query, shared, shared_line};
 use crate::commands::COMMANDS;
 use crate::icons;
 use crate::menu;
@@ -64,6 +64,7 @@ pub fn pages(query: &str, changed_only: bool, workspace: Option<&str>, cx: &gpui
         .filter(|page| match page {
             _ if projects(page) => true,
             Page::Nucleus if !changed_only && memory::is_meant(query) => true,
+            Page::Nucleus if !changed_only && workspace.is_none() && shared::is_meant(query) => true,
             Page::Keybindings => workspace.is_none() && has_keys(query, changed_only, cx),
             _ => hits(*page, query, changed_only, workspace, cx)
                 .iter()
@@ -108,7 +109,9 @@ pub fn results(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window,
         shared += all - hits.len();
         let projects = page == Page::Git && super::git::found(&query, sheet.changed_only, workspace.as_deref(), cx);
         let memory = page == Page::Nucleus && !sheet.changed_only && memory::is_meant(&query);
-        if hits.is_empty() && !projects && !memory {
+        let table =
+            page == Page::Nucleus && !sheet.changed_only && workspace.is_none() && self::shared::is_meant(&query);
+        if hits.is_empty() && !projects && !memory && !table {
             continue;
         }
         head(sheet, page, cx);
@@ -126,6 +129,9 @@ pub fn results(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window,
         }
         if memory {
             memory::places(view, sheet, cx);
+        }
+        if table {
+            self::shared::table(view, sheet, cx);
         }
     }
     if has_keys(&query, sheet.changed_only, cx) {

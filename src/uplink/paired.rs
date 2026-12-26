@@ -9,11 +9,12 @@ use gpui::{AppContext, Entity, TestAppContext};
 
 use super::net::{self, NetEvent, Shared};
 use super::protocol::{
-    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteNucleus, RemoteTab, RemoteWorkspace, Request,
-    Response,
+    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteConnection, RemoteNucleus, RemoteTab,
+    RemoteWorkspace, Request, Response,
 };
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
+use crate::connections::{self, Connection};
 use crate::session::{Kind, Session};
 use crate::settings::Settings;
 use crate::store;
@@ -23,6 +24,7 @@ enum Heard {
     File(String, Vec<u8>),
     Prompt(String),
     Typed(String, String),
+    Asked(Request),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -52,7 +54,13 @@ fn catalog(tab: &str, running: bool) -> Catalog {
         ..Default::default()
     };
     let nucleus = RemoteNucleus { tab: Some(tab), ..Default::default() };
-    let workspace = RemoteWorkspace { name: "Garden".into(), open: true, nucleus: Some(nucleus), ..Default::default() };
+    let workspace = RemoteWorkspace {
+        id: "garden".into(),
+        name: "Garden".into(),
+        open: true,
+        nucleus: Some(nucleus),
+        ..Default::default()
+    };
     Catalog { workspaces: vec![workspace], control: true, ..Default::default() }
 }
 
@@ -95,6 +103,10 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                     };
                     write(Message::Response { id, response });
                     let _ = tell.send(Heard::Prompt(prompt));
+                }
+                Some(Frame::Message(Message::Request { id, request })) => {
+                    write(Message::Response { id, response: Response::Answer { value: "no project".into() } });
+                    let _ = tell.send(Heard::Asked(request));
                 }
                 _ => {}
             }
@@ -303,4 +315,169 @@ fn a_message_from_a_paired_computer_waits_for_a_nucleus_that_starts_or_runs(cx: 
     });
     pair.pump(cx);
     assert!(pair.heard.try_recv().is_err());
+}
+
+impl Pair {
+    fn home(&self, cx: &mut TestAppContext) -> String {
+        let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
+        cx.update(|cx| {
+            store::store(cx).update(cx, |store, _| {
+                let home = &mut store.workspaces[0];
+                home.name = "Personal".into();
+                home.nucleus.tab = Some(nucleus);
+                home.id.clone()
+            })
+        })
+    }
+
+    fn receive(&self, wish: Option<RemoteConnection>, cx: &mut TestAppContext) {
+        let mut catalog = catalog("nucleus", true);
+        catalog.workspaces[0].connections = wish.into_iter().collect();
+        self.uplink.update(cx, |uplink, cx| uplink.receive_catalog(self.key, catalog, cx));
+    }
+
+    fn mark(&self, home: &str, cx: &mut TestAppContext) -> Option<bool> {
+        let computer = wire::encode_key(&self.key);
+        cx.update(|cx| store::store(cx).read(cx).connection(home, Some(&computer), "garden").map(|mark| mark.agreed))
+    }
+
+    fn connect(&self, home: &str, agreed: bool, cx: &mut TestAppContext) {
+        let mark = Connection {
+            workspace: home.into(),
+            computer: Some(wire::encode_key(&self.key)),
+            other: "garden".into(),
+            name: "Garden".into(),
+            agreed,
+        };
+        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.connect(mark, "shed", cx)));
+    }
+
+    fn told(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.nucleus.update(cx, |session, _| std::mem::take(&mut session.inbox))
+    }
+
+    fn run(&mut self, words: &str, cx: &mut TestAppContext) -> Option<Result<String, String>> {
+        let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
+        let words: Vec<String> = words.split_whitespace().map(String::from).collect();
+        let answer = cx.update(|cx| crate::control::route(&nucleus, &words, cx))?;
+        let (tell, told) = channel();
+        std::thread::spawn(move || tell.send(answer()));
+        Some(wait("answer", || {
+            self.pump(cx);
+            told.try_recv().ok()
+        }))
+    }
+}
+
+fn wish(workspace: &str, agreed: bool) -> Option<RemoteConnection> {
+    Some(RemoteConnection { workspace: workspace.into(), agreed })
+}
+
+#[gpui::test]
+fn a_connection_needs_both_sides_and_ends_when_one_side_removes_it(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.connect(&home, false, cx);
+    pair.receive(None, cx);
+    assert_eq!(pair.mark(&home, cx), Some(false));
+    assert!(pair.told(cx).is_empty());
+
+    pair.receive(wish(&home, true), cx);
+    assert_eq!(pair.mark(&home, cx), Some(true));
+    let told = pair.told(cx);
+    assert!(told.len() == 1 && told[0].contains("connected this workspace with Garden on "), "{told:?}");
+
+    pair.receive(None, cx);
+    assert_eq!(pair.mark(&home, cx), None);
+    assert!(pair.told(cx)[0].contains("disconnected"));
+
+    pair.connect(&home, true, cx);
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, Catalog::default(), cx));
+    assert_eq!(pair.mark(&home, cx), Some(true));
+}
+
+#[gpui::test]
+fn a_question_waits_for_a_yes_and_a_no_goes_back(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.receive(wish(&home, true), cx);
+    assert!(pair.uplink.read_with(cx, |uplink, cx| uplink.asks(cx)).is_empty());
+    pair.receive(wish(&home, false), cx);
+    let asks = pair.uplink.read_with(cx, |uplink, cx| uplink.asks(cx));
+    assert_eq!(asks.iter().map(|ask| ask.name.as_str()).collect::<Vec<_>>(), ["Garden"]);
+    assert!(pair.told(cx).is_empty());
+
+    let id = asks[0].id();
+    cx.update(|cx| connections::answer(&home, &id, false, cx)).unwrap();
+    let heard = wait("refusal", || {
+        pair.pump(cx);
+        pair.heard.try_recv().ok()
+    });
+    assert_eq!(heard, Heard::Asked(Request::Refused { workspace: "garden".into(), by: home.clone() }));
+    assert_eq!(pair.mark(&home, cx), None);
+
+    cx.update(|cx| connections::answer(&home, &id, true, cx)).unwrap();
+    assert_eq!(pair.mark(&home, cx), Some(true));
+    assert!(cx.update(|cx| connections::answer(&home, &id, true, cx)).is_none());
+}
+
+#[gpui::test]
+fn a_nucleus_reads_in_a_connected_workspace_of_a_paired_computer(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    assert!(pair.run("workspaces", cx).is_none() && pair.run("tabs -w garden", cx).is_none());
+    pair.connect(&home, false, cx);
+    assert!(pair.run("workspaces", cx).is_none() && pair.run("tabs -w garden", cx).is_none());
+
+    pair.connect(&home, true, cx);
+    let computer = pair.uplink.read_with(cx, |uplink, _| connections::slug(&uplink.device_name(&pair.key)));
+    assert_eq!(pair.run("tabs -w garden", cx), Some(Ok(format!("{computer}/garden:\nno project"))));
+    let command = Request::Command { workspace: "garden".into(), from: home, args: vec!["tabs".into()] };
+    assert_eq!(pair.heard.try_recv(), Ok(Heard::Asked(command)));
+    assert!(pair.run("workspaces", cx).unwrap().unwrap().contains(" · online · "));
+    assert!(pair.run("close abc -w garden", cx).unwrap().unwrap_err().contains("Only these work"));
+    assert!(pair.run("tabs -w barn", cx).unwrap().unwrap_err().contains("nucli workspaces"));
+    assert!(pair.run("tabs", cx).is_none());
+    assert!(pair.heard.try_recv().is_err());
+
+    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
+    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
+    assert!(pair.run("workspaces", cx).unwrap().unwrap().contains("offline since"));
+    assert!(pair.run("projects -w garden", cx).unwrap().unwrap().contains("this is from then"));
+    assert!(pair.run("read abc -w garden", cx).unwrap().unwrap_err().contains("is offline since"));
+}
+
+#[gpui::test]
+fn a_paired_computer_reads_only_what_is_connected_and_shared(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let computer = wire::encode_key(&pair.key);
+    let project =
+        |name: &str, uplink| store::Project { uplink, ..store::Project::new(PathBuf::from("/work").join(name)) };
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            store.workspaces[0].projects = vec![project("beds", None), project("diary", Some(false))];
+        });
+        assert!(!connections::admits(&home, &computer, "garden", cx));
+    });
+    pair.connect(&home, false, cx);
+    assert!(!cx.update(|cx| connections::admits(&home, &computer, "garden", cx)));
+    pair.connect(&home, true, cx);
+    cx.update(|cx| {
+        assert!(connections::admits(&home, &computer, "garden", cx));
+        assert!(!connections::admits(&home, &computer, "barn", cx));
+        for from in [Some(computer.as_str()), None] {
+            let ask = |words: &str, cx: &mut gpui::App| {
+                let words: Vec<String> = words.split(' ').map(String::from).collect();
+                crate::control::guest(&home, from, "garden", &words, cx)()
+            };
+            let seen = ask("projects", cx).unwrap();
+            assert!(seen.contains("beds") && !seen.contains("diary"), "{seen}");
+            assert!(!ask("tabs", cx).unwrap().contains("diary"));
+            assert!(ask("notes", cx).is_ok() && ask("idea tree", cx).is_ok());
+            assert!(ask("idea add beds Beds", cx).is_err() && ask("workspaces", cx).is_err());
+        }
+        store::store(cx).update(cx, |store, _| store.workspaces[0].uplink = Some(false));
+        assert!(!connections::admits(&home, &computer, "garden", cx));
+    });
 }

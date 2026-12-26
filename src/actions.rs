@@ -1436,6 +1436,8 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 for tab in ids {
                     store.close_tab(&tab, cx);
                 }
+                store
+                    .forget_connections(|item| item.workspace == id || item.computer.is_none() && item.other == id, cx);
                 store.workspaces.retain(|state| state.id != id);
                 store.windows.remove(&id);
                 if store.workspaces.is_empty() {

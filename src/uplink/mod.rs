@@ -147,6 +147,7 @@ pub struct Uplink {
     transfers: transfers::Transfers,
     pub histories: HashMap<Key, (Instant, Option<Vec<protocol::RemoteConversation>>)>,
     chats: HashMap<(u64, String), chat::Synced>,
+    last: HashMap<Key, (u64, Catalog)>,
 }
 
 pub fn init(cx: &mut App) {
@@ -211,6 +212,7 @@ impl Uplink {
             transfers: Default::default(),
             histories: HashMap::new(),
             chats: HashMap::new(),
+            last: HashMap::new(),
         };
         uplink.trust();
         uplink
@@ -483,6 +485,7 @@ impl Uplink {
         if connection.outbox.is_closed() {
             return;
         }
+        self.keep_last(key);
         if let Some(existing) = self.links.get(&key) {
             existing.outbox.close();
             let conn = existing.conn;
@@ -540,6 +543,19 @@ impl Uplink {
         cx.notify();
     }
 
+    fn keep_last(&mut self, key: Key) {
+        if let Some(catalog) = self.links.get(&key).and_then(|link| link.catalog.clone()) {
+            self.last.insert(key, (now(), catalog));
+        }
+    }
+
+    pub fn known(&self, key: &Key) -> Option<(&Catalog, Option<u64>)> {
+        match self.links.get(key).and_then(|link| link.catalog.as_ref()) {
+            Some(catalog) => Some((catalog, None)),
+            None => self.last.get(key).map(|(at, catalog)| (catalog, Some(*at))),
+        }
+    }
+
     fn link_of(&self, conn: u64) -> Option<(Key, &Link)> {
         self.links.iter().find(|(_, link)| link.conn == conn).map(|(key, link)| (*key, link))
     }
@@ -548,6 +564,7 @@ impl Uplink {
         self.drop_watchers(conn, cx);
         let Some((key, _)) = self.link_of(conn) else { return };
         self.drop_transfers(key);
+        self.keep_last(key);
         self.links.remove(&key);
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.remove(&key);
@@ -720,6 +737,10 @@ impl Uplink {
         self.devices.retain(|device| device.public().as_ref() != Some(key));
         self.save(cx);
         self.dialing.remove(key);
+        self.last.remove(key);
+        let computer = wire::encode_key(key);
+        store::store(cx)
+            .update(cx, |store, cx| store.forget_connections(|item| item.computer.as_ref() == Some(&computer), cx));
         if let Some(link) = self.links.remove(key) {
             link.outbox.send(&Message::Unpair);
             self.drop_transfers(*key);
@@ -815,9 +836,10 @@ impl Uplink {
 
     fn push_catalogs(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<Key> = self.links.keys().copied().collect();
+        let asks = self.asks(cx);
         for key in keys {
             let Some(device) = self.device(&key).cloned() else { continue };
-            let catalog = catalog(&device, cx);
+            let catalog = catalog(&device, &asks, cx);
             if let Some(link) = self.links.get_mut(&key)
                 && link.sent.as_ref() != Some(&catalog)
             {
@@ -1069,9 +1091,19 @@ impl Uplink {
         if let Some(link) = self.links.get_mut(&key) {
             link.catalog = Some(catalog.clone());
         }
+        let wishes = |catalog: &Catalog| -> Vec<Vec<protocol::RemoteConnection>> {
+            catalog.workspaces.iter().map(|workspace| workspace.connections.clone()).collect()
+        };
+        if previous.as_ref().map(wishes) != Some(wishes(&catalog)) {
+            self.schedule_push(cx);
+        }
         if let Some(previous) = previous {
             self.notify_changes(key, &previous, &catalog, cx);
         }
+        let device = self.device_name(&key);
+        store::store(cx).update(cx, |store, cx| {
+            store.settle_connections(&wire::encode_key(&key), &device, &catalog, cx);
+        });
         self.sync_remotes(&key, cx);
         self.update_mirrors(&key, cx);
         cx.notify();
@@ -1387,7 +1419,7 @@ fn reaches(device: &Device, event: Option<Event>, reply: Alert) -> bool {
     event != Some(Event::Reply) || device.os != "ios" || reply != Alert::Off
 }
 
-fn catalog(device: &Device, cx: &App) -> Catalog {
+fn catalog(device: &Device, asks: &[crate::connections::Ask], cx: &App) -> Catalog {
     if device.blocked {
         return Catalog::default();
     }
@@ -1403,6 +1435,7 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
         .iter()
         .filter(|workspace| visible(workspace))
         .map(|workspace| RemoteWorkspace {
+            id: workspace.id.clone(),
             name: workspace.name.clone(),
             open: !workspace.closed,
             muted: !workspace.notifications.unwrap_or(true),
@@ -1410,6 +1443,12 @@ fn catalog(device: &Device, cx: &App) -> Catalog {
                 .then(|| nucleus::share(workspace, store, cx)),
             agents: Some(agent_launchers(settings::of(cx, &workspace.id)))
                 .filter(|agents| catalog.control && *agents != agent_launchers(settings::get(cx))),
+            connections: crate::connections::marks(store, &workspace.id, &device.key),
+            asks: asks
+                .iter()
+                .filter(|ask| catalog.control && ask.workspace == workspace.id)
+                .map(crate::connections::Ask::remote)
+                .collect(),
         })
         .collect();
     catalog.notices = Some(

@@ -322,6 +322,12 @@ impl Uplink {
             reply(&outbox, set_keep_awake(control, enabled, |enabled| crate::awake::set(enabled, cx)));
             return;
         }
+        if let Request::Refused { workspace, by } = request {
+            let (computer, name) = (device.key.clone(), device.name.clone());
+            cx.defer(move |cx| crate::connections::refused(&workspace, &computer, &by, &name, cx));
+            reply(&outbox, Response::Done);
+            return;
+        }
         let shared = shared_projects(cx);
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
@@ -391,6 +397,43 @@ impl Uplink {
                 Ok(()) => reply(&outbox, Response::Done),
                 Err(reason) => reply(&outbox, failed(reason)),
             },
+            Request::Connect { workspace, ask, allow } => {
+                let name = device.name.clone();
+                cx.defer(move |cx| {
+                    let Some(ask) = crate::connections::answer(&workspace, &ask, allow, cx) else {
+                        reply(&outbox, failed("This question is answered already."));
+                        return;
+                    };
+                    reply(&outbox, Response::Done);
+                    if allow {
+                        let detail = format!("The yes came from {name}. Settings › Nucleus shows the connection.");
+                        let title = format!("Connected with {} on {}", ask.name, ask.device);
+                        actions::alert(&workspace, &title, detail, cx);
+                    }
+                });
+            }
+            Request::Command { workspace, from, args } => {
+                if !crate::connections::admits(&workspace, &device.key, &from, cx) {
+                    reply(&outbox, failed("The workspaces are not connected."));
+                    return;
+                }
+                let computer = device.key.clone();
+                cx.spawn(async move |_, cx| {
+                    let answer = cx.update(|cx| crate::control::guest(&workspace, Some(&computer), &from, &args, cx));
+                    cx.background_executor()
+                        .spawn(async move {
+                            reply(
+                                &outbox,
+                                match answer() {
+                                    Ok(text) => Response::Answer { value: text.into() },
+                                    Err(reason) => failed(reason),
+                                },
+                            )
+                        })
+                        .await;
+                })
+                .detach();
+            }
             Request::Attach { tab, name, size } => self.accept_attach(key, outbox, id, &tab, name, size, cx),
             Request::Folders { path } => {
                 let home = dirs::home_dir().unwrap_or_default();

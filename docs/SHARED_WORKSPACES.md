@@ -1,6 +1,6 @@
-# Proposal: shared workspaces for the Nucleus
+# Shared workspaces for the Nucleus
 
-Status: a proposal, nothing of it is built. The other documents describe the app.
+Status: step 1 of the order of building is in the app and `docs/SPEC.md` describes it. Steps 2 and 3 are a proposal.
 
 Two workspaces can be connected, on the same computer or over Uplink. The Nucleus of each then knows the other workspace, sees what goes on there, talks to the Nucleus there and has the same tools there as at home. It is off by default. While it is off, a Nucleus learns nothing about other workspaces: not their names, and not that the feature exists.
 
@@ -46,7 +46,7 @@ Settings > Nucleus, All workspaces, group **Shared workspaces**:
 - Two workspaces of other computers show a dot: their mark is set there.
 - Pointing at a cell lights up its row and column and names both workspaces beside the table. The arrow keys move, space sets the mark.
 - An offline computer keeps its rows and marks, dimmed. A mark can be removed, a new one needs the computer online.
-- A paired computer that may only watch cannot be connected, since a mark means control. The cell says so.
+- Two computers can be connected when at least one of them has control of the other. In the direction that may only watch, commands that change something are refused with that reason. When both only watch, the cell says so.
 - With a single workspace and no paired computer there is no table, only a line that says what shows up there.
 
 ### The yes on the other computer
@@ -124,7 +124,7 @@ Limit: `git push` runs inside an agent, where Nucli cannot stop it. There the th
 
 ## Offline
 
-- `nucli tabs -w shop` prints the last known state and says so: `studio is offline since 14:05, this is from 14:04`. The state is kept in memory, so after a restart of Nucli it says that nothing is known yet.
+- `nucli tabs -w shop` prints the last known state and says so: `studio is offline since 14:05, this is from then`. The state is kept in memory, so after a restart of Nucli it says that nothing is known yet.
 - `read`, `screen`, `talk` and `new` are refused with the reason. Nothing is queued: a message that arrives a day later would start work nobody expects. When the computer is back, the Nucleus that was refused gets one line.
 - An answer for a computer that sleeps waits where it was written, is saved there and arrives once.
 - A computer with an older Nucli is named as such. A closed workspace and one without a running Nucleus say so.
@@ -150,25 +150,13 @@ nucli note shop --workspace shop            the live card beside the chat
 - **Chat**: talks are rows like all others, one line each, with the atom: `Asked Shop on studio`, `Shop on studio answers`. A click opens the whole message. In `Shop` the user sees every question of another workspace and what was answered.
 - **Card**: `Shop on studio` lists the agents there with their live status, and what needs the user. It comes from the state that Uplink sends anyway, about once per second, so it costs no tokens. A click on an agent opens the window of that workspace with it. There the user answers with their own words.
 
-## What today's code already gives
-
-- Uplink sends every paired computer the tabs, statuses, projects, ideas with their history, notes and reviews of the shared workspaces, in both directions over one connection. The table, the card and most of the reading need no new data.
-- `nucli` is one function that takes words and returns text. Over Uplink it needs one new request that carries these words, and a second one for the click that gives the yes.
-- All `[nucli]` lines are typed at one place, where the turn of a guest can be marked.
-
-What has to change first:
-
-- Uplink names a workspace only by its name. Two workspaces can have the same name, and a name can change. It has to carry the ID as well.
-- A guest cannot run as the user limited to one workspace: `nucli idea list` of the user returns the ideas of all workspaces. It has to be a caller of its own.
-- Two refusals name or reveal other workspaces to a Nucleus today: `nucli open` for a folder of another workspace, and `nucli idea assign` with an ID used elsewhere.
-
 ## Order of building
 
-1. **See.** The table with the yes on the other computer, also from its remote window, `nucli workspaces`, `-w` on the reading commands, the card, the last known state when offline, and the two refusals above. Useful alone: "what is going on on studio?" gets an answer.
-2. **Ask.** `talk` and `reply`, the marked turn, the three rounds, ideas marked with a talk, results sent by Nucli, waiting answers. Work there now gets done through its Nucleus.
-3. **Everything else.** `-w` on the commands that change something, the instructions added there, reports to the guest.
+1. **See.** The table with the yes on the other computer, also from its remote window, `nucli workspaces`, `-w` on the reading commands, the card, the last known state when offline. Useful alone: "what is going on on studio?" gets an answer.
+2. **Direct control.** `-w` on the commands that change something, the instructions added there, reports to the guest.
+3. **Talk.** `talk` and `reply`, the marked turn, the three rounds, ideas marked with a talk, results sent by Nucli, waiting answers. Work there then gets done through its Nucleus.
 
-Each step is released alone. Until step 3 is released, the text above the table says what a mark gives. The phone needs nothing for step 1 and does not show the question.
+Each step is released alone. The text above the table says what a mark gives. The phone needs nothing for step 1 and does not show the question.
 
 ## Tried
 

@@ -352,7 +352,7 @@ impl Uplink {
     }
 }
 
-fn primary(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+pub fn primary(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()

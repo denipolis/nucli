@@ -6,9 +6,10 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-pub(crate) const COMMANDS: [&str; 18] = [
+pub(crate) const COMMANDS: [&str; 19] = [
     "help",
     "tabs",
+    "workspaces",
     "projects",
     "agents",
     "new",
@@ -190,7 +191,7 @@ fn reads_stdin(args: &[String]) -> bool {
         ["note", name, args @ ..] if !matches!(*name, "rm" | "remove") => {
             let (flag, _) = last_value(
                 args,
-                &["--title", "--color", "--changes", "--done", "--add", "--move", "--remove", "--group"],
+                &["--title", "--color", "--changes", "--workspace", "--done", "--add", "--move", "--remove", "--group"],
                 &["--left", "--right"],
             );
             flag.is_none_or(|flag| matches!(flag, "--title" | "--add"))

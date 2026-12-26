@@ -68,7 +68,7 @@ fn idea_out(idea: &crate::ideas::Idea) -> RemoteIdea {
     }
 }
 
-fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
+pub(crate) fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
     use crate::ideas::{Actor, Event, Idea};
     let mut log = idea.log.clone();
     let actor = |actor: &mut Actor| {
@@ -356,6 +356,7 @@ fn note_in(note: &RemoteNote, key: &Key) -> Note {
         text: note.text.clone(),
         tab: note.tab.as_ref().map(|tab| mirror_id(key, tab)),
         changes: note.changes.as_ref().map(PathBuf::from),
+        workspace: None,
         side: side(note.left),
         pinned: note.pinned,
         color: note.color,
