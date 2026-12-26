@@ -9,6 +9,7 @@ pub struct ProcessInfo {
     pub name: String,
     pub cwd: Option<PathBuf>,
     pub started: Option<std::time::SystemTime>,
+    pub skips: bool,
 }
 
 static SYSTEM: Mutex<Option<System>> = Mutex::new(None);
@@ -55,6 +56,7 @@ pub fn inspect(pid: u32, root: Option<u32>) -> Option<ProcessInfo> {
         cwd: process.cwd().map(Path::to_path_buf),
         started: (process.start_time() > 0)
             .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(process.start_time())),
+        skips: crate::modes::skips(&command),
     })
 }
 

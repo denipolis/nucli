@@ -8,6 +8,7 @@ use gpui::{
     point, px, relative, size,
 };
 use nucli_core::chips::{AgentInfo, level, level_from, tokens};
+use nucli_core::modes;
 
 use super::bar::{Content, GAP, Gauge, PADDING, Part, Plan, SPACE, Who};
 use super::profile_glyph;
@@ -43,6 +44,7 @@ struct Look {
     limit_colors: Vec<Hsla>,
     who_color: Hsla,
     mode_color: Hsla,
+    switching: bool,
     gauge_color: Hsla,
     buttons: Vec<Button>,
 }
@@ -181,19 +183,14 @@ pub fn row(
             model_tip,
             mode_tip: mode
                 .as_ref()
-                .map(|mode| format!("{mode} · Next permission mode (shift+tab in the terminal)"))
+                .map(|mode| format!("{mode} · Choose the permission mode (shift+tab in the terminal goes to the next)"))
                 .unwrap_or_default(),
             gauge_tip,
             limits_tip: format!("{} · Usage limits", usage_text.join(" · ")),
             limit_colors,
             who_color: who_color.color(theme.dark),
-            mode_color: match mode.as_deref() {
-                Some("plan mode") => theme.blue,
-                Some("accept edits") => theme.yellow,
-                Some("bypass permissions") => theme.red,
-                Some("auto mode") => theme.green,
-                _ => theme.muted,
-            },
+            mode_color: modes::color(mode.as_deref().unwrap_or_default(), theme),
+            switching: session.chat.switch.target.is_some(),
             gauge_color,
             buttons,
         },
@@ -337,10 +334,18 @@ impl Look {
             left.push(
                 self.chip("mode", side)
                     .text_color(self.mode_color)
-                    .child(icons::CHEVRON_RIGHT)
                     .children(plan.shows(Part::ModeName).then(|| mode.clone()))
+                    .child(match self.switching {
+                        true => spinner::spinner().into_any_element(),
+                        false => icons::CHEVRON_DOWN.into_any_element(),
+                    })
                     .tooltip(ui::tooltip(self.mode_tip.clone()))
-                    .on_click(move |_, _, cx| session.update(cx, |session, _| session.terminal.write(b"\x1b[Z")))
+                    .on_click(move |event, _, cx| {
+                        session.update(cx, |session, cx| match session.modes().is_empty() {
+                            true => session.terminal.write(b"\x1b[Z"),
+                            false => cx.emit(SessionEvent::ModeMenu(event.position())),
+                        })
+                    })
                     .into_any_element(),
             );
         }

@@ -834,6 +834,9 @@ pub enum TabAction {
     Mute {
         muted: bool,
     },
+    Mode {
+        mode: String,
+    },
     Close,
     #[serde(other)]
     Unknown,

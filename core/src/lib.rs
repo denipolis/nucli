@@ -4,6 +4,7 @@ pub mod icons;
 pub mod ideas;
 pub mod logo;
 pub mod markdown;
+pub mod modes;
 pub mod notes;
 pub mod notice;
 pub mod page;

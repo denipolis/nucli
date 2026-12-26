@@ -43,13 +43,6 @@ pub(super) fn async_question(line: &str) -> bool {
     line.contains("enter submit") && line.contains("main prompt")
 }
 
-pub(super) fn plan_mode(lines: &[String]) -> bool {
-    lines.iter().rev().take(3).any(|line| {
-        line.contains("? for shortcuts") && line.contains("Plan mode")
-            || line.trim().starts_with("Plan mode (⇧tab to cycle)")
-    })
-}
-
 pub(super) fn pending_questions(lines: &[String]) -> Option<&str> {
     let prompt = lines.iter().rposition(|line| line.trim_start().starts_with('›'))?;
     let queue = lines[..prompt].iter().rposition(|line| line.trim() == "• Queued follow-up inputs")?;

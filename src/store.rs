@@ -973,6 +973,17 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::ModeMenu(position) => {
+                if let Some(window) = self.window_of(&id) {
+                    let position = *position;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, _, cx| {
+                            let items = crate::modes::menu(&entity, cx);
+                            view.open_menu(position, items, cx)
+                        });
+                    });
+                }
+            }
             SessionEvent::Menu(position, target) => {
                 if let Some(window) = self.window_of(&id) {
                     let (position, target) = (*position, target.clone());

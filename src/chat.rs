@@ -331,6 +331,7 @@ pub struct Chat {
     pub code: std::rc::Rc<crate::chat_text::Code>,
     pub agent: Option<crate::chat_agent::AgentView>,
     pub mode: Option<String>,
+    pub switch: crate::modes::Switch,
     files: Option<std::rc::Rc<Vec<String>>>,
     loading_files: bool,
     dismissed: Option<usize>,
@@ -696,7 +697,7 @@ impl Chat {
         {
             self.outgoing.remove(index);
         }
-        if codex::plan_mode(&self.codex_screen) {
+        if crate::strip::codex_plan(&self.codex_screen) {
             self.outgoing.retain(|sent| {
                 sent.text.trim() != "/plan"
                     || sent.codex.as_ref().is_none_or(|codex| codex.dispatch.get() != Dispatch::Unconfirmed)
@@ -4103,6 +4104,9 @@ fn status(
         _ if session.is_codex() && lines.iter().any(|line| codex::status_panel(line)) => None,
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
         _ if session.chat.codex_error.is_some() => session.chat.codex_error.clone().map(|error| (error, theme.orange)),
+        _ if session.chat.switch.refused.is_some() => {
+            session.chat.switch.refused.clone().map(|reason| (reason, theme.orange))
+        }
         _ if session.failed().is_some() => {
             session.failure_line(continues).map(|words| (format!("{} {words}", icons::CROSS), theme.red))
         }
@@ -4790,8 +4794,8 @@ fn composer_box(
     let (reply_born, attached_born) = (entering(enter::Part::Reply), entering(enter::Part::Attachments));
     let completion_born = entering(enter::Part::Completion);
     let id = session.id.clone();
-    let claude = session.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Claude);
-    let mode = mode.or_else(|| claude.then(|| "default mode".to_string())).filter(|_| session.subagent.is_none());
+    let plain = || session.agent().and_then(|agent| agent.modes.first()).map(ToString::to_string);
+    let mode = session.chat.switch.target.clone().or(mode).or_else(plain).filter(|_| session.subagent.is_none());
     let images = image_words(&composer.read(cx).text);
     let files = session.chat.attachments.iter().map(|path| (path.clone(), None));
     let images = images.into_iter().enumerate().map(|(index, (_, path))| (path, Some(format!("Image #{}", index + 1))));
@@ -4958,10 +4962,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             session.complete(cx);
         }
     }
-    match crate::strip::mode(&lines) {
-        Some(mode) => session.chat.mode = Some(mode),
-        None if lines.iter().any(|line| line.contains("? for shortcuts")) => session.chat.mode = None,
-        None => {}
+    if let Some(mode) = session.read_mode(&lines) {
+        session.chat.mode = Some(mode);
     }
     if let Some(tasks) = crate::strip::tasks(&lines) {
         session.chat.tasks.footer = tasks;

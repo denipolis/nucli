@@ -53,6 +53,7 @@ mod markup;
 mod menu;
 mod messages;
 mod models;
+mod modes;
 mod motion;
 mod navigate;
 mod note_text;

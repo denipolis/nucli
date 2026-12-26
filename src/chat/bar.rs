@@ -99,7 +99,7 @@ impl Content {
         }
         if let Some(mode) = self.mode.as_deref().filter(|_| plan.shows(Part::Mode)) {
             let name = plan.shows(Part::ModeName).then_some(mode);
-            widths.push(chip(&[Some(icons::CHEVRON_RIGHT), name].into_iter().flatten().collect::<Vec<_>>()));
+            widths.push(chip(&[name, Some(icons::CHEVRON_DOWN)].into_iter().flatten().collect::<Vec<_>>()));
         }
         for (index, (label, percent)) in self.limits.iter().enumerate() {
             if plan.shows(Part::Limit(index)) {
@@ -158,7 +158,7 @@ mod tests {
         Content {
             attach: true,
             who: Some(Who { glyph: "*", name: name.into(), effort: Some("high".into()), switch: true }),
-            mode: Some("auto mode".into()),
+            mode: Some("accept edits".into()),
             limits: vec![("5h".into(), 85), ("7d".into(), 94)],
             gauge: Some(Gauge::Ring(0.3)),
             buttons: 3,

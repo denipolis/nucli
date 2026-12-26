@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
+use futures::future::{Either, select};
 use gpui::App;
 
 use super::host::{inside, workspace_of};
@@ -286,6 +288,26 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
             });
         }
         TabAction::Mute { muted } => actions::set_tab_notifications(&tab, !muted, cx),
+        TabAction::Mode { mode } => {
+            let Some(session) = store::store(cx).read(cx).session(&tab).cloned() else {
+                reply(outbox, id, Err("This tab is closed.".into()));
+                return;
+            };
+            let done = session.update(cx, |session, cx| session.set_mode(&mode, cx));
+            let (outbox, late) = (outbox.clone(), cx.background_executor().timer(Duration::from_secs(10)));
+            cx.spawn(async move |_| {
+                let answer = match select(done, late).await {
+                    Either::Left((answer, _)) => answer,
+                    Either::Right((_, done)) => {
+                        done.detach();
+                        Ok(())
+                    }
+                };
+                reply(&outbox, id, answer)
+            })
+            .detach();
+            return;
+        }
         TabAction::Close => store::store(cx).update(cx, |store, cx| store.close_tab(&tab, cx)),
         TabAction::Unknown => {
             reply(outbox, id, Err("Unsupported action.".into()));

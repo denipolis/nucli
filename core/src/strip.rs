@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::modes;
+
 const RULE: &str = "─━═╌╍┄┅┈┉-";
 const CORNERS: &[char] = &['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤'];
 const MARKERS: &[char] = &['❯', '›', '▶', '→'];
@@ -461,27 +463,42 @@ pub fn antigravity_working(lines: &[String]) -> Option<bool> {
     (!antigravity_panel(lines)).then_some(false)
 }
 
-pub fn mode(lines: &[String]) -> Option<String> {
+pub fn codex_plan(lines: &[String]) -> bool {
+    lines.iter().rev().filter(|line| !blank(line)).take(3).any(|line| {
+        line.contains("? for shortcuts") && line.contains("Plan mode")
+            || line.trim().starts_with("Plan mode (⇧tab to cycle)")
+            || line.contains("  Plan mode (⇧tab to cycle)")
+            || line.starts_with("        ") && line.trim() == "Plan mode"
+    })
+}
+
+pub fn mode(lines: &[String], plain: Option<&str>) -> Option<String> {
     let last = lines.iter().rposition(|line| !blank(line))?;
     if let Some(footer) = antigravity_footer(&lines[last]) {
-        let mode = match footer.split(" · ").next()? {
-            "auto" => "auto mode",
-            "plan" => "plan mode",
-            "accept-edits" => "accept edits",
-            _ => "default mode",
+        return match footer.split(" · ").next()? {
+            "auto" => Some(modes::AUTO.into()),
+            "plan" => Some(modes::PLAN.into()),
+            "accept-edits" => Some(modes::ACCEPT.into()),
+            _ => plain.map(String::from),
         };
-        return Some(mode.into());
     }
-    lines[last.saturating_sub(15)..=last].iter().rev().find_map(|line| {
+    if codex_plan(lines) {
+        return Some(modes::PLAN.into());
+    }
+    let named = lines[last.saturating_sub(15)..=last].iter().rev().find_map(|line| {
         let rest = line.trim_start().strip_prefix(['⏵', '⏸'])?.trim_start_matches(['⏵', '⏸']);
         let name = match [" on (", " on ·"].iter().find_map(|end| rest.split_once(end)) {
             Some((name, _)) => name,
             None => rest.trim_end().strip_suffix(" on")?,
         };
         let name = name.trim();
-        let words = !name.is_empty() && name.chars().all(|character| character.is_alphabetic() || character == ' ');
-        words.then(|| name.to_string())
-    })
+        let word = |character: char| character.is_alphabetic() || matches!(character, ' ' | '\'');
+        (!name.is_empty() && name.chars().all(word)).then(|| modes::name(name).to_string())
+    });
+    let below = lines.iter().rposition(|line| is_rule(line)).map_or(0, |rule| rule + 1);
+    let footer = |line: &String| line.contains("? for shortcuts") || line.contains("← for agents");
+    let unnamed = || lines[below..].iter().any(footer);
+    named.or_else(|| plain.filter(|_| unnamed()).map(String::from))
 }
 
 pub fn tasks(lines: &[String]) -> Option<Vec<(char, String)>> {
@@ -708,7 +725,7 @@ mod tests {
         };
         let busy = footer("esc to cancel", "auto · Gemini Helium · high · 2 task(s) · 1 subagent(s) · /tasks");
         assert_eq!(antigravity_working(&busy), Some(true));
-        assert_eq!(mode(&busy).as_deref(), Some("auto mode"));
+        assert_eq!(mode(&busy, None).as_deref(), Some("auto"));
         assert_eq!(tasks(&busy), Some(vec![('↓', "2 shells".to_string()), ('↓', "1 agent".to_string())]));
         assert_eq!(background(&busy, false), Some(true));
         let queued = screen(
@@ -717,30 +734,55 @@ mod tests {
             ),
             30,
         );
-        assert_eq!((antigravity_working(&queued), mode(&queued).as_deref()), (Some(true), Some("auto mode")));
+        assert_eq!((antigravity_working(&queued), mode(&queued, None).as_deref()), (Some(true), Some("auto")));
         let idle = footer("? for shortcuts", "Gemini Helium · high");
         assert_eq!(antigravity_working(&idle), Some(false));
-        assert_eq!((mode(&idle).as_deref(), tasks(&idle)), (Some("default mode"), Some(Vec::new())));
-        assert_eq!(mode(&footer("", "accept-edits · Gemini Helium · high")).as_deref(), Some("accept edits"));
-        assert_eq!(mode(&footer("? for shortcuts", "plan · Gemini Helium · high")).as_deref(), Some("plan mode"));
+        assert_eq!((mode(&idle, Some("manual")).as_deref(), tasks(&idle)), (Some("manual"), Some(Vec::new())));
+        assert_eq!(mode(&footer("", "accept-edits · Gemini Helium · high"), None).as_deref(), Some("accept edits"));
+        assert_eq!(mode(&footer("? for shortcuts", "plan · Gemini Helium · high"), None).as_deref(), Some("plan"));
     }
 
     #[test]
     fn reads_the_permission_mode() {
         let lines = |last: &str| vec!["❯ ".to_string(), last.to_string()];
         assert_eq!(
-            mode(&lines("  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt")).as_deref(),
-            Some("auto mode")
+            mode(&lines("  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"), None).as_deref(),
+            Some("auto")
         );
-        assert_eq!(mode(&lines("  ⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan mode"));
-        assert_eq!(mode(&lines("  ? for shortcuts")), None);
-        assert_eq!(mode(&lines(r#"222 +    let tall = lines("  ⏸ plan mode on (shift+tab to cycle)");"#)), None);
-        assert_eq!(mode(&lines("  ⏵⏵ x = 1 on (shift+tab to cycle)")), None);
-        assert_eq!(mode(&lines("  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage")).as_deref(), Some("auto mode"));
-        assert_eq!(mode(&lines("  ⏵⏵ accept edits on")).as_deref(), Some("accept edits"));
+        assert_eq!(mode(&lines("  ⏸ plan mode on (shift+tab to cycle)"), None).as_deref(), Some("plan"));
+        assert_eq!(mode(&lines("  ? for shortcuts"), None), None);
+        assert_eq!(mode(&lines("  ? for shortcuts"), Some("manual")).as_deref(), Some("manual"));
+        assert_eq!(
+            mode(&lines("  ⏸ manual mode on · ? for shortcuts · ← for agents"), None).as_deref(),
+            Some("manual")
+        );
+        assert_eq!(mode(&lines("  ⏵⏵ don't ask on (shift+tab to cycle)"), None).as_deref(), Some("don't ask"));
+        assert_eq!(
+            mode(&lines("  ⏵⏵ bypass permissions on (shift+tab to cycle)"), None).as_deref(),
+            Some("bypass permissions")
+        );
+        assert_eq!(mode(&lines("  gpt-5 medium · ~/work"), Some("default")), None);
+        assert_eq!(
+            mode(&lines("  ← for agents · ? for shortcuts      Plan mode (⇧tab to cycle)"), None).as_deref(),
+            Some("plan")
+        );
+        assert_eq!(mode(&lines("                                      Plan mode"), None).as_deref(), Some("plan"));
+        let warned = lines("  ← for agents        Plan mode (⇧tab to cycle) · ⚠ 1 warning · f2 to view");
+        assert_eq!(mode(&warned, Some("default")).as_deref(), Some("plan"));
+        let plain = lines("  ← for agents                          ⚠ 1 warning · f2 to view");
+        assert_eq!(mode(&plain, Some("default")).as_deref(), Some("default"));
+        let told = format!("press ? for shortcuts\n{RULE_LINE}\n› hello\n{RULE_LINE}\n  gpt-5 default · ~/work\n");
+        assert_eq!(mode(&screen(&told, 12), Some("default")), None);
+        assert_eq!(mode(&lines(r#"222 +    let tall = lines("  ⏸ plan mode on (shift+tab to cycle)");"#), None), None);
+        assert_eq!(mode(&lines("  ⏵⏵ x = 1 on (shift+tab to cycle)"), None), None);
+        assert_eq!(
+            mode(&lines("  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage"), None).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(mode(&lines("  ⏵⏵ accept edits on"), None).as_deref(), Some("accept edits"));
         let mut tall = lines("  ⏸ plan mode on (shift+tab to cycle)");
         tall.extend(std::iter::repeat_n(String::new(), 30));
-        assert_eq!(mode(&tall).as_deref(), Some("plan mode"));
+        assert_eq!(mode(&tall, None).as_deref(), Some("plan"));
     }
 
     #[test]

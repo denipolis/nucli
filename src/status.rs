@@ -594,6 +594,10 @@ impl Session {
         let kept = self.heartbeat.as_ref().and_then(|heartbeat| heartbeat.kept);
         let mut info = probe.info.map(|info| crate::agent_info::AgentInfo { compacting, kept, ..info });
         if let Some(info) = info.as_mut() {
+            let same = self.agent_info.as_ref().is_some_and(|old| old.started == info.started);
+            let started = probe.process.as_ref().filter(|_| !same).map(|process| process.skips);
+            self.note_skip(started, &lines);
+            info.modes = self.modes();
             info.cache_mode = self.cache_mode(info, std::time::SystemTime::now());
         }
         if let Some((old, new)) = self.agent_info.as_ref().zip(info.as_mut()) {

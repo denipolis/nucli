@@ -26,6 +26,7 @@ pub enum SessionEvent {
     ContextMenu(gpui::Point<gpui::Pixels>),
     LimitsMenu(gpui::Point<gpui::Pixels>),
     ModelMenu(gpui::Point<gpui::Pixels>),
+    ModeMenu(gpui::Point<gpui::Pixels>),
     CanvasMenu(gpui::Point<gpui::Pixels>),
 }
 

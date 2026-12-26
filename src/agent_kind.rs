@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use nucli_core::modes::{ACCEPT, AUTO, DEFAULT, MANUAL, PLAN, SKIP};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{self, Ask, Source};
@@ -63,6 +64,7 @@ pub struct Agent {
     pub effort: Option<Effort>,
     pub start_effort: Option<Start>,
     pub start_permissions: Option<Start>,
+    pub modes: &'static [&'static str],
     pub model_flag: Option<&'static str>,
     pub models: Option<Source>,
     pub prompt_flag: Option<&'static str>,
@@ -237,6 +239,7 @@ const CLAUDE: Agent = Agent {
             ("bypassPermissions", "Skip all checks"),
         ],
     }),
+    modes: &[MANUAL, ACCEPT, PLAN, SKIP, AUTO],
     model_flag: Some("--model"),
     models: Some(Source {
         ask: Ask::Command {
@@ -336,6 +339,7 @@ const CODEX: Agent = Agent {
             ("skip", "Skip all checks"),
         ],
     }),
+    modes: &[DEFAULT, PLAN],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["debug", "models"], input: "" }, read: models::codex }),
     prompt_flag: None,
@@ -392,6 +396,7 @@ const GEMINI: Agent = Agent {
             ("yolo", "Skip all checks"),
         ],
     }),
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::gemini }),
     prompt_flag: None,
@@ -464,6 +469,7 @@ const AGY: Agent = Agent {
             ("skip", "Skip all checks"),
         ],
     }),
+    modes: &[MANUAL, ACCEPT, PLAN, AUTO],
     model_flag: Some("--model"),
     models: Some(Source {
         ask: Ask::Command { arguments: &["--log-file", NOWHERE, "models"], input: "" },
@@ -504,6 +510,7 @@ const OPENCODE: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["models"], input: "" }, read: models::paths_of }),
     prompt_flag: None,
@@ -568,6 +575,7 @@ const PI: Agent = Agent {
         choices: &[("off", "Off"), ("minimal", "Minimal"), LOW, MEDIUM, HIGH, XHIGH, MAX],
     }),
     start_permissions: None,
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source {
         ask: Ask::Command { arguments: &["--offline", "--list-models"], input: "" },
@@ -608,6 +616,7 @@ const AMP: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: None,
     models: None,
     prompt_flag: None,
@@ -653,6 +662,7 @@ const AIDER: Agent = Agent {
         arguments: |_| flags(&["--yes-always"]),
         choices: &[("skip", "Skip all checks")],
     }),
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source {
         ask: Ask::Command {
@@ -706,6 +716,7 @@ const CURSOR_AGENT: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["--list-models"], input: "" }, read: models::cursor }),
     prompt_flag: None,
@@ -743,6 +754,7 @@ const GOOSE: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: None,
     models: None,
     prompt_flag: None,
@@ -780,6 +792,7 @@ const CRUSH: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: None,
     models: None,
     prompt_flag: None,
@@ -827,6 +840,7 @@ const QWEN: Agent = Agent {
             ("yolo", "Skip all checks"),
         ],
     }),
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::File("settings.json"), read: models::qwen }),
     prompt_flag: None,
@@ -877,6 +891,7 @@ const COPILOT: Agent = Agent {
             ("skip", "Skip all checks"),
         ],
     }),
+    modes: &[],
     model_flag: Some("--model"),
     models: Some(Source { ask: Ask::Command { arguments: &["help", "config"], input: "" }, read: models::copilot }),
     prompt_flag: None,
@@ -914,6 +929,7 @@ const DROID: Agent = Agent {
     effort: None,
     start_effort: None,
     start_permissions: None,
+    modes: &[],
     model_flag: None,
     models: None,
     prompt_flag: None,

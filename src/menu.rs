@@ -17,6 +17,7 @@ pub type ColorRun = Rc<dyn Fn(Option<ItemColor>, &mut WorkspaceView, &mut Window
 #[derive(Clone)]
 pub enum Item {
     Action { label: SharedString, key: String, run: Run },
+    Off { label: SharedString, detail: SharedString },
     Colors { current: Option<ItemColor>, run: ColorRun },
     Header(SharedString),
     Meter { label: SharedString, percent: u64, high: u64, detail: SharedString },
@@ -104,6 +105,16 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
                     .child(div().text_color(theme.faint).child(key.clone()))
                     .into_any_element()
             }
+            Item::Off { label, detail } => div()
+                .flex()
+                .justify_between()
+                .gap(px(24.0))
+                .px(px(10.0))
+                .py(px(2.0))
+                .text_color(theme.faint)
+                .child(label.clone())
+                .child(detail.clone())
+                .into_any_element(),
             Item::Colors { current, run } => {
                 let mut row = div().flex().gap(px(4.0)).px(px(10.0)).py(px(4.0));
                 let none_run = run.clone();

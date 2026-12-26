@@ -40,6 +40,7 @@ pub struct AgentInfo {
     pub cache_ttl: Option<u64>,
     pub kept: Option<SystemTime>,
     pub cache_mode: Option<String>,
+    pub modes: Vec<String>,
     #[serde(skip)]
     pub turn: Option<bool>,
     #[serde(skip)]
