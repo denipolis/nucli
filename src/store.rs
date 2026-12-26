@@ -1348,6 +1348,7 @@ impl Store {
                     session.supervised = tab.supervised;
                     session.launched_by = tab.launched_by.clone();
                     session.task = tab.task.clone();
+                    session.idle_since = tab.idle.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                     session.worktree = worktree;
                     session.chat.draft = draft.unwrap_or_default();
                     session.inbox.extend_from_slice(&tab.replies);

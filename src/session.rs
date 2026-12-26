@@ -91,6 +91,7 @@ pub struct Session {
     pub agent_info: Option<crate::agent_info::AgentInfo>,
     pub started: SystemTime,
     pub since: SystemTime,
+    pub idle_since: SystemTime,
     pub view: terminal::view::ViewState,
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
@@ -260,6 +261,7 @@ impl Session {
         let (terminal, events, feeds) = Terminal::mirror(default_size(settings), cursor, requests);
         let entity = Session::create(id, tab.kind, None, terminal, events, cx, |session| {
             session.remote = Some(remote);
+            session.idle_since = SystemTime::UNIX_EPOCH;
             session.apply_remote(tab);
         });
         (entity, feeds)
@@ -333,6 +335,7 @@ impl Session {
                 agent_info: None,
                 started: SystemTime::now(),
                 since: SystemTime::now(),
+                idle_since: SystemTime::now(),
                 view: Default::default(),
                 uplink: None,
                 notifications: None,
@@ -416,7 +419,9 @@ impl Session {
         self.color = tab.color;
         if self.activity != tab.activity {
             self.since = SystemTime::now();
+            self.idle_since = self.since;
         }
+        self.idle_since = tab.idle.unwrap_or(self.idle_since);
         self.activity = tab.activity;
         self.attention = tab.attention;
         self.foreground = tab.program.clone();
@@ -627,7 +632,12 @@ impl Session {
             replies: self.inbox.clone(),
             waiting: self.waiting(),
             cut: self.cut_at(),
+            idle: (self.kind == Kind::Agent).then(|| self.rested().unwrap_or_else(SystemTime::now)),
         }
+    }
+
+    pub fn rested(&self) -> Option<SystemTime> {
+        (self.activity == Activity::Idle).then_some(self.idle_since)
     }
 
     pub fn kill(&mut self) {

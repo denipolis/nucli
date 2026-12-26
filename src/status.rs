@@ -618,6 +618,9 @@ impl Session {
             || probe.viewed.is_some();
         self.background = background;
         self.foreground = name.clone();
+        if self.kind != Kind::Agent && self.running_agent.is_none() && agent_running {
+            self.idle_since = std::time::SystemTime::now();
+        }
         self.running_agent = agent_running.then(|| name.clone().unwrap_or_default());
         self.cwd = probe.process.as_ref().and_then(|info| info.cwd.clone()).or(self.cwd.take());
         self.branch = probe.branch;
@@ -695,6 +698,9 @@ impl Session {
                 if now.saturating_sub(last) >= 2000 {
                     self.activity = Activity::Idle;
                     if !worked {
+                        if self.typed.is_some() {
+                            self.idle_since = std::time::SystemTime::now();
+                        }
                         return None;
                     }
                 }
@@ -706,6 +712,7 @@ impl Session {
             let spent = self.since.elapsed().unwrap_or_default();
             self.worked = if previous == Activity::Working { spent } else { Duration::ZERO };
             self.since = std::time::SystemTime::now();
+            self.idle_since = self.since;
         } else if unseen_turn {
             self.worked = Duration::ZERO;
         }

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::{Duration, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -24,6 +25,7 @@ pub const PARTS: [(&str, &str); 4] = [
     ("awake", "Keep awake"),
 ];
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
+const IDLE_LISTED: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
@@ -34,12 +36,41 @@ enum Status {
     Idle,
 }
 
-struct AgentRow {
+struct AgentRow<S = Entity<Session>> {
     status: Status,
-    session: Entity<Session>,
+    session: S,
     project: String,
     title: String,
     depth: usize,
+    listed: bool,
+}
+
+fn listed(status: Status, background: bool, idle_since: SystemTime, now: SystemTime) -> bool {
+    let idle = now.duration_since(idle_since).unwrap_or_default();
+    status != Status::Idle || background || idle <= IDLE_LISTED
+}
+
+fn arranged<S>(rows: Vec<AgentRow<S>>) -> Vec<AgentRow<S>> {
+    let mut below = 0;
+    let mut kept: Vec<_> = rows
+        .into_iter()
+        .rev()
+        .filter(|row| {
+            let keep = row.listed || row.depth < below;
+            below = if keep { row.depth } else { below };
+            keep
+        })
+        .collect();
+    kept.reverse();
+    let mut groups: Vec<Vec<AgentRow<S>>> = Vec::new();
+    for row in kept {
+        match groups.last_mut().filter(|_| row.depth > 0) {
+            Some(group) => group.push(row),
+            None => groups.push(vec![row]),
+        }
+    }
+    groups.sort_by_key(|group| group.iter().map(|row| row.status).min());
+    groups.into_iter().flatten().collect()
 }
 
 fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
@@ -107,7 +138,8 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
             } else {
                 data.display_title()
             };
-            Some(AgentRow { status, session, project, title, depth })
+            let listed = listed(status, data.background, data.idle_since, SystemTime::now());
+            Some(AgentRow { status, session, project, title, depth, listed })
         })
         .collect()
 }
@@ -147,7 +179,13 @@ fn messages(view: &WorkspaceView, cx: &App) -> Vec<String> {
     messages
 }
 
-fn dropdown(pose: Pose, messages: &[String], agents: &[AgentRow], cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn dropdown(
+    pose: Pose,
+    messages: &[String],
+    agents: &[AgentRow],
+    hidden: usize,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let mut list = div()
         .id("status-list")
@@ -192,7 +230,8 @@ fn dropdown(pose: Pose, messages: &[String], agents: &[AgentRow], cx: &mut Conte
             (Status::Idle, None) if data.background => "background tasks running".into(),
             (Status::Idle, None) => "idle".into(),
         };
-        let age = notice.map(|(_, time)| crate::history::relative_age(*time));
+        let idle = (row.status == Status::Idle && row.listed && !data.background).then_some(data.idle_since);
+        let age = notice.map(|(_, time)| *time).or(idle).map(crate::history::relative_age);
         let id = data.id.clone();
         list = list.child(
             div()
@@ -232,8 +271,13 @@ fn dropdown(pose: Pose, messages: &[String], agents: &[AgentRow], cx: &mut Conte
                 })),
         );
     }
-    if messages.is_empty() && agents.is_empty() {
-        list = list.child(div().px(px(10.0)).py(px(4.0)).text_color(theme.faint).child("no activity"));
+    let empty = match hidden {
+        0 => messages.is_empty().then(|| "no activity".to_string()),
+        1 => Some("1 agent idle for over an hour".into()),
+        count => Some(format!("{count} agents idle for over an hour")),
+    };
+    if let Some(empty) = empty.filter(|_| agents.is_empty()) {
+        list = list.child(div().px(px(10.0)).py(px(4.0)).text_color(theme.faint).child(empty));
     }
     deferred(
         anchored()
@@ -251,7 +295,10 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let line = div().flex().flex_1().w_0().h_full().justify_end().min_w_0();
     let messages = messages(view, cx);
     let agents = agents(view, cx);
-    if messages.is_empty() && agents.is_empty() && view.status_fade.pose().is_none() {
+    let running = agents.len();
+    let agents = arranged(agents);
+    let hidden = running - agents.len();
+    if messages.is_empty() && running == 0 && view.status_fade.pose().is_none() {
         return line;
     }
     let mut chip = div()
@@ -288,7 +335,10 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             .when(others > 0, |this| this.child(div().flex_none().text_color(theme.faint).child(format!("+{others}"))));
     } else {
         let count = |status: Status, glyph: &'static str, color, label: &str| {
-            let count = agents.iter().filter(|row| row.status == status).count();
+            let count = match status {
+                Status::Idle if agents.is_empty() => hidden,
+                _ => agents.iter().filter(|row| row.status == status).count(),
+            };
             (count > 0).then(|| {
                 div()
                     .flex()
@@ -310,7 +360,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             });
     }
     if let Some(pose) = view.status_fade.pose() {
-        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, cx)));
+        chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, hidden, cx)));
     }
     line.child(chip)
 }
@@ -626,4 +676,46 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(title: &str, status: Status, depth: usize, listed: bool) -> AgentRow<()> {
+        AgentRow { status, session: (), project: String::new(), title: title.into(), depth, listed }
+    }
+
+    fn titles(rows: Vec<AgentRow<()>>) -> Vec<String> {
+        arranged(rows).into_iter().map(|row| row.title).collect()
+    }
+
+    #[test]
+    fn only_an_agent_idle_for_over_an_hour_leaves_the_list() {
+        let now = SystemTime::now();
+        let ago = |minutes: u64| now - Duration::from_secs(minutes * 60);
+        assert!(listed(Status::Idle, false, ago(60), now) && !listed(Status::Idle, false, ago(61), now));
+        assert!(!listed(Status::Idle, false, SystemTime::UNIX_EPOCH, now));
+        assert!(listed(Status::Idle, true, ago(600), now));
+        assert!(listed(Status::Idle, false, now + Duration::from_secs(60), now));
+        for status in [Status::Waiting, Status::Done, Status::Working, Status::Limited] {
+            assert!(listed(status, false, SystemTime::UNIX_EPOCH, now));
+        }
+    }
+
+    #[test]
+    fn agents_sort_by_status_and_keep_their_subagents() {
+        let rows = vec![
+            row("quiet", Status::Idle, 0, true),
+            row("done", Status::Done, 0, true),
+            row("old", Status::Idle, 0, false),
+            row("parent", Status::Idle, 0, false),
+            row("old child", Status::Idle, 1, false),
+            row("child", Status::Working, 1, true),
+            row("working", Status::Working, 0, true),
+            row("asks", Status::Waiting, 0, true),
+        ];
+        assert_eq!(titles(rows), ["asks", "done", "parent", "child", "working", "quiet"]);
+        assert!(titles(vec![row("old", Status::Idle, 0, false)]).is_empty());
+    }
 }

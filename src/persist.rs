@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +138,8 @@ pub struct SavedTab {
     pub waiting: Vec<Waiting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<SystemTime>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]

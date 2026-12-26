@@ -1362,6 +1362,7 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         nucleus: session.nucleus,
         supervised: session.supervised,
         parent: session.subagent.as_ref().map(|link| link.parent.clone()),
+        idle: session.rested(),
         ..Default::default()
     }
 }

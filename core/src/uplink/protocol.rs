@@ -63,6 +63,8 @@ pub struct RemoteTab {
     pub supervised: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<SystemTime>,
 }
 
 impl RemoteTab {
@@ -143,6 +145,7 @@ impl Default for RemoteTab {
             nucleus: false,
             supervised: false,
             parent: None,
+            idle: None,
         }
     }
 }

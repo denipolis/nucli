@@ -296,6 +296,9 @@ impl Store {
                 {
                     entity.update(cx, |session, _| {
                         session.name = saved.name.clone();
+                        if saved.kind.is_some() {
+                            session.idle_since = saved.idle.unwrap_or(SystemTime::UNIX_EPOCH);
+                        }
                         session.inbox.extend_from_slice(&saved.replies);
                         session.chat.draft = saved.draft.clone().unwrap_or_default();
                         session.chat.hold(saved.waiting.clone());
@@ -344,7 +347,7 @@ impl Store {
             if let Some(target) = self.workspace_mut(workspace) {
                 target.nucleus.saved = match fresh {
                     true => kept_for_fresh(tab),
-                    false => Some(SavedTab { cut: None, ..tab }),
+                    false => Some(SavedTab { cut: None, idle: Some(SystemTime::now()), ..tab }),
                 };
             }
         } else if fresh && let Some(target) = self.workspace_mut(workspace) {
