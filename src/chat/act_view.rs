@@ -10,28 +10,58 @@ use super::{Look, react_view};
 use crate::acts::{self, Act, Names, Open, Outcome, Piece, Subject};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
-use crate::{icons, spinner, ui};
+use crate::{icons, settings, spinner, ui};
 
-pub const ICON_GAP: Pixels = px(5.0);
-const ICON_WIDTH: f32 = 1.05;
+pub const ICON_GAP: Pixels = px(4.0);
+const ICON_WIDTH: f32 = 1.0;
+
+fn shape(icon: &str) -> (f32, f32) {
+    match icon {
+        icons::ADD => (0.405, 0.89),
+        icons::AGENT => (0.44, 0.82),
+        icons::CHECK => (0.405, 1.0),
+        icons::CLOSE => (0.3, 1.2),
+        icons::CROSS => (0.3, 1.2),
+        icons::EDIT => (0.435, 0.83),
+        icons::EYE => (0.405, 1.0),
+        icons::EYE_CLOSED => (0.415, 0.87),
+        icons::FOLDER => (0.435, 0.92),
+        icons::KEYBOARD => (0.52, 0.79),
+        icons::LIMITS => (0.3, 1.04),
+        icons::NOTE => (0.435, 0.93),
+        icons::NUCLEUS => (0.355, 1.0),
+        icons::PLAN => (0.405, 0.94),
+        icons::QUESTION => (0.3, 1.06),
+        icons::REFRESH => (0.375, 0.96),
+        icons::REPLY => (0.445, 0.96),
+        icons::REVIEW => (0.44, 0.79),
+        icons::TRASH => (0.345, 0.96),
+        icons::WARNING => (0.435, 0.86),
+        _ => (0.3, 1.0),
+    }
+}
+
+pub fn column(look: &Look) -> Pixels {
+    px(look.paint.size * ICON_WIDTH) + ICON_GAP
+}
 
 #[derive(IntoElement)]
 pub struct Mark(pub &'static str, pub Hsla);
 
 impl RenderOnce for Mark {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let width = size * ICON_WIDTH;
-        let system = window.text_system();
-        let font = system.resolve_font(&style.font());
-        let right = self
-            .0
-            .chars()
-            .next()
-            .and_then(|glyph| system.typographic_bounds(font, size, glyph).ok().map(|bounds| bounds.right()));
-        let inset = (width - right.unwrap_or(size * 0.6)).max(px(0.0));
-        div().flex_none().w(width).pl(inset).whitespace_nowrap().text_color(self.1).child(spinner::text(self.0))
+        let size = window.text_style().font_size.to_pixels(window.rem_size());
+        let (center, scale) = shape(self.0);
+        div()
+            .flex_none()
+            .w(size * ICON_WIDTH)
+            .pl(size * (ICON_WIDTH / 2.0 - center * scale))
+            .font_family(settings::FONT)
+            .text_size(size * scale)
+            .line_height(window.line_height())
+            .whitespace_nowrap()
+            .text_color(self.1)
+            .child(spinner::text(self.0))
     }
 }
 
@@ -215,7 +245,7 @@ fn said_text(id: String, text: &str, index: usize, look: &Look) -> Div {
     let born = look.entering.born(super::enter::Part::Message(index));
     crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
         .max_w_full()
-        .pl(px(look.paint.size * ICON_WIDTH) + ICON_GAP)
+        .pl(column(look))
         .pr(px(8.0))
         .pb(px(3.0))
         .child(words(id, text, look))
@@ -263,7 +293,7 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
 fn why(call: &Call, look: &Look) -> Option<Div> {
     acts::reason(&call.output).map(|reason| {
         div()
-            .pl(px(look.paint.size * ICON_WIDTH) + ICON_GAP)
+            .pl(column(look))
             .pr(px(10.0))
             .py(px(1.0))
             .text_color(look.theme.red)
@@ -307,7 +337,7 @@ pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
 
 pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Look) -> Div {
     let rows = acts.iter().enumerate().map(|(at, act)| said(act, format!("chat-deed-{index}-{at}"), look));
-    let column = div().min_w_0().flex().flex_col().items_start().children(rows);
+    let column = div().min_w_0().flex().flex_col().items_end().children(rows);
     let column = if marked { react_view::corner(column.pl(px(14.0)), true, index, look) } else { column };
     div().w_full().px(px(14.0)).pt(gap).flex().justify_end().child(div().max_w(relative(0.8)).min_w_0().child(column))
 }

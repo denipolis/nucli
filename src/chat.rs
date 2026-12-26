@@ -3470,7 +3470,8 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
             let group = SharedString::from(format!("chat-message-{index}"));
             let source = look.replies.then(|| look.opened.contains(&index));
             let bubble = div()
-                .px(px(12.0))
+                .pl(act_view::column(look))
+                .pr(px(12.0))
                 .py(px(6.0))
                 .bg(theme.surface)
                 .cursor(gpui::CursorStyle::IBeam)
