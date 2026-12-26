@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, px,
 };
 use nucli_core::react::{self, Placed, Reaction};
 
@@ -16,6 +16,7 @@ use crate::{icons, motion, ui};
 const BADGE: f32 = 2.3;
 const INSIDE: f32 = 8.0;
 const HANG: f32 = 11.0;
+const AWAY: f32 = 6.0;
 const ABOVE: Point<Pixels> = point(px(150.0), px(62.0));
 
 #[derive(Clone, Copy, PartialEq)]
@@ -149,6 +150,10 @@ fn size(look: &Look) -> Pixels {
     px((look.paint.size * BADGE).round())
 }
 
+fn low(look: &Look) -> Pixels {
+    size(look).min(px((look.paint.size * 1.4 + 12.0).round()))
+}
+
 fn outside(look: &Look) -> Pixels {
     size(look) - px(INSIDE)
 }
@@ -158,14 +163,13 @@ pub fn beside(actions: Div, own: bool, index: usize, look: &Look) -> Div {
     if marked == own { actions.mr(outside(look)) } else { actions.ml(outside(look)) }
 }
 
-pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
-    let Some(&Mark { emoji, state }) = look.marks.get(&index) else { return bubble };
+fn mark(index: usize, size: Pixels, look: &Look) -> Option<Stateful<Div>> {
+    let &Mark { emoji, state } = look.marks.get(&index)?;
     let kept = state == State::Kept;
     let session = look.paint.session.clone();
-    let outside = outside(look);
     let mark = pop(div(), index, look)
         .id(SharedString::from(format!("chat-reaction-{index}")))
-        .child(react::badge(emoji, size(look), state != State::Placed, look.theme))
+        .child(react::badge(emoji, size, state != State::Placed, look.theme))
         .when(kept, |this| {
             this.cursor_pointer()
                 .tooltip(ui::tooltip("Goes with your next message, click to take it back"))
@@ -177,9 +181,21 @@ pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
                     });
                 })
         });
+    Some(mark)
+}
+
+pub fn corner(bubble: Div, own: bool, index: usize, look: &Look) -> Div {
+    let Some(mark) = mark(index, size(look), look) else { return bubble };
+    let outside = outside(look);
     let place = div().absolute().bottom_0();
     let place = if own { place.left(-outside) } else { place.right(-outside) };
     div().relative().min_w_0().pb(px(HANG)).child(bubble).child(place.child(mark))
+}
+
+pub fn middle(row: Stateful<Div>, index: usize, look: &Look) -> Div {
+    let place =
+        |mark| div().absolute().top_0().bottom_0().left(-low(look) - px(AWAY)).flex().items_center().child(mark);
+    div().relative().max_w_full().min_w_0().child(row).children(mark(index, low(look), look).map(place))
 }
 
 fn pop(element: Div, index: usize, look: &Look) -> Div {

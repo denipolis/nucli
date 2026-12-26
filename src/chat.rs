@@ -4930,7 +4930,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         }
     })
     .flex_1()
-    .min_h_0();
+    .min_h_0()
+    .pb(px(8.0));
     let status = status(session, &lines, working, &theme);
     let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
     let latest = behind.then_some(unseen);
@@ -4955,7 +4956,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             .min_h_0()
             .flex()
             .flex_col()
-            .pb(px(8.0))
             .child(items)
             .children(pinned.map(|(row, text)| {
                 div()
