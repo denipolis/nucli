@@ -1,12 +1,17 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::index::Point;
-use nucli_core::quoted::{self, unquote};
+pub use nucli_core::links::{has_target, located, split_position, tokens};
+use nucli_core::quoted::unquote;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Url(String),
     File(PathBuf, Option<usize>),
+    Folder(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,109 +21,69 @@ pub struct Link {
     pub target: Target,
 }
 
-fn is_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | '\0')
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    File,
+    Folder,
 }
 
-pub fn token_at(line: &[char], column: usize) -> Option<(usize, usize, String)> {
-    if column >= line.len() || is_boundary(line[column]) {
-        return None;
+pub fn on_disk(path: &Path) -> Option<Kind> {
+    let found = std::fs::metadata(path).ok()?;
+    match (found.is_dir(), found.is_file()) {
+        (true, _) => Some(Kind::Folder),
+        (_, true) => Some(Kind::File),
+        _ => None,
     }
-    let mut start = column;
-    while start > 0 && !is_boundary(line[start - 1]) {
-        start -= 1;
-    }
-    let mut end = column;
-    while end + 1 < line.len() && !is_boundary(line[end + 1]) {
-        end += 1;
-    }
-    while start < end && matches!(line[start], '(' | '[' | '{') {
-        start += 1;
-    }
-    while end > start && matches!(line[end], ')' | ']' | '}' | '.' | ',' | ';' | ':' | '!' | '?' | '…') {
-        end -= 1;
-    }
-    if column < start || column > end {
-        return None;
-    }
-    Some((start, end, line[start..=end].iter().collect()))
 }
 
-pub fn tokens(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
-    let mut found = Vec::new();
-    let mut start = None;
-    let mut quoted = 0;
-    for (index, character) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
-        if index < quoted {
-            continue;
+#[derive(Default)]
+pub struct Disk(RefCell<HashMap<PathBuf, Option<Kind>>>);
+
+impl Disk {
+    pub fn kind(&self, path: &Path) -> Option<Kind> {
+        if let Some(known) = self.0.borrow().get(path) {
+            return *known;
         }
-        if let (None, Some(length)) = (start, quoted::path(&text[index..])) {
-            quoted = index + length;
-            found.push((index..quoted, &text[index..quoted]));
-            continue;
-        }
-        match (start, is_boundary(character)) {
-            (None, false) => start = Some(index),
-            (Some(from), true) => {
-                let token = &text[from..index];
-                let trimmed = token.trim_start_matches(['(', '[', '{']);
-                let begin = from + token.len() - trimmed.len();
-                let trimmed = trimmed.trim_end_matches([')', ']', '}', '.', ',', ';', ':', '!', '?']);
-                if !trimmed.is_empty() {
-                    found.push((begin..begin + trimmed.len(), trimmed));
-                }
-                start = None;
-            }
-            _ => {}
-        }
+        let folder = |parent: &Path| parent.as_os_str().is_empty() || self.kind(parent) == Some(Kind::Folder);
+        let found = path.parent().is_none_or(folder).then(|| on_disk(path)).flatten();
+        self.0.borrow_mut().insert(path.to_path_buf(), found);
+        found
     }
-    found
 }
 
-pub fn might_be_target(token: &str) -> bool {
-    if ["http://", "https://", "file://"].iter().any(|scheme| token.starts_with(scheme)) {
-        return true;
+pub fn listed(root: &Path, files: &HashSet<String>, path: &Path) -> Option<Kind> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    match files.contains(&relative) {
+        true => Some(Kind::File),
+        false => files.contains(&format!("{relative}/")).then_some(Kind::Folder),
     }
-    let (path, _) = split_position(token);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let extension = name.rsplit_once('.');
-    let named = extension.is_some_and(|(stem, extension)| {
-        !stem.is_empty() && extension.len() <= 10 && extension.chars().any(|character| character.is_ascii_alphabetic())
-    });
-    (path.contains('/') && path.len() > 1 && !path.contains("://")) || named
 }
 
-pub fn split_position(token: &str) -> (&str, Option<usize>) {
-    let mut path = token;
-    let mut numbers = Vec::new();
-    while let Some((head, tail)) = path.rsplit_once(':') {
-        match tail.parse::<usize>() {
-            Ok(number) if numbers.len() < 2 => {
-                numbers.push(number);
-                path = head;
-            }
-            _ => break,
-        }
-    }
-    (path, numbers.last().copied())
+pub fn url(token: &str) -> Option<Target> {
+    let known = ["http://", "https://", "ftp://", "mailto:"].iter().any(|scheme| token.starts_with(scheme));
+    known.then(|| Target::Url(token.to_string()))
 }
 
 pub fn classify(token: &str, cwd: &Path, project: &Path) -> Option<Target> {
-    find(token, cwd, project, &|path| path.is_file())
+    find(token, cwd, project, &on_disk)
 }
 
-pub fn find(token: &str, cwd: &Path, project: &Path, is_file: &dyn Fn(&Path) -> bool) -> Option<Target> {
-    for scheme in ["http://", "https://", "ftp://", "mailto:"] {
-        if token.starts_with(scheme) {
-            return Some(Target::Url(token.to_string()));
-        }
+pub fn find(token: &str, cwd: &Path, project: &Path, kind: &dyn Fn(&Path) -> Option<Kind>) -> Option<Target> {
+    if let Some(url) = url(token) {
+        return Some(url);
     }
-    let token = &unquote(token);
+    let token = &unquote(token).replace("\\ ", " ");
     let token = token.strip_prefix("file://").or_else(|| token.strip_prefix('@')).unwrap_or(token);
     let (path, line) = split_position(token);
-    if path.is_empty() {
+    if !path.contains(char::is_alphanumeric) {
         return None;
     }
+    let path = path.trim_start_matches("./");
+    let path = match path.trim_end_matches(['/', '\\']) {
+        drive if drive.ends_with(':') => path,
+        path => path,
+    };
+    let is_file = |path: &Path| kind(path) == Some(Kind::File);
     let path = path
         .strip_prefix("a/")
         .or_else(|| path.strip_prefix("b/"))
@@ -127,47 +92,17 @@ pub fn find(token: &str, cwd: &Path, project: &Path, is_file: &dyn Fn(&Path) -> 
     let expanded = crate::paths::expand(path);
     let candidates =
         if expanded.is_absolute() { vec![expanded] } else { vec![cwd.join(&expanded), project.join(&expanded)] };
-    candidates.into_iter().find(|candidate| is_file(candidate)).map(|file| Target::File(file, line))
+    candidates.into_iter().filter(|candidate| candidate.has_root()).find_map(|candidate| {
+        Some(match kind(&candidate)? {
+            Kind::File => Target::File(candidate, line),
+            Kind::Folder => Target::Folder(candidate),
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn chars(text: &str) -> Vec<char> {
-        text.chars().collect()
-    }
-
-    #[test]
-    fn finds_tokens() {
-        let line = chars("see (https://a.io/x). next");
-        assert_eq!(token_at(&line, 8).map(|token| token.2), Some("https://a.io/x".to_string()));
-        assert_eq!(token_at(&line, 3), None);
-        assert_eq!(token_at(&line, 22).map(|token| token.2), Some("next".to_string()));
-        assert_eq!(
-            token_at(&chars("at src/main.rs:12:4,"), 5).map(|token| token.2),
-            Some("src/main.rs:12:4".to_string())
-        );
-    }
-
-    #[test]
-    fn splits_text_into_tokens() {
-        let text = "see `src/a.rs:3`, (https://x.io/y). and e.g. 1.2 done";
-        let found: Vec<&str> = tokens(text).into_iter().map(|(_, token)| token).collect();
-        assert_eq!(found, ["see", "src/a.rs:3", "https://x.io/y", "and", "e.g", "1.2", "done"]);
-        let text = "look at it\n\n'/tmp/a b/tour.mp4' '/tmp/c.mp4'";
-        let found: Vec<&str> = tokens(text).into_iter().map(|(_, token)| token).collect();
-        assert_eq!(found, ["look", "at", "it", "'/tmp/a b/tour.mp4'", "/tmp/c.mp4"]);
-        assert!(might_be_target(found[3]));
-        let (range, token) = tokens("» héllo src/b.rs").pop().unwrap();
-        assert_eq!(&"» héllo src/b.rs"[range], token);
-        assert!(might_be_target("src/a.rs:3"));
-        assert!(might_be_target("README.md"));
-        assert!(might_be_target("https://x.io/y"));
-        assert!(!might_be_target("1.2"));
-        assert!(!might_be_target("and"));
-        assert!(!might_be_target("/"));
-    }
 
     #[test]
     fn classifies_targets() {
@@ -184,16 +119,28 @@ mod tests {
         std::fs::write(dir.join("a b.mp4"), "x").unwrap();
         let quoted = format!("'{}'", dir.join("a b.mp4").display());
         assert_eq!(classify(&quoted, other, other), Some(Target::File(dir.join("a b.mp4"), None)));
+        assert_eq!(classify("a\\ b.mp4", cwd, other), Some(Target::File(dir.join("a b.mp4"), None)));
+        assert_eq!(classify("a.rs:4-5", cwd, other), Some(Target::File(dir.join("a.rs"), Some(4))));
+        std::fs::create_dir_all(dir.join("Garden Plans")).unwrap();
+        assert_eq!(classify("./Garden Plans/", cwd, other), Some(Target::Folder(dir.join("Garden Plans"))));
+        let disk = Disk::default();
+        let text = "from Garden Plans/ or Garden Plans/north.md or a b.mp4, not Garden/ nor ../";
+        let found = located(text, None, &|token| find(token, cwd, other, &|path| disk.kind(path)));
+        let found: Vec<&str> = found.into_iter().map(|(_, token, _)| token).collect();
+        assert_eq!(found, ["Garden Plans/", "a b.mp4"]);
     }
 
     #[test]
     fn finds_files_another_computer_lists() {
         let (root, cwd) = (Path::new("/host/project"), Path::new("/host/project/src"));
-        let known = |path: &Path| path == Path::new("/host/project/src/util.rs");
+        let files = ["src/util.rs".to_string(), "src/".to_string()].into();
+        let known = |path: &Path| listed(root, &files, path);
         let file = Some(Target::File(PathBuf::from("/host/project/src/util.rs"), Some(3)));
         assert_eq!(find("util.rs:3", cwd, root, &known), file);
         assert_eq!(find("src/util.rs:3", root, root, &known), file);
         assert_eq!(find("b/src/util.rs:3", root, root, &known), file);
         assert_eq!(find("src/main.rs", root, root, &known), None);
+        assert_eq!(find("src/", root, root, &known), Some(Target::Folder(cwd.to_path_buf())));
+        assert_eq!(find("/host/other/util.rs", root, root, &known), None);
     }
 }

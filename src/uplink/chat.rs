@@ -226,6 +226,7 @@ fn links_out(links: &HashMap<String, Target>) -> Vec<ChatLink> {
             Target::File(path, line) => {
                 ChatLink { token: token.clone(), path: Some(lossy(path)), line: *line, ..Default::default() }
             }
+            Target::Folder(path) => ChatLink { token: token.clone(), folder: Some(lossy(path)), ..Default::default() },
         })
         .collect()
 }
@@ -234,9 +235,10 @@ fn links_in(links: Vec<ChatLink>) -> HashMap<String, Target> {
     links
         .into_iter()
         .filter_map(|link| {
-            let target = match (link.url, link.path) {
-                (Some(url), _) if url.starts_with("http://") || url.starts_with("https://") => Target::Url(url),
-                (_, Some(path)) => Target::File(PathBuf::from(path), link.line),
+            let target = match (link.url, link.path, link.folder) {
+                (Some(url), ..) if url.starts_with("http://") || url.starts_with("https://") => Target::Url(url),
+                (_, Some(path), _) => Target::File(PathBuf::from(path), link.line),
+                (.., Some(folder)) => Target::Folder(PathBuf::from(folder)),
                 _ => return None,
             };
             Some((link.token, target))
@@ -373,11 +375,24 @@ impl Uplink {
         }
     }
 
-    pub(super) fn receive_chat(&mut self, key: Key, tab: &str, chat: RemoteChat, cx: &mut Context<Self>) {
+    pub(super) fn receive_chat(&mut self, key: Key, tab: &str, mut chat: RemoteChat, cx: &mut Context<Self>) {
         let id = mirror_id(&key, tab);
         let Some(session) = store::store(cx).read(cx).session(&id).cloned() else { return };
         let origin = self.links.get(&key).and_then(|link| crate::chat::media::Origin::from_link(key, link, tab));
+        let mut links = chat.links.take().map(links_in).unwrap_or_default();
+        let catalog = self.links.get(&key).and_then(|link| link.catalog.as_ref());
+        let projects = store::store(cx).read(cx).shower_of(&id).map(|state| state.projects.as_slice());
+        links.retain(|_, target| {
+            catalog.is_some_and(|catalog| {
+                super::files::opens(catalog, self.protocol(&key), projects.unwrap_or_default(), target)
+            })
+        });
         session.update(cx, |session, cx| {
+            if !links.is_empty() {
+                let mut known = (*session.chat.links).clone();
+                known.extend(links);
+                session.chat.links = Rc::new(known);
+            }
             apply(session, chat, origin);
             cx.notify();
         });
@@ -385,11 +400,6 @@ impl Uplink {
 }
 
 fn apply(session: &mut Session, chat: RemoteChat, origin: Option<crate::chat::media::Origin>) {
-    if let Some(links) = chat.links {
-        let mut known = (*session.chat.links).clone();
-        known.extend(links_in(links));
-        session.chat.links = Rc::new(known);
-    }
     if let Some(changed) = chat.changed {
         session.chat.changed = Some(Rc::new(changed.into_iter().collect()));
     }

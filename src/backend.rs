@@ -55,6 +55,10 @@ pub enum Query {
         offset: usize,
         language: Option<String>,
     },
+    Paths {
+        texts: Vec<String>,
+        cwd: String,
+    },
 }
 
 fn hash(text: &str) -> Result<&str, String> {
@@ -110,6 +114,7 @@ pub fn compute(root: &Path, query: Query) -> Result<Value, String> {
             let outcome = crate::navigate::resolve(&request, &|| crate::navigate::project_files(root));
             json(confined(root, outcome))
         }
+        Query::Paths { texts, cwd } => json(crate::path_links::answer(texts, &cwd, root)),
     }
 }
 

@@ -23,6 +23,7 @@ use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session};
 use crate::settings::{ChatSend, ChatSettings};
 use crate::store::PROGRESS_DELAY;
+use crate::terminal::links::{self, Target, has_target, located, split_position, tokens};
 use crate::text_input::{InputEvent, TextInput};
 use crate::{icons, spinner, ui};
 
@@ -303,6 +304,10 @@ fn told(text: &str) -> Vec<(PathBuf, String)> {
     pairs.filter(|(path, _)| path.is_absolute()).collect()
 }
 
+fn shortens(token: &str) -> bool {
+    token.starts_with('@') || split_position(token).1.is_some()
+}
+
 fn insert_word(composer: &mut TextInput, word: &str, cx: &mut Context<TextInput>) {
     let before = composer.text[..composer.cursor_offset()].chars().next_back();
     let gap = before.is_some_and(|before| !before.is_whitespace());
@@ -380,7 +385,7 @@ pub struct Chat {
     placed: std::rc::Rc<react::Placed>,
     reacting: Vec<(usize, &'static str)>,
     board_mention: Option<String>,
-    pub links: std::rc::Rc<std::collections::HashMap<String, crate::terminal::links::Target>>,
+    pub links: std::rc::Rc<std::collections::HashMap<String, Target>>,
     checked: HashSet<String>,
     scanned: usize,
     pub roots: Vec<PathBuf>,
@@ -1157,14 +1162,9 @@ impl Session {
     fn composer_changed(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = self.chat.composer.clone() else { return };
         let text = composer.read(cx).text.clone();
-        let wanted: Vec<String> = crate::terminal::links::tokens(&text)
-            .into_iter()
-            .map(|(_, token)| token)
-            .filter(|token| token.starts_with('@') && crate::terminal::links::might_be_target(token))
-            .filter(|token| self.chat.checked.insert(token.to_string()))
-            .map(str::to_string)
-            .collect();
-        self.resolve(wanted, cx);
+        let lines = text.lines().filter(|line| tokens(line).into_iter().any(|(_, token)| shortens(token)));
+        let wanted = lines.filter(|line| self.chat.checked.insert(line.to_string())).map(str::to_string).collect();
+        self.resolve(wanted, Vec::new(), cx);
         let owner = cx.entity().downgrade();
         let images = image_words(&text);
         let mut atoms: Vec<crate::text_input::Atom> = images
@@ -1176,13 +1176,12 @@ impl Session {
                 build: crate::chat_preview::on_file(&owner, path.clone(), None, true),
             })
             .collect();
-        for (range, token) in crate::terminal::links::tokens(&text) {
+        for (range, token, target) in located(&text, None, &|token| self.chat.links.get(token).cloned()) {
             let inside = images.iter().any(|(image, _)| range.start < image.end && image.start < range.end);
-            if let (false, true, Some(crate::terminal::links::Target::File(path, line))) =
-                (inside, token.starts_with('@'), self.chat.links.get(token))
-            {
-                let label = crate::chat_text::file_label(token, path);
-                let build = crate::chat_preview::on_file(&owner, path.clone(), *line, false);
+            let done = token.starts_with('@') || text[range.end..].starts_with(char::is_whitespace);
+            if let (false, true, true, Target::File(path, line)) = (inside, done, shortens(token), target) {
+                let label = crate::chat_text::file_label(token, &path);
+                let build = crate::chat_preview::on_file(&owner, path, line, false);
                 atoms.push(crate::text_input::Atom { range, label: label.into(), build });
             }
         }
@@ -1700,76 +1699,75 @@ impl Session {
         self.chat.scanned = self.chat.messages.len();
         let project = self.project.to_string_lossy().into_owned() + "/";
         let mut texts: Vec<String> = self.chat.outgoing.iter().map(|sent| sent.text.clone()).collect();
+        let mut named: Vec<String> = Vec::new();
         for message in self.chat.messages.iter().skip(from) {
             match &message.call {
-                Some(call) => texts.extend([call.detail.clone(), call.detail.replace(&project, "")]),
-                None => texts
-                    .extend(crate::chat_text::shown(message, &Default::default()).into_iter().map(|(_, text, _)| text)),
+                Some(call) => {
+                    texts.extend([call.detail.clone(), call.detail.replace(&project, "")]);
+                    let said = call.acts.iter().filter_map(|act| act.text.as_deref()).flat_map(str::lines);
+                    texts.extend(said.map(|line| marks(line).0));
+                }
+                None => {
+                    texts.extend(
+                        crate::chat_text::shown(message, &Default::default()).into_iter().map(|(_, text, _)| text),
+                    );
+                    if message.role != Role::User {
+                        named.extend(message.text.lines().flat_map(crate::chat_text::files_named));
+                    }
+                }
             }
         }
-        let mut wanted: Vec<String> = Vec::new();
-        for (_, token) in texts.iter().flat_map(|text| crate::terminal::links::tokens(text)) {
-            if crate::terminal::links::might_be_target(token) && self.chat.checked.insert(token.to_string()) {
-                wanted.push(token.to_string());
-            }
-        }
-        self.resolve(wanted, cx);
+        self.look_up(texts, named, cx);
     }
 
-    fn resolve(&mut self, wanted: Vec<String>, cx: &mut Context<Self>) {
-        if wanted.is_empty() {
+    fn look_up(&mut self, mut texts: Vec<String>, mut named: Vec<String>, cx: &mut Context<Self>) {
+        texts.retain(|text| has_target(text) && self.chat.checked.insert(text.clone()));
+        named.retain(|url| self.chat.checked.insert(url.clone()));
+        self.resolve(texts, named, cx);
+    }
+
+    fn resolve(&mut self, texts: Vec<String>, named: Vec<String>, cx: &mut Context<Self>) {
+        if texts.is_empty() && named.is_empty() {
             return;
         }
         if let Some(remote) = self.remote.clone() {
-            let root = std::path::Path::new(&remote.root);
-            let Some(files) = crate::uplink::remote_actions::project_files(remote.key, root, cx) else {
-                for token in &wanted {
-                    self.chat.checked.remove(token);
+            let root = PathBuf::from(&remote.root);
+            let Some(files) = crate::uplink::remote_actions::project_files(remote.key, &root, cx) else {
+                for text in texts.iter().chain(&named) {
+                    self.chat.checked.remove(text);
                 }
                 return;
             };
-            let found: Vec<(String, crate::terminal::links::Target)> = wanted
-                .into_iter()
-                .filter_map(|token| self.file_target(&token, Some(&files)).map(|target| (token, target)))
-                .collect();
-            if !found.is_empty() {
-                let mut links = (*self.chat.links).clone();
-                links.extend(found);
-                self.chat.links = std::rc::Rc::new(links);
-                self.composer_changed(cx);
-                cx.notify();
-            }
+            let cwd = remote.cwd.map_or_else(|| root.clone(), PathBuf::from);
+            let kind = |path: &std::path::Path| links::listed(&root, &files, path);
+            let found = crate::chat_text::known(&texts, &named, &[(cwd, root.clone())], &kind);
+            self.know(found, cx);
             return;
         }
-        let (cwd, root, roots) = (self.working_dir().to_path_buf(), self.project.clone(), self.chat.roots.clone());
+        let mut places = vec![(self.working_dir().to_path_buf(), self.project.clone())];
+        places.extend(self.chat.roots.iter().map(|root| (root.clone(), root.clone())));
         cx.spawn(async move |session, cx| {
-            let found: Vec<(String, crate::terminal::links::Target)> = cx
+            let found = cx
                 .background_executor()
                 .spawn(async move {
-                    wanted
-                        .into_iter()
-                        .filter_map(|token| {
-                            crate::terminal::links::classify(&token, &cwd, &root)
-                                .or_else(|| {
-                                    roots.iter().find_map(|root| crate::terminal::links::classify(&token, root, root))
-                                })
-                                .map(|target| (token, target))
-                        })
-                        .collect()
+                    let disk = links::Disk::default();
+                    crate::chat_text::known(&texts, &named, &places, &|path| disk.kind(path))
                 })
                 .await;
-            if found.is_empty() {
-                return;
-            }
-            let _ = session.update(cx, |session, cx| {
-                let mut links = (*session.chat.links).clone();
-                links.extend(found);
-                session.chat.links = std::rc::Rc::new(links);
-                session.composer_changed(cx);
-                cx.notify();
-            });
+            let _ = session.update(cx, |session, cx| session.know(found, cx));
         })
         .detach();
+    }
+
+    fn know(&mut self, found: Vec<(String, Target)>, cx: &mut Context<Self>) {
+        if found.is_empty() {
+            return;
+        }
+        let mut links = (*self.chat.links).clone();
+        links.extend(found);
+        self.chat.links = std::rc::Rc::new(links);
+        self.composer_changed(cx);
+        cx.notify();
     }
 
     fn set_completion(&mut self, completion: Option<crate::chat_complete::Completion>, cx: &mut Context<Self>) {
@@ -2113,7 +2111,7 @@ impl Session {
         if let Some(remote) = self.remote.clone() {
             let root = std::path::Path::new(&remote.root);
             if let Some(files) = crate::uplink::remote_actions::project_files(remote.key, root, cx) {
-                let mut files: Vec<String> = files.iter().cloned().collect();
+                let mut files: Vec<String> = files.iter().filter(|file| !file.ends_with('/')).cloned().collect();
                 files.sort();
                 self.chat.files = Some(std::rc::Rc::new(files));
                 self.complete(cx);
@@ -2705,7 +2703,7 @@ fn counts(added: usize, removed: usize, theme: &crate::theme::Theme) -> Option<g
 
 fn call_file(call: &Call, look: &Look) -> Option<(PathBuf, Option<usize>)> {
     match look.paint.links.get(call.detail.as_str()) {
-        Some(crate::terminal::links::Target::File(path, line)) => Some((path.clone(), *line)),
+        Some(Target::File(path, line)) => Some((path.clone(), *line)),
         _ => None,
     }
 }
@@ -3247,8 +3245,8 @@ impl ChatPreview {
         })
         .detach();
         cx.subscribe(&session, move |_, _, event, cx| {
-            use crate::session::SessionEvent::{OpenPath, ShowIdea, Watch};
-            if matches!(event, OpenPath(..) | Watch(_) | ShowIdea(_)) {
+            use crate::session::SessionEvent::{OpenFolder, OpenPath, ShowIdea, Watch};
+            if matches!(event, OpenPath(..) | OpenFolder(_) | Watch(_) | ShowIdea(_)) {
                 close(cx);
             }
         })
@@ -4338,9 +4336,10 @@ fn question(
     last: usize,
     (columns, hanging): (usize, bool),
     marked: impl Fn(usize) -> Option<std::ops::Range<usize>>,
-    theme: &crate::theme::Theme,
+    paint: &Paint,
     cx: &mut Context<Session>,
-) -> AnyElement {
+) -> (AnyElement, Vec<String>) {
+    let theme = paint.theme;
     let options = crate::strip::options(lines, top, last);
     let (current, rows) = options.clone().unwrap_or((usize::MAX, Vec::new()));
     let first = rows.first().copied().unwrap_or(usize::MAX);
@@ -4366,14 +4365,17 @@ fn question(
         .border_1()
         .border_color(theme.orange)
         .bg(theme.surface);
-    let prose = |(row, text): (usize, String)| {
+    let mut said = Vec::new();
+    let mut prose = |(row, text): (usize, String)| {
         let color = match diff_sign(&text) {
             Some('+') => theme.green,
             Some('-') => theme.red,
             _ if row > first => theme.muted,
             _ => theme.text,
         };
-        div().pl(px(if row > first { 12.0 } else { 0.0 })).text_color(color).child(text)
+        let line = run(&text, None, false, paint);
+        said.push(text);
+        div().pl(px(if row > first { 12.0 } else { 0.0 })).text_color(color).child(line)
     };
     let wrapped = |row: usize| {
         let previous = lines[row - 1].trim_end().chars().count();
@@ -4392,12 +4394,12 @@ fn question(
             continue;
         }
         if crate::strip::is_rule(line) || (row > end && footer(line)) {
-            card = card.children(paragraph.take().map(prose));
+            card = card.children(paragraph.take().map(&mut prose));
             continue;
         }
         let option = rows.iter().position(|option| *option == row);
         if line.trim().is_empty() || option.is_some() {
-            card = card.children(paragraph.take().map(prose));
+            card = card.children(paragraph.take().map(&mut prose));
         }
         if line.trim().is_empty() {
             if !gap {
@@ -4408,7 +4410,7 @@ fn question(
         }
         gap = false;
         if let Some((_, tabs)) = tabs.as_ref().filter(|(tab_row, _)| *tab_row == row) {
-            card = card.children(paragraph.take().map(prose)).child(question_tabs(tabs, theme, cx));
+            card = card.children(paragraph.take().map(&mut prose)).child(question_tabs(tabs, theme, cx));
             continue;
         }
         if let Some(index) = option {
@@ -4451,12 +4453,12 @@ fn question(
                 open.push_str(text.trim_start());
             }
             None => {
-                card = card.children(paragraph.take().map(prose));
+                card = card.children(paragraph.take().map(&mut prose));
                 paragraph = Some((row, text));
             }
         }
     }
-    card = card.children(paragraph.take().map(prose));
+    card = card.children(paragraph.take().map(&mut prose));
     let (enter, esc, check, close) = (icons::KEY_ENTER, icons::KEY_ESC, icons::CHECK, icons::CLOSE);
     let switch = if tabbed { "←→ tabs  " } else { "" };
     let hint = if options.is_some() {
@@ -4467,7 +4469,7 @@ fn question(
     } else {
         format!("keys go to the agent  {check} confirm {enter}  {close} cancel {esc}")
     };
-    card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element()
+    (card.child(div().pt(px(6.0)).text_color(theme.faint).child(hint)).into_any_element(), said)
 }
 
 fn hangs(option: &str, line: &str) -> bool {
@@ -5352,7 +5354,24 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         });
     let card = asked.map(|(top, last)| {
         let marked = |row| session.terminal.marked(row);
-        question(&lines, top, last, (session.terminal.size().cols, session.is_codex()), marked, &theme, cx)
+        let paint = Paint {
+            theme: &theme,
+            range: None,
+            runs: &Default::default(),
+            links: &session.chat.links,
+            tabs: &Default::default(),
+            size,
+            session: cx.entity().downgrade(),
+            query: "",
+            current: None,
+            code: &session.chat.code,
+            images: &[],
+            hover: session.chat.hover.as_ref(),
+        };
+        let columns = (session.terminal.size().cols, session.is_codex());
+        let (card, said) = question(&lines, top, last, columns, marked, &paint, cx);
+        session.look_up(said, Vec::new(), cx);
+        card
     });
     let entering = &mut session.chat.entering;
     let tasks = entering.enter(enter::Part::Tasks, tasks, crate::motion::BASE, crate::motion::FAR);
@@ -5466,6 +5485,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                             session.chat.selection.press(event.position, event.click_count);
                         } else {
                             session.chat.selection.clear();
+                            session.chat.selection.pressed = Some(event.position);
                         }
                         cx.notify();
                     }),

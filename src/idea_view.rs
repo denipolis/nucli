@@ -1345,7 +1345,7 @@ fn idea_rows(
                 .pl(note_ui::text_start(depth))
                 .pr(px(note_ui::END))
                 .text_color(theme.orange)
-                .child(crate::chat::inline(reason, &theme))
+                .child(content::inline(view, idea.tab.as_deref(), format!("rejected-{}", idea.id), reason, cx))
                 .into_any_element(),
         );
     }

@@ -39,20 +39,29 @@ pub(crate) fn link_word(word: &str) -> &str {
 }
 
 fn tokens(line: &str, links: &HashMap<String, ChatLink>) -> Vec<(Range<usize>, ChatLink)> {
+    let link = |token: &str| links.get(token).filter(|link| link.folder.is_none());
+    let spaced = nucli_core::links::located(line, None, &|token| link(token).filter(|_| token.contains(' ')));
+    let mut spaced = spaced.into_iter().map(|(range, _, link)| (range, link.clone())).peekable();
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(skip) = line[at..].find(|character: char| !character.is_whitespace()) {
         let start = at + skip;
+        let word = line[start..].find(char::is_whitespace).map_or(line.len(), |length| start + length);
+        if let Some((range, link)) = spaced.next_if(|(range, _)| range.start < word) {
+            at = range.end;
+            found.push((range, link));
+            continue;
+        }
         let rest = &line[start..];
         let quoted = nucli_core::quoted::path(rest);
         let word = &rest[..quoted.or_else(|| rest.find(char::is_whitespace)).unwrap_or(rest.len())];
         at = start + word.len();
         let trimmed = if quoted.is_some() { word } else { link_word(word) };
         let offset = word.find(trimmed).unwrap_or(0);
-        if let Some(link) = links.get(trimmed).or_else(|| links.get(word)) {
-            let token = if links.contains_key(trimmed) { trimmed } else { word };
+        if let Some(known) = link(trimmed).or_else(|| link(word)) {
+            let token = if link(trimmed).is_some() { trimmed } else { word };
             let begin = start + if token == trimmed { offset } else { 0 };
-            found.push((begin..begin + token.len(), link.clone()));
+            found.push((begin..begin + token.len(), known.clone()));
         }
     }
     found
@@ -553,6 +562,14 @@ mod tests {
         let found = tokens(&format!("see {token} now"), &HashMap::from([(video.token.clone(), video.clone())]));
         assert_eq!(found.iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), vec![4..4 + token.len()]);
         assert_eq!(label(&video), "tour.mp4");
+        let bed = "~/Bed Plans/north bed.md:4-5";
+        let file = ChatLink { token: bed.into(), path: Some("/h/Bed Plans/north bed.md".into()), ..Default::default() };
+        let shed = ChatLink { token: "~/Shed".into(), folder: Some("/h/Shed".into()), ..Default::default() };
+        let known = HashMap::from([link.clone(), file.clone(), shed].map(|link| (link.token.clone(), link)));
+        let line = format!("in (`{bed}`) and src/a.rs:5, not ~/Shed");
+        let found = tokens(&line, &known);
+        assert_eq!(found.iter().map(|(range, _)| &line[range.clone()]).collect::<Vec<_>>(), [bed, "src/a.rs:5"]);
+        assert_eq!(label(&file), "north bed.md:4-5");
         assert_eq!(command("! ls"), Some("ls"));
         assert_eq!(command("/model opus"), Some("/model opus"));
         assert_eq!(command("/a/b path"), None);

@@ -87,14 +87,8 @@ pub fn file_link(url: &str) -> Option<(String, Option<usize>)> {
         path.rsplit_once("#L").and_then(|(path, fragment)| Some((path, fragment.split('-').next()?.parse().ok()?)))
     {
         (path, Some(line))
-    } else if let Some((path, line)) =
-        path.rsplit_once(':').and_then(|(path, line)| Some((path, line.parse::<usize>().ok()?)))
-    {
-        path.rsplit_once(':')
-            .and_then(|(path, number)| Some((path, Some(number.parse::<usize>().ok()?))))
-            .unwrap_or((path, Some(line)))
     } else {
-        (path, None)
+        crate::links::split_position(path)
     };
     let mut decoded = Vec::with_capacity(path.len());
     let bytes = path.as_bytes();
@@ -305,6 +299,7 @@ mod tests {
         assert_eq!(file_link(&links[0].1), Some(("/tmp/mixed.png".into(), None)));
         assert_eq!(file_link(&links[1].1), Some(("/tmp/example/guide.md".into(), Some(12))));
         assert_eq!(file_link("/tmp/a.rs:12:4"), Some(("/tmp/a.rs".into(), Some(12))));
+        assert_eq!(file_link("/tmp/a.rs:12-14"), Some(("/tmp/a.rs".into(), Some(12))));
         assert_eq!(marked("[report](</tmp/my report.md:3>)").0, "report");
         assert_eq!(marked("[report](</tmp/report (draft).md:3>)").2[0].1, "/tmp/report (draft).md:3");
         assert_eq!(marked("[report](/tmp/report(draft).md:3)").2[0].1, "/tmp/report(draft).md:3");

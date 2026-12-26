@@ -71,6 +71,7 @@ mod palette;
 mod palettes;
 mod panel;
 mod panic_log;
+mod path_links;
 mod paths;
 mod persist;
 mod pi;

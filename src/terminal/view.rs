@@ -447,11 +447,7 @@ impl Session {
         let Some(remote) = &self.remote else { return links::classify(token, self.working_dir(), &self.project) };
         let root = std::path::Path::new(&remote.root);
         let cwd = remote.cwd.as_deref().map(std::path::Path::new).unwrap_or(root);
-        let known = |path: &std::path::Path| {
-            let relative = path.strip_prefix(root).ok().and_then(|relative| relative.to_str());
-            relative.zip(files).is_some_and(|(relative, files)| files.contains(&relative.replace('\\', "/")))
-        };
-        links::find(token, cwd, root, &known)
+        links::find(token, cwd, root, &|path| links::listed(root, files?, path))
     }
 
     fn link_at(&self, position: Point<Pixels>, files: Option<&std::collections::HashSet<String>>) -> Option<Link> {
@@ -492,11 +488,14 @@ impl Session {
             }?;
             return Some(Link { start: cells[start], end: cells[end], target });
         }
-        let text: Vec<char> = cells.iter().map(|&cell| grid[cell].c).collect();
-        let (start, end, token) = links::token_at(&text, index)?;
+        let text: String = cells.iter().map(|&cell| grid[cell].c).collect();
         drop(term);
-        let target = self.file_target(&token, files)?;
-        Some(Link { start: cells[start], end: cells[end], target })
+        let at = text.char_indices().nth(index)?.0;
+        let found = links::located(&text, Some(at), &|token| self.file_target(token, files));
+        let (range, _, target) = found.into_iter().find(|(range, ..)| range.contains(&at))?;
+        let cell = |offset: usize| cells[text[..offset].chars().count()];
+        let last = text[range.clone()].char_indices().next_back()?.0;
+        Some(Link { start: cell(range.start), end: cell(range.start + last), target })
     }
 
     fn update_hover(&mut self, position: Point<Pixels>, modifiers: &gpui::Modifiers, cx: &mut Context<Self>) {
@@ -562,6 +561,7 @@ impl Session {
             match link.target {
                 Target::Url(url) => cx.open_url(&url),
                 Target::File(path, line) => cx.emit(SessionEvent::OpenPath(path, line)),
+                Target::Folder(path) => cx.emit(SessionEvent::OpenFolder(path)),
             }
             return;
         }

@@ -5,7 +5,8 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, ExternalPaths, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, div, px, uniform_list,
 };
 
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,8 @@ pub struct FilesPanel {
     decorating: bool,
     stale: bool,
     unfolded: Option<(String, Instant)>,
+    wanted: Option<String>,
+    scroll: UniformListScrollHandle,
 }
 
 impl FilesPanel {
@@ -185,6 +188,8 @@ impl FilesPanel {
             decorating: false,
             stale: false,
             unfolded: None,
+            wanted: None,
+            scroll: UniformListScrollHandle::new(),
         };
         panel.reload(cx);
         panel
@@ -213,6 +218,11 @@ impl FilesPanel {
         let expanded = self.expanded(cx);
         let shown = self.rules.show_ignored;
         self.rows = self.scans.get(&self.root).map(|scan| build_rows(scan, &expanded, shown)).unwrap_or_default();
+        if let Some(row) = self.wanted.as_ref().and_then(|wanted| self.rows.iter().position(|row| row.path == *wanted))
+        {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+            self.wanted = None;
+        }
         cx.notify();
     }
 
@@ -234,6 +244,9 @@ impl FilesPanel {
                 if panel.listing == listing {
                     panel.scans.entry(root).or_default().entries = entries;
                     panel.rebuild(cx);
+                    if let Some(hidden) = panel.wanted.take().filter(|_| !panel.remote) {
+                        open_outside(&panel.root.join(hidden), cx);
+                    }
                 }
             });
         })
@@ -280,6 +293,21 @@ impl FilesPanel {
         in_window(&self.workspace, cx, move |_, window, cx| {
             crate::file_ops::transfer(&root, sources, &folder, cut, window, cx)
         });
+    }
+
+    fn unfold(&mut self, path: &str, cx: &mut Context<Self>) {
+        let (workspace, root) = (self.workspace.clone(), self.root.clone());
+        let parents = path.match_indices('/').map(|(at, _)| path[..at].to_string());
+        let folders: Vec<String> = parents.chain([path.to_string()]).filter(|folder| !folder.is_empty()).collect();
+        store::store(cx).update(cx, |store, _| {
+            if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&root)) {
+                project.expanded.extend(folders);
+            }
+        });
+        self.unfolded = (!cx.reduce_motion()).then(|| (format!("{path}/"), Instant::now()));
+        self.wanted = Some(path.to_string()).filter(|path| !path.is_empty());
+        self.rebuild(cx);
+        self.list(cx);
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -421,6 +449,7 @@ impl Render for FilesPanel {
             }),
         )
         .size_full()
+        .track_scroll(&self.scroll)
         .when(!self.remote, |this| {
             this.on_drop(cx.listener(|panel, drag: &DraggedPath, window, cx| {
                 panel.drop(vec![drag.path.clone()], String::new(), !window.modifiers().alt, cx);
@@ -442,12 +471,52 @@ impl Render for FilesPanel {
     }
 }
 
+fn open_outside(folder: &Path, cx: &App) {
+    match folder.extension() {
+        Some(_) => cx.reveal_path(folder),
+        None => cx.open_with_system(folder),
+    }
+}
+
+pub fn open(view: &mut WorkspaceView, folder: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx) else { return };
+    let local = state.host.is_none();
+    let owner = state
+        .projects
+        .iter()
+        .filter(|project| !project.is_scratch() && folder.starts_with(&project.path))
+        .max_by_key(|project| project.path.as_os_str().len())
+        .map(|project| project.path.clone());
+    let Some(root) = owner else {
+        if local {
+            open_outside(folder, cx);
+        }
+        return;
+    };
+    let relative = folder.strip_prefix(&root).unwrap_or(folder).to_string_lossy().replace('\\', "/");
+    if crate::nucleus::shown(view, cx) {
+        let tab = crate::nucleus_tabs::Tab::View(crate::persist::View::Files, root.clone());
+        crate::nucleus::select_tab(view, tab, window, cx);
+    } else {
+        if view.current_project_path(cx).as_ref() != Some(&root) {
+            crate::actions::show_project(view, &root, window, cx);
+        }
+        crate::docks_view::show(crate::persist::View::Files, cx);
+    }
+    let panel = tree(view, &root, cx);
+    panel.update(cx, |panel, cx| panel.unfold(&relative, cx));
+}
+
 pub fn panel(
     view: &mut WorkspaceView,
     path: &Path,
     _window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
+    tree(view, path, cx).into_any_element()
+}
+
+fn tree(view: &mut WorkspaceView, path: &Path, cx: &mut Context<WorkspaceView>) -> Entity<FilesPanel> {
     let entity: Entity<FilesPanel> = match view.panel.files.clone() {
         Some(entity) => entity,
         None => {
@@ -459,7 +528,7 @@ pub fn panel(
     };
     let root = path.to_path_buf();
     entity.update(cx, |panel, cx| panel.set_root(&root, cx));
-    entity.into_any_element()
+    entity
 }
 
 #[cfg(test)]

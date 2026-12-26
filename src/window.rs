@@ -66,6 +66,7 @@ pub struct WorkspaceView {
     pub nucleus_strip: gpui::ScrollHandle,
     pub board: crate::board_view::Board,
     pub idea_details: std::collections::HashSet<String>,
+    pub path_checks: RefCell<crate::path_links::Checks>,
     pub flash: crate::nucleus_view::Flash,
     _subscriptions: Vec<Subscription>,
 }
@@ -280,6 +281,7 @@ impl WorkspaceView {
             nucleus_strip: Default::default(),
             board: crate::board_view::Board::new(search, cx),
             idea_details: Default::default(),
+            path_checks: Default::default(),
             flash: Default::default(),
             _subscriptions: subscriptions,
         }

@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
@@ -6,7 +9,7 @@ use gpui::{
 use crate::ideas::{Actor, Entry, Idea};
 use crate::terminal::links::{self, Target};
 use crate::window::WorkspaceView;
-use crate::{icons, note_ui, ui};
+use crate::{chat_text, icons, note_ui, path_links, ui};
 
 pub(crate) fn entry(
     view: &WorkspaceView,
@@ -110,19 +113,11 @@ pub(crate) fn inline(
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
-    let (text, spans, mut targets) = nucli_core::markdown::marked(line);
+    let (text, spans, named) = nucli_core::markdown::marked(line);
     if text.is_empty() {
         return div().h(px(5.0)).into_any_element();
     }
-    let plain = links::tokens(&text)
-        .into_iter()
-        .filter(|(range, token)| {
-            links::might_be_target(token)
-                && !targets.iter().any(|(other, _)| range.start < other.end && other.start < range.end)
-        })
-        .map(|(range, token)| (range, token.to_string()))
-        .collect::<Vec<_>>();
-    targets.extend(plain);
+    let targets = targets(view, tab, &text, &named, cx);
     let mut highlights: Vec<_> = spans
         .into_iter()
         .filter(|(range, _)| !targets.iter().any(|(other, _)| range.start < other.end && other.start < range.end))
@@ -152,11 +147,35 @@ pub(crate) fn inline(
         )
     }));
     highlights.sort_by_key(|(range, _)| range.start);
-    let styled = StyledText::new(text).with_highlights(highlights);
     if targets.is_empty() {
-        return styled.into_any_element();
+        return StyledText::new(text).with_highlights(highlights).into_any_element();
     }
     let (ranges, targets): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
+    let weak = cx.entity().downgrade();
+    let text = SharedString::from(text);
+    chat_text::deferred(move |window| {
+        let styled = chat_text::styled(StyledText::new(text.clone()), text, highlights, &ranges, window);
+        InteractiveText::new(SharedString::from(id), styled)
+            .on_click(ranges, move |index, window, cx| {
+                let Some(target) = targets.get(index) else { return };
+                cx.stop_propagation();
+                let _ = weak.update(cx, |view, cx| match target {
+                    Target::Url(url) => cx.open_url(url),
+                    Target::File(path, line) => view.open_path(path, *line, window, cx),
+                    Target::Folder(path) => crate::files::open(view, path, window, cx),
+                });
+            })
+            .into_any_element()
+    })
+}
+
+fn targets(
+    view: &WorkspaceView,
+    tab: Option<&str>,
+    text: &str,
+    named: &[(Range<usize>, String)],
+    cx: &Context<WorkspaceView>,
+) -> Vec<(Range<usize>, Target)> {
     let session = tab.and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
     let project = session
         .map(|session| session.project.clone())
@@ -170,45 +189,32 @@ pub(crate) fn inline(
             })
         })
         .unwrap_or_default();
-    let cwd = session.map(|session| session.working_dir().to_path_buf()).unwrap_or_else(|| project.clone());
-    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
-    let weak = cx.entity().downgrade();
-    InteractiveText::new(SharedString::from(id), styled)
-        .on_click(ranges, move |index, window, cx| {
-            let Some(token) = targets.get(index) else { return };
-            cx.stop_propagation();
-            if token.starts_with("http://") || token.starts_with("https://") {
-                cx.open_url(token);
-                return;
-            }
-            let path = nucli_core::markdown::file_link(token).map(|(path, line)| Target::File(path.into(), line));
-            if path.is_none() && project.as_os_str().is_empty() && cwd.as_os_str().is_empty() {
-                return;
-            }
-            let _ = weak.update(cx, |view, cx| {
-                if let Some(Target::File(path, line)) = path {
-                    view.open_path(&path, line, window, cx);
-                } else if remote && token.starts_with("~/") {
-                    let (path, line) = links::split_position(token);
-                    view.open_path(std::path::Path::new(path), line, window, cx);
-                } else if remote {
-                    if let Some(Target::File(path, line)) = links::find(token, &cwd, &project, &|_| true) {
-                        view.open_path(&path, line, window, cx);
-                    }
-                } else {
-                    let (token, cwd, project) = (token.clone(), cwd.clone(), project.clone());
-                    cx.spawn_in(window, async move |view, cx| {
-                        let target = cx
-                            .background_executor()
-                            .spawn(async move { links::classify(&token, &cwd, &project) })
-                            .await;
-                        if let Some(Target::File(path, line)) = target {
-                            let _ = view.update_in(cx, |view, window, cx| view.open_path(&path, line, window, cx));
-                        }
-                    })
-                    .detach();
-                }
-            });
+    let cwd = session.and_then(|session| match &session.remote {
+        Some(remote) => remote.cwd.as_ref().map(PathBuf::from),
+        None => Some(session.working_dir().to_path_buf()),
+    });
+    let cwd = cwd.unwrap_or_else(|| project.clone());
+    let find = |text: &str| path_links::found(view, text, &cwd, &project, cx);
+    let mut targets: Vec<(Range<usize>, Target)> = named
+        .iter()
+        .filter_map(|(range, url)| {
+            let target = match nucli_core::markdown::file_link(url) {
+                None => links::url(url)?,
+                Some((path, line)) => match find(&path).first()? {
+                    (whole, Target::File(file, _)) if whole.len() == path.len() => Target::File(file.clone(), line),
+                    (whole, Target::Folder(folder)) if whole.len() == path.len() => Target::Folder(folder.clone()),
+                    _ => return None,
+                },
+            };
+            Some((range.clone(), target))
         })
-        .into_any_element()
+        .collect();
+    let urls = links::tokens(text).into_iter().filter_map(|(range, token)| Some((range, links::url(token)?)));
+    let plain: Vec<_> = urls
+        .chain(find(text).iter().cloned())
+        .filter(|(range, _)| !named.iter().any(|(other, _)| range.start < other.end && other.start < range.end))
+        .collect();
+    targets.extend(plain);
+    targets.sort_by_key(|(range, _)| range.start);
+    targets
 }

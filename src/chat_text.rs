@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -14,7 +15,7 @@ use crate::highlight::Token;
 use crate::hover_card::{self, HoverCard};
 use crate::messages::{Command, Message, Picture, Role, bare, command};
 use crate::session::{Session, SessionEvent};
-use crate::terminal::links::{Target, tokens};
+use crate::terminal::links::{self, Kind, Target, located, split_position, tokens};
 use crate::theme::Theme;
 pub use nucli_core::markdown::{Block, Inline, block, dedent, image_label, image_tags, marked, marks, quoted};
 use nucli_core::selection::{Key, selected};
@@ -27,11 +28,34 @@ fn target(url: &str) -> Target {
         .map_or_else(|| Target::Url(url.to_string()), |(path, line)| Target::File(path.into(), line))
 }
 
-pub fn file_label(token: &str, path: &std::path::Path) -> String {
+pub fn files_named(line: &str) -> Vec<String> {
+    let named = line.contains("](").then(|| marked(line).2).unwrap_or_default();
+    named.into_iter().map(|(_, url)| url).filter(|url| matches!(target(url), Target::File(..))).collect()
+}
+
+pub fn known(
+    texts: &[String],
+    named: &[String],
+    places: &[(PathBuf, PathBuf)],
+    kind: &dyn Fn(&Path) -> Option<Kind>,
+) -> Vec<(String, Target)> {
+    let find = |token: &str| places.iter().find_map(|(cwd, root)| links::find(token, cwd, root, kind));
+    let said = texts.iter().flat_map(|text| located(text, None, &find));
+    let named = named.iter().filter_map(|url| {
+        let Target::File(path, line) = target(url) else { return None };
+        let target = match kind(&path)? {
+            Kind::File => Target::File(path, line),
+            Kind::Folder => Target::Folder(path),
+        };
+        Some((url.clone(), target))
+    });
+    said.map(|(_, token, target)| (token.to_string(), target)).chain(named).collect()
+}
+
+pub fn file_label(token: &str, path: &Path) -> String {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let suffix = token.rfind(name.as_str()).map_or("", |at| &token[at + name.len()..]);
-    let suffix = if suffix.starts_with(':') { suffix } else { "" };
-    format!("{}{name}{suffix}", if token.starts_with('@') { "@" } else { "" })
+    let position = &token[split_position(token).0.len()..];
+    format!("{}{name}{position}", if token.starts_with('@') { "@" } else { "" })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,10 +72,10 @@ pub fn padded(before: &str, label: &str, after: &str) -> String {
 }
 
 pub fn display(text: &str, links: &HashMap<String, Target>) -> (String, Vec<Swap>) {
-    let mut found: Vec<(Range<usize>, String, Option<usize>)> = tokens(text)
+    let mut found: Vec<(Range<usize>, String, Option<usize>)> = located(text, None, &|token| links.get(token))
         .into_iter()
-        .filter_map(|(range, token)| match links.get(token) {
-            Some(Target::File(path, _)) => Some((range, file_label(token, path), None)),
+        .filter_map(|(range, token, target)| match target {
+            Target::File(path, _) => Some((range, file_label(token, path), None)),
             _ => None,
         })
         .filter(|(range, label, _)| text[range.clone()] != *label)
@@ -366,7 +390,7 @@ impl RenderOnce for Deferred {
     }
 }
 
-fn deferred(build: impl FnOnce(&mut Window) -> AnyElement + 'static) -> AnyElement {
+pub fn deferred(build: impl FnOnce(&mut Window) -> AnyElement + 'static) -> AnyElement {
     Deferred(Box::new(build)).into_any_element()
 }
 
@@ -381,7 +405,7 @@ pub fn urls(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn styled(
+pub fn styled(
     element: StyledText,
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -585,13 +609,17 @@ fn draw(
     let selected = key.and_then(|key| selected(paint.range, key, shown.len()));
     let overlaps =
         |range: &Range<usize>| named.iter().any(|(name, _)| range.start < name.end && name.start < range.end);
-    let raw_tokens: Vec<(Range<usize>, &str)> =
-        tokens(&raw).into_iter().map(|(range, token)| (moved_range(&range, &swaps), token)).collect();
-    let mut targets: Vec<(Range<usize>, Hit)> = raw_tokens
-        .iter()
+    let mut targets: Vec<(Range<usize>, Hit)> = located(&raw, None, &|token| paint.links.get(token))
+        .into_iter()
+        .map(|(range, _, target)| (moved_range(&range, &swaps), Hit::Link(target.clone())))
         .filter(|(range, _)| !overlaps(range))
-        .filter_map(|(range, token)| paint.links.get(*token).map(|target| (range.clone(), Hit::Link(target.clone()))))
-        .chain(named.iter().map(|(range, url)| (range.clone(), Hit::Link(target(url)))))
+        .chain(named.iter().filter_map(|(range, url)| {
+            let target = match target(url) {
+                Target::Url(url) => Target::Url(url),
+                _ => paint.links.get(url)?.clone(),
+            };
+            Some((range.clone(), Hit::Link(target)))
+        }))
         .collect();
     targets.extend(swaps.iter().filter_map(|swap| {
         let number = swap.image?;
@@ -600,13 +628,16 @@ fn draw(
         let start = swap.shown.start + label.len() - label.trim_start().len();
         Some((start..start + label.trim().len(), Hit::Image(picture)))
     }));
-    targets.extend(
-        raw_tokens.iter().filter(|(range, token)| !overlaps(range) && !paint.links.contains_key(*token)).filter_map(
-            |(range, token)| {
-                paint.tabs.get(*token).map(|tab| (range.clone(), Hit::Tab(token.to_string(), tab.clone())))
-            },
-        ),
-    );
+    let tabs: Vec<(Range<usize>, Hit)> = tokens(&raw)
+        .into_iter()
+        .filter_map(|(range, token)| {
+            let tab = paint.tabs.get(token)?;
+            Some((moved_range(&range, &swaps), Hit::Tab(token.to_string(), tab.clone())))
+        })
+        .filter(|(range, _)| !overlaps(range))
+        .filter(|(range, _)| targets.iter().all(|(other, _)| other.end <= range.start || range.end <= other.start))
+        .collect();
+    targets.extend(tabs);
     let mut points: Vec<usize> = vec![0, shown.len()];
     points.extend(spans.iter().flat_map(|(range, _)| [range.start, range.end]));
     points.extend(selected.iter().flat_map(|range| [range.start, range.end]));
@@ -693,6 +724,7 @@ fn draw(
                             Some(Hit::Link(Target::File(path, line))) => {
                                 cx.emit(SessionEvent::OpenPath(path.clone(), *line))
                             }
+                            Some(Hit::Link(Target::Folder(path))) => cx.emit(SessionEvent::OpenFolder(path.clone())),
                             Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
                             Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
                             _ => {}
@@ -926,6 +958,29 @@ mod tests {
 
     fn texts(message: &Message) -> Vec<(Line, String)> {
         shown(message, &HashMap::new()).into_iter().map(|(line, text, _)| (line, text)).collect()
+    }
+
+    #[test]
+    fn shortens_a_path_with_spaces_and_lines() {
+        let root = PathBuf::from("/garden");
+        let kind = |path: &Path| match path.to_str()? {
+            "/garden/Bed Plans/beds.py" | "/garden/notes.md" => Some(Kind::File),
+            "/garden/Bed Plans" => Some(Kind::Folder),
+            _ => None,
+        };
+        let text = "see /garden/Bed Plans/beds.py:4-5 in /garden/Bed Plans or /garden/Old Plans/beds.py".to_string();
+        let named = ["/garden/notes.md:3", "/garden/gone.md", "file:///garden/Bed%20Plans"].map(String::from);
+        let links: HashMap<String, Target> =
+            known(std::slice::from_ref(&text), &named, &[(root.clone(), root)], &kind).into_iter().collect();
+        assert_eq!(links["/garden/Bed Plans/beds.py:4-5"], Target::File("/garden/Bed Plans/beds.py".into(), Some(4)));
+        assert_eq!(links["/garden/notes.md:3"], Target::File("/garden/notes.md".into(), Some(3)));
+        assert_eq!(links["file:///garden/Bed%20Plans"], Target::Folder("/garden/Bed Plans".into()));
+        assert_eq!(links.len(), 4);
+        let (shown, swaps) = display(&text, &links);
+        assert_eq!(shown, "see beds.py:4-5 in /garden/Bed Plans or /garden/Old Plans/beds.py");
+        assert_eq!(expand(&shown, &swaps, 0..shown.len()), text);
+        assert_eq!(file_label("@Bed\\ Plans/beds.py:4", Path::new("/garden/Bed Plans/beds.py")), "@beds.py:4");
+        assert_eq!(files_named("[a](/garden/notes.md) [b](https://x.io) c"), ["/garden/notes.md"]);
     }
 
     #[test]

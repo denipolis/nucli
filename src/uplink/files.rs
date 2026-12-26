@@ -2,10 +2,11 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext, Context, Entity, Image, PathPromptOptions, Task, Window};
 
-use super::protocol::{Request, Response};
+use super::protocol::{Catalog, Request, Response};
 use super::wire::Key;
 use crate::palette::{Item, Palette};
 use crate::session::Session;
+use crate::terminal::links::Target;
 use crate::window::WorkspaceView;
 use crate::{actions, icons, store};
 
@@ -30,16 +31,29 @@ pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Op
 
 pub fn source(key: &Key, path: &str, cx: &App) -> Result<(String, String), String> {
     let catalog = super::remote_actions::catalog(key, cx).ok_or("The computer is offline.")?;
+    let protocol = super::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(key));
+    reached(&catalog, protocol, path)
+}
+
+fn reached(catalog: &Catalog, protocol: u32, path: &str) -> Result<(String, String), String> {
     if let Some(place) = place(catalog.projects.iter().map(|project| &project.path), path) {
         return Ok(place);
     }
     if !catalog.control {
         return Err(OUTSIDE.into());
     }
-    if super::uplink(cx).is_none_or(|uplink| uplink.read(cx).protocol(key) < ANY_FILE_PROTOCOL) {
+    if protocol < ANY_FILE_PROTOCOL {
         return Err("Update Nucli on the other computer to open files outside its projects.".into());
     }
     Ok((String::new(), path.to_string()))
+}
+
+pub fn opens(catalog: &Catalog, protocol: u32, projects: &[store::Project], target: &Target) -> bool {
+    match target {
+        Target::Url(_) => true,
+        Target::File(path, _) => reached(catalog, protocol, &path.to_string_lossy()).is_ok(),
+        Target::Folder(path) => projects.iter().any(|project| !project.is_scratch() && path.starts_with(&project.path)),
+    }
 }
 
 fn name_of(path: &str) -> String {

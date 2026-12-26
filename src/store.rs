@@ -913,6 +913,14 @@ impl Store {
                     });
                 }
             }
+            SessionEvent::OpenFolder(path) => {
+                if let Some(window) = self.window_of(&id) {
+                    let path = path.clone();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |view, window, cx| crate::files::open(view, &path, window, cx));
+                    });
+                }
+            }
             SessionEvent::Run(command) => {
                 if let Some(window) = self.window_of(&id) {
                     let command = command.clone();

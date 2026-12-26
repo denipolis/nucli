@@ -246,6 +246,8 @@ pub struct ChatLink {
     pub url: Option<String>,
     pub path: Option<String>,
     pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -1170,6 +1172,7 @@ mod tests {
                     token: "a.rs:3".into(),
                     path: Some("/p/a.rs".into()),
                     line: Some(3),
+                    folder: None,
                     url: None,
                 }]),
                 agent: Some(AgentChat { id: "a1".into(), ..Default::default() }),

@@ -1094,6 +1094,12 @@ pub fn terminal_menu(view: &WorkspaceView, id: &str, target: Option<Target>, cx:
             items.push(menu::action("Open File", move |view, window, cx| view.open_path(&path, line, window, cx)));
             items.push(Item::Separator);
         }
+        Some(Target::Folder(path)) => {
+            items.push(menu::copy("Copy Path", path.to_string_lossy()));
+            items
+                .push(menu::action("Open Folder", move |view, window, cx| crate::files::open(view, &path, window, cx)));
+            items.push(Item::Separator);
+        }
         None => {}
     }
     if view.store(cx).session(id).is_some_and(|session| session.read(cx).terminal.selection_text().is_some()) {

@@ -715,6 +715,19 @@ pub fn branches(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<
     .detach();
 }
 
+fn with_folders(files: Vec<String>) -> std::collections::HashSet<String> {
+    let mut all = std::collections::HashSet::new();
+    for file in &files {
+        for (at, _) in file.rmatch_indices('/') {
+            if !all.insert(file[..=at].to_string()) {
+                break;
+            }
+        }
+    }
+    all.extend(files);
+    all
+}
+
 pub fn project_files(key: Key, root: &Path, cx: &mut App) -> Option<super::FileList> {
     let uplink = super::uplink(cx)?;
     let revision = store::store(cx).read(cx).revision(root);
@@ -733,7 +746,7 @@ pub fn project_files(key: Key, root: &Path, cx: &mut App) -> Option<super::FileL
                 if let Some(uplink) = super::uplink(cx) {
                     uplink.update(cx, |uplink, _| {
                         if let Some(entry) = uplink.files.get_mut(&root) {
-                            entry.1 = Some(std::sync::Arc::new(list.into_iter().collect()));
+                            entry.1 = Some(std::sync::Arc::new(with_folders(list)));
                         }
                     });
                 }

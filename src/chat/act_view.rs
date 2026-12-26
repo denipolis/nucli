@@ -246,10 +246,10 @@ fn words(id: String, text: &str, look: &Look) -> Div {
                 .px(px(12.0))
                 .py(px(6.0))
                 .text_color(theme.muted)
-                .children(
-                    text.lines()
-                        .map(|line| div().min_h(px(6.0)).child(super::inline(&line.replace('\t', "    "), theme))),
-                ),
+                .children(text.lines().map(|line| {
+                    let line = crate::chat_text::run(&line.replace('\t', "    "), None, true, &look.paint);
+                    div().min_h(px(6.0)).child(line)
+                })),
         )
         .child(
             div()

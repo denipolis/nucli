@@ -281,8 +281,10 @@ fn lines(
             rows.push(div().h(px(6.0)).into_any_element());
             continue;
         }
+        let key = format!("note-text-{}-{index}", note.name);
+        let inline = |text: &str| crate::idea_view::content::inline(view, note.tab.as_deref(), key.clone(), text, cx);
         let row = match crate::chat_text::block(line) {
-            Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(crate::chat::inline(heading, &theme)),
+            Block::Heading(heading) => div().font_weight(FontWeight::BOLD).child(inline(heading)),
             Block::Item(depth, marker, item) => {
                 let level = note_ui::level(&mut open, depth);
                 rows.extend(item_rows(view, state, note, (level, marker, item), color, *index, cx));
@@ -293,9 +295,9 @@ fn lines(
                 .border_l_2()
                 .border_color(theme.accent.opacity(0.5))
                 .text_color(theme.muted)
-                .child(crate::chat::inline(quote, &theme)),
+                .child(inline(quote)),
             Block::Rule => div().py(px(4.0)).child(div().h(px(1.0)).bg(theme.border)),
-            Block::Text(text) => div().child(crate::chat::inline(text, &theme)),
+            Block::Text(text) => div().child(inline(text)),
         };
         rows.push(row.pr(px(note_ui::END)).into_any_element());
     }
@@ -354,13 +356,15 @@ fn item_rows(
     let row = note_ui::row(id.clone(), &theme)
         .pl(note_ui::indent(depth))
         .child(mark)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(if marker == "✓" { theme.faint } else { theme.text })
-                .child(crate::chat::inline(item, &theme)),
-        )
+        .child(div().flex_1().min_w_0().text_color(if marker == "✓" { theme.faint } else { theme.text }).child(
+            crate::idea_view::content::inline(
+                view,
+                note.tab.as_deref(),
+                format!("note-text-{}-{index}", note.name),
+                item,
+                cx,
+            ),
+        ))
         .child(note_ui::trail_with(id.clone(), None, actions));
     vec![row.into_any_element()]
 }

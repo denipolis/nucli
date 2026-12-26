@@ -265,6 +265,10 @@ fn answer_any_file(request: Request) -> Response {
                     Err(error) => failed(error.to_string()),
                 }
             }),
+            Ok(query @ Query::Paths { .. }) => match crate::backend::compute(Path::new(""), query) {
+                Ok(value) => Response::Answer { value },
+                Err(reason) => failed(reason),
+            },
             _ => failed("This project is not shared."),
         },
         _ => failed("This project is not shared."),
@@ -537,6 +541,8 @@ mod tests {
         assert!(failed(file(text(&base.join("gone.md")))));
         assert!(failed(query(serde_json::json!({ "query": "load", "path": notes, "commit": "abc" }))));
         assert!(failed(query(serde_json::json!({ "query": "files" }))));
+        let paths = serde_json::json!({ "query": "paths", "texts": [format!("see {notes} there")], "cwd": "" });
+        assert!(matches!(answer_any_file(query(paths)), Response::Answer { value } if value[0][0][0]["start"] == 4));
         assert!(failed(Request::Files { project: String::new(), folder: text(&base) }));
         let _ = std::fs::remove_dir_all(base);
     }

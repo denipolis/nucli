@@ -19,6 +19,7 @@ pub enum SessionEvent {
     Exited(Option<u32>),
     Attention(notice::Event, String),
     OpenPath(PathBuf, Option<usize>),
+    OpenFolder(PathBuf),
     Run(String),
     Watch(String),
     ShowIdea(String),
