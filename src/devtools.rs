@@ -225,11 +225,12 @@ fn run(line: &str, cx: &mut App) {
             for (id, session) in store.read(cx).sessions.iter() {
                 let session = session.read(cx);
                 eprintln!(
-                    "SESSION {id} kind={:?} title={} fg={:?} activity={:?} attention={} exit={:?} grid={}x{}",
+                    "SESSION {id} kind={:?} title={} fg={:?} activity={:?} retry={:?} attention={} exit={:?} grid={}x{}",
                     session.kind,
                     session.display_title(),
                     session.foreground,
                     session.activity,
+                    session.retrying(),
                     session.attention,
                     session.exit,
                     session.terminal.size().cols,

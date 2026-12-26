@@ -708,6 +708,10 @@ impl Session {
         } else {
             self.activity = Activity::Idle;
         }
+        let retry = (self.activity == Activity::Working).then(|| self.read_retry(&lines)).flatten();
+        let retry = retry.map(|retry| retry.short);
+        let changed = changed || self.retry != retry;
+        self.retry = retry;
         if previous != self.activity {
             let spent = self.since.elapsed().unwrap_or_default();
             self.worked = if previous == Activity::Working { spent } else { Duration::ZERO };

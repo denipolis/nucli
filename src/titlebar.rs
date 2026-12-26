@@ -31,6 +31,7 @@ const IDLE_LISTED: Duration = Duration::from_secs(3600);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
     Waiting,
+    Retrying,
     Done,
     Working,
     Limited,
@@ -116,6 +117,7 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
             let data = session.read(cx);
             let status = match data.activity {
                 Activity::Waiting => Status::Waiting,
+                Activity::Working if data.retrying().is_some() => Status::Retrying,
                 Activity::Working => Status::Working,
                 Activity::Idle if data.limited_until().is_some() => Status::Limited,
                 Activity::Idle if data.attention => Status::Done,
@@ -222,6 +224,7 @@ fn dropdown(
         let (glyph, color) = crate::sidebar::status_glyph(data, &theme).unwrap_or((icons::DOT.into(), theme.muted));
         let notice = data.notice.as_ref().filter(|_| data.attention);
         let text = match (row.status, notice) {
+            (Status::Retrying, _) => data.retrying().unwrap_or("retrying").to_string(),
             (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
             (Status::Working, _) => format!("working, {} subagents", data.subagents.len()),
             (_, Some((text, _))) => text.clone(),
@@ -353,6 +356,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
         };
         chip = chip
             .children(count(Status::Working, spinner::MARK, theme.accent, "working"))
+            .children(count(Status::Retrying, spinner::MARK, theme.red, "retrying"))
             .children(count(Status::Waiting, icons::QUESTION, theme.orange, "waiting"))
             .children(count(Status::Limited, icons::LIMITS, theme.orange, "limited"))
             .children(count(Status::Done, icons::CHECK, theme.green, "done"))
@@ -714,9 +718,10 @@ mod tests {
             row("old child", Status::Idle, 1, false),
             row("child", Status::Working, 1, true),
             row("working", Status::Working, 0, true),
+            row("retries", Status::Retrying, 0, true),
             row("asks", Status::Waiting, 0, true),
         ];
-        assert_eq!(titles(rows), ["asks", "done", "parent", "child", "working", "quiet"]);
+        assert_eq!(titles(rows), ["asks", "retries", "done", "parent", "child", "working", "quiet"]);
         assert!(titles(vec![row("old", Status::Idle, 0, false)]).is_empty());
     }
 }

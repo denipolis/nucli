@@ -57,6 +57,8 @@ pub struct RemoteTab {
     pub info: Option<AgentInfo>,
     pub panel: bool,
     pub limited: Option<SystemTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrying: Option<String>,
     pub chat: bool,
     pub profile: Option<String>,
     pub nucleus: bool,
@@ -72,6 +74,10 @@ impl RemoteTab {
         let now = SystemTime::now();
         let year = std::time::Duration::from_secs(366 * 86400);
         self.limited.filter(|reset| *reset < now + year && now < *reset + LIMIT_GRACE)
+    }
+
+    pub fn retry(&self) -> Option<&str> {
+        self.retrying.as_deref().filter(|_| self.running && self.activity == Activity::Working)
     }
 
     fn cause(&self, before: &RemoteTab) -> Event {
@@ -140,6 +146,7 @@ impl Default for RemoteTab {
             info: None,
             panel: false,
             limited: None,
+            retrying: None,
             chat: false,
             profile: None,
             nucleus: false,
@@ -1061,11 +1068,19 @@ mod tests {
     fn a_tab_names_its_parent_only_when_it_has_one() {
         let plain = serde_json::to_value(RemoteTab::default()).unwrap();
         assert!(plain.get("parent").is_none());
-        let child = RemoteTab { parent: Some("p1".into()), ..Default::default() };
+        let child = RemoteTab {
+            parent: Some("p1".into()),
+            retrying: Some("retrying 8/10: no connection".into()),
+            running: true,
+            activity: Activity::Working,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&child).unwrap();
-        assert_eq!(serde_json::from_str::<RemoteTab>(&json).unwrap().parent.as_deref(), Some("p1"));
+        let read: RemoteTab = serde_json::from_str(&json).unwrap();
+        assert_eq!((read.parent.as_deref(), read.retry()), (Some("p1"), Some("retrying 8/10: no connection")));
+        assert_eq!(RemoteTab { activity: Activity::Idle, ..read }.retry(), None);
         let older: RemoteTab = serde_json::from_str(r#"{"id":"a","title":"t"}"#).unwrap();
-        assert_eq!(older.parent, None);
+        assert_eq!((older.parent, older.retrying), (None, None));
     }
 
     #[test]

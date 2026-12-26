@@ -23,7 +23,7 @@ impl Working {
     }
 
     pub fn read(lines: &[String], doing: Option<&str>, thought: Option<&str>, reasons: bool) -> Working {
-        let line = strip::activity(lines).unwrap_or_default();
+        let line = strip::activity(lines).filter(|line| !strip::retrying(line)).unwrap_or_default();
         let (subject, numbers) = match line.rsplit_once('(') {
             Some((subject, rest)) if !rest.trim_end().trim_end_matches(')').contains(')') => (subject, numbers(rest)),
             _ => (line.as_str(), None),

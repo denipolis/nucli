@@ -7,6 +7,7 @@ const MENU_MARKERS: &[char] = &['❯', '▶', '→'];
 const ARROWS: &[char] = &['←', '→', '↑', '↓'];
 const CLAUDE_SPINNER: &[char] = &['·', '✢', '✳', '∗', '*', '✶', '✻', '✽'];
 const CODEX_SPINNER: &[char] = &['•', '◦'];
+const BRANCHES: &[char] = &['⎿', '└'];
 const PROMPTS: [&str; 11] = [
     "enter to confirm",
     "esc to cancel",
@@ -297,20 +298,22 @@ pub fn tabs(line: &str, marked: Range<usize>) -> Option<Tabs> {
     Some(Tabs { title, current, labels: parts.into_iter().map(|(_, part)| part).collect() })
 }
 
-fn activity_line(lines: &[String]) -> Option<&String> {
+fn activity_line(lines: &[String]) -> Option<String> {
     let lines = input_rows(lines).map_or(lines, |(top, _)| &lines[..=top]);
     let last = lines.iter().rposition(|line| !blank(line))?;
-    let recent = || lines[last.saturating_sub(15)..=last].iter().rev();
-    recent()
-        .find(|line| retry_line(line))
-        .or_else(|| recent().find(|line| working_line(line)))
-        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)))
+    let first = last.saturating_sub(15);
+    let recent = || lines[first..=last].iter().rev();
+    (first..=last)
+        .rev()
+        .find_map(|row| retry_line(&lines[row..=last]))
+        .or_else(|| recent().find(|line| working_line(line)).cloned())
+        .or_else(|| recent().find(|line| border(line) && line.chars().any(braille)).cloned())
 }
 
 pub fn claude_spins(lines: &[String]) -> bool {
-    activity_line(lines)
-        .and_then(|line| spun(line))
-        .is_some_and(|(glyph, text)| CLAUDE_SPINNER.contains(&glyph) && text.contains('…'))
+    activity_line(lines).filter(|line| !retrying(line)).is_some_and(|line| {
+        spun(&line).is_some_and(|(glyph, text)| CLAUDE_SPINNER.contains(&glyph) && text.contains('…'))
+    })
 }
 
 pub fn activity(lines: &[String]) -> Option<String> {
@@ -362,14 +365,61 @@ pub fn elapsed(text: &str) -> bool {
     unit.len() < text.len() && unit.starts_with(['h', 'm', 's'])
 }
 
-fn retry_line(line: &str) -> bool {
+fn retry_line(lines: &[String]) -> Option<String> {
+    let line = lines.first()?;
     let text = line.trim_start();
-    retrying(line) && (spun(line).is_some() || text.starts_with('⎿') || text.starts_with("Retrying"))
+    let status = match spun(line) {
+        Some((glyph, _)) if CODEX_SPINNER.contains(&glyph) => working_line(line),
+        Some(_) => true,
+        None => {
+            text.starts_with("Retrying")
+                || text.strip_prefix('⎿').is_some_and(|text| text.trim_start().starts_with("API Error"))
+        }
+    };
+    let rest = lines[1..].iter().take(2).map_while(|line| {
+        let text = line.strip_prefix("  ")?.trim_end();
+        text.starts_with(|character: char| !character.is_whitespace() && !BRANCHES.contains(&character)).then_some(text)
+    });
+    let line = std::iter::once(line.trim_end()).chain(rest).collect::<Vec<_>>().join(" ");
+    (status && retrying(&line)).then_some(line)
 }
 
 pub fn retrying(line: &str) -> bool {
-    let text = line.to_lowercase();
-    text.contains("retrying in") || text.contains("retrying (")
+    let line = line.to_lowercase();
+    ["retrying", "reconnecting", "will retry", "next try"].iter().any(|word| {
+        line.match_indices(word).any(|(at, _)| {
+            let before = line[..at].trim_end();
+            let after = line[at + word.len()..].trim_start_matches(|character: char| !character.is_alphanumeric());
+            let number = |text: &str| text.starts_with(|character: char| character.is_ascii_digit());
+            (before.ends_with(['·', ',']) || !before.contains(char::is_alphanumeric))
+                && (after.strip_prefix("in ").is_some_and(wait)
+                    || after.strip_prefix("attempt ").is_some_and(number)
+                    || after.starts_with("once, waiting")
+                    || tries(after.split([' ', ')']).next().unwrap_or_default()).is_some())
+        })
+    })
+}
+
+fn wait(text: &str) -> bool {
+    let unit = text.trim_start_matches(|character: char| character.is_ascii_digit());
+    elapsed(text) || (unit.len() < text.len() && unit.starts_with(" sec"))
+}
+
+pub fn tries(word: &str) -> Option<&str> {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    word.split_once('/').filter(|(tried, all)| number(tried) && number(all)).map(|_| word)
+}
+
+pub fn reason(lines: &[String]) -> Option<&str> {
+    let row = lines.iter().rposition(|line| working_line(line) && retrying(line))?;
+    let text = lines.get(row + 1)?.trim_start().strip_prefix('└')?.trim();
+    (!text.starts_with("Tip: ")).then_some(text)
+}
+
+pub fn pi_failed(lines: &[String]) -> bool {
+    let Some((top, _)) = frame(lines).filter(|(top, _)| lines[*top].chars().any(braille)) else { return false };
+    let Some(last) = lines[..top].iter().rposition(|line| !blank(line)) else { return false };
+    lines[..=last].iter().rev().take_while(|line| !blank(line)).any(|line| line.starts_with(" Error: "))
 }
 
 fn antigravity_footer(line: &str) -> Option<&str> {
@@ -405,7 +455,7 @@ pub fn antigravity_working(lines: &[String]) -> Option<bool> {
             && ["...", "…"].iter().any(|dots| line.trim_end().ends_with(dots) || line.contains(&format!("{dots} ")))
     };
     let top = input_rows(lines).map_or(lines.len(), |(top, _)| top);
-    if lines[top.saturating_sub(8)..top].iter().any(spins) {
+    if (top.saturating_sub(8)..top).any(|row| spins(&lines[row]) || retry_line(&lines[row..top]).is_some()) {
         return Some(true);
     }
     (!antigravity_panel(lines)).then_some(false)

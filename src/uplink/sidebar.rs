@@ -22,6 +22,7 @@ pub fn status_glyph(tab: &RemoteTab, theme: &Theme) -> Option<(SharedString, Hsl
     }
     match tab.activity {
         Activity::Waiting => Some((icons::QUESTION.into(), theme.orange)),
+        Activity::Working if tab.retry().is_some() => Some((spinner::MARK.into(), theme.red)),
         Activity::Working => Some((spinner::MARK.into(), theme.accent)),
         Activity::Idle if tab.limited_until().is_some() => Some((icons::LIMITS.into(), theme.orange)),
         Activity::Idle => tab.attention.then(|| (icons::CHECK.into(), theme.green)),

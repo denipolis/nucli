@@ -1357,6 +1357,7 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         muted: !store.notifies(&session.id, cx),
         info: session.agent_info.clone(),
         limited: session.limited_until(),
+        retrying: session.retrying().map(String::from),
         chat: session.chat.capable,
         profile: session.agent_label().map(String::from),
         nucleus: session.nucleus,

@@ -55,6 +55,7 @@ pub fn status(tab: &RemoteTab, theme: &Theme) -> (SharedString, Hsla) {
     } else {
         match group(tab) {
             Group::Waiting => ("waiting".into(), theme.yellow),
+            Group::Working if tab.retry().is_some() => (spinner::MARK.into(), theme.red),
             Group::Working => (spinner::MARK.into(), theme.accent),
             _ if tab.limited_until().is_some() => ("limited".into(), theme.orange),
             Group::Done => ("done".into(), theme.green),
@@ -84,6 +85,11 @@ impl Home {
     ) -> AnyElement {
         let (glyph, color) = glyph(tab);
         let (state, state_color) = status(tab, theme);
+        let detail = [detail.as_str(), tab.retry().unwrap_or_default()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>();
+        let detail = detail.join(" · ");
         let tab_id = tab.id.clone();
         let link = self.link.read(cx);
         let control = link.control(&key);

@@ -181,6 +181,9 @@ fn transcript(
     } else {
         match running.map(|session| session.read(cx)) {
             Some(session) if !session.inbox.is_empty() => Some(("message queued".into(), theme.faint)),
+            Some(session) if let Some(retry) = session.retrying() => {
+                Some((format!("{} {retry}", spinner::MARK), theme.red))
+            }
             Some(session) if session.activity == Activity::Working => {
                 Some((format!("{} working", spinner::MARK), theme.accent))
             }

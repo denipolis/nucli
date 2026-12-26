@@ -4034,8 +4034,8 @@ fn status(
         _ if session.chat.codex_error.is_some() => session.chat.codex_error.clone().map(|error| (error, theme.orange)),
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
-        (_, Activity::Working) => match crate::strip::activity(lines).filter(|text| crate::strip::retrying(text)) {
-            Some(text) => Some((format!("{} {text}", spinner::MARK), theme.red)),
+        (_, Activity::Working) => match session.read_retry(lines) {
+            Some(retry) => Some((format!("{} {}", spinner::MARK, retry.text), theme.red)),
             None => return working.map(|working| (Status::Working(working), theme.accent)),
         },
         _ if session.is_starting() && !session.chat.fresh() => {

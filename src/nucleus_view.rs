@@ -54,6 +54,7 @@ fn status_text(session: &Session) -> String {
     match (session.exit, session.activity, notice) {
         (Some(Some(code)), ..) if code != 0 => format!("exited with code {code}"),
         (Some(_), ..) => "exited".into(),
+        (_, Activity::Working, _) if let Some(retry) = session.retrying() => retry.into(),
         (_, Activity::Working, _) if !session.subagents.is_empty() => {
             format!("working, {} subagents", session.subagents.len())
         }

@@ -842,7 +842,8 @@ pub fn described(
         countdown,
         finished: session.notice.as_ref().map(|(_, time)| *time),
     };
-    let words = status_words(&moment);
+    let retry = session.retrying();
+    let words = retry.map_or_else(|| status_words(&moment), String::from);
     let status_time = status_time(&moment);
     let info = session.agent_info.as_ref();
     let program = session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string()));
@@ -883,10 +884,13 @@ pub fn described(
         glyph,
         color: color.map_or(theme.muted, |color| color.color(theme.dark)),
         title: session.display_title(),
-        status: status_glyph(
-            status(session.exit, session.shown_activity(), session.attention, limited.is_some()),
-            &theme,
-        ),
+        status: match retry {
+            Some(_) => (spinner::MARK.into(), theme.red),
+            None => status_glyph(
+                status(session.exit, session.shown_activity(), session.attention, limited.is_some()),
+                &theme,
+            ),
+        },
         second,
         summary,
         details,
@@ -1072,9 +1076,12 @@ pub(crate) fn card_mark(
         .collect();
     let theme = ui::theme(cx);
     let card = card_state(&members);
+    let session = |idea: &&Idea| store.session(idea.tab.as_ref()?).map(|session| session.read(cx));
+    let retry = members.iter().filter_map(|(member, _)| session(member)).find_map(|session| session.retrying());
     let (glyph, color, words): (&str, Hsla, String) = match card {
         CardState::NeedsYou => (icons::QUESTION, theme.orange, "needs you".into()),
         CardState::Limited(at) => (icons::LIMITS, theme.orange, crate::limit::status(at)),
+        CardState::Working if let Some(retry) = retry => (spinner::MARK, theme.red, retry.into()),
         CardState::Working => (spinner::MARK, theme.accent, "working".into()),
         CardState::Done => ("✓", theme.green, "done".into()),
         CardState::Idle if idea.status == Planned::Review => (icons::EYE, theme.cyan, "ready for review".into()),

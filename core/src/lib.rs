@@ -9,6 +9,7 @@ pub mod notice;
 pub mod page;
 pub mod quoted;
 pub mod react;
+pub mod retry;
 pub mod selection;
 pub mod session;
 pub mod spinner;

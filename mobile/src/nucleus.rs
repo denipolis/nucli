@@ -75,6 +75,7 @@ fn tab_state(tab: &RemoteTab, theme: &Theme) -> (String, Hsla) {
     let (text, color) = board::status(tab, theme);
     match text.as_ref() {
         "" => ("idle".into(), theme.faint),
+        _ if let Some(retry) = tab.retry() => (format!("{text} {retry}"), color),
         _ if tab.running && tab.activity == Activity::Working => (format!("{text} working"), color),
         _ => (text.to_string(), color),
     }

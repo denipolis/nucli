@@ -68,7 +68,7 @@ pub(super) fn latest(session: &Session) -> Option<String> {
 }
 
 pub(super) fn doing(session: &Session) -> Option<String> {
-    session.working().then(|| latest(session)).flatten()
+    session.retrying().map(str::to_owned).or_else(|| session.working().then(|| latest(session)).flatten())
 }
 
 pub(super) fn agent_name(session: &Session) -> String {

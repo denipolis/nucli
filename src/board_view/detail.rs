@@ -245,8 +245,11 @@ impl Detail {
         let notes = idea_view::detail_rows(view, state, &card.idea, cx);
         let needs = crate::ideas::needs(&state.nucleus.ideas, &family, |tab| idea_view::is_waiting(tab, cx));
         let (tone, line) = headline::headline(&needs, &workers(view, card, cx), column == Column::Done);
+        let retrying = card.tabs.iter().filter_map(|tab| view.store(cx).session(tab));
+        let retrying = retrying.into_iter().any(|session| session.read(cx).retrying().is_some());
         let (tone_color, tone_glyph) = match tone {
             Tone::Attention => (theme.orange, icons::QUESTION),
+            Tone::Working if retrying => (theme.red, spinner::MARK),
             Tone::Working => (theme.blue, spinner::MARK),
             Tone::Idle => (theme.muted, icons::DOT),
             Tone::Done => (theme.green, icons::CHECK),

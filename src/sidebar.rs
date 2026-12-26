@@ -142,7 +142,8 @@ pub fn status_glyph(session: &Session, theme: &crate::theme::Theme) -> Option<(S
         return Some((icons::QUESTION.into(), theme.orange));
     }
     if session.activity == Activity::Working {
-        return Some((spinner::MARK.into(), theme.accent));
+        let color = if session.retrying().is_some() { theme.red } else { theme.accent };
+        return Some((spinner::MARK.into(), color));
     }
     if session.limited_until().is_some() {
         return Some((icons::LIMITS.into(), theme.orange));
@@ -178,6 +179,7 @@ fn hidden_status(view: &WorkspaceView, project: &Project, cx: &App) -> Option<(S
     let session = sessions
         .iter()
         .find(|session| session.activity == Activity::Waiting)
+        .or_else(|| sessions.iter().find(|session| session.retrying().is_some()))
         .or_else(|| sessions.iter().find(|session| session.activity == Activity::Working))
         .or_else(|| sessions.iter().find(|session| session.attention))?;
     status_glyph(session, &ui::theme(cx))

@@ -46,6 +46,7 @@ impl Home {
         let agents = tabs.iter().filter(|tab| tab.kind == Kind::Agent).count();
         let waiting = tabs.iter().filter(|tab| group(tab) == Group::Waiting).count();
         let working = tabs.iter().filter(|tab| group(tab) == Group::Working).count();
+        let retrying = tabs.iter().any(|tab| tab.retry().is_some());
         let mut parts = Vec::new();
         if agents > 0 {
             parts.push(ui::count(agents, "agent"));
@@ -60,7 +61,7 @@ impl Home {
         let state = if waiting > 0 {
             Some(state.text_color(theme.yellow).child(format!("{waiting} waiting")))
         } else if working > 0 {
-            Some(state.text_color(theme.accent).child(spinner::spinner()))
+            Some(state.text_color(if retrying { theme.red } else { theme.accent }).child(spinner::spinner()))
         } else {
             None
         };

@@ -115,6 +115,7 @@ pub struct Session {
     pub asked: Option<std::time::Instant>,
     pub background: bool,
     pub limit: Option<crate::limit::Limited>,
+    pub retry: Option<String>,
     pub limit_grace: std::time::Duration,
     pub ping: Option<crate::limit::Ping>,
     pub cut: Option<crate::resume::Cut>,
@@ -359,6 +360,7 @@ impl Session {
                 asked: None,
                 background: false,
                 limit: None,
+                retry: None,
                 limit_grace: nucli_core::chips::LIMIT_GRACE,
                 ping: None,
                 cut: None,
@@ -414,6 +416,7 @@ impl Session {
             self.remote.clone(),
             self.agent_info.clone(),
             self.limit,
+            self.retry.clone(),
         );
         self.name = Some(tab.title.clone()).filter(|title| !title.is_empty());
         self.color = tab.color;
@@ -429,6 +432,7 @@ impl Session {
         self.exit = (!tab.running).then_some(Some(u32::from(tab.failed)));
         self.agent_info = tab.info.clone();
         self.limit = tab.limited_until().map(|reset| crate::limit::Limited { reset, at: None });
+        self.retry = tab.retrying.clone();
         self.project = PathBuf::from(&tab.project);
         self.profile = tab.profile.clone();
         self.nucleus = tab.nucleus;
@@ -458,6 +462,7 @@ impl Session {
             self.remote.clone(),
             self.agent_info.clone(),
             self.limit,
+            self.retry.clone(),
         );
         before != after || chat != self.chat.capable
     }
@@ -548,6 +553,15 @@ impl Session {
 
     pub fn shown_activity(&self) -> Activity {
         if self.working() { Activity::Working } else { self.activity }
+    }
+
+    pub fn retrying(&self) -> Option<&str> {
+        self.retry.as_deref().filter(|_| self.exit.is_none() && self.activity == Activity::Working)
+    }
+
+    pub fn read_retry(&self, lines: &[String]) -> Option<nucli_core::retry::Retry> {
+        let error = self.chat.messages.last().filter(|message| message.error && message.resets.is_none());
+        nucli_core::retry::read(lines, error.map(|message| message.text.as_str()))
     }
 
     pub fn program(&self) -> Option<&str> {

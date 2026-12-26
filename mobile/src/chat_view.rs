@@ -7,6 +7,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 use nucli_core::icons;
+use nucli_core::retry;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::strip;
@@ -173,7 +174,10 @@ impl Home {
                 }))
         });
         let working_line = working.then(|| {
-            let retry = strip::activity(&grid.lines).filter(|text| strip::retrying(text));
+            let error = chat.and_then(|chat| chat.messages.last()).map(|shown| &shown.message);
+            let error = error.filter(|message| message.error && message.resets.is_none());
+            let retry = retry::read(&grid.lines, error.map(|message| message.text.as_str()));
+            let color = if retry.is_some() { theme.red } else { theme.accent };
             let line = doing;
             div()
                 .flex()
@@ -183,9 +187,9 @@ impl Home {
                 .py(px(4.0))
                 .text_size(px(ui::SMALL))
                 .text_color(theme.muted)
-                .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
+                .child(div().flex_none().text_color(color).child(spinner::spinner()))
                 .map(|this| match retry {
-                    Some(retry) => this.child(div().flex_1().min_w_0().truncate().text_color(theme.red).child(retry)),
+                    Some(retry) => this.child(div().flex_1().min_w_0().truncate().text_color(color).child(retry.text)),
                     None => this
                         .child(
                             div()
