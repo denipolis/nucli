@@ -107,7 +107,7 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
     ids.retain(|id| {
         store.session(id).is_some_and(|session| {
             let data = session.read(cx);
-            data.is_running() && (data.kind == Kind::Agent || data.running_agent.is_some())
+            (data.is_running() || data.failed().is_some()) && (data.kind == Kind::Agent || data.running_agent.is_some())
         })
     });
     let parents = crate::subagents::parents(store, &ids, cx);

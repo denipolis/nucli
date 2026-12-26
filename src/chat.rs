@@ -1553,6 +1553,10 @@ impl Session {
 
     pub fn selected_text(&self) -> Option<String> {
         let (from, to) = self.chat.selection.ordered()?;
+        if let Some(failure) = self.failed().filter(|_| self.chat.fresh()) {
+            let end = to.offset.min(failure.text.len());
+            return failure.text.get(from.offset.min(end)..end).filter(|text| !text.is_empty()).map(str::to_string);
+        }
         Some(crate::chat_text::copied(&self.chat.messages, &self.chat.links, from, to)).filter(|text| !text.is_empty())
     }
 
@@ -4083,6 +4087,10 @@ fn status(
 ) -> Option<(Status, gpui::Hsla)> {
     let (text, color) = match (session.exit, session.activity) {
         (Some(_), _) if session.subagent.is_some() => Some(("finished".into(), theme.faint)),
+        (Some(_), _) if session.chat.fresh() => None,
+        (Some(_), _) if session.failed().is_some() => {
+            session.failure_line(false).map(|words| (format!("{} {words}", icons::CROSS), theme.red))
+        }
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
@@ -4129,11 +4137,90 @@ fn caption(silent: Option<Duration>, text: gpui::Div, theme: &crate::theme::Them
     }
 }
 
-fn empty(session: &Session, theme: &crate::theme::Theme, window: &mut Window, cx: &mut App) -> AnyElement {
+fn again(session: &Session, theme: &crate::theme::Theme) -> Option<gpui::Stateful<gpui::Div>> {
+    let (id, nucleus) = (session.id.clone(), session.nucleus);
+    session.starts_again().then(|| {
+        exit_action(format!("chat-again-{id}"), (icons::RESTART, "start again"), theme).on_click(
+            move |_, window, cx| {
+                if nucleus {
+                    return window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx);
+                }
+                let session = crate::store::store(cx).update(cx, |store, cx| store.start_again(&id, cx));
+                if let Some(session) = session {
+                    session.update(cx, |session, cx| session.focus_view(window, cx));
+                }
+            },
+        )
+    })
+}
+
+fn exit_action(
+    id: String,
+    (glyph, label): (&'static str, &'static str),
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .px(px(6.0))
+        .text_color(theme.accent)
+        .hover(move |style| style.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex()
+        .gap(px(8.0))
+        .child(glyph)
+        .child(label)
+}
+
+fn exited(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Session>) -> gpui::Div {
+    let failure = session.failed();
+    let paint = Paint {
+        theme,
+        range: session.chat.selection.ordered(),
+        runs: &session.chat.selection.runs,
+        links: &session.chat.links,
+        tabs: &Default::default(),
+        size: crate::settings::here(cx).ui_font_size(),
+        session: cx.entity().downgrade(),
+        query: "",
+        current: None,
+        code: &session.chat.code,
+        images: &[],
+        hover: None,
+    };
+    let reason = failure.map(|failure| crate::chat_text::run(&failure.text, Some((0, 0, 0)), false, &paint));
+    let terminal = session.remote.is_none().then(|| {
+        exit_action(format!("chat-exit-terminal-{}", session.id), (icons::TERMINAL, "terminal"), theme)
+            .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx)))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.0))
+        .max_w_full()
+        .child(div().text_color(if failure.is_some() { theme.red } else { theme.faint }).child(session.exit_title()))
+        .children(reason.map(|reason| div().max_w(px(REASON_WIDTH)).child(reason)))
+        .child(div().flex().gap(px(10.0)).pt(px(8.0)).children(again(session, theme)).children(terminal))
+}
+
+const REASON_WIDTH: f32 = 560.0;
+
+fn empty(session: &Session, theme: &crate::theme::Theme, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
     let silent = session.silent_for();
     let scope = SharedString::from(format!("chat-caption-{}", session.id));
-    let born = crate::motion::changed(scope, if silent.is_some() { "starting" } else { "ready" }, window, cx);
-    let caption = |text| crate::motion::born(caption(silent, text, theme), born, crate::motion::BASE, px(0.0));
+    let state = match silent {
+        _ if !session.is_running() => "exited",
+        Some(_) => "starting",
+        None => "ready",
+    };
+    let born = crate::motion::changed(scope, state, window, cx);
+    let mut exited = (state == "exited").then(|| exited(session, theme, cx));
+    let mut caption = |text| {
+        let shown = exited.take().unwrap_or_else(|| caption(silent, text, theme));
+        crate::motion::born(shown, born, crate::motion::BASE, px(0.0))
+    };
     let column = div().flex().flex_col().items_center().gap(px(4.0)).pb(px(24.0));
     if !session.nucleus {
         let (glyph, color) = profile_glyph(session, cx);
@@ -5143,7 +5230,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
             })
             .into_any_element()
     };
-    let nucleus = session.nucleus;
     let bar = div()
         .flex_none()
         .flex()
@@ -5152,22 +5238,14 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .py(px(2.0))
         .children(status.map(|(status, color)| {
             let line = crate::motion::born(div(), status_born, crate::motion::FAST, px(0.0));
-            let line = line.flex_1().ml(px(-2.0)).pl(px(2.0)).min_w_0().truncate().text_color(color);
+            let line = line.flex_1().ml(px(-2.0)).pl(px(2.0)).min_w_0().text_color(color);
+            let line = if session.is_running() { line.truncate() } else { line.line_clamp(4) };
             match status {
                 Status::Text(text) => line.child(spinner::text(text)),
                 Status::Working(working) => line.child(working_line(&id, working, &theme, window, cx)),
             }
         }))
-        .when(nucleus && session.exit.is_some(), |this| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("chat-restart-{id}")))
-                    .text_color(theme.accent)
-                    .hover(|style| style.bg(theme.hover))
-                    .child(format!("{} restart", icons::RESTART))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::RestartNucleus), cx)),
-            )
-        });
+        .children(again(session, &theme).filter(|_| !fresh));
     let listing = session.chat.tasks.open && asked.is_none();
     session.chat.entering.show(enter::Part::TaskList, listing);
     let filing = session.chat.files_open && asked.is_none();
@@ -5225,7 +5303,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .h_full()
         .text_size(px(size))
         .line_height(px(line))
-        .when(fresh, |this| this.justify_center().pb(px(80.0)))
+        .when(fresh, |this| {
+            let grown = if session.is_running() { 0.0 } else { line * 2.0 + 16.0 };
+            this.justify_center().pb(px((80.0 - grown).max(0.0)))
+        })
         .children(header)
         .child(body)
         .child(bar)
@@ -5300,7 +5381,10 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     MouseButton::Left,
                     cx.listener(move |session, event: &gpui::MouseDownEvent, window, cx| {
                         session.focus_view(window, cx);
-                        if session.chat.agent.is_some() || list_state.viewport_bounds().contains(&event.position) {
+                        if session.chat.agent.is_some()
+                            || session.chat.fresh()
+                            || list_state.viewport_bounds().contains(&event.position)
+                        {
                             session.chat.selection.press(event.position, event.click_count);
                         } else {
                             session.chat.selection.clear();

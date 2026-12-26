@@ -506,6 +506,12 @@ impl Session {
                     };
                     self.terminal.feed(text.as_bytes());
                 }
+                self.failure = Some(self.terminal.text(30))
+                    .filter(|_| self.kind == Kind::Agent && self.subagent.is_none())
+                    .and_then(|output| {
+                        let columns = usize::from(self.terminal.size().cols);
+                        crate::failure::exited(code, &output, columns, !self.chat.messages.is_empty())
+                    });
                 cx.emit(SessionEvent::Exited(code));
                 cx.notify();
             }

@@ -1073,11 +1073,13 @@ pub(crate) fn card_mark(
         .map(|member| {
             let session = member.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
             let agent =
-                session.filter(|session| session.exit.is_none()).and_then(|session| match session.shown_activity() {
-                    Activity::Waiting => Some(CardState::NeedsYou),
-                    Activity::Working => Some(CardState::Working),
-                    Activity::Idle if session.failed().is_some() => Some(CardState::Failed),
-                    Activity::Idle => session.limited_until().map(CardState::Limited),
+                session.filter(|session| session.exit.is_none() || session.failed().is_some()).and_then(|session| {
+                    match session.shown_activity() {
+                        Activity::Waiting => Some(CardState::NeedsYou),
+                        Activity::Working => Some(CardState::Working),
+                        Activity::Idle if session.failed().is_some() => Some(CardState::Failed),
+                        Activity::Idle => session.limited_until().map(CardState::Limited),
+                    }
                 });
             (member, agent)
         })

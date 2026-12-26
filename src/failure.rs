@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 use gpui::Context;
 
 use crate::messages::{Message, Role, command, marker};
-use crate::session::{Activity, Session};
+use crate::session::{Activity, Kind, Session};
 use crate::store::Store;
 
 pub const MESSAGE: &str = "[nucli] An error of the network or the server cut your turn. Continue where you stopped.";
@@ -37,6 +37,64 @@ pub fn line(text: &str) -> String {
     }
 }
 
+const SHELLS: [&str; 4] = ["zsh", "bash", "sh", "fish"];
+const TELLING: [&str; 10] =
+    ["error", "not found", "no such", "cannot", "can't", "could not", "denied", "invalid", "unknown", "failed"];
+const RUNS: [&str; 3] = ["exec", "env", "cannot execute"];
+const ABSENT: [&str; 4] = ["command not found", "not found", "no such file or directory", "unknown command"];
+const INTERRUPTED: u32 = 130;
+const STARTED: Duration = Duration::from_secs(60);
+
+fn reason(output: &str, columns: usize, started: bool) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut open = false;
+    for row in output.lines() {
+        match lines.last_mut().filter(|_| open) {
+            Some(last) => last.push_str(row),
+            None => lines.push(row.into()),
+        }
+        open = row.chars().count() >= columns;
+    }
+    lines.retain(|line| line.contains(char::is_alphanumeric) && !line.starts_with("[process exited"));
+    let last = &lines[lines.len().saturating_sub(8)..];
+    let telling = |line: &&String| TELLING.iter().any(|word| line.to_lowercase().contains(word));
+    let found = last.iter().rev().find(telling).or(last.last().filter(|_| !started))?;
+    let mut text = found.trim();
+    while let Some((head, rest)) = text.split_once(": ")
+        && (head.starts_with("line ")
+            || SHELLS.contains(&head.split(':').next().unwrap_or_default().rsplit('/').next().unwrap_or_default()))
+    {
+        text = rest;
+    }
+    let text = text.strip_prefix("Error: ").or(text.strip_prefix("error: ")).unwrap_or(text);
+    Some(line(&missing(text).unwrap_or_else(|| text.into())))
+}
+
+fn missing(text: &str) -> Option<String> {
+    let program = match text.split_once(" is not recognized as") {
+        Some((program, _)) => program,
+        None => {
+            let absent = |part: &str| ABSENT.contains(&part.to_lowercase().as_str());
+            let named: Vec<&str> = text.split(": ").filter(|part| !absent(part) && !RUNS.contains(part)).collect();
+            let [program] = named[..] else { return None };
+            text.split(": ").any(absent).then_some(program)?
+        }
+    };
+    Some(format!("{} was not found", program.trim_matches(['\'', '"'])))
+}
+
+pub fn exited(code: Option<u32>, output: &str, columns: usize, started: bool) -> Option<Failure> {
+    if matches!(code, Some(0 | INTERRUPTED)) {
+        return None;
+    }
+    let text = reason(output, columns, started).unwrap_or_else(|| ended(code));
+    Some(Failure { text, passes: false, at: Some(SystemTime::now()) })
+}
+
+fn ended(code: Option<u32>) -> String {
+    code.map_or("exited".into(), |code| format!("exited with code {code}"))
+}
+
 pub fn is_outage(text: &str) -> bool {
     let status = text.split(|letter: char| !letter.is_ascii_digit()).next().and_then(|code| code.parse::<u16>().ok());
     status.is_some_and(|code| (500..600).contains(&code))
@@ -51,7 +109,29 @@ fn next(tries: usize, at: SystemTime) -> Option<SystemTime> {
 
 impl Session {
     pub fn failed(&self) -> Option<&Failure> {
-        self.failure.as_ref().filter(|_| self.is_running() && self.activity == Activity::Idle)
+        self.failure.as_ref().filter(|_| self.exit != Some(Some(0)) && self.activity == Activity::Idle)
+    }
+
+    pub(crate) fn exit_title(&self) -> &'static str {
+        let at = self.failed().and_then(|failure| failure.at);
+        match at.map(|at| at.duration_since(self.started).unwrap_or_default()) {
+            Some(ran) if ran < STARTED => "could not start",
+            Some(_) => "stopped with an error",
+            None => "exited",
+        }
+    }
+
+    pub(crate) fn starts_again(&self) -> bool {
+        let own = self.remote.is_none() && self.subagent.is_none() && !self.idea_fork && self.kind == Kind::Agent;
+        !self.is_running() && (self.nucleus || own)
+    }
+
+    pub(crate) fn exit_words(&self, code: Option<u32>) -> String {
+        let ended = ended(code);
+        match self.failed() {
+            Some(failure) if failure.text != ended => format!("exited with an error: {}", failure.text),
+            _ => ended,
+        }
     }
 
     pub fn failure_words(&self) -> Option<String> {
@@ -60,6 +140,9 @@ impl Session {
 
     pub fn failure_line(&self, continues: bool) -> Option<String> {
         self.failed()?;
+        if !self.is_running() {
+            return self.failure_words();
+        }
         let next = self.next_nudge().filter(|next| continues && *next > SystemTime::now());
         Some(next.map_or("failed".into(), |next| format!("failed, continues at {}", crate::limit::until(next))))
     }
@@ -192,6 +275,36 @@ mod tests {
         for text in ["401: bad key", "400: 500 tokens too many", "429: slow down", "The model does not exist", ""] {
             assert!(!is_outage(text), "{text}");
         }
+    }
+
+    #[test]
+    fn an_agent_that_exits_with_an_error_tells_the_reason() {
+        let text = |code, output: &str, started| exited(code, output, 20, started).map(|failure| failure.text);
+        let told = |text: &str| Some(text.to_string());
+        assert_eq!(
+            text(Some(127), "zsh:1: command not f\nound: rake\n\n[process exited with code 127]", false),
+            told("rake was not found")
+        );
+        assert_eq!(text(Some(1), "/bin/sh: line 1: rake: denied", false), told("rake: denied"));
+        assert_eq!(text(Some(2), "error: no water.\nTry --help\n──", false), told("no water."));
+        assert_eq!(text(Some(2), "Beds are dry", false), told("Beds are dry"));
+        assert_eq!(text(Some(2), "? for shortcuts", true), told("exited with code 2"));
+        assert_eq!(text(Some(2), "", false), told("exited with code 2"));
+        for output in [
+            "/bin/sh: line 0: exec: /opt/garden/rake: cannot execute: No such file or directory",
+            "zsh:1: no such file or directory: /opt/garden/rake",
+            "bash: /opt/garden/rake: No such file or directory",
+            "env: /opt/garden/rake: No such file or directory",
+            "'/opt/garden/rake' is not recognized as an internal or external command,",
+        ] {
+            assert_eq!(
+                exited(Some(127), output, 100, false).map(|failure| failure.text),
+                told("/opt/garden/rake was not found"),
+                "{output}"
+            );
+        }
+        assert_eq!(text(Some(0), "error: no water", false), None);
+        assert_eq!(text(Some(130), "error: no water", false), None);
     }
 
     #[test]

@@ -189,5 +189,6 @@ mod tests {
         assert_eq!(group(&failed(Activity::Idle, true)), Group::Failed);
         assert_eq!(group(&failed(Activity::Working, true)), Group::Working);
         assert_eq!(group(&failed(Activity::Idle, false)), Group::Done);
+        assert_eq!(group(&RemoteTab { failed: true, ..failed(Activity::Idle, false) }), Group::Failed);
     }
 }

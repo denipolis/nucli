@@ -879,7 +879,7 @@ impl Store {
     fn on_session_event(&mut self, entity: Entity<Session>, event: &SessionEvent, cx: &mut Context<Self>) {
         let id = entity.read(cx).id.clone();
         if let SessionEvent::Exited(code) = event {
-            let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
+            let text = entity.read(cx).exit_words(*code);
             self.report(&id, &text, cx);
         }
         match event {
@@ -896,7 +896,7 @@ impl Store {
                     settings::of(cx, workspace).tabs.closes(*code, session.started.elapsed().unwrap_or_default())
                 };
                 if *code != Some(0) {
-                    let text = code.map_or("exited".to_string(), |code| format!("exited with code {code}"));
+                    let text = entity.read(cx).exit_words(*code);
                     self.mark_attention(&id, failed.then_some(Event::Failed), text, cx);
                 }
                 if closes {
@@ -1301,60 +1301,12 @@ impl Store {
         let profiles = settings::get(cx).agents.clone();
         let mut waiting = std::collections::HashSet::new();
         for (path, tab, panel) in jobs {
-            let cwd = match self.workspace(workspace).and_then(|workspace| workspace.project(&path)) {
-                Some(project) => project.cwd(),
-                None => continue,
-            };
-            let kind = tab.kind.unwrap_or(if panel { Kind::Terminal } else { Kind::Shell });
-            let worktree = tab.worktree.clone().filter(|worktree| worktree.path.is_dir());
-            let mut draft = tab.draft.clone();
-            let mut spec = match kind {
-                Kind::Agent => {
-                    let Some(profile) = tab.profile.as_ref().and_then(|name| profiles.iter().find(|p| &p.id == name))
-                    else {
-                        waiting.insert(tab.id.clone());
-                        continue;
-                    };
-                    let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
-                    let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
-                    let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
-                    let (prompt, restored_draft) = restored_input(&tab, profile.kind(), resume);
-                    spec.prompt = prompt;
-                    draft = restored_draft;
-                    spec.model = tab.model.clone();
-                    spec.effort = tab.effort.clone();
-                    spec.cut = tab.cut;
-                    spec
-                }
-                _ => {
-                    let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
-                    let mut spec = spec(kind, None, tab.shell.clone(), None, false, folder);
-                    spec.shell_name = tab.shell_name.clone();
-                    let kept = settings::get(cx).terminal.restored_lines > 0;
-                    spec.restored = crate::persist::read_scrollback(&tab.id).filter(|_| kept);
-                    spec
-                }
-            };
-            spec.id = Some(tab.id.clone());
-            spec.workspace = workspace.to_string();
-            spec.project = Some(path.clone());
-            let Some(id) = self.spawn(spec, cx) else { continue };
-            if let Some(entity) = self.sessions.get(&id) {
-                entity.update(cx, |session, _| {
-                    session.name = tab.name.clone();
-                    session.color = tab.color;
-                    session.uplink = tab.uplink;
-                    session.notifications = tab.notifications;
-                    session.supervised = tab.supervised;
-                    session.launched_by = tab.launched_by.clone();
-                    session.task = tab.task.clone();
-                    session.idle_since = tab.idle.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                    session.worktree = worktree;
-                    session.chat.draft = draft.unwrap_or_default();
-                    session.inbox.extend_from_slice(&tab.replies);
-                    session.chat.hold(tab.waiting.clone());
-                });
+            let kind = saved_kind(&tab, panel);
+            if kind == Kind::Agent && !profiles.iter().any(|profile| Some(&profile.id) == tab.profile.as_ref()) {
+                waiting.insert(tab.id.clone());
+                continue;
             }
+            let Some(id) = self.reopen_tab(workspace, &path, &tab, kind, cx) else { continue };
             if let Some(project) = self.workspace_mut(workspace).and_then(|workspace| workspace.project_mut(&path)) {
                 if panel { project.terminals.push(id) } else { project.tabs.push(id) }
             }
@@ -1380,6 +1332,78 @@ impl Store {
         self.restore_nucleus(workspace, cx);
         self.resume_forks(workspace, cx);
         cx.notify();
+    }
+
+    fn reopen_tab(
+        &mut self,
+        workspace: &str,
+        path: &Path,
+        tab: &SavedTab,
+        kind: Kind,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let cwd = self.workspace(workspace)?.project(path)?.cwd();
+        let worktree = tab.worktree.clone().filter(|worktree| worktree.path.is_dir());
+        let mut draft = tab.draft.clone();
+        let mut spec = match kind {
+            Kind::Agent => {
+                let profile = settings::get(cx).agents.iter().find(|item| Some(&item.id) == tab.profile.as_ref())?;
+                let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
+                let (conversation, resume) = resume_target(profile, &cwd, tab.conversation.clone());
+                let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, resume, cwd);
+                let (prompt, restored_draft) = restored_input(tab, profile.kind(), resume);
+                spec.prompt = prompt;
+                draft = restored_draft;
+                spec.model = tab.model.clone();
+                spec.effort = tab.effort.clone();
+                spec.cut = tab.cut;
+                spec
+            }
+            _ => {
+                let folder = tab.cwd.clone().filter(|dir| dir.is_dir()).unwrap_or(cwd);
+                let mut spec = spec(kind, None, tab.shell.clone(), None, false, folder);
+                spec.shell_name = tab.shell_name.clone();
+                let kept = settings::get(cx).terminal.restored_lines > 0;
+                spec.restored = crate::persist::read_scrollback(&tab.id).filter(|_| kept);
+                spec
+            }
+        };
+        spec.id = Some(tab.id.clone());
+        spec.workspace = workspace.to_string();
+        spec.project = Some(path.to_path_buf());
+        let id = self.spawn(spec, cx)?;
+        self.sessions.get(&id)?.update(cx, |session, _| {
+            session.name = tab.name.clone();
+            session.color = tab.color;
+            session.uplink = tab.uplink;
+            session.notifications = tab.notifications;
+            session.supervised = tab.supervised;
+            session.launched_by = tab.launched_by.clone();
+            session.task = tab.task.clone();
+            session.idle_since = tab.idle.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            session.worktree = worktree;
+            session.chat.draft = draft.unwrap_or_default();
+            session.inbox.extend_from_slice(&tab.replies);
+            session.chat.hold(tab.waiting.clone());
+        });
+        Some(id)
+    }
+
+    pub fn start_again(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Entity<Session>> {
+        let session = self.session(id)?.read(cx);
+        if session.is_running() {
+            return None;
+        }
+        let mut tab = session.saved_tab();
+        tab.idle = Some(std::time::SystemTime::now());
+        let unasked = !tab.supervised && session.chat.messages.is_empty();
+        tab.draft = tab.draft.or(tab.task.clone().filter(|_| unasked));
+        let workspace = self.workspace_of(id)?;
+        let (path, workspace) = (workspace.project_of(id)?.path.clone(), workspace.id.clone());
+        self.reopen_tab(&workspace, &path, &tab, Kind::Agent, cx)?;
+        self.update_badge(cx);
+        self.changed(cx);
+        self.session(id).cloned()
     }
 
     pub fn close_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
@@ -1547,6 +1571,10 @@ fn codex_conversation(session: &Session, taken: &[String], cx: &App) -> Option<S
     let cwd = session.worktree.as_ref().map_or(&session.project, |worktree| &worktree.path);
     let screen = session.terminal.screen_lines().join("\n");
     crate::agent_info::codex_conversation(&profile.data_dir()?, cwd, session.started, taken, &screen)
+}
+
+fn saved_kind(tab: &SavedTab, panel: bool) -> Kind {
+    tab.kind.unwrap_or(if panel { Kind::Terminal } else { Kind::Shell })
 }
 
 fn restored_input(

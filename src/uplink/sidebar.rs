@@ -74,8 +74,8 @@ pub fn tab_row(
     };
     let subtitle = match place {
         Some(place) => place,
-        None if !tab.running => "exited".into(),
         None if tab.stopped().is_some() => "failed".into(),
+        None if !tab.running => "exited".into(),
         None => match tab.limited_until() {
             Some(at) => crate::limit::status(at),
             None => tab.program.clone().filter(|program| !tab.title.contains(program.as_str())).unwrap_or_default(),
@@ -163,7 +163,8 @@ pub fn agents(host: &str, workspace: &str, query: &str, cx: &App) -> Vec<(usize,
     };
     let mut agents = Vec::new();
     for tab in catalog.tabs.iter().filter(|tab| tab.workspace == workspace) {
-        if !tab.running || (tab.kind != Kind::Agent && tab.agent.is_none()) {
+        let shown = tab.running || tab.stopped().is_some();
+        if !shown || (tab.kind != Kind::Agent && tab.agent.is_none()) {
             continue;
         }
         let project = catalog

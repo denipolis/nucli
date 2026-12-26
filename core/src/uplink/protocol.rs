@@ -83,7 +83,7 @@ impl RemoteTab {
     }
 
     pub fn stopped(&self) -> Option<&str> {
-        self.error.as_deref().filter(|_| self.running && self.activity == Activity::Idle)
+        self.error.as_deref().filter(|_| (self.running || self.failed) && self.activity == Activity::Idle)
     }
 
     fn cause(&self, before: &RemoteTab) -> Event {

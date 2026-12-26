@@ -651,7 +651,10 @@ impl Session {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();
         }
-        let failure = crate::failure::failed(&self.chat.messages).filter(|_| agent_running);
+        let failure = match self.exit {
+            Some(_) => self.failure.clone(),
+            None => crate::failure::failed(&self.chat.messages).filter(|_| agent_running),
+        };
         let before = std::mem::replace(&mut self.failure, failure);
         if self.failure != before {
             cx.emit(crate::session::SessionEvent::Changed);

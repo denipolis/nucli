@@ -622,7 +622,8 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
         for id in &project.tabs {
             let Some(session) = store.session(id) else { continue };
             let data = session.read(cx);
-            if !data.is_running() || (data.kind != Kind::Agent && data.running_agent.is_none()) {
+            let shown = data.is_running() || data.failed().is_some();
+            if !shown || (data.kind != Kind::Agent && data.running_agent.is_none()) {
                 continue;
             }
             if !matches(query, &[&data.display_title(), &project.display_name()]) {

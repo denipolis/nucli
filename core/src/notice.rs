@@ -260,7 +260,8 @@ pub fn items(live: &Live) -> Vec<Notice> {
         let stop = |found: &mut Vec<Notice>| {
             if agent.failed {
                 let item = Item::Failure { tab: agent.tab.clone(), cause: Cause::Exited };
-                found.push(make(item, Kind::Failure, task_title(live, agent), "the agent exited with an error"));
+                let text = agent.error.as_deref().unwrap_or("the agent exited with an error");
+                found.push(make(item, Kind::Failure, task_title(live, agent), text));
             } else if let Some(reset) = agent.limited {
                 let item = Item::Failure { tab: agent.tab.clone(), cause: Cause::Limited(reset) };
                 found.push(make(item, Kind::Failure, task_title(live, agent), "the agent hit its usage limit"));
