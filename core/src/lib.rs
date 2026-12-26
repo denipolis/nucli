@@ -18,6 +18,7 @@ pub mod session;
 pub mod spinner;
 pub mod strip;
 pub mod terminal;
+pub mod text_lines;
 pub mod theme;
 pub mod uplink;
 

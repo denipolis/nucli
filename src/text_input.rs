@@ -5,10 +5,12 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, ScrollEvent, SharedString, Size, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
-    Window, WrappedLine, actions, div, fill, point, px, relative, size,
+    Window, actions, div, fill, point, px, relative, size,
 };
 
 use gpui::prelude::FluentBuilder;
+
+use nucli_core::text_lines::{TextLines, from_utf16, scrolled, to_utf16, word_end, word_start};
 
 use crate::hover_card::{self, Build, HoverCard, Spot};
 use crate::settings::{self, FONT};
@@ -199,79 +201,23 @@ pub struct TextInput {
 
 const BULLET: &str = "•";
 
-fn scrolled(scroll: Pixels, height: Pixels, content: Pixels, caret: Option<Range<Pixels>>) -> Pixels {
-    let scroll = caret.map_or(scroll, |caret| scroll.min(caret.start).max(caret.end - height));
-    scroll.min(content - height).max(px(0.0))
-}
-
 struct Layout {
-    lines: Vec<(usize, WrappedLine)>,
-    line_height: Pixels,
+    text: TextLines,
     scroll: Pixels,
     swaps: Swaps,
 }
 
 impl Layout {
-    fn height(&self) -> Pixels {
-        self.lines.iter().map(|(_, line)| line.size(self.line_height).height).sum()
-    }
-
     fn position(&self, offset: usize) -> Point<Pixels> {
-        let offset = to_shown(offset, &self.swaps);
-        let mut top = px(0.0);
-        for (start, line) in &self.lines {
-            if offset <= start + line.len() {
-                let index = offset.saturating_sub(*start);
-                if let Some(row) = line
-                    .wrap_boundaries()
-                    .iter()
-                    .position(|boundary| line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index == index)
-                {
-                    return point(px(0.0), top + self.line_height * (row + 1));
-                }
-                let at = line.position_for_index(index, self.line_height);
-                return at.map_or(point(px(0.0), top), |at| point(at.x, top + at.y));
-            }
-            top += line.size(self.line_height).height;
-        }
-        point(px(0.0), top)
+        self.text.position(to_shown(offset, &self.swaps))
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
-        to_real(self.shown_index_at(position), &self.swaps)
-    }
-
-    fn shown_index_at(&self, position: Point<Pixels>) -> usize {
-        let mut top = px(0.0);
-        for (index, (start, line)) in self.lines.iter().enumerate() {
-            let height = line.size(self.line_height).height;
-            if position.y < top + height || index + 1 == self.lines.len() {
-                let y = (position.y - top).max(px(0.0)).min(height - px(1.0));
-                return start
-                    + match line.closest_index_for_position(point(position.x, y), self.line_height) {
-                        Ok(index) | Err(index) => index,
-                    };
-            }
-            top += height;
-        }
-        0
+        to_real(self.text.index_at(position), &self.swaps)
     }
 
     fn quads(&self, range: &Range<usize>, width: Pixels) -> Vec<Bounds<Pixels>> {
-        let (start, end) = (self.position(range.start), self.position(range.end));
-        let height = self.line_height;
-        let row = |left: Pixels, right: Pixels, top: Pixels| {
-            Bounds::from_corners(point(left, top), point(right.max(left + px(4.0)), top + height))
-        };
-        if start.y == end.y {
-            return vec![row(start.x, end.x, start.y)];
-        }
-        let mut quads = vec![row(start.x, width, start.y)];
-        if end.y - start.y > height {
-            quads.push(Bounds::from_corners(point(px(0.0), start.y + height), point(width, end.y)));
-        }
-        quads.push(row(px(0.0), end.x, end.y));
-        quads
+        self.text.quads(&(to_shown(range.start, &self.swaps)..to_shown(range.end, &self.swaps)), width)
     }
 }
 
@@ -360,11 +306,11 @@ impl TextInput {
     fn vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) -> bool {
         let Some(layout) = self.layout.as_ref().filter(|_| self.multiline) else { return false };
         let at = layout.position(self.cursor());
-        let y = if down { at.y + layout.line_height } else { at.y - layout.line_height };
-        if y < px(0.0) || y >= layout.height() {
+        let y = if down { at.y + layout.text.line_height } else { at.y - layout.text.line_height };
+        if y < px(0.0) || y >= layout.text.height() {
             return false;
         }
-        let index = layout.index_at(point(at.x, y + layout.line_height / 2.0));
+        let index = layout.index_at(point(at.x, y + layout.text.line_height / 2.0));
         self.go(index, select, cx);
         true
     }
@@ -488,10 +434,7 @@ impl TextInput {
     }
 
     fn word_end(&self, offset: usize) -> usize {
-        let after = &self.text[offset..];
-        let skipped = after.len() - after.trim_start_matches(|c: char| !c.is_alphanumeric()).len();
-        let rest = &after[skipped..];
-        offset + skipped + rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len())
+        word_end(&self.text, offset)
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -680,12 +623,12 @@ impl TextInput {
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return };
-        let (height, content) = (bounds.size.height, layout.height());
+        let (height, content) = (bounds.size.height, layout.text.height());
         if content <= height {
             return;
         }
         cx.stop_propagation();
-        let delta = event.delta.pixel_delta(layout.line_height).y;
+        let delta = event.delta.pixel_delta(layout.text.line_height).y;
         let scroll = scrolled(self.scroll - delta, height, content, None);
         if scroll != self.scroll {
             self.scroll = scroll;
@@ -704,27 +647,12 @@ impl TextInput {
         if event.modifiers.shift { self.select_to(index, cx) } else { self.move_to(index, cx) }
     }
 
-    fn utf16_to_utf8(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        for (index, c) in self.text.char_indices() {
-            if utf16 >= offset {
-                return index;
-            }
-            utf16 += c.len_utf16();
-        }
-        self.text.len()
-    }
-
-    fn utf8_to_utf16(&self, offset: usize) -> usize {
-        self.text[..offset.min(self.text.len())].encode_utf16().count()
-    }
-
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.utf16_to_utf8(range.start)..self.utf16_to_utf8(range.end)
+        from_utf16(&self.text, range.start)..from_utf16(&self.text, range.end)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.utf8_to_utf16(range.start)..self.utf8_to_utf16(range.end)
+        to_utf16(&self.text, range.start)..to_utf16(&self.text, range.end)
     }
 }
 
@@ -803,7 +731,7 @@ impl EntityInputHandler for TextInput {
         let top = bounds.top() + start.y - layout.scroll;
         Some(Bounds::from_corners(
             point(bounds.left() + start.x, top),
-            point(bounds.left() + end.x.max(start.x), top + layout.line_height),
+            point(bounds.left() + end.x.max(start.x), top + layout.text.line_height),
         ))
     }
 
@@ -816,13 +744,8 @@ impl EntityInputHandler for TextInput {
         let bounds = self.bounds?;
         let layout = self.layout.as_ref()?;
         let index = layout.index_at(position - bounds.origin + point(px(0.0), layout.scroll));
-        Some(self.utf8_to_utf16(index))
+        Some(to_utf16(&self.text, index))
     }
-}
-
-fn word_start(text: &str, offset: usize) -> usize {
-    let trimmed = text[..offset].trim_end_matches(|c: char| !c.is_alphanumeric());
-    trimmed.char_indices().rev().find(|(_, c)| !c.is_alphanumeric()).map(|(index, c)| index + c.len_utf8()).unwrap_or(0)
 }
 
 struct InputElement {
@@ -922,25 +845,6 @@ fn styled(input: &TextInput, window: &Window, cx: &App) -> (SharedString, Vec<Te
     (shown.into(), runs, size, swaps)
 }
 
-fn shape(
-    text: SharedString,
-    runs: &[TextRun],
-    font_size: Pixels,
-    width: Option<Pixels>,
-    window: &Window,
-) -> Vec<(usize, WrappedLine)> {
-    let lines = window.text_system().shape_text(text, font_size, runs, width, None).unwrap_or_default();
-    let mut start = 0;
-    lines
-        .into_iter()
-        .map(|line| {
-            let entry = (start, line);
-            start += entry.1.len() + 1;
-            entry
-        })
-        .collect()
-}
-
 impl Element for InputElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;
@@ -975,10 +879,7 @@ impl Element for InputElement {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let rows: usize = shape(text.clone(), &runs, font_size, width, window)
-                .iter()
-                .map(|(_, line)| line.wrap_boundaries().len() + 1)
-                .sum();
+            let rows = TextLines::shape(text.clone(), &runs, font_size, width, line_height, window).rows();
             Size { width: width.unwrap_or_default(), height: line_height * (rows as f32).clamp(1.0, max_lines) }
         });
         (layout, ())
@@ -998,13 +899,13 @@ impl Element for InputElement {
         let (text, runs, font_size, swaps) = styled(input, window, cx);
         let width = input.multiline.then_some(bounds.size.width);
         let line_height = window.line_height();
-        let lines = shape(text, &runs, font_size, width, window);
-        let mut layout = Layout { lines, line_height, scroll: px(0.0), swaps };
+        let text = TextLines::shape(text, &runs, font_size, width, line_height, window);
+        let mut layout = Layout { text, scroll: px(0.0), swaps };
         let cursor_index = if input.text.is_empty() { 0 } else { input.cursor() };
         let at = layout.position(cursor_index);
         let reveal = input.reveal || input.bounds.is_none_or(|old| old.size != bounds.size);
         let caret = reveal.then(|| at.y..at.y + line_height);
-        layout.scroll = scrolled(input.scroll, bounds.size.height, layout.height(), caret);
+        layout.scroll = scrolled(input.scroll, bounds.size.height, layout.text.height(), caret);
         let origin = bounds.origin - point(px(0.0), layout.scroll);
         let (selection, cursor) = if input.selected.is_empty() || input.text.is_empty() {
             (Vec::new(), Some(fill(Bounds::new(origin + at, size(px(2.0), line_height)), theme.accent)))
@@ -1038,12 +939,7 @@ impl Element for InputElement {
                     window.paint_quad(quad);
                 }
             }
-            let mut top = bounds.top() - layout.scroll;
-            for (_, line) in &layout.lines {
-                let _ =
-                    line.paint(point(bounds.left(), top), layout.line_height, gpui::TextAlign::Left, None, window, cx);
-                top += line.size(layout.line_height).height;
-            }
+            layout.text.paint(point(bounds.left(), bounds.top() - layout.scroll), window, cx);
             if focus.is_focused(window)
                 && let Some(cursor) = prepaint.cursor.take()
             {
@@ -1180,28 +1076,6 @@ mod tests {
     use gpui::AppContext;
 
     use super::*;
-
-    #[test]
-    fn finds_word_starts_after_wide_characters() {
-        assert_eq!(word_start("a ×b", 5), 4);
-        assert_eq!(word_start("a×b", 4), 3);
-        assert_eq!(word_start("привіт світ", "привіт світ".len()), "привіт ".len());
-        assert_eq!(word_start("word", 4), 0);
-    }
-
-    #[test]
-    fn scrolls_within_content_and_follows_the_caret() {
-        let at = |scroll: f32, caret: Option<Range<f32>>| {
-            scrolled(px(scroll), px(100.0), px(300.0), caret.map(|caret| px(caret.start)..px(caret.end)))
-        };
-        assert_eq!(at(50.0, None), px(50.0));
-        assert_eq!(at(-30.0, None), px(0.0));
-        assert_eq!(at(500.0, None), px(200.0));
-        assert_eq!(at(150.0, Some(40.0..60.0)), px(40.0));
-        assert_eq!(at(0.0, Some(280.0..300.0)), px(200.0));
-        assert_eq!(at(30.0, Some(60.0..80.0)), px(30.0));
-        assert_eq!(scrolled(px(40.0), px(100.0), px(60.0), None), px(0.0));
-    }
 
     #[test]
     fn maps_offsets_around_atoms() {
