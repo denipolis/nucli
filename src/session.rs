@@ -23,10 +23,10 @@ pub enum SessionEvent {
     Watch(String),
     ShowIdea(String),
     Menu(gpui::Point<gpui::Pixels>, Option<crate::terminal::links::Target>),
-    ContextMenu(gpui::Point<gpui::Pixels>),
-    LimitsMenu(gpui::Point<gpui::Pixels>),
-    ModelMenu(gpui::Point<gpui::Pixels>),
-    ModeMenu(gpui::Point<gpui::Pixels>),
+    ContextMenu(gpui::Bounds<gpui::Pixels>),
+    LimitsMenu(gpui::Bounds<gpui::Pixels>),
+    ModelMenu(gpui::Bounds<gpui::Pixels>),
+    ModeMenu(gpui::Bounds<gpui::Pixels>),
     CanvasMenu(gpui::Point<gpui::Pixels>),
 }
 

@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Div, Element, ElementId, Entity, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder, Pixels, Point,
+    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder, Pixels,
     SharedString, Stateful, StatefulInteractiveElement, Style, StyleRefinement, Styled, TextRun, Window, canvas, div,
     point, px, relative, size,
 };
@@ -269,9 +271,13 @@ impl Look {
         self.cell(name, side).w(side).justify_center().child(div().text_size(size).child(glyph))
     }
 
-    fn opens(&self, event: fn(Point<Pixels>) -> SessionEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
-        let session = self.session.clone();
-        move |click, _, cx| session.update(cx, |_, cx| cx.emit(event(click.position())))
+    fn opens(&self, chip: Stateful<Div>, indent: f32, event: fn(Bounds<Pixels>) -> SessionEvent) -> Stateful<Div> {
+        let (session, field) = (self.session.clone(), Rc::new(Cell::new(Bounds::default())));
+        let seen = field.clone();
+        let mark = canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {});
+        chip.relative()
+            .child(mark.absolute().top_0().bottom_0().right_0().left(px(indent)))
+            .on_click(move |_, _, cx| session.update(cx, |_, cx| cx.emit(event(field.get()))))
     }
 
     fn who(&self, who: &Who, plan: &Plan, side: Pixels) -> AnyElement {
@@ -296,14 +302,17 @@ impl Look {
                         .on_click(choose),
                 )
                 .child(
-                    words(self.chip("model", side).pl(px(SPACE / 2.0)))
-                        .tooltip(ui::tooltip(tip.clone()))
-                        .on_click(self.opens(SessionEvent::ModelMenu)),
+                    self.opens(
+                        words(self.chip("model", side).pl(px(SPACE / 2.0))),
+                        SPACE / 2.0,
+                        SessionEvent::ModelMenu,
+                    )
+                    .tooltip(ui::tooltip(tip.clone())),
                 )
                 .into_any_element(),
-            Some(tip) => words(self.chip("model", side).child(glyph))
+            Some(tip) => self
+                .opens(words(self.chip("model", side).child(glyph)), PADDING, SessionEvent::ModelMenu)
                 .tooltip(ui::tooltip(tip.clone()))
-                .on_click(self.opens(SessionEvent::ModelMenu))
                 .into_any_element(),
             None => words(self.chip("agent", side).child(glyph))
                 .tooltip(ui::tooltip(self.who_tip.clone()))
@@ -330,24 +339,16 @@ impl Look {
             left.push(self.who(who, plan, side));
         }
         if let Some(mode) = content.mode.as_ref().filter(|_| plan.shows(Part::Mode)) {
-            let session = self.session.clone();
-            left.push(
-                self.chip("mode", side)
-                    .text_color(self.mode_color)
-                    .children(plan.shows(Part::ModeName).then(|| mode.clone()))
-                    .child(match self.switching {
-                        true => spinner::spinner().into_any_element(),
-                        false => icons::CHEVRON_DOWN.into_any_element(),
-                    })
-                    .tooltip(ui::tooltip(self.mode_tip.clone()))
-                    .on_click(move |event, _, cx| {
-                        session.update(cx, |session, cx| match session.modes().is_empty() {
-                            true => session.terminal.write(b"\x1b[Z"),
-                            false => cx.emit(SessionEvent::ModeMenu(event.position())),
-                        })
-                    })
-                    .into_any_element(),
-            );
+            let chip = self
+                .chip("mode", side)
+                .text_color(self.mode_color)
+                .children(plan.shows(Part::ModeName).then(|| mode.clone()))
+                .child(match self.switching {
+                    true => spinner::spinner().into_any_element(),
+                    false => icons::CHEVRON_DOWN.into_any_element(),
+                })
+                .tooltip(ui::tooltip(self.mode_tip.clone()));
+            left.push(self.opens(chip, PADDING, SessionEvent::ModeMenu).into_any_element());
         }
         left
     }
@@ -357,14 +358,12 @@ impl Look {
         let mut right = Vec::new();
         for (index, (label, percent)) in content.limits.iter().enumerate() {
             if plan.shows(Part::Limit(index)) {
-                right.push(
-                    self.chip(&format!("limit-{index}"), side)
-                        .child(div().text_color(theme.muted).child(label.clone()))
-                        .child(div().text_color(self.limit_colors[index]).child(format!("{percent}%")))
-                        .tooltip(ui::tooltip(self.limits_tip.clone()))
-                        .on_click(self.opens(SessionEvent::LimitsMenu))
-                        .into_any_element(),
-                );
+                let chip = self
+                    .chip(&format!("limit-{index}"), side)
+                    .child(div().text_color(theme.muted).child(label.clone()))
+                    .child(div().text_color(self.limit_colors[index]).child(format!("{percent}%")))
+                    .tooltip(ui::tooltip(self.limits_tip.clone()));
+                right.push(self.opens(chip, PADDING, SessionEvent::LimitsMenu).into_any_element());
             }
         }
         if let Some(gauge) = content.gauge.as_ref().filter(|_| plan.shows(Part::Gauge)) {
@@ -379,11 +378,8 @@ impl Look {
                     self.chip("context", side).text_color(self.gauge_color).child(spinner::text(text.clone()))
                 }
             };
-            right.push(
-                chip.tooltip(ui::tooltip(self.gauge_tip.clone()))
-                    .on_click(self.opens(SessionEvent::ContextMenu))
-                    .into_any_element(),
-            );
+            let chip = chip.tooltip(ui::tooltip(self.gauge_tip.clone()));
+            right.push(self.opens(chip, PADDING, SessionEvent::ContextMenu).into_any_element());
         }
         right.extend(self.buttons.iter().map(|button| self.button(button, side, size)));
         right

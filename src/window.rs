@@ -420,6 +420,32 @@ impl WorkspaceView {
     }
 
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<menu::Item>, cx: &mut Context<Self>) {
+        self.place_menu(position, gpui::Anchor::TopLeft, false, items, cx);
+    }
+
+    pub fn open_list(
+        &mut self,
+        field: Bounds<Pixels>,
+        items: Vec<menu::Item>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let below = window.viewport_size().height - field.bottom() > field.top();
+        let (anchor, y) = match below {
+            true => (gpui::Anchor::TopLeft, field.bottom()),
+            false => (gpui::Anchor::BottomLeft, field.top()),
+        };
+        self.place_menu(gpui::point(field.left() - menu::TEXT, y), anchor, true, items, cx);
+    }
+
+    fn place_menu(
+        &mut self,
+        position: Point<Pixels>,
+        anchor: gpui::Anchor,
+        list: bool,
+        items: Vec<menu::Item>,
+        cx: &mut Context<Self>,
+    ) {
         let picker = items.iter().find_map(|item| match item {
             menu::Item::React { session, index } => {
                 let (session, index) = (session.clone(), *index);
@@ -427,7 +453,7 @@ impl WorkspaceView {
             }
             _ => None,
         });
-        self.menu = Some(Rc::new(Menu { position, items, picker }));
+        self.menu = Some(Rc::new(Menu { position, anchor, list, lit: Default::default(), items, picker }));
         cx.notify();
     }
 

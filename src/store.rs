@@ -947,39 +947,41 @@ impl Store {
                     });
                 }
             }
-            SessionEvent::ContextMenu(position) | SessionEvent::LimitsMenu(position) => {
+            SessionEvent::ContextMenu(field) | SessionEvent::LimitsMenu(field) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
                     let items = match event {
                         SessionEvent::ContextMenu(_) => crate::statusbar::context_menu(&info, entity.downgrade()),
                         _ => crate::statusbar::limits_menu(&info, settings::get(cx).limits.high()),
                     };
-                    let position = *position;
+                    let field = *field;
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, _, cx| view.open_menu(position, items, cx));
+                        let _ = window.update(cx, |view, window, cx| view.open_list(field, items, window, cx));
                     });
                 }
             }
-            SessionEvent::ModelMenu(position) => {
+            SessionEvent::ModelMenu(field) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
-                    let (position, session) = (*position, entity.downgrade());
+                    let (field, session) = (*field, entity.downgrade());
                     let picker = {
                         let session = entity.read(cx);
                         session.remote.is_none() || session.agent().is_some_and(|agent| agent.screen_menu)
                     };
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, _, cx| {
-                            view.open_menu(position, crate::chat::model_menu(&info, session, picker), cx)
+                        let _ = window.update(cx, |view, window, cx| {
+                            view.open_list(field, crate::chat::model_menu(&info, session, picker), window, cx)
                         });
                     });
                 }
             }
-            SessionEvent::ModeMenu(position) => {
-                if let Some(window) = self.window_of(&id) {
-                    let position = *position;
+            SessionEvent::ModeMenu(field) => {
+                if entity.read(cx).modes().is_empty() {
+                    entity.update(cx, |session, _| session.terminal.write(crate::modes::NEXT));
+                } else if let Some(window) = self.window_of(&id) {
+                    let field = *field;
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, _, cx| {
+                        let _ = window.update(cx, |view, window, cx| {
                             let items = crate::modes::menu(&entity, cx);
-                            view.open_menu(position, items, cx)
+                            view.open_list(field, items, window, cx)
                         });
                     });
                 }

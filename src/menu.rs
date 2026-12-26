@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    Anchor, AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::motion::{self, Pose};
@@ -61,8 +63,13 @@ pub fn from_commands(names: &[&str], cx: &App) -> Vec<Item> {
         .collect()
 }
 
+pub const TEXT: Pixels = px(11.0);
+
 pub struct Menu {
     pub position: Point<Pixels>,
+    pub anchor: Anchor,
+    pub list: bool,
+    pub lit: Cell<Option<usize>>,
     pub items: Vec<Item>,
     pub picker: Option<gpui::Entity<crate::reactions::Picker>>,
 }
@@ -87,6 +94,7 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
         let element: AnyElement = match item {
             Item::Action { label, key, run } => {
                 let run = run.clone();
+                let lit = menu.lit.get() == Some(index);
                 div()
                     .id(("menu-item", index))
                     .flex()
@@ -94,7 +102,14 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
                     .gap(px(24.0))
                     .px(px(10.0))
                     .py(px(2.0))
-                    .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                    .when(lit, |this| this.bg(theme.accent).text_color(theme.on_accent))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                        let Some(menu) = &view.menu else { return };
+                        if *hovered || menu.lit.get() == Some(index) {
+                            menu.lit.set(hovered.then_some(index));
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.menu = None;
@@ -102,7 +117,7 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
                         cx.notify();
                     }))
                     .child(label.clone())
-                    .child(div().text_color(theme.faint).child(key.clone()))
+                    .child(div().text_color(if lit { theme.on_accent } else { theme.faint }).child(key.clone()))
                     .into_any_element()
             }
             Item::Off { label, detail } => div()
@@ -182,8 +197,13 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
         };
         list = list.child(element);
     }
-    let list = div().child(pose.show(list, -motion::NEAR));
-    deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.0)).child(list))
-        .with_priority(2)
-        .into_any_element()
+    let rise = if menu.anchor == Anchor::BottomLeft { motion::NEAR } else { -motion::NEAR };
+    let list = anchored()
+        .position(menu.position)
+        .anchor(menu.anchor)
+        .snap_to_window_with_margin(px(8.0))
+        .child(div().child(pose.show(list, rise)));
+    let layer =
+        div().when(menu.list && pose.open, |this| this.absolute().top_0().left_0().size_full().occlude()).child(list);
+    deferred(layer).with_priority(2).into_any_element()
 }

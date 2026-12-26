@@ -6,7 +6,7 @@ use nucli_core::modes::{self, PLAN, SKIP};
 use crate::menu::Item;
 use crate::session::Session;
 
-const NEXT: &[u8] = b"\x1b[Z";
+pub const NEXT: &[u8] = b"\x1b[Z";
 const TICK: Duration = Duration::from_millis(40);
 const TICKS: usize = 50;
 const SETTLE: Duration = Duration::from_millis(200);
