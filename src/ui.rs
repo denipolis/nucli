@@ -85,6 +85,7 @@ impl Render for Tooltip {
             .border_1()
             .border_color(theme.border)
             .text_color(theme.text)
+            .when(self.0.is_empty(), |this| this.invisible())
             .child(self.0.clone())
             .child(crate::spinner::cover())
             .appear("tooltip-appear", motion::FAST, px(0.0))
@@ -97,7 +98,11 @@ pub fn cache_line(info: Option<&crate::agent_info::AgentInfo>) -> Option<String>
 
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    move |window, cx| {
+        let view = window.root::<crate::window::WorkspaceView>().flatten();
+        let covered = view.is_some_and(|view| view.read(cx).menu.is_some());
+        cx.new(|_| Tooltip(if covered { SharedString::default() } else { text.clone() })).into()
+    }
 }
 
 pub fn loading(id: impl Into<ElementId>, word: &'static str, theme: &Theme) -> Div {
