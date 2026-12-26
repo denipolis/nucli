@@ -323,6 +323,22 @@ pub(crate) fn start_with_prompt(
     });
 }
 
+fn start_title(idea: &str) -> String {
+    format!("start an agent for {idea}")
+}
+
+pub(crate) fn start_palette(
+    idea: &str,
+    placeholder: &str,
+    items: Vec<palette::Item>,
+    cx: &mut Context<Palette>,
+) -> Palette {
+    let mut palette = Palette::new(&start_title(idea), placeholder, items, 0, cx);
+    palette.choices = palette::Choices::Confirm;
+    palette.confirm_label = "Start agent".into();
+    palette
+}
+
 fn pick_start(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
     let theme = view.theme(cx);
@@ -341,7 +357,7 @@ fn pick_start(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mu
     if items.is_empty() {
         return;
     }
-    let palette = cx.new(|cx| Palette::new("start an agent", "in which project?", items, 0, cx));
+    let palette = cx.new(|cx| Palette::new(&start_title(idea.title()), "in which project?", items, 0, cx));
     view.show_palette(palette, window, cx);
 }
 
@@ -370,7 +386,7 @@ fn pick_profile(
     if items.is_empty() {
         return;
     }
-    let palette = cx.new(|cx| Palette::new("start an agent", "which agent?", items, 0, cx));
+    let palette = cx.new(|cx| start_palette(idea.title(), "which agent?", items, cx));
     view.show_palette(palette, window, cx);
 }
 

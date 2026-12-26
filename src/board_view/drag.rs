@@ -561,10 +561,9 @@ fn start(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Co
     if items.is_empty() {
         return;
     }
-    let title = format!("Working · {}", card.title);
     view.prompt_text.clear();
     let palette = cx.new(|cx| {
-        let mut palette = palette::Palette::new(&title, "Optional instructions for the agent", items, 0, cx);
+        let mut palette = nucleus_actions::start_palette(&card.title, "Optional instructions for the agent", items, cx);
         palette.confirm_with_text(cx);
         palette
     });

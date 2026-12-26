@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 
 use crate::fuzzy::{self, Found};
@@ -337,6 +337,7 @@ pub struct Palette {
     pub prompt: bool,
     multiline_prompt: bool,
     pub choices: Choices,
+    pub confirm_label: SharedString,
     pub digits: bool,
     pub anchor: Option<gpui::Point<gpui::Pixels>>,
     pub below: bool,
@@ -438,6 +439,7 @@ impl Palette {
             prompt: multiline_prompt,
             multiline_prompt,
             choices: Choices::None,
+            confirm_label: "Confirm".into(),
             digits: false,
             anchor: None,
             below: false,
@@ -745,6 +747,10 @@ impl Palette {
 }
 
 impl Palette {
+    fn confirm_text(&self) -> String {
+        format!("{} Enter", self.confirm_label)
+    }
+
     fn footer(label: String, theme: &crate::theme::Theme, cx: &Context<Self>) -> gpui::Div {
         div()
             .flex()
@@ -892,7 +898,7 @@ impl Render for Palette {
                                         .min_w_0()
                                         .gap(px(10.0))
                                         .overflow_hidden()
-                                        .child(match palette.choices != Choices::None {
+                                        .child(match palette.prompt && palette.choices != Choices::None {
                                             true => div().min_w_0().truncate().child(format!(
                                                 "{} {}",
                                                 index + 1,
@@ -987,8 +993,11 @@ impl Render for Palette {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .when(self.choices.confirms(), |title| title.min_w_0().flex_1())
-                            .when(!self.choices.confirms(), |title| title.flex_none())
+                            .map(|title| match (self.prompt, self.choices.confirms()) {
+                                (true, true) => title.min_w_0().flex_1(),
+                                (true, false) => title.flex_none(),
+                                (false, _) => title.flex_none().max_w(relative(0.7)).truncate(),
+                            })
                             .px(px(4.0))
                             .bg(theme.accent)
                             .text_color(theme.on_accent)
@@ -1015,7 +1024,7 @@ impl Render for Palette {
             body = body.child(list);
         }
         if self.choices.confirms() {
-            return body.child(Self::footer("Confirm Enter".into(), &theme, cx));
+            return body.child(Self::footer(self.confirm_text(), &theme, cx));
         }
         if self.width.is_some() {
             let note = div().px(px(10.0)).py(px(3.0)).border_t_1().border_color(theme.border).text_color(theme.muted);
@@ -1175,6 +1184,38 @@ mod tests {
     fn shows_typed_text_on_one_line() {
         assert_eq!(shown_typed("  first\nsecond \n"), "first second");
     }
+    #[gpui::test]
+    fn the_start_of_an_agent_says_so_and_waits_for_its_button(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::store::init);
+        let agents = || vec![Item::new("Claude", |_, _, _| {}), Item::new("Codex", |_, _, _| {})];
+        let start = cx.new(|cx| crate::nucleus_actions::start_palette("Water the trees", "which agent?", agents(), cx));
+        let started = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = started.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&start, move |_, event, _| {
+                if let PaletteEvent::Confirm(item, _) = event {
+                    heard.borrow_mut().push(item.title.clone());
+                }
+            })
+        });
+        start.read_with(cx, |start, _| {
+            assert_eq!(
+                (start.title.as_ref(), start.confirm_text()),
+                ("start an agent for Water the trees", "Start agent Enter".into())
+            );
+        });
+        start.update(cx, |start, cx| start.click(1, cx));
+        cx.run_until_parked();
+        assert!(started.borrow().is_empty());
+        start.update(cx, |start, cx| start.confirm(false, cx));
+        cx.run_until_parked();
+        assert_eq!(*started.borrow(), ["Codex"]);
+        let other = cx.new(|cx| Palette::answer("Which bed first?", agents(), 0, cx));
+        other.read_with(cx, |other, _| {
+            assert_eq!((other.title.as_ref(), other.confirm_text()), ("Which bed first?", "Confirm Enter".into()));
+        });
+    }
+
     #[test]
     fn confirmation_keeps_text_with_the_selected_action() {
         let row = Row::Item { index: 0, found: Default::default() };
