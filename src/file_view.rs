@@ -574,31 +574,25 @@ fn chat_target(
 }
 
 pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let media = shown_editor(view, cx).is_some_and(|(_, editor)| editor.read(cx).media_here());
-    if media && crate::nucleus::shown(view, cx) {
-        crate::markup::open::choose_agent(view, window, cx);
-        return;
-    }
-    let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else { return };
+    let project = view.state(cx).and_then(|state| state.current_project()).cloned();
     let store = view.store(cx);
     let quoted = project
-        .terminals
         .iter()
-        .chain(&project.tabs)
+        .flat_map(|project| project.terminals.iter().chain(&project.tabs))
         .filter_map(|id| store.session(id))
         .find(|session| session.read(cx).focus.is_focused(window))
         .and_then(|session| session.read(cx).terminal.selection_text());
-    let reference = match quoted {
-        Some(_) => None,
-        None => active_editor(view, cx).filter(|_| view.file_shown(cx)).map(|editor| reference(editor.read(cx), cx)),
-    };
-    if quoted.is_none() && reference.is_none() {
-        return;
-    }
-    if quoted.is_none() && media {
+    let editor = shown_editor(view, cx).filter(|_| quoted.is_none()).map(|(_, editor)| editor);
+    if editor.as_ref().is_some_and(|editor| editor.read(cx).media_here()) {
         crate::markup::open::choose_agent(view, window, cx);
         return;
     }
+    if editor.is_some() && crate::nucleus::shown(view, cx) {
+        crate::markup::open::add_to_nucleus(view, window, cx);
+        return;
+    }
+    let reference = editor.map(|editor| reference(editor.read(cx), cx));
+    let Some(project) = project.filter(|_| quoted.is_some() || reference.is_some()) else { return };
     let Some(session) = chat_target(view, &project, cx) else { return };
     let id = session.read(cx).id.clone();
     view.select(Some(Selected::Tab(id)), window, cx);
@@ -1451,7 +1445,7 @@ fn crumbs(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> Vec<AnyEl
     elements
 }
 
-pub fn is_media(editor: &Editor) -> bool {
+fn is_media(editor: &Editor) -> bool {
     matches!(editor.content, Content::Image | Content::Video)
 }
 

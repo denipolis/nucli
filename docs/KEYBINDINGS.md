@@ -26,7 +26,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Go to Nucleus Chat | `toggle_nucleus` | `cmd-j` | `ctrl-j` |
 | Nucleus: ask from anywhere (in Nucleus mode: back to its chat) | `ask_nucleus` | `cmd-shift-j` | `ctrl-shift-j` |
 | Agent tab: switch between chat and terminal | `toggle_chat` | `cmd-e` | `ctrl-e` |
-| Add the file or its selected lines, or a terminal's selected text, to the agent's chat | `add_to_chat` | `cmd-l` | `ctrl-l` |
+| Add the file or its selected lines, or a terminal's selected text, to the agent's chat; a file in Nucleus mode goes to the Nucleus chat | `add_to_chat` | `cmd-l` | `ctrl-l` |
 | Mark up the last picture or video attached to the chat | `mark_up` | `cmd-shift-m` | `ctrl-shift-m` |
 | Copy the shown agent tab's conversation as Markdown | `copy_chat` | | |
 | Nucleus: resume its conversation in a new process | `restart_nucleus` | | |

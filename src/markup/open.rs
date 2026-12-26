@@ -164,6 +164,18 @@ pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
     view.show_palette(palette, window, cx);
 }
 
+pub fn add_to_nucleus(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some((project, editor)) = crate::file_view::shown_editor(view, cx) else { return };
+    let Some(session) = targets(view, cx).into_iter().find(|session| session.read(cx).nucleus) else {
+        choose_agent(view, window, cx);
+        return;
+    };
+    let path = project.join(crate::file_view::reference(editor.read(cx), cx));
+    let id = session.read(cx).id.clone();
+    show(view, &id, window, cx);
+    session.update(cx, |session, cx| session.mention(&path.to_string_lossy(), window, cx));
+}
+
 fn named(
     view: &WorkspaceView,
     session: &Entity<Session>,
