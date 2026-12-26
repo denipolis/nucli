@@ -116,6 +116,14 @@ pub(super) fn queue(lines: &[String]) -> Option<Vec<String>> {
     Some(entries)
 }
 
+pub(super) fn starting(lines: &[String]) -> bool {
+    lines.iter().rev().take(8).any(|line| line.trim_start().starts_with("Waiting for startup"))
+}
+
+pub(super) fn input(lines: &[String]) -> Option<String> {
+    lines.iter().any(|line| line.trim_start().starts_with('›')).then(|| draft(lines).unwrap_or_default())
+}
+
 pub(super) fn draft(lines: &[String]) -> Option<String> {
     let prompt = lines.iter().rposition(|line| line.trim_start().starts_with('›'))?;
     let first = lines[prompt].trim_start().strip_prefix('›')?.trim();

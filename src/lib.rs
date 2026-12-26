@@ -104,6 +104,7 @@ mod text_input;
 mod theme;
 mod titlebar;
 mod transcript;
+mod typing;
 mod ui;
 mod update;
 mod uplink;

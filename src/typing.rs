@@ -1,0 +1,239 @@
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use gpui::{AsyncApp, Context, Task, WeakEntity};
+
+use crate::agents::AgentKind;
+use crate::chat::Sent;
+use crate::messages::Role;
+use crate::session::{Activity, Session};
+use crate::terminal::{keys, now_ms};
+use crate::transcript::Format;
+
+const STEP: Duration = Duration::from_millis(150);
+const ECHO: u64 = 5000;
+const AGAIN: u64 = 2000;
+const SILENT: u64 = 30000;
+const TRIES: usize = 3;
+
+#[derive(Default)]
+pub struct Typing {
+    turns: Arc<()>,
+    last: Option<Task<()>>,
+}
+
+impl Typing {
+    fn turn(&self) -> Arc<()> {
+        self.turns.clone()
+    }
+
+    pub fn busy(&self) -> bool {
+        Arc::strong_count(&self.turns) > 1
+    }
+
+    pub fn watch(&self) -> Weak<()> {
+        Arc::downgrade(&self.turns)
+    }
+}
+
+struct Paste {
+    ok: bool,
+    at: u64,
+    before: Option<String>,
+}
+
+enum Entered {
+    Gone,
+    Wait,
+    Stands(Option<(PathBuf, Format)>),
+}
+
+impl Session {
+    pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.reset_nucleus(text, cx) {
+            return;
+        }
+        self.type_message_with(&[], text, |_, _| {}, cx);
+    }
+
+    pub fn type_message_with(
+        &mut self,
+        images: &[String],
+        text: &str,
+        dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.mirror.take().is_some() {
+            self.terminal.write(&[5, 21]);
+        }
+        let answers = self.asked(&self.terminal.screen_lines()).is_some();
+        let free = answers || !self.typing.busy() && !self.holds_enter() && self.takes_text();
+        let paste = free.then(|| self.paste_message(images, text));
+        let (images, text) = (images.to_vec(), text.to_owned());
+        let earlier = if answers { None } else { self.typing.last.take() };
+        let turn = self.typing.turn();
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(earlier) = earlier {
+                earlier.await;
+            }
+            deliver(&this, cx, paste, &images, &text, answers, dispatched).await;
+            drop(turn);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+        match answers {
+            true => task.detach(),
+            false => self.typing.last = Some(task),
+        }
+    }
+
+    fn paste_message(&mut self, images: &[String], text: &str) -> Paste {
+        let mode = self.terminal.mode();
+        let antigravity = self.agent().is_some_and(|agent| agent.kind == AgentKind::Agy);
+        let own = match text.strip_prefix('!').filter(|_| antigravity) {
+            Some(command) => [b"!".to_vec(), keys::paste(command.trim_start(), mode)].concat(),
+            None => keys::paste(text, mode),
+        };
+        let bytes: Vec<u8> = images.iter().flat_map(|image| keys::paste(image, mode)).chain(own).collect();
+        let before = self.prompt();
+        Paste { at: now_ms(), ok: self.terminal.dispatch(&bytes), before }
+    }
+
+    pub fn heard_since(&self, at: u64) -> bool {
+        self.terminal.activity.last_output.load(Ordering::Acquire) > at
+    }
+
+    fn asks_over(&self, typed: &str) -> bool {
+        let lines = self.terminal.screen_lines();
+        self.asked(&lines).is_some_and(|(top, last)| !shows(&lines[top..=last], typed))
+    }
+
+    fn may_enter(&self, text: &str, paste: &Paste) -> bool {
+        if self.asks_over(text) {
+            return false;
+        }
+        let now = self.prompt();
+        let waited = now_ms().saturating_sub(paste.at);
+        now.is_none()
+            || !self.is_running()
+            || now != paste.before
+            || waited >= ECHO && (self.remote.is_some() || self.heard_since(paste.at))
+            || waited >= SILENT
+    }
+
+    fn entered(&self, typed: &str, at: u64, shown: bool) -> Entered {
+        let waited = now_ms().saturating_sub(at);
+        let redraws = !self.heard_since(at) || self.heard_since(now_ms().saturating_sub(AGAIN));
+        let unseen = !shown && self.activity == Activity::Idle && self.prompt().is_some() && redraws && waited < SILENT;
+        if self.remote.is_some() || !self.is_running() || !self.stands(typed) && !unseen {
+            Entered::Gone
+        } else if unseen && !self.stands(typed)
+            || self.holds_enter()
+            || waited < AGAIN
+            || !self.heard_since(at) && waited < SILENT
+        {
+            Entered::Wait
+        } else {
+            let info = self.agent_info.as_ref();
+            Entered::Stands(
+                info.and_then(|info| Some((info.transcript.clone()?, crate::agent_info::format(&info.agent)?))),
+            )
+        }
+    }
+}
+
+async fn deliver(
+    this: &WeakEntity<Session>,
+    cx: &mut AsyncApp,
+    paste: Option<Paste>,
+    images: &[String],
+    text: &str,
+    answers: bool,
+    dispatched: impl FnOnce(bool, &mut Context<Session>) + 'static,
+) -> Option<()> {
+    let since = now_ms();
+    let paste = match paste {
+        Some(paste) => paste,
+        None => loop {
+            let free = this.update(cx, |session, _| {
+                let ready = session.takes_text() || now_ms().saturating_sub(since) >= SILENT;
+                (ready && !session.holds_enter()).then(|| session.paste_message(images, text))
+            });
+            if let Some(paste) = free.ok()? {
+                break paste;
+            }
+            cx.background_executor().timer(STEP).await;
+        },
+    };
+    loop {
+        cx.background_executor().timer(STEP).await;
+        if this.update(cx, |session, _| answers || session.may_enter(text, &paste)).ok()? {
+            break;
+        }
+    }
+    let ok = paste.ok;
+    let enter = |session: &mut Session| (session.terminal.dispatch(b"\r"), now_ms());
+    let (mut at, mut shown) = this
+        .update(cx, |session, cx| {
+            let (entered, at) = enter(session);
+            dispatched(ok && entered, cx);
+            (at, session.prompt() != paste.before)
+        })
+        .ok()?;
+    if answers {
+        return None;
+    }
+    let typed = Sent::typed_as(images, text).typed();
+    for tries in 1..=TRIES {
+        let source = loop {
+            cx.background_executor().timer(STEP).await;
+            match this.update(cx, |session, _| session.entered(&typed, at, shown)).ok()? {
+                Entered::Gone => return None,
+                Entered::Wait => {}
+                Entered::Stands(source) => break source,
+            }
+        };
+        shown = true;
+        let (own, since) = (typed.clone(), paste.at);
+        let taken = cx.background_executor().spawn(async move {
+            source.is_some_and(|(path, format)| {
+                let mut own = Sent::typed_as(&[], &own);
+                own.at = since;
+                let messages = crate::messages::read(&path, format);
+                messages.iter().any(|message| message.role == Role::User && own.taken_by(message))
+            })
+        });
+        if taken.await || tries == TRIES {
+            return None;
+        }
+        at = this.update(cx, |session, _| session.stands(&typed).then(|| enter(session).1)).ok()??;
+    }
+    None
+}
+
+fn shows(lines: &[String], typed: &str) -> bool {
+    let squash = |text: &str| text.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
+    let typed = squash(typed);
+    let (own, other): (Vec<_>, Vec<_>) = lines
+        .iter()
+        .map(|line| squash(line))
+        .filter(|line| line.chars().count() >= 4)
+        .partition(|line| typed.contains(line.as_str()));
+    !own.is_empty() && own.len() >= other.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_dialog_from_the_text_just_typed() {
+        let screen = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+        let typed = "In reply to step a: Pick on idea b\n\n1. Keep the old name\n2. Press enter to confirm";
+        assert!(shows(&screen(&["❯ In reply to step a: Pick on", "  idea b", "  1. Keep the old name"]), typed));
+        let dialog = screen(&["Bash command", "rm notes.txt", "Do you want to proceed?", "❯ 1. Yes", "Esc to cancel"]);
+        assert!(!shows(&dialog, typed));
+        assert!(!shows(&dialog, "In reply to step a: Pick on idea b\n\nRun rm notes.txt"));
+    }
+}

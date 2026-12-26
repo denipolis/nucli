@@ -177,6 +177,10 @@ impl Message {
         }
     }
 
+    pub fn is_aside(&self) -> bool {
+        self.images.is_empty() && self.text.starts_with('[')
+    }
+
     pub fn written(&self) -> String {
         react::write(&self.reactions, &self.text)
     }

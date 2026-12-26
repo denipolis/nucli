@@ -110,7 +110,7 @@ pub struct Limited {
 pub fn limited(messages: &[Message]) -> Option<Limited> {
     let last = messages.iter().rev().find(|message| match message.role {
         Role::Tool => false,
-        Role::User => !message.text.starts_with('['),
+        Role::User => !message.is_aside(),
         Role::Assistant => true,
     })?;
     Some(Limited { reset: last.resets?, at: last.at })
@@ -187,6 +187,7 @@ impl Session {
             && self.activity != Activity::Working
             && settled
             && !typing
+            && !self.typing.busy()
             && self.pending.is_none()
             && !self.chat.holds();
         let lines = self.terminal.screen_lines();
@@ -200,7 +201,7 @@ impl Session {
         match next {
             Step::Ping => {
                 if tries > 0 {
-                    self.terminal.write(&[5, 21]);
+                    self.terminal.write(&self.erasing([message]));
                 }
                 self.type_message(message, cx);
                 self.ping = Some(Ping { reset, tries: tries + 1, at: now, held: false });

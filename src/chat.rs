@@ -32,6 +32,7 @@ mod bar_view;
 pub(crate) mod codex;
 mod enter;
 pub(crate) mod media;
+mod prompt;
 pub(crate) mod react_view;
 mod viz;
 mod waiting;
@@ -96,7 +97,7 @@ impl Sent {
         Self { codex: Some(CodexSubmission::new(local)), ..Self::new(text) }
     }
 
-    fn typed(&self) -> String {
+    pub fn typed(&self) -> String {
         let images = self.images.iter().map(|path| shell_word(path)).collect::<Vec<_>>().join(" ");
         [self.text.as_str(), images.as_str()]
             .into_iter()
@@ -153,7 +154,8 @@ impl Sent {
         Some(match (codex.queued, codex.dispatch.get()) {
             (true, _) => "queued",
             (_, Dispatch::Sending) => "sending",
-            (_, Dispatch::Unconfirmed) => "unconfirmed",
+            (_, Dispatch::Unconfirmed) if self.late() => "not taken yet",
+            (_, Dispatch::Unconfirmed) => "sending",
             (_, Dispatch::Failed) => "dispatch failed",
         })
     }
@@ -300,7 +302,9 @@ pub struct Chat {
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
     notes: Notes,
-    pub unsent: bool,
+    pub unsent: Option<&'static str>,
+    taken: Option<(Option<crate::uplink::wire::Key>, Sent)>,
+    rewound: Option<Message>,
     cache_gate: CacheGate,
     cache_told: bool,
     cache_focus: Option<gpui::FocusHandle>,
@@ -475,11 +479,6 @@ fn restored(rows: &[String], messages: &[Message]) -> Option<String> {
     sent.map(Message::written).find(|text| squash(text) == shown || rows.len() > 3 && squash(text).contains(&shown))
 }
 
-fn clear_input(sent: &[Sent]) -> Vec<u8> {
-    let lines: usize = sent.iter().map(|sent| sent.typed().lines().count() + 1).sum();
-    std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
-}
-
 fn pi_prints(command: &str) -> bool {
     matches!(command.trim(), "/session" | "/hotkeys" | "/name" | "/changelog" | "/export" | "/share")
         || command.starts_with("/export ")
@@ -597,6 +596,10 @@ impl Chat {
 
     pub fn update(&mut self, length: u64, mut messages: Vec<Message>) {
         messages.iter_mut().for_each(Message::lift);
+        self.rewound.take_if(|gone| messages.last() != Some(gone));
+        if self.rewound.is_some() {
+            messages.pop();
+        }
         let loaded = self.length.replace(length).is_some();
         let arrived = self.arrived.clone();
         let had = self.messages.len();
@@ -609,7 +612,14 @@ impl Chat {
             .unwrap_or(self.messages.len().min(messages.len()));
         let users: Vec<(usize, &Message)> =
             messages.iter().enumerate().filter(|(_, message)| message.role == Role::User).collect();
-        self.noted.retain(|(_, sent)| !users.iter().any(|(_, user)| sent.taken_by(user)));
+        let taken = &mut self.taken;
+        self.noted.retain(|(by, sent)| {
+            let waits = !users.iter().any(|(_, user)| sent.taken_by(user));
+            if !waits {
+                *taken = Some((*by, sent.clone()));
+            }
+            waits
+        });
         let mut used = HashSet::new();
         let sent = std::mem::take(&mut self.outgoing);
         let count = sent.iter().take_while(|sent| sent.codex.is_none()).count();
@@ -621,12 +631,16 @@ impl Chat {
             if sent.codex.is_some() && messages.len() < self.messages.len() {
                 sent.after = sent.after.map(|after| after.min(messages.len()));
             }
-            !users.iter().any(|(at, user)| {
+            let waits = !users.iter().any(|(at, user)| {
                 (sent.codex.is_none() || *at >= first)
                     && sent.after.is_none_or(|after| *at >= after)
                     && (sent.taken_by(user) || batches.iter().any(|batch| batch.taken_by(user)))
                     && (sent.codex.is_none() || used.insert(*at))
-            })
+            });
+            if !waits {
+                *taken = Some((None, sent.clone()));
+            }
+            waits
         });
         if *self.messages != messages || before != self.outgoing.len() {
             self.messages = std::rc::Rc::new(messages);
@@ -1248,7 +1262,7 @@ impl Session {
         }
         self.chat.reply = None;
         let draft = self.chat.recall.take().map(|(_, draft)| draft).unwrap_or_default();
-        self.chat.unsent = false;
+        self.chat.unsent = None;
         self.chat.attachments.clear();
         composer.update(cx, |composer, cx| {
             composer.clear(cx);
@@ -1288,32 +1302,41 @@ impl Session {
     }
 
     pub fn return_unsent(&mut self, cx: &mut Context<Self>) {
+        if self.typing.busy() && !self.chat.outgoing.is_empty() {
+            cx.notify();
+        }
         let now = crate::terminal::now_ms();
         let quiet = now.saturating_sub(self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire));
         if self.activity != Activity::Idle
+            || self.typing.busy()
             || self.chat.asking
             || self.chat.tasks.busy()
-            || quiet < 2000
             || !self.is_running()
             || self.remote.as_ref().is_some_and(|remote| !remote.online)
         {
             return;
         }
+        let heard = |sent: &Sent| self.remote.is_some() || self.heard_since(sent.at);
         let stuck = |sent: &Sent| {
-            !sent.held && sent.codex.is_none() && now.saturating_sub(sent.at) >= 4000 && !sent.is_command()
+            !sent.held
+                && !sent.is_command()
+                && now.saturating_sub(sent.at) >= 4000
+                && heard(sent)
+                && !self.extended(&sent.typed())
+                && (sent.codex.is_none() && quiet >= 2000 || self.stands(&sent.typed()))
         };
-        let (noted, kept): (Vec<_>, Vec<_>) = self.chat.noted.drain(..).partition(|(_, sent)| stuck(sent));
+        let (noted, kept): (Vec<_>, Vec<_>) = self.chat.noted.iter().cloned().partition(|(_, sent)| stuck(sent));
+        let (mut unsent, waiting): (Vec<_>, Vec<_>) = self.chat.outgoing.iter().cloned().partition(stuck);
         self.chat.noted = kept;
         let gone = |key: &crate::uplink::wire::Key| !crate::uplink::is_linked(key, cx);
         let left = noted.into_iter().filter(|(by, _)| by.as_ref().is_some_and(gone)).map(|(_, sent)| sent);
-        let (mut unsent, kept): (Vec<_>, Vec<_>) = self.chat.outgoing.drain(..).partition(stuck);
-        self.chat.outgoing = kept;
+        self.chat.outgoing = waiting;
         unsent.extend(left);
         if unsent.is_empty() {
             return;
         }
-        self.terminal.write(&clear_input(&unsent));
-        self.chat.unsent = true;
+        self.clear_prompt(&unsent);
+        self.chat.unsent = Some("not delivered, it is back in the input");
         self.take_back(unsent, cx);
     }
 
@@ -1324,6 +1347,7 @@ impl Session {
     fn queue_editable(&self) -> bool {
         self.holds_own()
             || self.activity == Activity::Working
+                && !self.typing.busy()
                 && self.chat.outgoing.iter().any(|sent| !sent.now && !sent.held)
                 && self.dequeue_key().is_some()
     }
@@ -1340,7 +1364,7 @@ impl Session {
         self.stop_mirroring();
         self.terminal.write(key);
         let queued = self.take_queued();
-        let clear = clear_input(&queued);
+        let clear = self.erasing(queued.iter().map(Sent::typed));
         cx.spawn(async move |session, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             let _ = session.update(cx, |session, _| session.terminal.write(&clear));
@@ -1434,15 +1458,28 @@ impl Session {
                     sent.now = true;
                 }
                 cx.spawn(async move |session, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-                    let _ = session.update(cx, |session, _| session.terminal.write(key));
+                    let mut wait = wait;
+                    loop {
+                        cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                        let typed = session.update(cx, |session, _| {
+                            let typed = !session.typing.busy();
+                            if typed {
+                                session.terminal.write(key);
+                            }
+                            typed
+                        });
+                        if typed.unwrap_or(true) {
+                            break;
+                        }
+                        wait = 100;
+                    }
                 })
                 .detach();
             }
             crate::agent_kind::SendNow::Interrupt => {
                 self.stop_mirroring();
                 let queued = self.take_queued();
-                let clear = clear_input(&queued);
+                let clear = self.erasing(queued.iter().map(Sent::typed));
                 self.take_back(queued, cx);
                 self.terminal.write(b"\x1b");
                 cx.spawn(async move |session, cx| {
@@ -1822,7 +1859,7 @@ impl Session {
                 };
                 let Some(text) = restored(&lines[top + 1..bottom], &session.chat.messages) else { return };
                 let sent = [Sent::new(&text)];
-                session.terminal.write(&clear_input(&sent));
+                session.clear_prompt(&sent);
                 session.take_back(sent.into(), cx);
             });
         })
@@ -1881,7 +1918,7 @@ impl Session {
             if let Some(draft) = codex::draft(&self.chat.codex_screen)
                 && unsent.iter().any(|sent| squash(&sent.typed()) == draft)
             {
-                self.terminal.write(&clear_input(&unsent));
+                self.clear_prompt(&unsent);
             }
             self.take_back(unsent, cx);
         }
@@ -2000,7 +2037,7 @@ impl Session {
     }
 
     fn mirror_query(&mut self, query: Option<String>) {
-        if self.chat.mirror == query || self.chat.tasks.busy() {
+        if self.chat.mirror == query || self.chat.tasks.busy() || self.typing.busy() {
             return;
         }
         let mut bytes = vec![5, 21];
@@ -4107,10 +4144,19 @@ fn status(
         _ if session.chat.switch.refused.is_some() => {
             session.chat.switch.refused.clone().map(|reason| (reason, theme.orange))
         }
+        _ if session.chat.unsent.is_some() => session.chat.unsent.map(|reason| (reason.into(), theme.orange)),
+        (_, Activity::Idle)
+            if session.chat.outgoing.iter().any(|sent| sent.late() && session.extended(&sent.typed())) =>
+        {
+            Some(("send it in the terminal, text was added".into(), theme.orange))
+        }
+        (_, Activity::Idle) if session.typing.busy() && session.chat.outgoing.iter().any(Sent::late) => {
+            let agent = session.agent_label().unwrap_or("The agent");
+            Some((format!("{agent} does not react yet, sending"), theme.orange))
+        }
         _ if session.failed().is_some() => {
             session.failure_line(continues).map(|words| (format!("{} {words}", icons::CROSS), theme.red))
         }
-        _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => match session.read_retry(lines) {
             Some(retry) => Some((format!("{} {}", spinner::MARK, retry.text), theme.red)),
@@ -5906,7 +5952,7 @@ mod tests {
             "›",
         ];
         assert!(chat.codex_screen(lines(&screen)).0);
-        assert_eq!(chat.outgoing[0].pending_label(), Some("unconfirmed"));
+        assert_eq!(chat.outgoing[0].pending_label(), Some("sending"));
         assert_eq!(chat.outgoing[1].pending_label(), Some("queued"));
         assert!(!chat.outgoing[0].queued());
         assert!(chat.outgoing[1].queued());
@@ -5914,7 +5960,9 @@ mod tests {
         assert!(!chat.codex_screen(lines(&[">_ Session status"])).0);
         assert!(!chat.codex_screen(lines(&screen)).0);
         assert!(chat.codex_screen(lines(&["• Working", "›"])).0);
-        assert_eq!(chat.outgoing[1].pending_label(), Some("unconfirmed"));
+        assert_eq!(chat.outgoing[1].pending_label(), Some("sending"));
+        chat.outgoing[1].at = 0;
+        assert_eq!(chat.outgoing[1].pending_label(), Some("not taken yet"));
         chat.update(1, vec![Message::new(Role::User, "Check sample B.")]);
         assert_eq!(chat.outgoing.len(), 1);
         let (changed, rejected) = chat.codex_screen(lines(&["• Unrecognized command '/silent'.", "› /silent"]));

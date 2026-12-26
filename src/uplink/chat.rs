@@ -451,15 +451,14 @@ pub fn tick(cx: &mut gpui::App) {
         .values()
         .filter(|session| {
             let session = session.read(cx);
-            session.remote.is_some()
-                && session.chat.capable
-                && !(session.chat.outgoing.is_empty() && session.chat.told.is_empty())
+            session.remote.is_some() && session.chat.capable && (session.chat.awaits() || !session.chat.told.is_empty())
         })
         .cloned()
         .collect();
     for session in sessions {
         session.update(cx, |session, cx| {
             session.return_unsent(cx);
+            session.take_rewound(cx);
             tell_waiting(session, cx);
         });
     }

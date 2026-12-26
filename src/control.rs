@@ -838,6 +838,7 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         }
         session.type_message(&text, cx);
     });
+    let typing = entity.read(cx).typing.watch();
     let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));
     store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &text, cx));
     Ok(Box::new(move || {
@@ -867,6 +868,9 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         match working {
             true => Ok(format!(
                 "Typed into {id} while it works: the message is not in its conversation yet and waits in its queue. Check it later with `nucli read {id}`."
+            )),
+            false if typing.strong_count() > 1 => Ok(format!(
+                "Typed into {id}, which has not reacted yet: Nucli enters the message as soon as it does. Do not send it again, check it later with `nucli read {id}`."
             )),
             false => Err(format!(
                 "The message did not reach {id}: it is not in its conversation after 5 seconds. Look at the tab with `nucli screen {id}`."

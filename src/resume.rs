@@ -84,7 +84,7 @@ impl Session {
         match step {
             Step::Send => {
                 if cut.tries > 0 {
-                    self.terminal.write(&[5, 21]);
+                    self.terminal.write(&self.erasing([MESSAGE]));
                 }
                 self.type_message(MESSAGE, cx);
                 self.cut = Some(Cut { tries: cut.tries + 1, sent: Some(now), held: false, ..cut });

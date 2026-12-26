@@ -416,6 +416,7 @@ impl Store {
                         let event = session.apply(probe, &commands, cx);
                         session.flush_pending(cx);
                         session.return_unsent(cx);
+                        session.take_rewound(cx);
                         session.release(cx);
                         event
                     });
@@ -649,7 +650,8 @@ impl Session {
             self.scan_links(cx);
             cx.notify();
         }
-        let limit = crate::limit::limited(&self.chat.messages).filter(|_| agent_running);
+        let goes_on = agent_running && !self.chat.stopped();
+        let limit = crate::limit::limited(&self.chat.messages).filter(|_| goes_on);
         if self.limit != limit {
             self.limit = limit;
             cx.emit(crate::session::SessionEvent::Changed);
@@ -657,7 +659,7 @@ impl Session {
         }
         let failure = match self.exit {
             Some(_) => self.failure.clone(),
-            None => crate::failure::failed(&self.chat.messages).filter(|_| agent_running),
+            None => crate::failure::failed(&self.chat.messages).filter(|_| goes_on),
         };
         let before = std::mem::replace(&mut self.failure, failure);
         if self.failure != before {

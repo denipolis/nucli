@@ -113,6 +113,7 @@ pub struct Session {
     pub kept: Option<u64>,
     pub waited: Option<String>,
     pub typed: Option<std::time::Instant>,
+    pub typing: crate::typing::Typing,
     pub asked: Option<std::time::Instant>,
     pub background: bool,
     pub limit: Option<crate::limit::Limited>,
@@ -360,6 +361,7 @@ impl Session {
                 kept: None,
                 waited: None,
                 typed: None,
+                typing: Default::default(),
                 asked: None,
                 background: false,
                 limit: None,
@@ -691,56 +693,6 @@ impl Session {
         self.cwd.as_deref().unwrap_or(&self.project)
     }
 
-    pub fn type_message(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.reset_nucleus(text, cx) {
-            return;
-        }
-        self.type_message_with(&[], text, |_, _| {}, cx);
-    }
-
-    pub fn type_message_with(
-        &mut self,
-        images: &[String],
-        text: &str,
-        dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        if self.chat.mirror.take().is_some() {
-            self.terminal.write(&[5, 21]);
-        }
-        let antigravity = self.agent().is_some_and(|agent| agent.kind == AgentKind::Agy);
-        let bytes = match text.strip_prefix('!').filter(|_| antigravity) {
-            Some(command) => {
-                [b"!".to_vec(), crate::terminal::keys::paste(command.trim_start(), self.terminal.mode())].concat()
-            }
-            None => crate::terminal::keys::paste(text, self.terminal.mode()),
-        };
-        let mode = self.terminal.mode();
-        let attached = images.iter().flat_map(|image| crate::terminal::keys::paste(image, mode));
-        let answers = self.asked(&self.terminal.screen_lines()).is_some();
-        let typed = text.to_owned();
-        let pasted = self.terminal.dispatch(&attached.chain(bytes).collect::<Vec<u8>>());
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-                let Ok(opened) = this.update(cx, |session, _| !answers && session.asks_over(&typed)) else { return };
-                if !opened {
-                    break;
-                }
-            }
-            let _ = this.update(cx, |session, cx| {
-                let entered = session.terminal.dispatch(b"\r");
-                dispatched(pasted && entered, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn asks_over(&self, typed: &str) -> bool {
-        let lines = self.terminal.screen_lines();
-        self.asked(&lines).is_some_and(|(top, last)| !shows(&lines[top..=last], typed))
-    }
-
     pub fn flush_pending(&mut self, cx: &mut Context<Self>) {
         let last = self.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire);
         let settled = last > 0 && crate::terminal::now_ms().saturating_sub(last) >= 1500;
@@ -761,17 +713,6 @@ impl Session {
             self.type_message(&text, cx);
         }
     }
-}
-
-fn shows(lines: &[String], typed: &str) -> bool {
-    let squash = |text: &str| text.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
-    let typed = squash(typed);
-    let (own, other): (Vec<_>, Vec<_>) = lines
-        .iter()
-        .map(|line| squash(line))
-        .filter(|line| line.chars().count() >= 4)
-        .partition(|line| typed.contains(line.as_str()));
-    !own.is_empty() && own.len() >= other.len()
 }
 
 fn prompt_argument(spec: &Spec) -> bool {
@@ -970,16 +911,6 @@ pub fn environment(program: String, args: Vec<String>, extra: Vec<(String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tells_a_dialog_from_the_text_just_typed() {
-        let screen = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
-        let typed = "In reply to step a: Pick on idea b\n\n1. Keep the old name\n2. Press enter to confirm";
-        assert!(shows(&screen(&["❯ In reply to step a: Pick on", "  idea b", "  1. Keep the old name"]), typed));
-        let dialog = screen(&["Bash command", "rm notes.txt", "Do you want to proceed?", "❯ 1. Yes", "Esc to cancel"]);
-        assert!(!shows(&dialog, typed));
-        assert!(!shows(&dialog, "In reply to step a: Pick on idea b\n\nRun rm notes.txt"));
-    }
 
     #[test]
     fn puts_the_prompt_after_an_option() {

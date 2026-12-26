@@ -21,7 +21,7 @@ pub struct Failure {
 
 pub fn failed(messages: &[Message]) -> Option<Failure> {
     let last = messages.iter().rev().find(|message| match message.role {
-        Role::User => marker(&message.text) || !(message.text.starts_with('[') || command(&message.text).is_some()),
+        Role::User => marker(&message.text) || !(message.is_aside() || command(&message.text).is_some()),
         Role::Assistant | Role::Tool => message.task.is_none(),
     })?;
     let cut = last.role == Role::Assistant && last.error && last.resets.is_none();
@@ -189,6 +189,8 @@ impl Session {
         self.activity == Activity::Idle
             && self.takes_prompt()
             && !typing
+            && !self.typing.busy()
+            && !self.keeps_own()
             && self.pending.is_none()
             && !self.chat.holds()
             && self.limited_until().is_none()
@@ -199,7 +201,7 @@ impl Session {
             return;
         }
         if self.nudges > 0 {
-            self.terminal.write(&[5, 21]);
+            self.terminal.write(&self.erasing([MESSAGE]));
         }
         self.type_message(MESSAGE, cx);
         self.nudges += 1;
@@ -247,6 +249,9 @@ mod tests {
         assert_eq!(ends(vec![say(Role::User, MESSAGE)]), found);
         assert_eq!(ends(vec![say(Role::User, "/model small"), say(Role::User, "!ls")]), found);
         assert_eq!(ends(vec![say(Role::User, "go on")]), None);
+        let picture =
+            crate::messages::Picture { image: std::sync::Arc::new(gpui::Image::empty()), width: 1, height: 1 };
+        assert_eq!(ends(vec![Message { images: vec![picture], ..say(Role::User, "[Image #1] go on") }]), None);
         assert_eq!(ends(vec![say(Role::User, MESSAGE), say(Role::Assistant, "Watered.")]), None);
         assert_eq!(ends(vec![say(Role::User, MESSAGE), say(Role::Tool, "rake")]), None);
         assert_eq!(ends(vec![say(Role::User, "[Request interrupted by user]")]), None);
