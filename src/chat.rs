@@ -5562,6 +5562,12 @@ mod tests {
         let told = Sent::new("[react 👍]\nGo on.");
         assert!(told.taken_by(&now("[react 👍]\nGo on.")));
         assert!(!told.taken_by(&now("Go on.")));
+        let pictured =
+            Sent { images: vec!["/tmp/gate.png".into()], ..Sent::new("[react 👍 \"Sown\"]\n[react 🎉]") };
+        let mut both = now("[Image #6] [react 👍 \"Sown\"]\n[react 🎉]");
+        assert!(pictured.taken_by(&both));
+        both.lift();
+        assert!(pictured.taken_by(&both) && both.reactions.len() == 2 && both.text == "[Image #6]");
     }
 
     #[test]

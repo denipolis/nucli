@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use emojis::{Emoji, EmojiVersion, Group};
 use gpui::{Div, ParentElement, Pixels, Styled, div};
 
+use crate::markdown::image_tags;
 use crate::viz::{closing_fence, fence};
 
 pub const ROW: [&str; 8] = ["👍", "❤️", "🔥", "🎉", "😂", "🤔", "👀", "👎"];
@@ -49,20 +50,28 @@ fn find(mark: &str) -> Option<&'static str> {
         .map(|emoji| emoji.as_str())
 }
 
+fn tagged(line: &str) -> usize {
+    let end = |at: usize, start: usize, end: usize| if line[at..start].trim().is_empty() { end } else { at };
+    image_tags(line).into_iter().fold(0, |at, (range, _)| end(at, range.start, range.end))
+}
+
 pub fn take(text: &str) -> Option<(Vec<Reaction>, String)> {
     if !text.contains(OPEN) {
         return None;
     }
     let mut found = Vec::new();
     let mut kept = Vec::new();
+    let mut tags = String::new();
     let mut code: Option<(char, usize)> = None;
     for line in text.lines() {
         match code {
             Some((marker, length)) if closing_fence(line, marker, length) => code = None,
             Some(_) => {}
             None => {
-                if let Some(reaction) = Reaction::read(line) {
+                let (tag, own) = line.split_at(tagged(line));
+                if let Some(reaction) = Reaction::read(own) {
                     found.push(reaction);
+                    tags.push_str(tag);
                     continue;
                 }
                 code = fence(line).map(|(marker, length, _)| (marker, length));
@@ -70,7 +79,7 @@ pub fn take(text: &str) -> Option<(Vec<Reaction>, String)> {
         }
         kept.push(line);
     }
-    (!found.is_empty()).then(|| (found, kept.join("\n").trim().to_string()))
+    (!found.is_empty()).then(|| (found, format!("{tags} {}", kept.join("\n").trim()).trim().to_string()))
 }
 
 pub fn write(reactions: &[Reaction], text: &str) -> String {
@@ -189,6 +198,13 @@ mod tests {
         let quoted = Reaction { emoji: "👎", quote: Some("Bed 2 holds beans".into()) };
         assert_eq!(quoted.written(), "[react 👎 \"Bed 2 holds beans\"]");
         assert_eq!(take(&write(std::slice::from_ref(&quoted), "Why?")), Some((vec![quoted], "Why?".into())));
+        let behind = "[Image #6] [react 👍 \"Bed 2 holds beans\"]\n[react ❤️]\n[react 🎉]";
+        let bed = Reaction { emoji: "👍", quote: Some("Bed 2 holds beans".into()) };
+        assert_eq!(take(behind), Some((vec![bed, plain("❤️"), plain("🎉")], "[Image #6]".into())));
+        assert_eq!(
+            take("[Image #1] [Image #2] [react 👍]\nLook"),
+            Some((vec![plain("👍")], "[Image #1] [Image #2] Look".into()))
+        );
         for text in ["no reaction", "[react soon]", "say `[react 👍]` here", "```\n[react 👍]\n```", "[react 👍 later]"]
         {
             assert_eq!(take(text), None, "{text}");
