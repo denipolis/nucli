@@ -29,7 +29,7 @@ fn target(url: &str) -> Target {
 }
 
 pub fn files_named(line: &str) -> Vec<String> {
-    let named = line.contains("](").then(|| marked(line).2).unwrap_or_default();
+    let named = if line.contains("](") { marked(line).2 } else { Vec::new() };
     named.into_iter().map(|(_, url)| url).filter(|url| matches!(target(url), Target::File(..))).collect()
 }
 

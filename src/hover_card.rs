@@ -22,11 +22,12 @@ const AWAY: Point<Pixels> = Point { x: px(-1.0e6), y: px(-1.0e6) };
 
 pub type Act = Rc<dyn Fn(&mut App)>;
 pub type Build = Rc<dyn Fn(Act, &mut App) -> Preview>;
+pub type Picked = Rc<dyn Fn(&App) -> Option<String>>;
 
 #[derive(Clone)]
 pub struct Preview {
     pub view: AnyView,
-    pub selected: Rc<dyn Fn(&App) -> Option<String>>,
+    pub selected: Picked,
 }
 
 #[derive(Clone)]
