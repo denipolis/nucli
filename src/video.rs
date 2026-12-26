@@ -1,8 +1,10 @@
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Bounds, Pixels, RenderImage, Window};
-use image::RgbaImage;
+use image::{ImageResult, RgbaImage, codecs::png::PngEncoder};
 
 mod ffmpeg;
 #[cfg(target_os = "macos")]
@@ -81,6 +83,12 @@ pub fn stills(path: &Path, times: &[f64], longest: u32) -> Vec<Option<RgbaImage>
         return stills;
     }
     ffmpeg::stills(path, times, longest)
+}
+
+pub fn save_png(image: &RgbaImage, path: &Path) -> ImageResult<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    image.write_with_encoder(PngEncoder::new(&mut file))?;
+    Ok(file.flush()?)
 }
 
 pub struct Layer {

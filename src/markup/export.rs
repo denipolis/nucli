@@ -221,7 +221,9 @@ pub fn run(job: Job) -> Result<Made, String> {
                 compose(picture, natural, &job.page, None, LARGEST, renderer)
             });
             let marked = marked.ok_or_else(|| "could not save the marked picture".to_string());
-            marked.and_then(|marked| marked.save(&file).map_err(|error| error.to_string())).map(|_| (file, None))
+            marked
+                .and_then(|marked| video::save_png(&marked, &file).map_err(|error| error.to_string()))
+                .map(|_| (file, None))
         }
         Source::Video(details) => {
             let file = folder.join(format!("{stem}-marked.mp4"));

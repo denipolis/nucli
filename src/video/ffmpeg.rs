@@ -192,7 +192,7 @@ pub fn make(path: &Path, edit: &Edit, out: &Path, going: &dyn Fn(f64) -> bool) -
     let mut last = 0;
     for (image, when) in always.chain(timed) {
         let file = folder.join(format!("{last}.png"));
-        image.save(&file).map_err(|_| NOT_MADE)?;
+        super::save_png(image, &file).map_err(|_| NOT_MADE)?;
         command.args(["-protocol_whitelist", "file", "-f", "png_pipe", "-i"]).arg(&file);
         let next = last + 1;
         filter += &format!(";[v{last}][{next}:v]overlay=format=auto{when}[v{next}]");
