@@ -71,7 +71,10 @@ impl Source for Written {
             advance: size * 0.6,
             selectable: true,
             centered: false,
-            tip: Some(Rc::new(|text, window, cx| ui::tooltip(text)(window, cx))),
+            tip: Some(Rc::new(|text, window, cx| {
+                let _layer = ui::within(ui::Layer::Dialog);
+                ui::tooltip(text)(window, cx)
+            })),
         }
     }
 

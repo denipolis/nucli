@@ -395,6 +395,7 @@ fn follow(view: Entity<MarkupView>, window: &mut Window) {
 
 impl Render for MarkupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _layer = ui::within(ui::Layer::Dialog);
         match &mut self.film {
             Some(film) if !film.polling && film.player.busy() => {
                 film.polling = true;

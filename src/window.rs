@@ -459,6 +459,17 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn top_layer(&self, cx: &App) -> ui::Layer {
+        let popup = self.menu.is_some() || self.palette.is_some() || self.switcher.is_some();
+        if popup || self.status_open || self.usage_open || crate::uplink::pairing::is_open(&self.workspace, cx) {
+            ui::Layer::Popup
+        } else if self.settings.is_some() || self.markup.is_some() {
+            ui::Layer::Dialog
+        } else {
+            ui::Layer::Window
+        }
+    }
+
     fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.switcher.take().is_some()
             || self.menu.take().is_some()
@@ -561,6 +572,7 @@ impl Render for WorkspaceView {
             self.view_drag = false;
         }
         settings::begin_draw(&self.workspace, cx);
+        ui::begin_draw(self.top_layer(cx), cx);
         crate::spinner::begin_draw(window, cx);
         let theme = ui::theme(cx);
         let ui_size = settings::here(cx).ui_font_size();

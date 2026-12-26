@@ -535,6 +535,9 @@ impl CommitTooltip {
 
 impl Render for CommitTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if ui::covered(ui::Layer::Window) {
+            return div().into_any_element();
+        }
         let theme = ui::theme(cx);
         let size = crate::settings::here(cx).ui_font_size();
         let time = UNIX_EPOCH + Duration::from_secs(self.commit.time.max(0) as u64);
@@ -615,6 +618,7 @@ impl Render for CommitTooltip {
             )
             .child(crate::spinner::cover())
             .appear("commit-tooltip-appear", motion::FAST, px(0.0))
+            .into_any_element()
     }
 }
 

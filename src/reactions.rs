@@ -124,6 +124,7 @@ impl Picker {
 
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _layer = ui::within(ui::Layer::Popup);
         let theme = ui::theme(cx);
         let scale = crate::settings::here(cx).ui_font_size() / 13.0;
         let Some(all) = &self.all else {

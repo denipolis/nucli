@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -70,13 +71,51 @@ pub fn title(text: &str) -> SharedString {
     }
 }
 
-struct Tooltip(SharedString);
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub enum Layer {
+    Window,
+    Dialog,
+    Popup,
+}
+
+thread_local! {
+    static LAYER: Cell<Layer> = const { Cell::new(Layer::Window) };
+    static TOP: Cell<Layer> = const { Cell::new(Layer::Window) };
+}
+
+pub struct Within(Layer);
+
+impl Drop for Within {
+    fn drop(&mut self) {
+        LAYER.set(self.0);
+    }
+}
+
+#[must_use]
+pub fn within(layer: Layer) -> Within {
+    Within(LAYER.replace(layer))
+}
+
+pub fn begin_draw(top: Layer, cx: &mut App) {
+    TOP.set(top);
+    cx.defer(|_| TOP.set(Layer::Window));
+}
+
+pub fn covered(layer: Layer) -> bool {
+    layer < TOP.get()
+}
+
+struct Tooltip(SharedString, Layer);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if covered(self.1) {
+            return div().into_any_element();
+        }
         let theme = theme(cx);
         let size = settings::here(cx).ui_font_size();
         div()
+            .debug_selector(|| "tooltip".into())
             .font_family(FONT)
             .text_size(px(size))
             .line_height(px(settings::here(cx).ui_line(1.5)))
@@ -85,10 +124,10 @@ impl Render for Tooltip {
             .border_1()
             .border_color(theme.border)
             .text_color(theme.text)
-            .when(self.0.is_empty(), |this| this.invisible())
             .child(self.0.clone())
             .child(crate::spinner::cover())
             .appear("tooltip-appear", motion::FAST, px(0.0))
+            .into_any_element()
     }
 }
 
@@ -97,12 +136,8 @@ pub fn cache_line(info: Option<&crate::agent_info::AgentInfo>) -> Option<String>
 }
 
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = text.into();
-    move |window, cx| {
-        let view = window.root::<crate::window::WorkspaceView>().flatten();
-        let covered = view.is_some_and(|view| view.read(cx).menu.is_some());
-        cx.new(|_| Tooltip(if covered { SharedString::default() } else { text.clone() })).into()
-    }
+    let (text, layer) = (text.into(), LAYER.get());
+    move |_, cx| cx.new(|_| Tooltip(text.clone(), layer)).into()
 }
 
 pub fn loading(id: impl Into<ElementId>, word: &'static str, theme: &Theme) -> Div {
@@ -158,4 +193,68 @@ pub fn tab_close(id: impl Into<ElementId>, active: bool, dirty: bool, theme: &Th
     } else {
         crate::icons::CLOSE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+
+    use super::*;
+
+    struct Page {
+        open: bool,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            begin_draw(if self.open { Layer::Popup } else { Layer::Window }, cx);
+            let button = |id: &'static str| div().id(id).size(px(40.0)).tooltip(tooltip(id));
+            let list = self.open.then(|| {
+                let _layer = within(Layer::Popup);
+                button("row")
+            });
+            let press = cx.listener(|page, _: &gpui::MouseDownEvent, _, cx| {
+                page.open = !page.open;
+                cx.stop_propagation();
+                cx.notify();
+            });
+            div().child(button("button").capture_any_mouse_down(press)).children(list)
+        }
+    }
+
+    fn rest(y: f32, cx: &mut VisualTestContext) -> bool {
+        cx.simulate_mouse_move(point(px(20.0), px(y)), None, Modifiers::default());
+        shown(cx)
+    }
+
+    fn shown(cx: &mut VisualTestContext) -> bool {
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("tooltip").is_some()
+    }
+
+    #[gpui::test]
+    fn hides_the_tooltip_of_a_button_while_its_list_is_open(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(theme::Themes::default());
+            refresh_theme(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Page { open: false });
+        let button = point(px(20.0), px(20.0));
+        assert!(rest(20.0, cx));
+        cx.simulate_click(button, Modifiers::default());
+        assert!(!shown(cx));
+        assert!(!rest(22.0, cx));
+        assert!(rest(60.0, cx));
+        assert!(!rest(20.0, cx));
+        cx.simulate_click(button, Modifiers::default());
+        assert!(rest(21.0, cx));
+        assert!(!rest(200.0, cx));
+        cx.simulate_mouse_move(button, None, Modifiers::default());
+        cx.simulate_click(button, Modifiers::default());
+        assert!(!shown(cx));
+    }
 }

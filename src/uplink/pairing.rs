@@ -635,6 +635,11 @@ fn actions(step: &Step, theme: &Theme) -> Div {
     }
 }
 
+pub fn is_open(workspace: &str, cx: &App) -> bool {
+    let uplink = super::uplink(cx);
+    uplink.is_some_and(|uplink| uplink.read(cx).dialog.as_ref().is_some_and(|dialog| dialog.workspace == workspace))
+}
+
 pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<AnyElement> {
     let entity = super::uplink(cx)?;
     let uplink = entity.read(cx);

@@ -598,6 +598,7 @@ fn menu_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
 }
 
 pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let _layer = ui::within(ui::Layer::Dialog);
     let theme = ui::theme(cx);
     let offline = view
         .state(cx)

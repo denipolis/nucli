@@ -1262,6 +1262,7 @@ pub fn layer(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wor
 
 fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(page) = &view.settings else { return div().into_any_element() };
+    let _layer = ui::within(ui::Layer::Dialog);
     let theme = ui::theme(cx);
     let names: Vec<(String, String)> =
         view.store(cx).workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone())).collect();

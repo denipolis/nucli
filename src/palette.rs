@@ -814,6 +814,7 @@ impl Render for Palette {
             "palette-list",
             count,
             cx.processor(move |palette: &mut Palette, range: std::ops::Range<usize>, _, cx| {
+                let _layer = ui::within(ui::Layer::Popup);
                 let theme = ui::theme(cx);
                 range
                     .map(|row_index| match &palette.rows[row_index] {

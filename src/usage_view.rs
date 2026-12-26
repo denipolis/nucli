@@ -145,6 +145,7 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
             }),
         );
     if let Some(pose) = view.usage_fade.pose() {
+        let _layer = ui::within(ui::Layer::Popup);
         let width = (f32::from(window.viewport_size().width) - PANEL_MARGIN).min(PANEL_WIDTH);
         let own = view.state(cx).is_none_or(|state| state.host.is_none());
         let refresh = own.then(|| refresh(&theme, cx));
