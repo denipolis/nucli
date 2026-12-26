@@ -228,7 +228,7 @@ impl Board {
 
 pub fn tabs<'a>(sessions: impl Iterator<Item = &'a crate::session::Session>) -> Vec<Tab> {
     sessions
-        .filter(|session| session.exit.is_none())
+        .filter(|session| session.exit.is_none() && session.remote.is_none())
         .filter_map(|session| {
             let profile = session.profile.clone()?;
             let info = session.agent_info.as_ref();
