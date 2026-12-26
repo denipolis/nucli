@@ -1,11 +1,12 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui::{App, IntoElement, ParentElement, Styled, div, px, relative};
+use gpui::{App, Div, ParentElement, Styled, div, px, relative};
 
 use super::row::Sheet;
 use crate::messages::{Call, Message, Role};
-use crate::settings::{self, ChatWidth};
+use crate::settings::{self, ChatSettings, ChatWidth};
+use crate::theme::Theme;
 
 fn messages() -> Vec<Message> {
     let diff = [
@@ -61,22 +62,52 @@ fn share(width: ChatWidth) -> f32 {
 pub fn sample(sheet: &mut Sheet, cx: &App) {
     let own = sheet.scope().map_or_else(|| settings::get(cx), |id| settings::of(cx, id));
     let theme = crate::ui::theme_of(sheet.scope(), cx);
-    let (size, line) = own.chat_text();
-    let rows = crate::chat::sample(&messages(), own.chat, size, &theme);
-    sheet.place(
-        "sample",
-        div()
-            .my(px(8.0))
-            .flex()
-            .justify_center()
-            .border_1()
-            .border_color(sheet.theme.border)
-            .bg(theme.background)
-            .text_color(theme.text)
-            .text_size(px(size))
-            .line_height(px(line))
-            .overflow_hidden()
-            .child(div().w(relative(share(own.chat.width))).flex().flex_col().pb(px(12.0)).children(rows))
-            .into_any_element(),
-    );
+    let frame = frame(own.chat, own.chat_text(), &theme).border_color(sheet.theme.border);
+    sheet.place("sample", frame);
+}
+
+fn frame(chat: ChatSettings, (size, line): (f32, f32), theme: &Theme) -> Div {
+    let rows = crate::chat::sample(&messages(), chat, size, theme);
+    div()
+        .my(px(8.0))
+        .border_1()
+        .bg(theme.background)
+        .text_color(theme.text)
+        .text_size(px(size))
+        .line_height(px(line))
+        .overflow_hidden()
+        .child(div().w(relative(share(chat.width))).mx_auto().flex().flex_col().pb(px(12.0)).children(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, InteractiveElement, IntoElement, Render, StatefulInteractiveElement, TestAppContext, Window};
+
+    use super::*;
+
+    struct Page(f32, ChatWidth);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let theme = crate::theme::resolve("", true, &[]);
+            let chat = ChatSettings { width: self.1, ..Default::default() };
+            let content = div()
+                .flex()
+                .flex_col()
+                .w(px(self.0))
+                .child(div().debug_selector(|| "sample".into()).child(frame(chat, (13.0, 20.0), &theme)));
+            div().size_full().child(div().id("page").h_full().overflow_y_scroll().child(div().child(content)))
+        }
+    }
+
+    #[gpui::test]
+    fn the_sample_is_not_squeezed(cx: &mut TestAppContext) {
+        for width in [300.0, 500.0, 738.0, 1100.0] {
+            for share in [ChatWidth::Narrow, ChatWidth::Normal, ChatWidth::Wide, ChatWidth::Full] {
+                let (_, cx) = cx.add_window_view(|_, _| Page(width, share));
+                let height = cx.debug_bounds("sample").unwrap().size.height;
+                assert!(height < px(400.0), "{width} {share:?} {height:?}");
+            }
+        }
+    }
 }
