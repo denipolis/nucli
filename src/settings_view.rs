@@ -993,13 +993,20 @@ struct Frame {
     wide_nav: bool,
 }
 
+pub fn dialog_width(maximized: bool, window: &Window, cx: &App) -> (f32, bool) {
+    let scale = settings::here(cx).ui_font_size() / 13.0;
+    let available = f32::from(window.viewport_size().width);
+    match maximized || available < 900.0 * scale {
+        true => (available, true),
+        false => ((available * 0.84).clamp(860.0 * scale, 1240.0 * scale), false),
+    }
+}
+
 impl Frame {
     fn new(view: &WorkspaceView, window: &Window, cx: &App) -> Frame {
         let size = settings::here(cx).ui_font_size();
         let scale = size / 13.0;
-        let available = f32::from(window.viewport_size().width);
-        let full = view.settings.as_ref().is_some_and(|page| page.maximized) || available < 900.0 * scale;
-        let width = if full { available } else { (available * 0.84).clamp(860.0 * scale, 1240.0 * scale) };
+        let (width, full) = dialog_width(view.settings.as_ref().is_some_and(|page| page.maximized), window, cx);
         Frame { size, width, full, wide_nav: width >= 800.0 * scale }
     }
 

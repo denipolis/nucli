@@ -21,6 +21,7 @@ pub const COPY: &str = "\u{ebcc}";
 pub const RUN: &str = "\u{eb2c}";
 pub const OPEN: &str = "\u{f03cc}";
 pub const EDIT: &str = "\u{ea73}";
+pub const ATTACH: &str = "\u{f03e2}";
 pub const UNDO: &str = "\u{f054c}";
 pub const MARK_BOX: &str = "\u{f0763}";
 pub const MARK_ARROW: &str = "\u{f005c}";

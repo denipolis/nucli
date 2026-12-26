@@ -12,6 +12,8 @@ const LINE: f32 = 1.4;
 const PER_FONT: f32 = 70.0;
 const SMALLEST_FONT: f32 = 11.0;
 const SAME_MOMENT: f64 = 0.05;
+const BEFORE: f64 = 0.5;
+const AFTER: f64 = 1.0;
 const MOSAIC: [u32; 4] = [0xC9CCD4, 0xE8EAEE, 0xAEB3BF, 0xD9DCE2];
 
 pub type Spot = Point<f32>;
@@ -68,10 +70,18 @@ impl Mark {
         self.numbered() || matches!(self.form, Form::Text(_))
     }
 
+    pub fn hides(&self) -> bool {
+        matches!(self.form, Form::Hide(_))
+    }
+
+    pub fn shows_in(&self, (from, to): (f64, f64)) -> bool {
+        self.at.is_some_and(|at| at + AFTER > from && at - BEFORE < to)
+    }
+
     fn shows(&self, moment: Option<f64>) -> bool {
         match (self.at, moment) {
-            _ if matches!(self.form, Form::Hide(_)) => true,
-            (Some(at), Some(moment)) => same_moment(at, moment),
+            _ if self.hides() => true,
+            (Some(at), Some(moment)) => (at - BEFORE..=at + AFTER).contains(&moment),
             (at, moment) => at.is_none() && moment.is_none(),
         }
     }
@@ -102,6 +112,24 @@ impl Page {
         }
         moments.sort_by(f64::total_cmp);
         moments
+    }
+
+    pub fn only(&self, hides: bool) -> Page {
+        let marks = self.marks.iter().filter(|mark| mark.hides() == hides).cloned().collect();
+        Page { marks, ..self.clone() }
+    }
+
+    pub fn spans(&self, (from, to): (f64, f64)) -> Vec<(f64, f64)> {
+        let shown = self.marks.iter().filter(|mark| !mark.hides()).filter_map(|mark| mark.at);
+        let mut edges: Vec<f64> = shown.flat_map(|at| [at - BEFORE, at + AFTER]).chain([from, to]).collect();
+        edges.retain(|edge| (from..=to).contains(edge));
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+        let drawn = |(start, end): &(f64, f64)| {
+            let middle = Some((start + end) / 2.0);
+            self.marks.iter().any(|mark| !mark.hides() && mark.shows(middle))
+        };
+        edges.windows(2).map(|pair| (pair[0], pair[1])).filter(drawn).collect()
     }
 }
 
@@ -350,7 +378,7 @@ mod tests {
             marks: vec![
                 mark(Form::Box(rect(10.0, 200.0, 50.0, 50.0)), "a", Some(2.0)),
                 mark(Form::Box(rect(10.0, 200.0, 50.0, 50.0)), "b", Some(1.0)),
-                mark(Form::Box(rect(90.0, 200.0, 50.0, 50.0)), "c", Some(2.01)),
+                mark(Form::Box(rect(90.0, 200.0, 50.0, 50.0)), "c", Some(2.0)),
                 mark(Form::Hide(rect(0.0, 0.0, 90.0, 30.0)), "", Some(1.0)),
             ],
             ..Default::default()
@@ -359,9 +387,17 @@ mod tests {
             labels(&page, NATURAL, Some(moment)).iter().map(|label| label.lines.join(" ")).collect()
         };
         assert_eq!(
-            (texts(2.0), texts(1.0), texts(5.0)),
-            (vec!["1 a".into(), "3 c".into()], vec!["2 b".into()], vec![])
+            (texts(2.2), texts(1.0), texts(1.8), texts(5.0)),
+            (
+                vec!["1 a".into(), "3 c".into()],
+                vec!["2 b".into()],
+                vec!["1 a".into(), "2 b".into(), "3 c".into()],
+                vec![]
+            )
         );
+        assert_eq!(page.spans((0.0, 9.0)), [(0.5, 1.5), (1.5, 2.0), (2.0, 3.0)]);
+        assert_eq!(page.spans((2.5, 2.8)), [(2.5, 2.8)]);
+        assert!(page.spans((4.0, 9.0)).is_empty() && page.only(true).spans((0.0, 9.0)).is_empty());
         assert!(!shapes(&page, NATURAL, Some(5.0), None).is_empty());
         assert_eq!(page.moments(), [1.0, 2.0]);
     }

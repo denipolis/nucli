@@ -605,16 +605,9 @@ impl Render for WorkspaceView {
                 view.dismiss_popup(window, cx);
             }))
             .child(crate::titlebar::render(self, window, cx))
+            .children(tabs)
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .children(tabs)
-                    .child(div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings))
-                    .children(markup),
+                div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings).children(markup),
             )
             .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, nucleus, cx);

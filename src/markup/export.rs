@@ -1,22 +1,17 @@
 use std::borrow::Cow;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 
-use gpui::{AssetSource, DevicePixels, RenderImage, SharedString, SvgRenderer, SvgSize, bounds, point, size};
+use gpui::{AssetSource, DevicePixels, RenderImage, SharedString, SvgRenderer, SvgSize, point, size};
 use image::{RgbaImage, imageops};
 
-use super::{ADVANCE, Area, LINE, Page, Shape, Spot, shapes, tag};
-use crate::video::{self, Details};
+use super::{Area, Form, LINE, Page, Shape, Spot, shapes};
+use crate::video::{self, Details, Edit, Layer};
 
 const LARGEST: u32 = 2560;
-const SHEET: f32 = 1560.0;
-const GAP: f32 = 8.0;
-const TITLE: f32 = 20.0;
-const FEWEST: usize = 4;
-const MOST: usize = 12;
-const DARK: u32 = 0x111111;
-const LIGHT: u32 = 0xEEEEEE;
+const SMALLEST: f32 = 64.0;
 
 pub enum Source {
     Picture(Arc<RenderImage>),
@@ -27,6 +22,13 @@ pub struct Job {
     pub path: PathBuf,
     pub page: Page,
     pub source: Source,
+    pub percent: Weak<AtomicU32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub path: PathBuf,
+    pub note: Option<String>,
 }
 
 struct Fonts;
@@ -157,127 +159,107 @@ fn compose(
     Some(cut)
 }
 
-pub fn times(cut: (f64, f64), duration: f64) -> Vec<f64> {
-    let last = (duration - video::LAST_FRAME).max(0.0);
-    let (from, to) = (cut.0.clamp(0.0, last), cut.1.clamp(0.0, last));
-    let count = ((to - from).ceil() as usize + 1).clamp(FEWEST, MOST);
-    (0..count).map(|index| from + (to - from) * index as f64 / (count - 1) as f64).collect()
+fn even(side: f32) -> u32 {
+    ((side / 2.0).round() as u32).max(1) * 2
 }
 
-fn columns(count: usize, aspect: f32) -> (usize, f32) {
-    let wide = |columns: usize| {
-        let rows = count.div_ceil(columns) as f32;
-        let across = (SHEET - GAP * (columns - 1) as f32) / columns as f32;
-        across.min((SHEET - GAP * (rows - 1.0)) / rows * aspect)
-    };
-    let best = (1..=count).max_by(|one, other| wide(*one).total_cmp(&wide(*other))).unwrap_or(1);
-    (best, wide(best))
-}
-
-fn titled(image: &RgbaImage, title: &str, renderer: &SvgRenderer) -> Option<RgbaImage> {
-    let font = TITLE.min(image.width() as f32 / (title.chars().count() as f32 + 2.0) / ADVANCE).max(8.0);
-    let height = (font * (LINE + 0.6)).ceil();
-    let mut out = blank(image.width(), image.height() + height as u32);
-    imageops::replace(&mut out, image, 0, height as i64);
-    let text = Shape::Text { at: point(font * 0.5, font * 0.3), font, text: title.into(), color: LIGHT };
-    let whole = size(out.width() as f32, out.height() as f32);
-    draw(&mut out, &[text], bounds(point(0.0, 0.0), whole), renderer)?;
-    Some(out)
-}
-
-fn blank(width: u32, height: u32) -> RgbaImage {
-    let [_, red, green, blue] = DARK.to_be_bytes();
-    RgbaImage::from_pixel(width, height, image::Rgba([red, green, blue, 255]))
-}
-
-fn sheet(stills: &[(f64, RgbaImage)], title: &str, renderer: &SvgRenderer) -> Option<RgbaImage> {
-    let (width, height) = stills.first()?.1.dimensions();
-    let aspect = width as f32 / height as f32;
-    let (columns, across) = columns(stills.len(), aspect);
-    let across = across.min(width as f32).max(1.0).floor();
-    let down = (across / aspect).floor().max(1.0);
-    let rows = stills.len().div_ceil(columns);
-    let side = |count: usize, cell: f32| (count as f32 * (cell + GAP) - GAP) as u32;
-    let mut out = blank(side(columns, across), side(rows, down));
-    let font = (across / 24.0).clamp(12.0, TITLE);
-    let mut tags = Vec::new();
-    for (index, (time, still)) in stills.iter().enumerate() {
-        let left = (index % columns) as f32 * (across + GAP);
-        let top = (index / columns) as f32 * (down + GAP);
-        let small = imageops::resize(still, across as u32, down as u32, imageops::FilterType::Triangle);
-        imageops::replace(&mut out, &small, left as i64, top as i64);
-        let text = clock(*time);
-        let area = size((text.len() as f32 * ADVANCE + 0.8) * font, LINE * font);
-        tags.extend(tag(bounds(point(left, top + down - area.height), area), &[text], font, LIGHT));
-    }
-    let whole = size(out.width() as f32, out.height() as f32);
-    draw(&mut out, &tags, bounds(point(0.0, 0.0), whole), renderer)?;
-    titled(&out, title, renderer)
-}
-
-fn video(
-    path: &Path,
-    page: &Page,
-    details: Details,
-    renderer: &SvgRenderer,
-) -> Result<Vec<(String, RgbaImage)>, String> {
-    let failed = || "could not read the video".to_string();
+fn edit(page: &Page, details: Details, renderer: &SvgRenderer) -> Option<Edit> {
     let natural = point(details.width as f32, details.height as f32);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let frame = page.frame(natural);
+    let (longest, shortest) =
+        (frame.size.width.max(frame.size.height), frame.size.width.min(frame.size.height).max(1.0));
+    let scale = (SMALLEST / shortest).max(1.0).min(LARGEST as f32 / longest);
+    let size = (even(frame.size.width * scale), even(frame.size.height * scale));
+    let (across, down) = (size.0 as f32 / frame.size.width, size.1 as f32 / frame.size.height);
+    let corner = ((frame.left() * across).round() as u32, (frame.top() * down).round() as u32);
+    let whole = (
+        ((natural.x * across).round() as u32).max(corner.0 + size.0),
+        ((natural.y * down).round() as u32).max(corner.1 + size.1),
+    );
     let cut = page.cut.unwrap_or((0.0, details.duration));
-    let read = |times: &[f64], moments: bool, longest: u32| -> Vec<(f64, RgbaImage)> {
-        let stills = video::stills(path, times, LARGEST);
-        let marked = |(time, still): (&f64, Option<RgbaImage>)| {
-            let moment = if moments { *time } else { f64::NEG_INFINITY };
-            Some((*time, compose(still?, natural, page, Some(moment), longest, renderer)?))
-        };
-        times.iter().zip(stills).filter_map(marked).collect()
+    let layer = |page: &Page, moment: f64| {
+        let mut image = RgbaImage::new(size.0, size.1);
+        draw(&mut image, &shapes(page, natural, Some(moment), None), frame, renderer)?;
+        Some(image)
     };
-    let stills = read(&times(cut, details.duration), false, SHEET as u32);
-    let title =
-        format!("{name}  {} to {} of {}, {} stills", clock(cut.0), clock(cut.1), clock(details.duration), stills.len());
-    let mut images = vec![("stills".to_string(), sheet(&stills, &title, renderer).ok_or_else(failed)?)];
-    let moments = page.moments();
-    let marked = read(&moments, true, LARGEST);
-    if marked.len() < moments.len() {
-        return Err(failed());
-    }
-    for (time, image) in marked {
-        let title = format!("{name} at {}", clock(time));
-        let at = clock(time).replace([':', '.'], "-");
-        images.push((format!("at-{at}"), titled(&image, &title, renderer).ok_or_else(failed)?));
-    }
-    Ok(images)
+    let (hides, marks) = (page.only(true), page.only(false));
+    let cover = if hides.marks.is_empty() { None } else { Some(layer(&hides, cut.0)?) };
+    let shown = page.spans(cut).into_iter();
+    let layers = shown.map(|(from, to)| Some(Layer { from, to, image: layer(&marks, (from + to) / 2.0)? }));
+    Some(Edit { cut, whole, corner, size, cover, layers: layers.collect::<Option<_>>()? })
 }
 
-pub fn run(job: Job) -> Result<Vec<PathBuf>, String> {
+fn note(page: &Page, duration: f64) -> Option<String> {
+    let (from, to) = page.cut.unwrap_or((0.0, duration));
+    let mut number = 0;
+    let mut told = Vec::new();
+    for mark in &page.marks {
+        number += usize::from(mark.numbered());
+        let Some(at) = mark.at.filter(|_| !mark.hides() && mark.shows_in((from, to))) else { continue };
+        let name = match (&mark.form, mark.label.as_str()) {
+            (Form::Pen(_), _) => "a drawn line".to_string(),
+            (_, "") => number.to_string(),
+            (Form::Text(_), label) => format!("\"{label}\""),
+            (_, label) => format!("{number} \"{label}\""),
+        };
+        let last = (to - from - video::LAST_FRAME).max(0.0);
+        told.push(((at - from).clamp(0.0, last), name));
+    }
+    told.sort_by(|one, other| one.0.total_cmp(&other.0));
+    let marks: Vec<String> = told.into_iter().map(|(at, name)| format!("{name} at {}", clock(at))).collect();
+    let mut parts = Vec::new();
+    if !marks.is_empty() {
+        parts.push(format!(
+            "The user drew marks into this {} video, each shows for about a second: {}.",
+            clock(to - from),
+            marks.join(", ")
+        ));
+    }
+    if page.marks.iter().any(|mark| mark.hides()) {
+        parts.push("The user covered something with the grey pattern.".to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+pub fn run(job: Job) -> Result<Made, String> {
+    if job.page == Page::default() {
+        return Ok(Made { path: job.path, note: None });
+    }
     let renderer = SvgRenderer::new(Arc::new(Fonts));
-    let images = match &job.source {
-        Source::Picture(_) if job.page == Page::default() => return Ok(vec![job.path]),
+    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let stem = job.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let made = match &job.source {
         Source::Picture(picture) => {
+            let file = folder.join(format!("{stem}-marked.png"));
             let marked = straight(picture).and_then(|picture| {
                 let natural = point(picture.width() as f32, picture.height() as f32);
                 compose(picture, natural, &job.page, None, LARGEST, &renderer)
             });
-            vec![("marked".to_string(), marked.ok_or("could not save the marked picture")?)]
+            let marked = marked.ok_or_else(|| "could not save the marked picture".to_string());
+            marked.and_then(|marked| marked.save(&file).map_err(|error| error.to_string())).map(|_| (file, None))
         }
-        Source::Video(details) => video(&job.path, &job.page, *details, &renderer)?,
+        Source::Video(details) => {
+            let file = folder.join(format!("{stem}-marked.mp4"));
+            let going = |part: f64| {
+                let percent = (part.clamp(0.0, 1.0) * 100.0) as u32;
+                job.percent.upgrade().map(|shared| shared.fetch_max(percent, Ordering::Relaxed)).is_some()
+            };
+            let edit = edit(&job.page, *details, &renderer).ok_or_else(|| "could not draw the marks".to_string());
+            edit.and_then(|edit| video::make(&job.path, &edit, &file, &going))
+                .map(|_| (file, note(&job.page, details.duration)))
+        }
     };
-    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let stem = job.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    images
-        .into_iter()
-        .map(|(name, image)| {
-            let file = folder.join(format!("{stem}-{name}.png"));
-            image.save(&file).map_err(|error| error.to_string())?;
-            Ok(file)
-        })
-        .collect()
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    made.map(|(path, note)| Made { path, note })
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::bounds;
+
     use super::super::{COLORS, Form, Mark};
     use super::*;
 
@@ -300,45 +282,56 @@ mod tests {
             cut: None,
         };
         let path = PathBuf::from("/pictures/harbor.png");
-        let files = run(Job { path: path.clone(), page, source: Source::Picture(picture(400, 300)) }).unwrap();
-        assert_eq!(files.len(), 1);
-        assert!(files[0].ends_with("harbor-marked.png"));
-        let copy = image::open(&files[0]).unwrap().to_rgba8();
+        let job = |page: Page, source| Job { path: path.clone(), page, source, percent: Weak::new() };
+        let made = run(job(page, Source::Picture(picture(400, 300)))).unwrap().path;
+        assert!(made.ends_with("harbor-marked.png"));
+        let copy = image::open(&made).unwrap().to_rgba8();
         assert_eq!(copy.dimensions(), (200, 150));
         for (x, y) in (10..50).flat_map(|x| (10..40).map(move |y| (x, y))) {
             assert_ne!(copy.get_pixel(x, y).0, [30, 20, 10, 255], "{x} {y}");
         }
         assert_eq!(copy.get_pixel(199, 0).0, [30, 20, 10, 255]);
         assert_eq!(copy.get_pixel(70, 90).0, [0xFF, 0x5F, 0x5F, 255]);
-        let _ = std::fs::remove_dir_all(files[0].parent().unwrap());
-        let untouched = run(Job { path: path.clone(), page: Page::default(), source: Source::Picture(picture(4, 4)) });
-        assert_eq!(untouched.unwrap(), [path]);
+        let _ = std::fs::remove_dir_all(made.parent().unwrap());
+        let untouched = run(job(Page::default(), Source::Picture(picture(4, 4)))).unwrap();
+        assert_eq!(untouched, Made { path: path.clone(), note: None });
     }
 
     #[test]
-    fn spreads_stills_over_the_cut_part() {
-        assert_eq!(times((5.0, 9.0), 10.0), [5.0, 6.0, 7.0, 8.0, 9.0]);
-        assert_eq!(times((0.0, 0.3), 10.0).len(), FEWEST);
-        let long = times((0.0, 600.0), 600.0);
-        assert_eq!((long.len(), long[MOST - 1]), (MOST, 599.9));
+    fn tells_an_agent_what_was_drawn_and_when() {
+        let area = bounds(point(10.0, 10.0), size(40.0, 30.0));
+        let at = |form: Form, label: &str, at: f64| Mark { at: Some(at), ..mark(form, label) };
+        let marks = vec![
+            at(Form::Box(area), "goes away too fast", 7.1),
+            at(Form::Arrow(area.origin, area.center()), "", 4.0),
+            at(Form::Box(area), "cut away", 0.5),
+            at(Form::Text(area.origin), "why?", 2.2),
+            at(Form::Pen(vec![area.origin, area.center()]), "", 5.0),
+        ];
+        let mut page = Page { marks, crop: None, cut: Some((2.5, 8.5)) };
+        let told = "The user drew marks into this 0:06.0 video, each shows for about a second: \"why?\" at 0:00.0, 2 at 0:01.5, a drawn line at 0:02.5, \
+                    1 \"goes away too fast\" at 0:04.6.";
+        assert_eq!(note(&page, 10.0).unwrap(), told);
+        page.marks = vec![mark(Form::Hide(area), "")];
+        assert_eq!(note(&page, 10.0).unwrap(), "The user covered something with the grey pattern.");
+        page.marks.clear();
+        assert_eq!(note(&page, 10.0), None);
         assert_eq!((clock(7.24), clock(59.97), clock(3725.5)), ("0:07.2".into(), "1:00.0".into(), "1:02:05.5".into()));
-        assert_eq!(columns(4, 1.6).0, 2);
-        assert_eq!(columns(3, 0.5).0, 3);
     }
 
     #[test]
-    fn reads_the_stills_of_a_real_video() {
-        let Some(path) = std::env::var_os("NUCLI_TEST_VIDEO").map(PathBuf::from) else { return };
-        let text = std::env::var("NUCLI_TEST_VIDEO_SIZE").unwrap_or_default();
-        let numbers: Vec<f64> = text.split_whitespace().filter_map(|part| part.parse().ok()).collect();
-        let [width, height, duration] = numbers[..] else { return };
-        let (width, height) = (width as u32, height as u32);
-        let details = Details { width, height, duration, sound: crate::video::Sound::Silent };
-        let boxed = bounds(point(width as f32 * 0.6, 20.0), size(width as f32 * 0.3, 60.0));
-        let marks = vec![Mark { at: Some(duration / 2.0), ..mark(Form::Box(boxed), "look here") }];
-        let page = Page { marks, crop: None, cut: Some((duration * 0.4, duration * 0.8)) };
-        let files = run(Job { path, page, source: Source::Video(details) }).unwrap();
-        assert_eq!(files.len(), 2);
-        eprintln!("{files:?}");
+    fn a_made_video_has_even_sides_and_fits_the_cropped_part() {
+        let renderer = SvgRenderer::new(Arc::new(Fonts));
+        let details = Details { width: 3456, height: 2234, duration: 9.0, sound: crate::video::Sound::Silent };
+        let sized = |crop: Option<Area>| edit(&Page { crop, ..Default::default() }, details, &renderer).unwrap();
+        let whole = sized(None);
+        assert_eq!(
+            (whole.size, whole.corner, whole.whole, whole.cut),
+            ((2560, 1654), (0, 0), (2560, 1654), (0.0, 9.0))
+        );
+        let part = sized(Some(bounds(point(3155.0, 1933.0), size(301.0, 301.0))));
+        assert_eq!((part.size, part.corner), ((302, 302), (3165, 1939)));
+        assert!(part.whole.0 >= part.corner.0 + part.size.0 && part.whole.1 >= part.corner.1 + part.size.1);
+        assert_eq!(sized(Some(bounds(point(0.0, 0.0), size(80.0, 8.0)))).size, (640, 64));
     }
 }

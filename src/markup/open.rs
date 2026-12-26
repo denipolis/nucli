@@ -1,19 +1,20 @@
 use std::path::{Path, PathBuf};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled,
-    Window, div, px,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::Page;
-use super::export::{Job, Source};
-use super::view::{Draft, MarkupEvent, MarkupView, Outcome, address};
-use crate::editor::{Content, Editor, is_image};
+use super::view::{Draft, MarkupEvent, MarkupView};
+use crate::editor::is_image;
+use crate::palette::{self, Palette};
 use crate::persist::Selected;
 use crate::session::Session;
-use crate::store;
-use crate::video;
+use crate::store::Project;
 use crate::window::WorkspaceView;
+use crate::{icons, motion, video};
 
 pub fn can_mark(path: &Path) -> bool {
     is_image(path) || video::is_video(path)
@@ -53,33 +54,31 @@ pub fn targets(view: &WorkspaceView, cx: &gpui::App) -> Vec<Entity<Session>> {
 
 pub fn open(
     view: &mut WorkspaceView,
-    path: PathBuf,
-    chip: Option<Entity<Session>>,
-    start: Option<f64>,
+    attachment: PathBuf,
+    session: Entity<Session>,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
     leave(view, cx);
-    let known = view.markup_drafts.iter().find(|draft| draft.of(&path)).cloned();
-    let draft =
-        known.map_or_else(|| Draft { source: path, ..Default::default() }, |draft| Draft { sent: false, ..draft });
-    let start = start.or_else(|| draft.page.moments().first().copied()).or(draft.page.cut.map(|(from, _)| from));
-    let from_chip = chip.is_some();
-    let target = chip.or_else(|| targets(view, cx).into_iter().next());
-    let markup = cx.new(|cx| {
-        let mut markup = MarkupView::new(draft, start, window, cx);
-        (markup.target, markup.chip) = (target, from_chip);
-        markup
-    });
-    cx.subscribe_in(&markup, window, |view, markup, event, window, cx| {
+    let known = view.markup_drafts.iter().find(|draft| draft.attachment == attachment).cloned();
+    let draft = known.unwrap_or_else(|| Draft { source: attachment.clone(), attachment, page: Page::default() });
+    let markup = cx.new(|cx| MarkupView::new(draft, cx));
+    cx.subscribe_in(&markup, window, move |view, markup, event, window, cx| {
         if view.markup.as_ref() != Some(markup) {
             return;
         }
         match event {
-            MarkupEvent::Close => close(view, window, cx),
-            MarkupEvent::Choose(position) => choose(view, *position, cx),
-            MarkupEvent::Done(outcome) => deliver(view, outcome, window, cx),
+            MarkupEvent::Cancel => view.markup = None,
+            MarkupEvent::Done(made) => {
+                view.markup = None;
+                let draft = markup.read(cx).draft.clone();
+                let old = draft.attachment.clone();
+                keep(view, &old, Draft { attachment: made.path.clone(), ..draft });
+                session.update(cx, |session, cx| session.swap_attachment(&old, made.clone(), cx));
+            }
         }
+        view.focus_current(window, cx);
+        cx.notify();
     })
     .detach();
     markup.update(cx, |markup, cx| markup.focus(window, cx));
@@ -90,65 +89,15 @@ pub fn open(
 pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     let Some(markup) = view.markup.take() else { return };
     let draft = markup.update(cx, |markup, cx| markup.put_away(cx));
-    keep(view, draft);
+    keep(view, &draft.attachment.clone(), draft);
     cx.notify();
 }
 
-fn keep(view: &mut WorkspaceView, draft: Draft) {
-    view.markup_drafts.retain(|known| known.source != draft.source);
-    if draft.page != Page::default() || !draft.message.trim().is_empty() {
+fn keep(view: &mut WorkspaceView, old: &Path, draft: Draft) {
+    view.markup_drafts.retain(|known| known.attachment != old);
+    if draft.page != Page::default() {
         view.markup_drafts.push(draft);
     }
-}
-
-pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    leave(view, cx);
-    view.focus_current(window, cx);
-}
-
-fn choose(view: &mut WorkspaceView, position: Point<Pixels>, cx: &mut Context<WorkspaceView>) {
-    let items = targets(view, cx)
-        .into_iter()
-        .map(|session| {
-            let (_, name) = address(&session, cx);
-            crate::menu::action(name, move |view, window, cx| {
-                if let Some(markup) = view.markup.clone() {
-                    markup.update(cx, |markup, cx| {
-                        markup.target = Some(session.clone());
-                        markup.focus(window, cx);
-                        cx.notify();
-                    });
-                }
-            })
-        })
-        .collect();
-    view.open_menu(position, items, cx);
-}
-
-fn deliver(view: &mut WorkspaceView, outcome: &Outcome, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(markup) = view.markup.clone() else { return };
-    let (target, chip, before) = {
-        let markup = markup.read(cx);
-        (markup.target.clone(), markup.chip, markup.draft.clone())
-    };
-    let Some(session) = target.filter(|session| takes(session, cx)) else {
-        markup.update(cx, |markup, cx| {
-            markup.target = None;
-            cx.notify();
-        });
-        return;
-    };
-    leave(view, cx);
-    let (draft, id) = (&outcome.draft, session.read(cx).id.clone());
-    let olds: Vec<PathBuf> = before.files.iter().chain([&before.source]).cloned().collect();
-    show(view, &id, window, cx);
-    session.update(cx, |session, cx| {
-        let olds = if chip || !outcome.send { olds } else { Vec::new() };
-        let aside = outcome.send && !chip;
-        session.place_marked(&olds, draft.files.clone(), &draft.message, outcome.send, aside, window, cx);
-    });
-    keep(view, Draft { message: String::new(), ..draft.clone() });
-    cx.notify();
 }
 
 fn show(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -162,36 +111,8 @@ fn show(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Contex
     }
 }
 
-fn shown_media(view: &WorkspaceView, cx: &gpui::App) -> Option<Entity<Editor>> {
-    if !crate::nucleus::shown(view, cx) && !view.file_shown(cx) {
-        return None;
-    }
-    let editor = crate::file_view::active_editor(view, cx)?;
-    editor.read(cx).media_here().then_some(editor)
-}
-
-pub fn mark_file(
-    view: &mut WorkspaceView,
-    editor: &Entity<Editor>,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) {
-    let (path, video) = (editor.read(cx).full.clone(), editor.read(cx).video.clone());
-    let start = video.map(|video| {
-        video.update(cx, |video, cx| {
-            video.pause(cx);
-            video.time()
-        })
-    });
-    open(view, path, None, start, window, cx);
-}
-
 pub fn mark_up(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     if view.markup.is_some() {
-        return;
-    }
-    if let Some(editor) = shown_media(view, cx) {
-        mark_file(view, &editor, window, cx);
         return;
     }
     let found = targets(view, cx).into_iter().next().and_then(|session| {
@@ -199,60 +120,91 @@ pub fn mark_up(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<W
         Some((session, path))
     });
     if let Some((session, path)) = found {
-        open(view, path, Some(session), None, window, cx);
+        open(view, path, session, window, cx);
     }
 }
 
-pub fn send_file(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
-    let Some(editor) = shown_media(view, cx) else { return false };
-    let Some(session) = targets(view, cx).into_iter().next() else { return true };
-    let path = editor.read(cx).full.clone();
-    let id = session.read(cx).id.clone();
-    if editor.read(cx).content == Content::Image {
-        show(view, &id, window, cx);
-        session.update(cx, |session, cx| {
-            session.place_marked(&[], vec![path], "", false, false, window, cx);
-        });
-        return true;
+pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some((project, editor)) = crate::file_view::shown_editor(view, cx) else { return };
+    let editor = editor.read(cx);
+    let media = editor.media_here().then(|| editor.full.clone());
+    let reference = crate::file_view::reference(editor);
+    let mut items: Vec<palette::Item> = targets(view, cx)
+        .into_iter()
+        .map(|session| {
+            let id = session.read(cx).id.clone();
+            let (glyph, title, home) = named(view, &session, cx);
+            let own = home.as_ref().is_some_and(|home| home.path == project);
+            let place = home.filter(|home| !home.is_scratch()).map(|home| home.display_name().to_string());
+            let media = media.clone();
+            let reference = match own {
+                true => reference.clone(),
+                false => project.join(&reference).to_string_lossy().into_owned(),
+            };
+            palette::Item::new(title, move |view, window, cx| {
+                show(view, &id, window, cx);
+                session.update(cx, |session, cx| match &media {
+                    Some(path) => {
+                        session.show_chat(window, cx);
+                        session.attach(vec![path.clone()], cx);
+                        session.focus_view(window, cx);
+                    }
+                    None => session.mention(&reference, window, cx),
+                });
+            })
+            .subtitle(place.unwrap_or_default())
+            .glyph(glyph.0, Some(glyph.1))
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(palette::Item::new("No agent is open", |_, _, _| {}));
     }
-    let Some(video) = editor.read(cx).video.clone() else { return true };
-    let details = video.update(cx, |video, cx| {
-        video.pause(cx);
-        video.details()
-    });
-    let Some(details) = details else { return true };
-    let progress = store::begin_progress("reading the video", cx);
-    let workspace = view.workspace.clone();
-    cx.spawn_in(window, async move |view, cx| {
-        let files = cx
-            .background_executor()
-            .spawn(
-                async move { super::export::run(Job { path, page: Page::default(), source: Source::Video(details) }) },
-            )
-            .await;
-        let _ = view.update_in(cx, |view, window, cx| {
-            store::finish_progress(progress, cx);
-            match files {
-                Ok(files) => {
-                    show(view, &id, window, cx);
-                    session.update(cx, |session, cx| {
-                        session.place_marked(&[], files, "", false, false, window, cx);
-                    });
-                }
-                Err(reason) => crate::actions::alert(&workspace, "The video was not sent", reason, cx),
-            }
-        });
-    })
-    .detach();
-    true
+    let palette = cx.new(|cx| Palette::new("attach to agent", "which agent?", items, 0, cx));
+    view.show_palette(palette, window, cx);
+}
+
+fn named(
+    view: &WorkspaceView,
+    session: &Entity<Session>,
+    cx: &gpui::App,
+) -> ((&'static str, gpui::Hsla), String, Option<Project>) {
+    let (data, theme) = (session.read(cx), crate::ui::theme(cx));
+    if data.nucleus {
+        return ((icons::NUCLEUS, theme.accent), "Nucleus".into(), None);
+    }
+    let home = view.state(cx).and_then(|state| state.project_of(&data.id)).cloned();
+    let (glyph, color) = crate::chat::profile_glyph(data, cx);
+    ((glyph, color.color(theme.dark)), data.display_title().to_string(), home)
 }
 
 pub fn layer(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let (markup, pose) = view.markup_kept.follow(view.markup.as_ref(), |old, new| old == new, window, cx)?;
-    if !pose.open && markup.read(cx).plays() {
-        return None;
-    }
-    let page = pose.place(div().size_full().child(markup), px(0.0));
-    let page = div().absolute().top_0().left_0().size_full().occlude().child(page);
-    Some(pose.veil(page).into_any_element())
+    let theme = crate::ui::theme(cx);
+    let (width, full) = crate::settings_view::dialog_width(false, window, cx);
+    let vanished = !pose.open && markup.read(cx).plays();
+    let panel = div()
+        .id("markup-dialog")
+        .w(px(width))
+        .map(|this| match full {
+            true => this.h_full(),
+            false => this.h(gpui::relative(0.88)).border_1().border_color(theme.border),
+        })
+        .bg(theme.background)
+        .child(crate::spinner::cover())
+        .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(markup.clone());
+    let shade = div()
+        .id("markup-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .on_click(move |_, _, cx| markup.update(cx, |markup, cx| markup.step_out(cx)))
+        .when(!vanished, |this| this.child(pose.place(panel, -motion::NEAR)));
+    Some(pose.veil(pose.dim(shade, 0.3)).into_any_element())
 }

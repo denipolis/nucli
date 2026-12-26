@@ -171,7 +171,7 @@ pub const COMMANDS: &[Command] = &[
     command!("toggle_nucleus", "Go to Nucleus Chat", ToggleNucleus, "cmd-j"),
     command!("toggle_chat", "Chat or Terminal", ToggleChat, "cmd-e"),
     command!("add_to_chat", "Add File or Selection to Chat", AddToChat, "cmd-l"),
-    command!("mark_up", "Mark Up Picture or Video", MarkUp, "cmd-shift-m"),
+    command!("mark_up", "Mark Up Attached Picture or Video", MarkUp, "cmd-shift-m"),
     command!("copy_chat", "Copy Conversation as Markdown", CopyChat, ""),
     command!("restart_nucleus", "Nucleus: Restart", RestartNucleus, ""),
     command!("new_nucleus_conversation", "Nucleus: New Conversation", NewNucleusConversation, ""),

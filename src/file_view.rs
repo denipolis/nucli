@@ -498,12 +498,20 @@ fn active_file<'a>(view: &WorkspaceView, cx: &'a App) -> Option<(&'a Path, &'a s
     Some((&project.path, project.active_file()?))
 }
 
+pub fn shown_editor(view: &WorkspaceView, cx: &App) -> Option<(PathBuf, Entity<Editor>)> {
+    if !crate::nucleus::shown(view, cx) && !view.file_shown(cx) {
+        return None;
+    }
+    let project = active_file(view, cx)?.0.to_path_buf();
+    Some((project, active_editor(view, cx)?))
+}
+
 pub fn active_editor(view: &WorkspaceView, cx: &App) -> Option<Entity<Editor>> {
     let (project, file) = active_file(view, cx)?;
     view.files.open.get(&key(project, file)).cloned()
 }
 
-fn reference(editor: &Editor) -> String {
+pub fn reference(editor: &Editor) -> String {
     match editor.selection() {
         Some((start, end)) => {
             let last = if end.col == 0 && end.row > start.row { end.row } else { end.row + 1 };
@@ -528,7 +536,9 @@ fn chat_target(
 }
 
 pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if crate::nucleus::shown(view, cx) && crate::markup::open::send_file(view, window, cx) {
+    let media = shown_editor(view, cx).is_some_and(|(_, editor)| editor.read(cx).media_here());
+    if media && crate::nucleus::shown(view, cx) {
+        crate::markup::open::choose_agent(view, window, cx);
         return;
     }
     let Some(project) = view.state(cx).and_then(|state| state.current_project()).cloned() else { return };
@@ -547,7 +557,8 @@ pub fn add_to_chat(view: &mut WorkspaceView, window: &mut Window, cx: &mut Conte
     if quoted.is_none() && reference.is_none() {
         return;
     }
-    if quoted.is_none() && crate::markup::open::send_file(view, window, cx) {
+    if quoted.is_none() && media {
+        crate::markup::open::choose_agent(view, window, cx);
         return;
     }
     let Some(session) = chat_target(view, &project, cx) else { return };
@@ -1400,22 +1411,10 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
         div().id(id).px(px(5.0)).text_color(theme.muted).hover(|style| style.text_color(theme.accent)).child(glyph)
     };
     let (media, here) = (is_media(data), data.media_here());
-    let sends = data.commit.is_none()
-        && match media {
-            true => here && !crate::markup::open::targets(view, cx).is_empty(),
-            false => {
-                content != Content::Missing
-                    && view
-                        .state(cx)
-                        .and_then(|state| state.current_project())
-                        .is_some_and(|project| chat_target(view, project, cx).is_some())
-            }
-        };
-    let labelled = |id: &'static str, glyph: &'static str, label: &'static str, key: &str| {
-        let tip = if key.is_empty() { label.to_string() } else { format!("{label} ({key})") };
-        button(id, glyph).flex().flex_none().gap(px(5.0)).tooltip(ui::tooltip(tip)).child(label)
-    };
-    let marked = editor.clone();
+    let attaches = data.commit.is_none()
+        && content != Content::Missing
+        && (!media || here)
+        && !crate::markup::open::targets(view, cx).is_empty();
     let (previous, next) = (editor.clone(), editor.clone());
     let (default_app, reveal) = (full.clone(), full.clone());
     div()
@@ -1448,17 +1447,20 @@ pub fn path_bar(view: &WorkspaceView, editor: &Entity<Editor>, cx: &mut Context<
                     .on_click(move |_, _, cx| next.update(cx, |editor, cx| editor.jump_change(true, cx))),
             )
         })
-        .when(here, |this| {
-            let key = crate::commands::key_for("mark_up", cx);
-            this.child(labelled("file-mark-up", icons::EDIT, "Mark up", &key).on_click(
-                cx.listener(move |view, _, window, cx| crate::markup::open::mark_file(view, &marked, window, cx)),
-            ))
-        })
-        .when(sends, |this| {
+        .when(attaches, |this| {
             let key = crate::commands::key_for("add_to_chat", cx);
+            let tip = match media && !key.is_empty() {
+                true => format!("Attach to agent ({key})"),
+                false => "Attach to agent".to_string(),
+            };
             this.child(
-                labelled("file-send", icons::SEND, "Send to agent", &key)
-                    .on_click(cx.listener(|view, _, window, cx| add_to_chat(view, window, cx))),
+                button("file-attach", icons::ATTACH)
+                    .flex()
+                    .flex_none()
+                    .gap(px(5.0))
+                    .tooltip(ui::tooltip(tip))
+                    .child("Attach to agent")
+                    .on_click(cx.listener(|view, _, window, cx| crate::markup::open::choose_agent(view, window, cx))),
             )
         })
         .when(content != Content::Missing && local, |this| {

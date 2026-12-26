@@ -35,8 +35,6 @@ impl MarkupView {
                 }))
         });
         let colors: Vec<_> = colors.collect();
-        let undo = self.history.can_undo();
-        let key = if cfg!(target_os = "macos") { "⌘Z" } else { "Ctrl+Z" };
         div()
             .flex_none()
             .h_full()
@@ -51,18 +49,6 @@ impl MarkupView {
             .children(tools)
             .child(div().h(px(6.0)))
             .children(colors)
-            .child(div().h(px(6.0)))
-            .child(
-                div()
-                    .id("markup-undo")
-                    .px(px(6.0))
-                    .py(px(4.0))
-                    .text_color(if undo { theme.muted } else { theme.faint })
-                    .when(undo, |this| this.cursor_pointer().hover(|style| style.text_color(theme.accent)))
-                    .tooltip(ui::tooltip(format!("Undo ({key})")))
-                    .child(icons::UNDO)
-                    .on_click(cx.listener(|view, _, _, cx| view.step_history(true, cx))),
-            )
     }
 
     fn easel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -195,14 +181,17 @@ impl MarkupView {
         let (from, to) = self.cut();
         let time = film.player.time();
         let playing = film.player.playing() || film.resume;
-        let flags: Vec<(f64, u32)> = self
+        let flags: Vec<(f64, gpui::Hsla)> = self
             .history
             .page
             .moments()
             .into_iter()
             .map(|moment| {
                 let mark = |mark: &&Mark| mark.at.is_some_and(|at| same_moment(at, moment));
-                (moment, self.history.page.marks.iter().find(mark).map_or(COLORS[0], |mark| mark.color))
+                let mark = self.history.page.marks.iter().find(mark);
+                let color: gpui::Hsla = rgb(mark.map_or(COLORS[0], |mark| mark.color)).into();
+                let kept = mark.is_some_and(|mark| mark.shows_in((from, to)));
+                (moment, if kept { color } else { color.opacity(0.3) })
             })
             .collect();
         let (shared, cells) = (film.bar.clone(), film.cells.clone());
@@ -237,8 +226,8 @@ impl MarkupView {
                 for (moment, color) in flags {
                     let middle = spot(moment);
                     let flag = Bounds::new(point(middle - px(FLAG / 2.0), bounds.top()), size(px(FLAG), px(FLAG)));
-                    window.paint_quad(fill(flag, rgb(color)));
-                    window.paint_quad(fill(column(middle - px(1.0), middle + px(1.0)), rgb(color)));
+                    window.paint_quad(fill(flag, color));
+                    window.paint_quad(fill(column(middle - px(1.0), middle + px(1.0)), color));
                 }
                 let now = Bounds::new(
                     point(spot(time) - px(1.0), bar.top() - px(3.0)),
@@ -297,89 +286,71 @@ impl MarkupView {
             )
     }
 
-    fn letter(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = ui::theme(cx);
-        let target = self.target.as_ref().map(|target| address(target, cx));
-        let ready = target.is_some() && self.natural().is_some() && !self.saving;
-        let status = match (&self.error, self.saving) {
+        let ready = self.natural().is_some() && self.saving.is_none();
+        let undo = self.history.can_undo() && self.saving.is_none();
+        let status = match (&self.error, &self.saving) {
             (Some(reason), _) => Some((reason.clone().into(), theme.orange)),
-            (None, true) => Some((format!("{} preparing", crate::spinner::MARK).into(), theme.muted)),
-            (None, false) => None::<(gpui::SharedString, gpui::Hsla)>,
+            (None, Some(percent)) => {
+                let percent = percent.load(std::sync::atomic::Ordering::Relaxed);
+                let text = match self.film {
+                    Some(_) => format!("{} making the video {percent}%", crate::spinner::MARK),
+                    None => format!("{} saving", crate::spinner::MARK),
+                };
+                Some((text.into(), theme.muted))
+            }
+            (None, None) => None::<(gpui::SharedString, gpui::Hsla)>,
         };
-        let focus = self.message.read(cx).focus_handle(cx);
+        let (command, enter) = if cfg!(target_os = "macos") { ("⌘", "return") } else { ("Ctrl+", "enter") };
+        let button = |id: &'static str, label: String, tip: String| {
+            div().id(id).flex_none().px(px(10.0)).py(px(3.0)).tooltip(ui::tooltip(tip)).child(label)
+        };
         div()
             .flex_none()
             .w_full()
-            .border_1()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_t_1()
             .border_color(theme.border)
-            .bg(theme.surface)
             .child(
-                div()
-                    .id("markup-message")
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .cursor(CursorStyle::IBeam)
-                    .on_click(move |_, window, cx| window.focus(&focus, cx))
-                    .child(self.message.clone()),
+                button("markup-undo", format!("{} Undo", icons::UNDO), format!("Undo ({command}Z)"))
+                    .text_color(if undo { theme.text } else { theme.faint })
+                    .when(undo, |this| this.cursor_pointer().hover(|style| style.bg(theme.hover)))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.saving.is_none() {
+                            view.step_history(true, cx)
+                        }
+                    })),
+            )
+            .child(div().flex_1())
+            .children(
+                status.map(|(text, color)| {
+                    div().min_w_0().truncate().text_color(color).child(crate::spinner::text(text))
+                }),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(8.0))
-                    .pb(px(6.0))
-                    .text_color(theme.muted)
-                    .child(match target {
-                        Some((glyph, name)) => div()
-                            .id("markup-target")
-                            .min_w_0()
-                            .flex()
-                            .gap(px(6.0))
+                button("markup-cancel", format!("{} Cancel", icons::CLOSE), "Cancel (escape)".into())
+                    .text_color(theme.text)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MarkupEvent::Cancel))),
+            )
+            .child(button("markup-confirm", format!("{} Confirm", icons::CHECK), format!("Confirm ({enter})")).map(
+                |this| {
+                    match ready {
+                        true => this
+                            .bg(theme.accent)
+                            .text_color(theme.on_accent)
                             .cursor_pointer()
-                            .hover(|style| style.text_color(theme.text))
-                            .child(div().flex_none().text_color(glyph.1).child(glyph.0))
-                            .child(div().min_w_0().truncate().child(format!("to {name}")))
-                            .child(div().flex_none().child(icons::CHEVRON_DOWN))
-                            .on_click(cx.listener(|_, event: &gpui::ClickEvent, _, cx| {
-                                cx.emit(MarkupEvent::Choose(event.position()))
-                            }))
-                            .into_any_element(),
-                        None => div().text_color(theme.faint).child("start an agent to send this").into_any_element(),
-                    })
-                    .child(div().flex_1())
-                    .children(status.map(|(text, color)| {
-                        div().min_w_0().truncate().text_color(color).child(crate::spinner::text(text))
-                    }))
-                    .child(
-                        div()
-                            .id("markup-add")
-                            .flex_none()
-                            .px(px(6.0))
-                            .when(!ready, |this| this.text_color(theme.faint))
-                            .when(ready, |this| {
-                                this.cursor_pointer()
-                                    .hover(|style| style.text_color(theme.accent))
-                                    .on_click(cx.listener(|view, _, _, cx| view.finish(false, cx)))
-                            })
-                            .child("Add to chat"),
-                    )
-                    .child(
-                        div()
-                            .id("markup-send")
-                            .flex_none()
-                            .px(px(8.0))
-                            .map(|this| match ready {
-                                true => this
-                                    .bg(theme.accent)
-                                    .text_color(theme.on_accent)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|view, _, _, cx| view.finish(true, cx))),
-                                false => this.bg(theme.hover).text_color(theme.faint),
-                            })
-                            .child(format!("{} Send", icons::SEND)),
-                    ),
-            )
+                            .on_click(cx.listener(|view, _, _, cx| view.finish(cx))),
+                        false => this.bg(theme.hover).text_color(theme.faint),
+                    }
+                },
+            ))
     }
 }
 
@@ -421,25 +392,8 @@ fn follow(view: Entity<MarkupView>, window: &mut Window) {
     });
 }
 
-pub fn address(session: &Entity<Session>, cx: &App) -> ((&'static str, gpui::Hsla), String) {
-    let (data, theme) = (session.read(cx), ui::theme(cx));
-    if data.nucleus {
-        return ((icons::NUCLEUS, theme.accent), "Nucleus".into());
-    }
-    let store = crate::store::store(cx).read(cx);
-    let place = store
-        .workspace_of(&data.id)
-        .and_then(|workspace| workspace.project_of(&data.id))
-        .filter(|project| !project.is_scratch())
-        .map(|project| format!(" in {}", project.display_name()))
-        .unwrap_or_default();
-    let (glyph, color) = crate::chat::profile_glyph(data, cx);
-    ((glyph, color.color(theme.dark)), format!("{}{place}", data.display_title()))
-}
-
 impl Render for MarkupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = ui::theme(cx);
         match &mut self.film {
             Some(film) if !film.polling && film.player.busy() => {
                 film.polling = true;
@@ -465,47 +419,24 @@ impl Render for MarkupView {
             .on_action(cx.listener(|view, _: &crate::commands::Redo, _, cx| view.step_history(false, cx)))
             .size_full()
             .flex()
-            .bg(theme.background)
-            .child(self.rail(cx))
+            .flex_col()
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.0))
-                    .px(px(44.0))
-                    .pt(px(16.0))
-                    .pb(px(16.0))
-                    .child(div().flex_1().min_h_0().w_full().child(self.easel(cx)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .max_w(px(900.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .children(details.map(|details| self.timeline(details, cx)))
-                            .child(self.letter(cx)),
-                    )
-                    .child(
-                        div()
-                            .id("markup-close")
-                            .absolute()
-                            .top(px(8.0))
-                            .right(px(12.0))
-                            .px(px(4.0))
-                            .cursor_pointer()
-                            .text_color(theme.muted)
-                            .hover(|style| style.text_color(theme.accent))
-                            .tooltip(ui::tooltip("Close (escape)"))
-                            .child(icons::CLOSE)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MarkupEvent::Close))),
-                    ),
+                div().flex_1().min_h_0().w_full().flex().child(self.rail(cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.0))
+                        .p(px(16.0))
+                        .child(div().flex_1().min_h_0().w_full().child(self.easel(cx)))
+                        .children(details.map(|details| {
+                            div().flex_none().w_full().max_w(px(900.0)).child(self.timeline(details, cx))
+                        })),
+                ),
             )
+            .child(self.footer(cx))
     }
 }

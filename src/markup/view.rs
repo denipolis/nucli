@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -12,11 +14,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, black, canvas, div, fill, point, px, rgb, size,
 };
 
-use super::export::{Job, Source, clock};
+use super::export::{Job, Made, Source, clock};
 use super::paint::Place;
 use super::{COLORS, Form, History, Mark, Page, Spot, Tool, area, export, labels, paint, same_moment, shapes};
-use crate::session::Session;
-use crate::settings::ChatSend;
 use crate::text_input::{InputEvent, TextInput};
 use crate::video::{self, Details, Player};
 use crate::{icons, ui};
@@ -32,36 +32,21 @@ const STEP: f64 = 1.0;
 const SMALL_STEP: f64 = 0.1;
 const MOST_ZOOM: f32 = 2.0;
 const LABEL_WIDTH: f32 = 260.0;
+const PROGRESS: Duration = Duration::from_millis(200);
 const COLOR_NAMES: [&str; 3] = ["Red", "Yellow", "Blue"];
 
 mod look;
 
-pub use look::address;
-
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Draft {
     pub source: PathBuf,
-    pub files: Vec<PathBuf>,
+    pub attachment: PathBuf,
     pub page: Page,
-    pub message: String,
-    pub sent: bool,
-}
-
-impl Draft {
-    pub fn of(&self, path: &Path) -> bool {
-        !self.sent && self.source == path || self.files.iter().any(|file| file == path)
-    }
-}
-
-pub struct Outcome {
-    pub draft: Draft,
-    pub send: bool,
 }
 
 pub enum MarkupEvent {
-    Close,
-    Choose(Point<Pixels>),
-    Done(Outcome),
+    Cancel,
+    Done(Made),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,8 +77,6 @@ struct Editing {
 
 pub struct MarkupView {
     pub draft: Draft,
-    pub target: Option<Entity<Session>>,
-    pub chip: bool,
     focus: FocusHandle,
     history: History,
     tool: Tool,
@@ -104,11 +87,9 @@ pub struct MarkupView {
     spots: Vec<Spot>,
     pressed: Point<Pixels>,
     editing: Option<Editing>,
-    message: Entity<TextInput>,
     place: Rc<Cell<Place>>,
-    saving: bool,
+    saving: Option<Arc<AtomicU32>>,
     error: Option<String>,
-    _subscription: Subscription,
 }
 
 impl EventEmitter<MarkupEvent> for MarkupView {}
@@ -118,7 +99,7 @@ impl MarkupView {
         self.film.is_some()
     }
 
-    pub fn new(draft: Draft, start: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(draft: Draft, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| {
             let Some(film) = &mut view.film else { return };
             film.player.release(cx);
@@ -127,23 +108,9 @@ impl MarkupView {
             }
         })
         .detach();
-        let text = draft.message.clone();
-        let message = cx.new(|cx| {
-            let mut input = TextInput::new("say what to do, for example: fix 1", cx).multiline().with_text(&text);
-            input.max_lines = 5.0;
-            input
-        });
-        let subscription = cx.subscribe_in(&message, window, |view, message, event, window, cx| match event {
-            InputEvent::Submit if view.send_key(cx) == ChatSend::ModifierEnter => {
-                message.update(cx, |message, cx| message.insert("\n", cx))
-            }
-            InputEvent::Submit => view.finish(true, cx),
-            InputEvent::Cancel | InputEvent::NextField => window.focus(&view.focus, cx),
-            _ => cx.notify(),
-        });
         let film = video::is_video(&draft.source).then(|| Film {
             player: Player::open(&draft.source),
-            start,
+            start: draft.page.moments().first().copied().or(draft.page.cut.map(|(from, _)| from)),
             polling: false,
             resume: false,
             bar: Default::default(),
@@ -153,8 +120,6 @@ impl MarkupView {
         MarkupView {
             history: History::new(draft.page.clone()),
             draft,
-            target: None,
-            chip: false,
             focus: cx.focus_handle(),
             tool: Tool::Box,
             color: COLORS[0],
@@ -164,11 +129,9 @@ impl MarkupView {
             spots: Vec::new(),
             pressed: Default::default(),
             editing: None,
-            message,
             place: Default::default(),
-            saving: false,
+            saving: None,
             error: None,
-            _subscription: subscription,
         }
     }
 
@@ -178,16 +141,18 @@ impl MarkupView {
 
     pub fn put_away(&mut self, cx: &mut Context<Self>) -> Draft {
         self.commit(cx);
+        self.saving = None;
         if let Some(film) = &mut self.film {
             film.player.pause();
         }
         self.draft.page = self.history.page.clone();
-        self.draft.message = self.message.read(cx).text.clone();
         self.draft.clone()
     }
 
-    fn send_key(&self, cx: &App) -> ChatSend {
-        self.target.as_ref().map(|target| target.read(cx).chat_settings(cx).send).unwrap_or_default()
+    pub fn step_out(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_none() && self.editing.is_none() && self.history.page == self.draft.page {
+            cx.emit(MarkupEvent::Cancel);
+        }
     }
 
     fn details(&self) -> Option<Details> {
@@ -242,7 +207,7 @@ impl MarkupView {
         self.commit(cx);
         window.prevent_default();
         window.focus(&self.focus, cx);
-        let Some(natural) = self.natural().filter(|_| !self.saving) else { return };
+        let Some(natural) = self.natural().filter(|_| self.saving.is_none()) else { return };
         if let Some(film) = &mut self.film {
             film.player.pause();
         }
@@ -518,28 +483,50 @@ impl MarkupView {
         .detach();
     }
 
-    fn finish(&mut self, send: bool, cx: &mut Context<Self>) {
-        if self.saving || self.target.is_none() {
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() || self.natural().is_none() {
             return;
         }
-        self.put_away(cx);
+        let before = self.draft.page.clone();
+        if self.put_away(cx).page == before {
+            cx.emit(MarkupEvent::Cancel);
+            return;
+        }
+        if self.draft.page == Page::default() {
+            cx.emit(MarkupEvent::Done(Made { path: self.draft.source.clone(), note: None }));
+            return;
+        }
         let source = match (self.details(), &self.picture) {
             (Some(details), _) => Source::Video(details),
             (None, Some(picture)) => Source::Picture(picture.clone()),
             _ => return,
         };
-        self.saving = true;
+        let percent = Arc::new(AtomicU32::new(0));
         self.error = None;
-        let job = Job { path: self.draft.source.clone(), page: self.draft.page.clone(), source };
+        let (path, page) = (self.draft.source.clone(), self.draft.page.clone());
+        let job = Job { path, page, source, percent: Arc::downgrade(&percent) };
+        self.saving = Some(percent);
         cx.spawn(async move |view, cx| {
-            let files = cx.background_executor().spawn(async move { export::run(job) }).await;
+            loop {
+                cx.background_executor().timer(PROGRESS).await;
+                let going = view.update(cx, |view, cx| {
+                    cx.notify();
+                    view.saving.is_some()
+                });
+                if !going.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            let made = cx.background_executor().spawn(async move { export::run(job) }).await;
             let _ = view.update(cx, |view, cx| {
-                view.saving = false;
-                match files {
-                    Ok(files) => {
-                        let draft = Draft { files, sent: send, ..view.draft.clone() };
-                        cx.emit(MarkupEvent::Done(Outcome { draft, send }));
-                    }
+                if view.saving.take().is_none() {
+                    return;
+                }
+                match made {
+                    Ok(made) => cx.emit(MarkupEvent::Done(made)),
                     Err(reason) => view.error = Some(reason),
                 }
                 cx.notify();
@@ -553,7 +540,7 @@ impl MarkupView {
         let keys = &event.keystroke;
         let held = keys.modifiers;
         if held.secondary(cx) && keys.key == "enter" {
-            self.finish(true, cx);
+            self.finish(cx);
         } else if !self.focus.is_focused(window) {
             return;
         } else if held.secondary(cx) && keys.key == "z" {
@@ -564,35 +551,22 @@ impl MarkupView {
             let step = if held.shift { SMALL_STEP } else { STEP };
             let number = keys.key.parse::<usize>().ok().and_then(|number| number.checked_sub(1));
             match keys.key.as_str() {
-                "escape" => cx.emit(MarkupEvent::Close),
-                "tab" | "enter" => self.write("", window, cx),
+                "escape" => cx.emit(MarkupEvent::Cancel),
+                "enter" => self.finish(cx),
                 "space" if self.film.is_some() => self.toggle_play(cx),
                 "left" if self.film.is_some() => self.jump(-step, cx),
                 "right" if self.film.is_some() => self.jump(step, cx),
-                _ => match (number, &keys.key_char) {
-                    (Some(tool), _) if tool < Tool::ALL.len() => self.pick(Tool::ALL[tool], cx),
-                    (Some(color), _) if color < Tool::ALL.len() + COLORS.len() => {
+                _ => match number {
+                    Some(tool) if tool < Tool::ALL.len() => self.pick(Tool::ALL[tool], cx),
+                    Some(color) if color < Tool::ALL.len() + COLORS.len() => {
                         self.color = COLORS[color - Tool::ALL.len()];
                         cx.notify();
-                    }
-                    (None, Some(text)) if !text.trim().is_empty() && !text.contains(char::is_control) => {
-                        let text = text.clone();
-                        self.write(&text, window, cx)
                     }
                     _ => return,
                 },
             }
         }
         cx.stop_propagation();
-    }
-
-    fn write(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit(cx);
-        let focus = self.message.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        if !text.is_empty() {
-            self.message.update(cx, |message, cx| message.insert(text, cx));
-        }
     }
 }
 

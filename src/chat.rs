@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img, list, px, relative,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -16,6 +16,7 @@ use nucli_core::working::{Working, tool_phrase};
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
 use crate::hover_card::HoverCard;
+use crate::markup::export::Made;
 use crate::messages::{Call, Command, Message, Role, bare, command, plain};
 use crate::nucleus_menu::NucleusMenu;
 use crate::session::{Activity, Session};
@@ -225,24 +226,13 @@ fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> St
     out + &text[at..]
 }
 
-fn with_images(text: &str, olds: &[PathBuf], images: &str, message: &str) -> String {
-    let (gone, _): (Vec<_>, Vec<_>) = image_words(text).into_iter().partition(|(_, path)| olds.contains(path));
-    let mut out = match gone.split_first() {
-        Some((first, rest)) => {
-            let shift = |(range, path): &(std::ops::Range<usize>, PathBuf)| {
-                (range.start - first.0.end..range.end - first.0.end, path.clone())
-            };
-            let after = without_images(&text[first.0.end..], &rest.iter().map(shift).collect::<Vec<_>>());
-            format!("{}{images}{after}", &text[..first.0.start])
-        }
-        None if text.is_empty() || text.ends_with(char::is_whitespace) => format!("{text}{images}"),
-        None => format!("{text} {images}"),
+fn listed(files: &[(String, Option<String>)]) -> String {
+    let noted = files.iter().any(|(_, note)| note.is_some());
+    let line = |(file, note): &(String, Option<String>)| match note {
+        Some(note) => format!("{file}\n{note}"),
+        None => file.clone(),
     };
-    let message = message.trim();
-    if !out.ends_with(char::is_whitespace) {
-        out.push(' ');
-    }
-    out + message
+    files.iter().map(line).collect::<Vec<_>>().join(if noted { "\n" } else { " " })
 }
 
 fn insert_word(composer: &mut TextInput, word: &str, cx: &mut Context<TextInput>) {
@@ -306,6 +296,7 @@ pub struct Chat {
     pub asking: bool,
     pub limit_wait: Option<String>,
     pub attachments: Vec<PathBuf>,
+    pub notes: HashMap<PathBuf, String>,
     pub unsent: bool,
     cache_gate: CacheGate,
     cache_told: bool,
@@ -1008,40 +999,16 @@ impl Session {
         self.chat.attachments.iter().cloned().chain(image_words(&text).into_iter().map(|(_, path)| path)).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn place_marked(
-        &mut self,
-        olds: &[PathBuf],
-        files: Vec<PathBuf>,
-        message: &str,
-        send: bool,
-        aside: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_chat(window, cx);
+    pub(crate) fn swap_attachment(&mut self, old: &std::path::Path, made: Made, cx: &mut Context<Self>) {
+        self.chat.notes.extend(made.note.map(|note| (made.path.clone(), note)));
         let composer = self.composer(cx);
-        let kept = aside.then(|| {
-            let text = composer.read(cx).text.clone();
-            let draft = self.chat.recall.take().map_or(text, |(_, draft)| draft);
-            self.chat.recall = Some((0, draft));
-            composer.update(cx, |composer, cx| composer.clear(cx));
-            (std::mem::take(&mut self.chat.attachments), self.chat.reply.take())
-        });
-        self.chat.attachments.retain(|attached| !olds.contains(attached));
-        let words: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
-        composer.update(cx, |composer, cx| {
-            let text = with_images(&composer.text, olds, &words.join(" "), message);
-            composer.set_text(&text, cx);
-            composer.move_to_end(cx);
-            cx.emit(InputEvent::Changed);
-        });
-        self.focus_view(window, cx);
-        if send {
-            self.send_chat(cx);
-        }
-        if let Some((attachments, reply)) = kept {
-            (self.chat.attachments, self.chat.reply) = (attachments, reply);
+        let word = image_words(&composer.read(cx).text).into_iter().find(|(_, image)| image == old);
+        if let Some((range, _)) = word {
+            composer.update(cx, |composer, cx| composer.splice(range, &shell_word(&made.path), cx));
+        } else if let Some(attached) = self.chat.attachments.iter_mut().find(|attached| *attached == old) {
+            *attached = made.path;
+        } else {
+            self.attach(vec![made.path], cx);
         }
         cx.notify();
     }
@@ -1176,21 +1143,20 @@ impl Session {
         let found = image_words(&typed);
         let text = without_images(&typed, &found).trim().to_string();
         let images: Vec<PathBuf> = found.into_iter().map(|(_, path)| path).collect();
-        let uploads: Vec<PathBuf> = if self.remote.is_some() { self.chat.attachments.clone() } else { Vec::new() };
-        let paths: Vec<String> = match self.remote {
-            Some(_) => Vec::new(),
-            None => self.chat.attachments.iter().map(|path| shell_word(path)).collect(),
-        };
+        let noted = |path: &PathBuf| (path.clone(), self.chat.notes.get(path).cloned());
+        let files: Vec<(PathBuf, Option<String>)> = self.chat.attachments.iter().map(noted).collect();
+        let (uploads, files) = if self.remote.is_some() { (files, Vec::new()) } else { (Vec::new(), files) };
+        let files: Vec<_> = files.into_iter().map(|(path, note)| (shell_word(&path), note)).collect();
         let quote = self.chat.reply.as_deref().map(reply_prefix);
-        let text = match (text.is_empty(), paths.is_empty()) {
+        let text = match (text.is_empty(), files.is_empty()) {
             (true, true)
                 if quote.is_none() && images.is_empty() && uploads.is_empty() && self.chat.reacting.is_empty() =>
             {
                 return;
             }
             (_, true) => text,
-            (true, false) => paths.join(" "),
-            (false, false) => format!("{text}\n\n{}", paths.join(" ")),
+            (true, false) => listed(&files),
+            (false, false) => format!("{text}\n\n{}", listed(&files)),
         };
         if self.subagent.is_some() {
             composer.update(cx, |composer, cx| composer.clear(cx));
@@ -2046,7 +2012,7 @@ impl Session {
         }
     }
 
-    fn send_remote(&mut self, mut sent: Sent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn send_remote(&mut self, mut sent: Sent, files: Vec<(PathBuf, Option<String>)>, cx: &mut Context<Self>) {
         sent.after = Some(self.chat.messages.len());
         if sent.images.is_empty() && files.is_empty() {
             self.send(sent, cx);
@@ -2054,7 +2020,8 @@ impl Session {
         }
         let images = std::mem::take(&mut sent.images);
         let count = images.len();
-        let uploads: Vec<PathBuf> = images.iter().chain(&files).cloned().collect();
+        let notes: Vec<Option<String>> = files.iter().map(|(_, note)| note.clone()).collect();
+        let uploads: Vec<PathBuf> = images.iter().chain(files.iter().map(|(path, _)| path)).cloned().collect();
         let entity = cx.entity();
         cx.spawn(async move |session, cx| {
             let texts = cx.update(|cx| crate::uplink::files::deliver(entity, uploads, cx)).await;
@@ -2067,9 +2034,10 @@ impl Session {
             let _ = session.update(cx, |session, cx| {
                 let (shots, files) = texts.split_at(count.min(texts.len()));
                 sent.images = shots.iter().flatten().map(|text| PathBuf::from(unquote(text))).collect();
-                let files: Vec<&str> = files.iter().flatten().map(String::as_str).collect();
+                let files: Vec<_> =
+                    files.iter().zip(notes).filter_map(|(text, note)| Some((text.clone()?, note))).collect();
                 if !files.is_empty() {
-                    let files = files.join(" ");
+                    let files = listed(&files);
                     sent.text = if sent.text.is_empty() { files } else { format!("{}\n\n{files}", sent.text) };
                 }
                 if sent.text.is_empty() && sent.images.is_empty() {
@@ -4419,9 +4387,7 @@ fn attachment(
                             let (session, path) = (cx.entity(), marked.clone());
                             let Some(root) = window.root::<crate::window::WorkspaceView>().flatten() else { return };
                             window.defer(cx, move |window, cx| {
-                                root.update(cx, |view, cx| {
-                                    crate::markup::open::open(view, path, Some(session), None, window, cx)
-                                })
+                                root.update(cx, |view, cx| crate::markup::open::open(view, path, session, window, cx))
                             });
                         })),
                 )
@@ -5729,13 +5695,10 @@ mod tests {
     }
 
     #[test]
-    fn marked_pictures_take_the_place_of_the_old_ones() {
-        let old = [PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.png")];
-        let marked = |text: &str, message: &str| with_images(text, &old, "/tmp/a-marked.png", message);
-        assert_eq!(marked("", "fix 1"), "/tmp/a-marked.png fix 1");
-        assert_eq!(marked("see /tmp/a.png here", "fix 1"), "see /tmp/a-marked.png here fix 1");
-        assert_eq!(marked("/tmp/c.png /tmp/a.png /tmp/b.png now", ""), "/tmp/c.png /tmp/a-marked.png now ");
-        assert_eq!(marked("look", " "), "look /tmp/a-marked.png ");
+    fn the_note_of_a_marked_video_follows_its_path() {
+        let file = |name: &str, note: Option<&str>| (name.to_string(), note.map(str::to_string));
+        assert_eq!(listed(&[file("/a.txt", None), file("/b.txt", None)]), "/a.txt /b.txt");
+        assert_eq!(listed(&[file("/a.txt", None), file("/b.mp4", Some("Marks"))]), "/a.txt\n/b.mp4\nMarks");
     }
 
     #[test]
