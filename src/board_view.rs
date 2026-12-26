@@ -57,6 +57,7 @@ enum Status {
     Idle,
     Working,
     Review,
+    Failed,
     Blocked,
     Waiting,
 }
@@ -87,7 +88,7 @@ impl Work {
             Planned::Done | Planned::Dropped => Column::Done,
             Planned::Todo if self.parked => Column::Todo,
             Planned::Blocked => Column::NeedsYou,
-            _ if matches!(self.status, Status::Waiting | Status::Blocked) => Column::NeedsYou,
+            _ if matches!(self.status, Status::Waiting | Status::Blocked | Status::Failed) => Column::NeedsYou,
             Planned::Review => Column::Review,
             _ if self.status == Status::Review => Column::Review,
             Planned::Working => Column::Working,
@@ -344,6 +345,9 @@ fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> 
     let store = view.store(cx);
     let Some(session) = store.session(id) else { return Status::Missing };
     let session = session.read(cx);
+    if session.failed().is_some() {
+        return Status::Failed;
+    }
     let review = crate::review::for_agent(view, state, id, cx).is_some();
     let activity = if session.exit.is_some() { Activity::Idle } else { session.activity };
     Status::agent(activity, session.worktree.is_some(), review)
@@ -1353,6 +1357,7 @@ mod tests {
         record(&mut state.nucleus.ideas, "docs", Actor::Nucleus, blocker).unwrap();
         let checking = cards(&state, |_| Status::Working);
         assert_eq!((checking[0].column, checking[0].attention.is_some()), (Column::Working, false));
+        assert_eq!(cards(&state, |_| Status::Failed)[0].column, Column::NeedsYou);
         let stopped = cards(&state, |_| Status::Idle);
         assert_eq!((stopped[0].column, stopped[0].attention.is_some()), (Column::NeedsYou, true));
         assert_eq!(cards(&state, |_| Status::Waiting)[0].column, Column::NeedsYou);

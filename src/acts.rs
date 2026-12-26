@@ -531,12 +531,15 @@ pub fn report(line: &str) -> Act {
         return match () {
             _ if line.starts_with("Started ") => mine(icons::ADD, "Started an agent"),
             _ if crate::resume::MESSAGE.ends_with(line) => mine(icons::RESTART, "Continued after a restart of Nucli"),
+            _ if crate::failure::MESSAGE.ends_with(line) => mine(icons::RESTART, "Continued after an error"),
             _ => mine(icons::AGENT, brief(line)),
         };
     };
+    let failed = rest.strip_prefix(crate::failure::REPORT).map(|error| error.trim_start_matches(": "));
     let did = [" finished", " is waiting"].iter().filter_map(|did| rest.find(did)).min();
-    let did = did.filter(|at| !rest[..*at].contains(['.', ',']));
+    let did = did.filter(|at| failed.is_none() && !rest[..*at].contains(['.', ',']));
     let words = match () {
+        _ if let Some(error) = failed => format!("{{}} failed: {}", brief(error)),
         _ if rest.starts_with("the user did not answer in ") => {
             let waited = rest.trim_start_matches("the user did not answer in ").split(',').next().unwrap_or_default();
             format!("{{}}: no answer in {waited}, the Nucleus decides")
@@ -547,6 +550,7 @@ pub fn report(line: &str) -> Act {
         },
     };
     let icon = match () {
+        _ if failed.is_some() => icons::CROSS,
         _ if rest.contains("usage limit") || rest.starts_with("Usage limit") => icons::LIMITS,
         _ if rest.starts_with("a restart cut its turn") => icons::RESTART,
         _ if rest.starts_with("exited") => icons::CLOSE,

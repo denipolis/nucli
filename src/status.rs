@@ -424,9 +424,13 @@ impl Store {
                     }
                 }
                 for (id, (event, text)) in events {
+                    let failure = store
+                        .sessions
+                        .get(&id)
+                        .and_then(|session| session.read(cx).failure_report(store.continues(&id, cx)));
                     match event {
                         Event::Finished => store.owe(&id, text.clone(), cx),
-                        _ => store.report(&id, &text, cx),
+                        _ => store.report(&id, failure.as_ref().unwrap_or(&text), cx),
                     }
                     store.mark_attention(&id, Some(event), text, cx);
                 }
@@ -434,6 +438,7 @@ impl Store {
                 store.refresh_forks(cx);
                 store.autoping(cx);
                 store.go_on(cx);
+                store.nudge_failed(cx);
                 store.heartbeat(cx);
                 store.remind(cx);
                 store.deliver(cx);
@@ -646,6 +651,12 @@ impl Session {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();
         }
+        let failure = crate::failure::failed(&self.chat.messages).filter(|_| agent_running);
+        let before = std::mem::replace(&mut self.failure, failure);
+        if self.failure != before {
+            cx.emit(crate::session::SessionEvent::Changed);
+            cx.notify();
+        }
         let reported = self.agent.filter(|kind| kind.switches_conversations());
         if let Some(info) = self.agent_info.as_ref().filter(|_| self.kind == Kind::Agent)
             && reported.is_some()
@@ -697,7 +708,7 @@ impl Session {
                 let worked = last.saturating_sub(since) >= 5000;
                 if now.saturating_sub(last) >= 2000 {
                     self.activity = Activity::Idle;
-                    if !worked {
+                    if !worked && self.failure.is_none() {
                         if self.typed.is_some() {
                             self.idle_since = std::time::SystemTime::now();
                         }
@@ -720,18 +731,24 @@ impl Session {
         } else if unseen_turn {
             self.worked = Duration::ZERO;
         }
+        self.settle_nudges(previous == Activity::Working);
         if changed || previous != self.activity {
             cx.emit(crate::session::SessionEvent::Changed);
             cx.notify();
         }
         let agent = capitalized(self.running_agent.as_deref().unwrap_or("agent"));
         let previous = if unseen_turn && self.activity == Activity::Idle { Activity::Working } else { previous };
-        match (change(previous, self.activity)?, self.limited_until()) {
+        let failed = self.just_failed(before.as_ref()).then_some(Activity::Idle);
+        match (change(previous, self.activity).or(failed)?, self.limited_until()) {
             (Activity::Waiting, _) => Some((Event::Waiting, format!("{agent} is waiting for input"))),
             (_, Some(at)) => {
                 Some((Event::Limited, format!("{agent} hit its usage limit, {}", crate::limit::status(at))))
             }
-            _ => Some((Event::Finished, format!("{agent} finished"))),
+            _ => match self.failed() {
+                Some(_) if self.is_nudged() => None,
+                Some(failure) => Some((Event::Failed, format!("{agent} stopped with an error: {}", failure.text))),
+                None => Some((Event::Finished, format!("{agent} finished"))),
+            },
         }
     }
 }

@@ -17,17 +17,25 @@ use crate::workspace::in_workspace;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
+    Failed,
     Waiting,
     Done,
     Working,
     Idle,
 }
 
-pub const GROUPS: [(Group, &str); 4] =
-    [(Group::Waiting, "waiting"), (Group::Done, "done"), (Group::Working, "working"), (Group::Idle, "idle")];
+pub const GROUPS: [(Group, &str); 5] = [
+    (Group::Failed, "failed"),
+    (Group::Waiting, "waiting"),
+    (Group::Done, "done"),
+    (Group::Working, "working"),
+    (Group::Idle, "idle"),
+];
 
 pub fn group(tab: &RemoteTab) -> Group {
-    if tab.running && tab.activity == Activity::Waiting {
+    if tab.stopped().is_some() {
+        Group::Failed
+    } else if tab.running && tab.activity == Activity::Waiting {
         Group::Waiting
     } else if tab.running && tab.activity == Activity::Working {
         Group::Working
@@ -54,6 +62,7 @@ pub fn status(tab: &RemoteTab, theme: &Theme) -> (SharedString, Hsla) {
         (if tab.failed { "failed" } else { "exited" }.into(), if tab.failed { theme.red } else { theme.faint })
     } else {
         match group(tab) {
+            Group::Failed => ("failed".into(), theme.red),
             Group::Waiting => ("waiting".into(), theme.yellow),
             Group::Working if tab.retry().is_some() => (spinner::MARK.into(), theme.red),
             Group::Working => (spinner::MARK.into(), theme.accent),
@@ -175,5 +184,10 @@ mod tests {
         assert_eq!(group(&tab(Activity::Idle, true, true)), Group::Done);
         assert_eq!(group(&tab(Activity::Waiting, false, false)), Group::Idle);
         assert_eq!(group(&tab(Activity::Idle, false, true)), Group::Idle);
+        let failed =
+            |activity, running| RemoteTab { error: Some("529 Overloaded".into()), ..tab(activity, true, running) };
+        assert_eq!(group(&failed(Activity::Idle, true)), Group::Failed);
+        assert_eq!(group(&failed(Activity::Working, true)), Group::Working);
+        assert_eq!(group(&failed(Activity::Idle, false)), Group::Done);
     }
 }

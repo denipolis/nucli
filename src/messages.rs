@@ -141,6 +141,7 @@ pub struct Message {
     pub took: Option<u64>,
     pub images: Vec<Picture>,
     pub error: bool,
+    pub passes: bool,
     pub task: Option<Task>,
     pub resets: Option<std::time::SystemTime>,
     pub output: Arc<str>,
@@ -158,6 +159,7 @@ impl Message {
             took: None,
             images: Vec::new(),
             error: false,
+            passes: false,
             task: None,
             resets: None,
             output: Arc::from(""),
@@ -1221,13 +1223,15 @@ fn claude(json: &Value, log: &mut Log) {
         Some("assistant") if json["message"]["model"] == "<synthetic>" && json["isApiErrorMessage"] != true => {}
         Some("assistant") if json["isApiErrorMessage"] == true => {
             let text = text_of(content);
-            let repeated = log
-                .messages
-                .iter()
-                .rev()
-                .take_while(|message| message.role != Role::User || message.text.starts_with('['))
-                .any(|message| message.error && message.text == text.trim());
-            if !text.trim().is_empty() && !repeated {
+            let noted = |message: &Message| message.role == Role::User && message.text.starts_with('[');
+            let last = log.messages.iter().rposition(|message| !noted(message));
+            if let Some(index) = last.filter(|&index| {
+                let last = &log.messages[index];
+                last.role == Role::Assistant && last.error && last.text == text.trim()
+            }) {
+                log.messages.remove(index);
+            }
+            if !text.trim().is_empty() {
                 let resets = json["apiErrorParams"]["rate_limit_info"]["resetsAt"]
                     .as_u64()
                     .filter(|_| json["apiError"] == "usage_limit_reached")
@@ -1236,6 +1240,7 @@ fn claude(json: &Value, log: &mut Log) {
                 log.messages.push(Message {
                     at: log.time,
                     error: true,
+                    passes: json["error"] == "server_error",
                     resets,
                     ..Message::new(Role::Assistant, text.trim())
                 });
@@ -1383,12 +1388,30 @@ fn codex_event(payload: &Value, log: &mut Log) {
             log.messages.push(Message {
                 at: log.time,
                 error: error.is_some(),
+                passes: codex_passes(&payload["error"]),
                 resets,
                 ..Message::new(Role::Assistant, text)
             });
         }
         Some("thread_rolled_back") => log.roll_back(payload["num_turns"].as_u64().unwrap_or_default() as usize),
         _ => {}
+    }
+}
+
+fn codex_passes(error: &Value) -> bool {
+    let (kind, status) = match &error["codex_error_info"] {
+        Value::Object(info) => {
+            info.iter().next().map_or(("", None), |(kind, info)| (kind.as_str(), info["http_status_code"].as_u64()))
+        }
+        info => (info.as_str().unwrap_or_default(), None),
+    };
+    match kind {
+        "server_overloaded" | "internal_server_error" => true,
+        "http_connection_failed"
+        | "response_stream_connection_failed"
+        | "response_stream_disconnected"
+        | "response_too_many_failed_attempts" => status.is_none_or(|status| status >= 500),
+        _ => crate::failure::is_outage(error["message"].as_str().unwrap_or_default()),
     }
 }
 
@@ -1692,6 +1715,7 @@ fn pi_error(text: &str, log: &mut Log) {
     log.messages.push(Message {
         at: log.time,
         error: true,
+        passes: crate::failure::is_outage(text),
         resets: crate::limit::parse(text, log.time.unwrap_or_else(std::time::SystemTime::now)),
         ..Message::new(Role::Assistant, text)
     });
@@ -1747,6 +1771,11 @@ fn antigravity(json: &Value, log: &mut Log) {
                 let id = (step + 1 + offset as u64).to_string();
                 antigravity_call(log, id, call["name"].as_str().unwrap_or("tool"), &call["args"]);
             }
+        }
+        Some("ERROR_MESSAGE") => {
+            let error = json["error"].as_str().or(json["error"]["message"].as_str()).unwrap_or(content).trim();
+            let text = if error.is_empty() { "The model stopped with an error" } else { error };
+            log.messages.push(Message { at: log.time, error: true, ..Message::new(Role::Assistant, text) });
         }
         Some("SYSTEM_MESSAGE") => {
             log.notified = true;
@@ -2709,6 +2738,55 @@ mod tests {
             vec![(Role::Assistant, "Working on it."), (Role::Assistant, "You've hit your 5-hour limit")]
         );
         assert_eq!((messages[0].error, messages[1].error), (false, true));
+    }
+
+    #[test]
+    fn tells_errors_that_pass_from_refusals() {
+        let claude = |kind: &str| {
+            r#"{"type":"assistant","isApiErrorMessage":true,"error":"KIND","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: KIND"}]}}"#.replace("KIND", kind)
+        };
+        let codex = |info: &str| {
+            r#"{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"stopped","codex_error_info":INFO}}}"#.replace("INFO", info)
+        };
+        let pi = |text: &str| {
+            r#"{"type":"message","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"TEXT"}}"#.replace("TEXT", text)
+        };
+        let agy = r#"{"step_index":4,"type":"ERROR_MESSAGE","status":"DONE","error":"UNAVAILABLE (code 503)"}"#;
+        for (format, line, passes) in [
+            (Format::Claude, claude("server_error"), true),
+            (Format::Claude, claude("authentication_failed"), false),
+            (Format::Claude, claude("invalid_request"), false),
+            (Format::Codex, codex(r#""internal_server_error""#), true),
+            (Format::Codex, codex(r#"{"http_connection_failed":{"http_status_code":529}}"#), true),
+            (Format::Codex, codex(r#"{"http_connection_failed":{"http_status_code":401}}"#), false),
+            (Format::Codex, codex(r#"{"response_too_many_failed_attempts":{"http_status_code":429}}"#), false),
+            (Format::Codex, codex(r#""other""#), false),
+            (Format::Pi, pi("500: broken"), true),
+            (Format::Pi, pi("401: no key"), false),
+            (Format::Antigravity, agy.to_string(), false),
+        ] {
+            let messages = parse(format, [line.as_str()].into_iter());
+            let last = messages.last().unwrap();
+            assert_eq!((last.error, last.passes), (true, passes), "{line}");
+            assert!(crate::failure::failed(&messages).is_some(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_error_after_new_work_shows_again() {
+        let error = |second: u8| {
+            r#"{"type":"assistant","timestamp":"2026-12-07T05:20:0SECOND.000Z","isApiErrorMessage":true,"error":"server_error","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: Overloaded"}]}}"#.replace("SECOND", &second.to_string())
+        };
+        let note = r#"{"type":"user","message":{"role":"user","content":"[nucli] tab 1 finished"}}"#.to_string();
+        let work = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Raking."}]}}"#.to_string();
+        let read = |lines: &[String]| parse(Format::Claude, lines.iter().map(String::as_str));
+        let count = |messages: &[Message]| messages.iter().filter(|message| message.error).count();
+        let noted = read(&[error(1), note.clone(), error(2)]);
+        assert_eq!(count(&noted), 1);
+        assert_eq!(noted.last().unwrap().at, crate::usage::parse_time("2026-12-07T05:20:02.000Z"));
+        let worked = read(&[error(1), note, work, error(2)]);
+        assert_eq!(count(&worked), 2);
+        assert!(crate::failure::failed(&worked).is_some());
     }
 
     #[test]

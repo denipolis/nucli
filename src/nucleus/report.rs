@@ -325,6 +325,9 @@ mod tests {
         assert!(takes(&messages, vec![result(1, 15)], Some(1)));
         messages.push(at(Role::Assistant, 63, "[Request interrupted by user]"));
         assert!(finished_turn(&messages, None).is_none());
+        *messages.last_mut().unwrap() = Message { error: true, ..at(Role::Assistant, 63, "API Error: 529 Overloaded") };
+        assert!(finished_turn(&messages, None).is_none());
+        assert!(!final_report(&messages).unwrap_or_default().contains("529"));
     }
 
     #[test]

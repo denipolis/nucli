@@ -357,9 +357,9 @@ pub static SETTINGS: &[Setting] = &[
         .words("restore session startup launch open again remember")
         .scope(Scope::Workspace),
     Setting::new(Page::General, "Start", "continue_after_restart", "Continue cut work", Control::Switch)
-        .note("Tells agents a restart cut to go on")
-        .help("When Nucli quits, restarts or updates while an agent works, it types a message into its tab after the start, so the agent continues.")
-        .words("resume restart update interrupted agent turn go on auto")
+        .note("After a restart, or an error of the network")
+        .help("When Nucli quits, restarts or updates while an agent works, it types a message into its tab after the start, so the agent continues. It does the same a minute after an error of the network or the server cut a turn, and again after longer pauses while the error stays.")
+        .words("resume restart update error network offline server retry interrupted agent turn go on auto")
         .scope(Scope::Workspace),
     Setting::new(
         Page::General,
@@ -551,7 +551,7 @@ pub static SETTINGS: &[Setting] = &[
         .words("dock badge icon count number title unread"),
     alert("notify.events.waiting", "Agent waits for you").note("Question, permission or blocker").words("input answer ask banner sound silent"),
     alert("notify.events.finished", "Agent finishes").words("done complete turn idea banner sound silent"),
-    alert("notify.events.failed", "Agent fails").note("Its program ends with an error").words("crash exit error stop banner sound silent"),
+    alert("notify.events.failed", "Agent fails").note("An error cuts its turn or ends its program").words("crash exit error stop banner sound silent"),
     alert("notify.events.limited", "Usage limit is hit").words("quota rate banner sound silent"),
     alert("notify.events.review", "Work is ready for review").note("From the Nucleus or nucli review"),
     alert("notify.events.reply", "Nucleus replies").note("To a message you typed").words("answer chat banner sound silent"),

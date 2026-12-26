@@ -165,6 +165,7 @@ pub fn incoming(message: ChatMessage) -> Message {
             })
             .collect(),
         error: message.error,
+        passes: false,
         task: message.task.map(task_in),
         resets: message.resets.and_then(time),
         output: Arc::from(message.output),

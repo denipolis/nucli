@@ -307,3 +307,12 @@ pub(crate) fn read_out(report: &Act) -> String {
     };
     pieces.into_iter().map(word).collect()
 }
+
+#[test]
+fn an_error_that_cut_a_turn_is_told_as_one() {
+    let line = "[nucli] tab 7d10e5c4 (Pump): an error cut its turn before the end: API Error: the job finished. 529, usage limit. Nucli tells it to continue in 1m, and again after longer pauses. See it with `nucli read 7d10e5c4`.";
+    let act = report(line);
+    assert_eq!(act.icon, icons::CROSS);
+    assert_eq!(told(&[act]), "Fix the pump failed: API Error: the job finished");
+    assert_eq!(told(&[report(crate::failure::MESSAGE)]), "Continued after an error");
+}

@@ -52,6 +52,7 @@ pub struct TabInfo {
     pub glyph: (&'static str, Option<crate::theme::ItemColor>),
     pub color: Option<crate::theme::ItemColor>,
     pub attention: bool,
+    pub failed: bool,
     pub running: bool,
     pub status: Option<(SharedString, Hsla)>,
     pub terminal: bool,
@@ -66,7 +67,9 @@ pub struct TabInfo {
 impl TabInfo {
     pub fn new(session: &Session, theme: &crate::theme::Theme) -> TabInfo {
         let title = session.display_title();
-        let subtitle = if let Some(at) = session.limited_until().filter(|_| session.is_running()) {
+        let subtitle = if session.failed().is_some() {
+            "failed".to_string()
+        } else if let Some(at) = session.limited_until().filter(|_| session.is_running()) {
             crate::limit::status(at)
         } else if session.is_running() {
             session
@@ -87,6 +90,7 @@ impl TabInfo {
             glyph: tab_glyph(session),
             color: session.color,
             attention: session.attention,
+            failed: session.failed().is_some(),
             running: session.is_running(),
             status: status_glyph(session, theme),
             terminal: session.kind == Kind::Terminal,
@@ -131,6 +135,10 @@ pub fn first_match(view: &WorkspaceView, query: &str, cx: &App) -> Option<Select
     None
 }
 
+pub fn mark(session: &Session, theme: &crate::theme::Theme) -> Option<Hsla> {
+    session.failed().map(|_| theme.red).or(session.attention.then_some(theme.green))
+}
+
 pub fn status_glyph(session: &Session, theme: &crate::theme::Theme) -> Option<(SharedString, Hsla)> {
     if let Some(code) = session.exit {
         if code != Some(0) {
@@ -144,6 +152,9 @@ pub fn status_glyph(session: &Session, theme: &crate::theme::Theme) -> Option<(S
     if session.activity == Activity::Working {
         let color = if session.retrying().is_some() { theme.red } else { theme.accent };
         return Some((spinner::MARK.into(), color));
+    }
+    if session.failed().is_some() {
+        return Some((icons::CROSS.into(), theme.red));
     }
     if session.limited_until().is_some() {
         return Some((icons::LIMITS.into(), theme.orange));
@@ -178,7 +189,8 @@ fn hidden_status(view: &WorkspaceView, project: &Project, cx: &App) -> Option<(S
         project.tabs.iter().filter_map(|id| store.session(id)).map(|session| session.read(cx)).collect();
     let session = sessions
         .iter()
-        .find(|session| session.activity == Activity::Waiting)
+        .find(|session| session.failed().is_some())
+        .or_else(|| sessions.iter().find(|session| session.activity == Activity::Waiting))
         .or_else(|| sessions.iter().find(|session| session.retrying().is_some()))
         .or_else(|| sessions.iter().find(|session| session.activity == Activity::Working))
         .or_else(|| sessions.iter().find(|session| session.attention))?;
@@ -358,6 +370,8 @@ fn tab_row(
     let renaming = rename_field(view, |target| matches!(target, Rename::Tab(tab) if *tab == id));
     let title_color = if selected {
         theme.on_accent
+    } else if info.failed {
+        theme.red
     } else if info.attention {
         theme.green
     } else if info.running {
@@ -597,8 +611,13 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
     let Some(state) = view.state(cx).cloned() else { return Vec::new() };
     let theme = ui::theme(cx);
     let store = view.store(cx);
-    let mut groups: Vec<(&str, BoardGroup)> =
-        vec![("Waiting", Vec::new()), ("Done", Vec::new()), ("Working", Vec::new()), ("Idle", Vec::new())];
+    let mut groups: Vec<(&str, BoardGroup)> = vec![
+        ("Failed", Vec::new()),
+        ("Waiting", Vec::new()),
+        ("Done", Vec::new()),
+        ("Working", Vec::new()),
+        ("Idle", Vec::new()),
+    ];
     for project in state.all_projects() {
         for id in &project.tabs {
             let Some(session) = store.session(id) else { continue };
@@ -610,10 +629,11 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
                 continue;
             }
             let index = match (data.activity, data.attention) {
-                (Activity::Waiting, _) => 0,
-                (_, true) => 1,
-                (Activity::Working, _) => 2,
-                _ => 3,
+                _ if data.failed().is_some() => 0,
+                (Activity::Waiting, _) => 1,
+                (_, true) => 2,
+                (Activity::Working, _) => 3,
+                _ => 4,
             };
             groups[index].1.push((id.clone(), session.clone(), project.path.clone()));
         }

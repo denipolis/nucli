@@ -44,7 +44,7 @@ pub const SKILLS: [Skill; 6] = [
     },
     Skill {
         name: AGENT_EVENTS,
-        description: "Handle a [nucli] line about an agent tab (finished, waiting, usage limit, exited, the user did not answer), and land or close tabs. Use whenever a [nucli] tab line arrives.",
+        description: "Handle a [nucli] line about an agent tab (finished, waiting, usage limit, cut by an error, exited, the user did not answer), and land or close tabs. Use whenever a [nucli] tab line arrives.",
         when: "a `[nucli]` line about a tab arrives, or you land or close one.",
         body: include_str!("skills/agent-events.md"),
     },

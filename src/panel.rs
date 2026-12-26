@@ -93,7 +93,9 @@ pub fn terminal_panel(
             (_, Some(_)) => (icons::PLAY, theme.green),
             ((glyph, None), None) => (glyph, theme.faint),
         };
-        let text_color = if data.attention {
+        let text_color = if data.failed().is_some() {
+            theme.red
+        } else if data.attention {
             theme.green
         } else if !data.is_running() {
             theme.faint

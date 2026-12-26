@@ -58,7 +58,9 @@ fn typed_turns(messages: &[crate::messages::Message]) -> (u64, bool) {
     let typed = |text: &str| !text.starts_with("[nucli]");
     let count = messages.iter().filter(|message| message.role == Speaker::User && typed(&message.text)).count();
     let last = messages.iter().rposition(|message| message.role == Speaker::User && typed(&message.text));
-    let answered = last.is_some_and(|at| messages[at + 1..].iter().any(|message| message.role == Speaker::Assistant));
+    let answered = last.is_some_and(|at| {
+        messages[at + 1..].iter().any(|message| message.role == Speaker::Assistant && !message.error)
+    });
     (count as u64, answered)
 }
 
@@ -78,6 +80,7 @@ fn agent_of(workspace: &Workspace, session: &Session, role: Role) -> Agent {
         since: seconds(session.since),
         failed: matches!(session.exit, Some(code) if code != Some(0)),
         limited: session.limited_until().map(seconds),
+        error: session.trouble().map(|failure| failure.text.clone()),
         task: workspace
             .nucleus
             .ideas

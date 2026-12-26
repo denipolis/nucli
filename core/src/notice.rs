@@ -55,6 +55,7 @@ impl Event {
 pub enum Cause {
     Exited,
     Limited(u64),
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +110,7 @@ pub struct Agent {
     pub since: u64,
     pub failed: bool,
     pub limited: Option<u64>,
+    pub error: Option<String>,
     pub task: Option<String>,
     pub user_only: bool,
     pub typed: u64,
@@ -262,6 +264,9 @@ pub fn items(live: &Live) -> Vec<Notice> {
             } else if let Some(reset) = agent.limited {
                 let item = Item::Failure { tab: agent.tab.clone(), cause: Cause::Limited(reset) };
                 found.push(make(item, Kind::Failure, task_title(live, agent), "the agent hit its usage limit"));
+            } else if let Some(error) = &agent.error {
+                let item = Item::Failure { tab: agent.tab.clone(), cause: Cause::Error };
+                found.push(make(item, Kind::Failure, task_title(live, agent), error));
             }
         };
         match agent.role {
@@ -282,7 +287,8 @@ pub fn items(live: &Live) -> Vec<Notice> {
                     let item = Item::Permission { tab: agent.tab.clone(), since: agent.since };
                     found.push(make(item, Kind::Permission, agent.name.clone(), ""));
                 }
-                if agent.activity == Activity::Idle && agent.answered && agent.typed > 0 && !agent.failed {
+                let stopped = agent.failed || agent.error.is_some();
+                if agent.activity == Activity::Idle && agent.answered && agent.typed > 0 && !stopped {
                     let item = Item::Reply { tab: agent.tab.clone(), turn: agent.typed };
                     found.push(make(item, Kind::Reply, agent.name.clone(), ""));
                 }
@@ -339,6 +345,7 @@ mod tests {
             since: 1,
             failed: false,
             limited: None,
+            error: None,
             task: Some("login".into()),
             user_only: false,
             typed: 0,
@@ -531,6 +538,26 @@ mod tests {
         state.agents[0].limited = Some(900);
         assert_eq!(run(&state, &away(), &mut sent), ["Login stopped: the agent hit its usage limit"]);
         assert!(run(&state, &away(), &mut sent).is_empty());
+    }
+
+    #[test]
+    fn a_turn_cut_by_an_error_is_sent_once_until_the_agent_recovers() {
+        let mut state = live();
+        let mut sent = quiet(&state);
+        state.agents.push(agent("t1", Role::Supervised));
+        state.agents[0].error = Some("529 Overloaded".into());
+        assert_eq!(items(&state)[0].event(), Event::Failed);
+        assert_eq!(run(&state, &away(), &mut sent), ["Login stopped: 529 Overloaded"]);
+        state.agents[0].activity = Activity::Working;
+        assert!(run(&state, &away(), &mut sent).is_empty());
+        state.agents[0].error = None;
+        assert!(run(&state, &away(), &mut sent).is_empty());
+        state.agents[0].error = Some("Connection refused".into());
+        assert_eq!(run(&state, &away(), &mut sent), ["Login stopped: Connection refused"]);
+        let mut nucleus = Agent { typed: 1, answered: true, task: None, ..agent("n", Role::Nucleus) };
+        nucleus.error = Some("529 Overloaded".into());
+        state.agents = vec![nucleus];
+        assert_eq!(run(&state, &away(), &mut sent), ["Claude stopped: 529 Overloaded"]);
     }
 
     #[test]

@@ -30,6 +30,7 @@ const IDLE_LISTED: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
+    Failed,
     Waiting,
     Retrying,
     Done,
@@ -119,6 +120,7 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
                 Activity::Waiting => Status::Waiting,
                 Activity::Working if data.retrying().is_some() => Status::Retrying,
                 Activity::Working => Status::Working,
+                Activity::Idle if data.failed().is_some() => Status::Failed,
                 Activity::Idle if data.limited_until().is_some() => Status::Limited,
                 Activity::Idle if data.attention => Status::Done,
                 Activity::Idle => Status::Idle,
@@ -227,6 +229,7 @@ fn dropdown(
             (Status::Retrying, _) => data.retrying().unwrap_or("retrying").to_string(),
             (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
             (Status::Working, _) => format!("working, {} subagents", data.subagents.len()),
+            (Status::Failed, _) => data.failure_words().unwrap_or_else(|| "failed".into()),
             (_, Some((text, _))) => text.clone(),
             (Status::Waiting, None) => "waiting for input".to_string(),
             (Status::Done, None) => "finished".to_string(),
@@ -266,7 +269,13 @@ fn dropdown(
                         .when(!row.project.is_empty(), |this| {
                             this.child(div().flex_none().text_color(theme.faint).child(row.project.clone()))
                         })
-                        .child(div().min_w_0().truncate().text_color(theme.muted).child(text)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if row.status == Status::Failed { theme.red } else { theme.muted })
+                                .child(text),
+                        ),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.status_open = false;
@@ -305,6 +314,8 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     if messages.is_empty() && running == 0 && view.status_fade.pose().is_none() {
         return line;
     }
+    let failed: Vec<String> =
+        agents.iter().filter(|row| row.status == Status::Failed).map(|row| row.session.read(cx).id.clone()).collect();
     let mut chip = div()
         .id("status")
         .occlude()
@@ -360,14 +371,47 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             .children(count(Status::Waiting, icons::QUESTION, theme.orange, "waiting"))
             .children(count(Status::Limited, icons::LIMITS, theme.orange, "limited"))
             .children(count(Status::Done, icons::CHECK, theme.green, "done"))
-            .when(agents.iter().all(|row| row.status == Status::Idle), |chip| {
+            .when(agents.iter().all(|row| matches!(row.status, Status::Idle | Status::Failed)), |chip| {
                 chip.children(count(Status::Idle, icons::DOT, theme.muted, "idle"))
             });
     }
     if let Some(pose) = view.status_fade.pose() {
         chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, hidden, cx)));
     }
-    line.child(chip)
+    line.children(failed_chip(failed, &theme, cx)).child(chip)
+}
+
+fn failed_chip(
+    failed: Vec<String>,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<AnyElement> {
+    let count = failed.len();
+    let first = failed.into_iter().next()?;
+    Some(
+        div()
+            .id("status-failed")
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h_full()
+            .px(px(8.0))
+            .text_color(theme.red)
+            .hover(|style| style.bg(theme.hover))
+            .child(icons::CROSS)
+            .child(format!("{count} failed"))
+            .tooltip(ui::tooltip(if count == 1 { "Show the agent an error stopped" } else { "List the failed agents" }))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.status_open = count > 1;
+                if count == 1 {
+                    open_agent(view, &first, window, cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+    )
 }
 
 fn mode_switch(view: &WorkspaceView, height: gpui::Pixels, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {

@@ -28,6 +28,7 @@ mod docks;
 mod docks_view;
 mod drag_out;
 mod editor;
+mod failure;
 mod file_ops;
 mod file_view;
 mod files;

@@ -1,6 +1,6 @@
 # Agent events
 
-Statuses in `nucli tabs`: working; waiting (asks for permission or input); limited until <time>; background (its turn ended, but shells, monitors or agents still run); idle; done (finished, not seen yet); exited.
+Statuses in `nucli tabs`: working; waiting (asks for permission or input); limited until <time>; failed (an error cut its turn before the end, and it stands still); background (its turn ended, but shells, monitors or agents still run); idle; done (finished, not seen yet); exited.
 
 ## Finished
 
@@ -50,6 +50,10 @@ Run `nucli screen <tab>`.
 ## Usage limit
 
 Send the agent nothing before the time the line names. Nucli tells it to continue soon after the reset and types a line here; when that line says a question holds it, handle the question as under Waiting. Tell the user once which agents wait and until when.
+
+## Cut by an error
+
+An error ended the turn before the work was done: the line quotes it, and nothing is recorded. It is not a result, so check and close nothing. When the line says Nucli tells the agent to continue, send nothing and tell the user in a line which agent waits and why. Else `nucli read <tab>`: after a sign-in error or a refused request tell the user what they have to do; after an error that passes by itself `nucli send <tab> "Continue where you stopped."` once.
 
 ## Exited
 

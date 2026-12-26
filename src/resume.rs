@@ -76,18 +76,11 @@ impl Session {
             self.cut = None;
             return (Step::Drop, false);
         }
-        let typing = self.typed.is_some_and(|typed| typed.elapsed() < Duration::from_secs(4));
         let settled = self.output_age().is_some_and(|age| age >= QUIET);
         let question =
             settled && (self.activity == Activity::Waiting || self.asked(&self.terminal.screen_lines()).is_some());
-        let ready = self.activity == Activity::Idle
-            && self.takes_prompt()
-            && !typing
-            && self.pending.is_none()
-            && !self.chat.holds()
-            && self.limited_until().is_none();
         let now = Instant::now();
-        let step = cut.step(now, ready, question);
+        let step = cut.step(now, self.takes_message(), question);
         match step {
             Step::Send => {
                 if cut.tries > 0 {
@@ -109,8 +102,7 @@ impl Store {
         let cut: Vec<_> = self.sessions.values().filter(|session| session.read(cx).cut.is_some()).cloned().collect();
         for entity in cut {
             let id = entity.read(cx).id.clone();
-            let workspace = self.workspace_of(&id).map(|workspace| workspace.id.as_str()).unwrap_or_default();
-            if !crate::settings::of(cx, workspace).continue_after_restart {
+            if !self.continues(&id, cx) {
                 entity.update(cx, |session, _| session.cut = None);
                 continue;
             }

@@ -395,7 +395,8 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           checks, agents, questions and results
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
-it to continue soon after the reset), background (its turn ended while background shells, monitors or agents
+it to continue soon after the reset), failed (an error cut its turn before the end, and it stands still until
+something makes it go on; `nucli read` shows the error), background (its turn ended while background shells, monitors or agents
 still run; it reported finished, and reports again if one wakes it), idle, done (finished and not seen yet), exited.
 ";
 
@@ -408,6 +409,7 @@ pub fn status(session: &Session) -> String {
         (Some(_), ..) => "exited",
         (_, Activity::Working, _) => "working",
         (_, Activity::Waiting, _) => "waiting",
+        _ if session.failed().is_some() => "failed",
         (_, _, Some(at)) => return crate::limit::status(at),
         _ if session.background => "background",
         _ if session.attention => "done",

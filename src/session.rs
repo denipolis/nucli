@@ -118,6 +118,8 @@ pub struct Session {
     pub retry: Option<String>,
     pub limit_grace: std::time::Duration,
     pub ping: Option<crate::limit::Ping>,
+    pub failure: Option<crate::failure::Failure>,
+    pub nudges: usize,
     pub cut: Option<crate::resume::Cut>,
     pub cache: Option<CacheTime>,
     pub heartbeat: Option<crate::heartbeat::Heartbeat>,
@@ -363,6 +365,8 @@ impl Session {
                 retry: None,
                 limit_grace: nucli_core::chips::LIMIT_GRACE,
                 ping: None,
+                failure: None,
+                nudges: 0,
                 cut: None,
                 cache: None,
                 heartbeat: None,
@@ -416,7 +420,7 @@ impl Session {
             self.remote.clone(),
             self.agent_info.clone(),
             self.limit,
-            self.retry.clone(),
+            (self.failure.clone(), self.retry.clone()),
         );
         self.name = Some(tab.title.clone()).filter(|title| !title.is_empty());
         self.color = tab.color;
@@ -433,6 +437,8 @@ impl Session {
         self.agent_info = tab.info.clone();
         self.limit = tab.limited_until().map(|reset| crate::limit::Limited { reset, at: None });
         self.retry = tab.retrying.clone();
+        self.failure =
+            tab.error.as_ref().map(|text| crate::failure::Failure { text: text.clone(), passes: false, at: None });
         self.project = PathBuf::from(&tab.project);
         self.profile = tab.profile.clone();
         self.nucleus = tab.nucleus;
@@ -462,7 +468,7 @@ impl Session {
             self.remote.clone(),
             self.agent_info.clone(),
             self.limit,
-            self.retry.clone(),
+            (self.failure.clone(), self.retry.clone()),
         );
         before != after || chat != self.chat.capable
     }

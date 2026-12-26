@@ -836,6 +836,7 @@ pub fn described(
         exit: session.exit,
         activity: session.shown_activity(),
         attention: session.attention,
+        failed: session.failed().is_some(),
         background: session.background,
         limited,
         worked: session.since.elapsed().unwrap_or_default(),
@@ -887,7 +888,7 @@ pub fn described(
         status: match retry {
             Some(_) => (spinner::MARK.into(), theme.red),
             None => status_glyph(
-                status(session.exit, session.shown_activity(), session.attention, limited.is_some()),
+                status(moment.exit, moment.activity, moment.attention, limited.is_some(), moment.failed),
                 &theme,
             ),
         },
@@ -903,6 +904,7 @@ struct Moment {
     exit: Option<Option<u32>>,
     activity: Activity,
     attention: bool,
+    failed: bool,
     background: bool,
     limited: Option<SystemTime>,
     worked: Duration,
@@ -918,6 +920,7 @@ fn status_words(moment: &Moment) -> String {
             moment.countdown.map_or_else(|| "waiting".into(), |left| format!("waiting {}", decision_time(left)))
         }
         (_, Activity::Working) => format!("working {}", nucli_core::chips::duration(moment.worked.as_secs())),
+        _ if moment.failed => "failed".into(),
         _ if let Some(at) = moment.limited => crate::limit::status(at),
         _ if moment.background => "background tasks running".into(),
         _ if moment.attention => {
@@ -932,7 +935,7 @@ fn decision_time(left: Duration) -> String {
 }
 
 fn status_time(moment: &Moment) -> Option<String> {
-    match status(moment.exit, moment.activity, moment.attention, moment.limited.is_some()) {
+    match status(moment.exit, moment.activity, moment.attention, moment.limited.is_some(), moment.failed) {
         Status::Waiting => moment.countdown.map(decision_time),
         Status::Limited => moment.limited.map(crate::limit::until),
         _ => None,
@@ -995,17 +998,19 @@ pub fn agent_rows(
 enum Status {
     Working,
     Exited,
+    Failed,
     Waiting,
     Limited,
     Done,
     Idle,
 }
 
-fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool, limited: bool) -> Status {
+fn status(exit: Option<Option<u32>>, activity: Activity, attention: bool, limited: bool, failed: bool) -> Status {
     match (exit, activity) {
         (Some(_), _) => Status::Exited,
         (_, Activity::Waiting) => Status::Waiting,
         (_, Activity::Working) => Status::Working,
+        _ if failed => Status::Failed,
         _ if limited => Status::Limited,
         _ if attention => Status::Done,
         _ => Status::Idle,
@@ -1016,6 +1021,7 @@ fn status_glyph(status: Status, theme: &crate::theme::Theme) -> (SharedString, H
     match status {
         Status::Working => (spinner::MARK.into(), theme.accent),
         Status::Exited => (icons::STOP.into(), theme.red),
+        Status::Failed => (icons::CROSS.into(), theme.red),
         Status::Waiting => (icons::QUESTION.into(), theme.orange),
         Status::Limited => (icons::LIMITS.into(), theme.orange),
         Status::Done => (icons::CHECK.into(), theme.green),
@@ -1030,6 +1036,7 @@ pub(crate) enum CardState {
     Working,
     Limited(SystemTime),
     NeedsYou,
+    Failed,
 }
 
 fn card_state(members: &[(&Idea, Option<CardState>)]) -> CardState {
@@ -1069,6 +1076,7 @@ pub(crate) fn card_mark(
                 session.filter(|session| session.exit.is_none()).and_then(|session| match session.shown_activity() {
                     Activity::Waiting => Some(CardState::NeedsYou),
                     Activity::Working => Some(CardState::Working),
+                    Activity::Idle if session.failed().is_some() => Some(CardState::Failed),
                     Activity::Idle => session.limited_until().map(CardState::Limited),
                 });
             (member, agent)
@@ -1079,6 +1087,7 @@ pub(crate) fn card_mark(
     let session = |idea: &&Idea| store.session(idea.tab.as_ref()?).map(|session| session.read(cx));
     let retry = members.iter().filter_map(|(member, _)| session(member)).find_map(|session| session.retrying());
     let (glyph, color, words): (&str, Hsla, String) = match card {
+        CardState::Failed => (icons::CROSS, theme.red, "failed".into()),
         CardState::NeedsYou => (icons::QUESTION, theme.orange, "needs you".into()),
         CardState::Limited(at) => (icons::LIMITS, theme.orange, crate::limit::status(at)),
         CardState::Working if let Some(retry) = retry => (spinner::MARK, theme.red, retry.into()),
@@ -1695,13 +1704,14 @@ mod tests {
 
     #[test]
     fn one_status_per_agent() {
-        assert_eq!(status(Some(Some(1)), Activity::Working, true, false), Status::Exited);
-        assert_eq!(status(Some(None), Activity::Idle, false, false), Status::Exited);
-        assert_eq!(status(None, Activity::Waiting, true, true), Status::Waiting);
-        assert_eq!(status(None, Activity::Working, false, false), Status::Working);
-        assert_eq!(status(None, Activity::Idle, true, true), Status::Limited);
-        assert_eq!(status(None, Activity::Idle, true, false), Status::Done);
-        assert_eq!(status(None, Activity::Idle, false, false), Status::Idle);
+        assert_eq!(status(Some(Some(1)), Activity::Working, true, false, true), Status::Exited);
+        assert_eq!(status(Some(None), Activity::Idle, false, false, true), Status::Exited);
+        assert_eq!(status(None, Activity::Waiting, true, true, true), Status::Waiting);
+        assert_eq!(status(None, Activity::Working, false, false, true), Status::Working);
+        assert_eq!(status(None, Activity::Idle, true, true, false), Status::Limited);
+        assert_eq!(status(None, Activity::Idle, true, false, false), Status::Done);
+        assert_eq!(status(None, Activity::Idle, true, false, true), Status::Failed);
+        assert_eq!(status(None, Activity::Idle, false, false, false), Status::Idle);
     }
 
     #[test]
@@ -1720,6 +1730,7 @@ mod tests {
             exit: None,
             activity: Activity::Working,
             attention: false,
+            failed: false,
             background: false,
             limited: None,
             worked: Duration::from_secs(250),
@@ -1733,6 +1744,11 @@ mod tests {
         assert_eq!(status_words(&moment), "waiting 1:59");
         moment.activity = Activity::Idle;
         assert_eq!(status_words(&moment), "idle");
+        moment.failed = true;
+        moment.attention = true;
+        assert_eq!(status_words(&moment), "failed");
+        moment.failed = false;
+        moment.attention = false;
         let reset = SystemTime::now();
         moment.limited = Some(reset);
         assert_eq!(status_words(&moment), format!("limited until {}", crate::limit::until(reset)));
@@ -1764,6 +1780,7 @@ mod tests {
             exit: None,
             activity: Activity::Waiting,
             attention: false,
+            failed: false,
             background: false,
             limited: Some(reset),
             worked: Duration::ZERO,

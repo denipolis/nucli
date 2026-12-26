@@ -50,6 +50,9 @@ fn status_text(session: &Session) -> String {
     {
         return crate::limit::status(at);
     }
+    if let Some(words) = session.failure_words() {
+        return words;
+    }
     let notice = session.notice.as_ref().filter(|_| session.attention);
     match (session.exit, session.activity, notice) {
         (Some(Some(code)), ..) if code != 0 => format!("exited with code {code}"),
@@ -896,7 +899,14 @@ fn header(
         .child(div().flex_none().text_color(kind_color).child(kind))
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
         .children(project)
-        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(status_text(data)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if data.failed().is_some() { theme.red } else { theme.muted })
+                .child(status_text(data)),
+        )
         .when(!actions.is_empty(), |this| {
             this.child(
                 div()

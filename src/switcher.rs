@@ -91,7 +91,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
     )));
     for (index, entry) in switcher.entries.iter().enumerate() {
         let active = index == switcher.highlighted;
-        let (glyph, color, title, subtitle, attention) = match entry {
+        let (glyph, color, title, subtitle, mark) = match entry {
             Recent::Tab(id) => {
                 let Some(session) = store.session(id) else { continue };
                 let session = session.read(cx);
@@ -100,14 +100,14 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
                     .map(|project| project.display_name())
                     .unwrap_or_default();
                 let (glyph, color) = crate::sidebar::tab_glyph(session);
-                (glyph, color, session.display_title(), project, session.attention)
+                (glyph, color, session.display_title(), project, crate::sidebar::mark(session, &theme))
             }
             Recent::File(path, file) => {
                 let name = state
                     .and_then(|state| state.project(path))
                     .map(|project| project.display_name())
                     .unwrap_or_default();
-                (icons::FILE, None, file.clone(), name, false)
+                (icons::FILE, None, file.clone(), name, None)
             }
         };
         let row_index = index;
@@ -126,7 +126,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
                 )
                 .child(div().flex_1().truncate().child(SharedString::from(title)))
                 .child(div().text_color(if active { theme.on_accent } else { theme.faint }).child(subtitle))
-                .when(attention, |this| this.child(div().text_color(theme.green).child(icons::DOT)))
+                .children(mark.map(|color| div().text_color(color).child(icons::DOT)))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if let Some(switcher) = view.switcher.as_mut() {
                         switcher.highlighted = row_index;

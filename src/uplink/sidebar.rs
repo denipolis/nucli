@@ -24,6 +24,7 @@ pub fn status_glyph(tab: &RemoteTab, theme: &Theme) -> Option<(SharedString, Hsl
         Activity::Waiting => Some((icons::QUESTION.into(), theme.orange)),
         Activity::Working if tab.retry().is_some() => Some((spinner::MARK.into(), theme.red)),
         Activity::Working => Some((spinner::MARK.into(), theme.accent)),
+        Activity::Idle if tab.stopped().is_some() => Some((icons::CROSS.into(), theme.red)),
         Activity::Idle if tab.limited_until().is_some() => Some((icons::LIMITS.into(), theme.orange)),
         Activity::Idle => tab.attention.then(|| (icons::CHECK.into(), theme.green)),
     }
@@ -62,6 +63,8 @@ pub fn tab_row(
     let tint = tab.color.map(|color| color.color(theme.dark));
     let title_color = if selected {
         theme.on_accent
+    } else if tab.stopped().is_some() {
+        theme.red
     } else if tab.attention {
         theme.green
     } else if tab.running {
@@ -72,6 +75,7 @@ pub fn tab_row(
     let subtitle = match place {
         Some(place) => place,
         None if !tab.running => "exited".into(),
+        None if tab.stopped().is_some() => "failed".into(),
         None => match tab.limited_until() {
             Some(at) => crate::limit::status(at),
             None => tab.program.clone().filter(|program| !tab.title.contains(program.as_str())).unwrap_or_default(),
@@ -172,10 +176,11 @@ pub fn agents(host: &str, workspace: &str, query: &str, cx: &App) -> Vec<(usize,
             continue;
         }
         let group = match (tab.activity, tab.attention) {
-            (Activity::Waiting, _) => 0,
-            (_, true) => 1,
-            (Activity::Working, _) => 2,
-            _ => 3,
+            _ if tab.stopped().is_some() => 0,
+            (Activity::Waiting, _) => 1,
+            (_, true) => 2,
+            (Activity::Working, _) => 3,
+            _ => 4,
         };
         agents.push((group, key, tab.clone()));
     }

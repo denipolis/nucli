@@ -59,6 +59,8 @@ pub struct RemoteTab {
     pub limited: Option<SystemTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrying: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub chat: bool,
     pub profile: Option<String>,
     pub nucleus: bool,
@@ -80,6 +82,10 @@ impl RemoteTab {
         self.retrying.as_deref().filter(|_| self.running && self.activity == Activity::Working)
     }
 
+    pub fn stopped(&self) -> Option<&str> {
+        self.error.as_deref().filter(|_| self.running && self.activity == Activity::Idle)
+    }
+
     fn cause(&self, before: &RemoteTab) -> Event {
         if self.activity == Activity::Waiting && before.activity != Activity::Waiting {
             Event::Waiting
@@ -93,7 +99,7 @@ impl RemoteTab {
             None
         } else if self.activity == Activity::Waiting && before.activity != Activity::Waiting {
             Some("is waiting for input".into())
-        } else if self.attention && !before.attention {
+        } else if self.attention && (!before.attention || self.error.is_some() && before.error.is_none()) {
             Some(self.notice.clone().unwrap_or_else(|| "finished".into()))
         } else {
             None
@@ -147,6 +153,7 @@ impl Default for RemoteTab {
             panel: false,
             limited: None,
             retrying: None,
+            error: None,
             chat: false,
             profile: None,
             nucleus: false,
@@ -1300,6 +1307,10 @@ mod tests {
         assert_eq!((waiting.cause(&idle), done.cause(&idle)), (Event::Waiting, Event::Finished));
         let bell = RemoteTab { event: Some(Event::Bell), ..done.clone() };
         assert_eq!(bell.cause(&idle), Event::Bell);
+        let failed = RemoteTab { error: Some("529 Overloaded".into()), event: Some(Event::Failed), ..done.clone() };
+        assert!(failed.alert(&done).is_some() && failed.alert(&failed).is_none());
+        assert_eq!((failed.cause(&done), failed.stopped()), (Event::Failed, Some("529 Overloaded")));
+        assert_eq!(RemoteTab { activity: Activity::Working, ..failed }.stopped(), None);
         let newer: RemoteTab = serde_json::from_str(r#"{"id":"a","event":"danced"}"#).unwrap();
         assert_eq!((newer.id.as_str(), newer.event), ("a", None));
         assert_eq!(RemoteTab { muted: true, ..waiting.clone() }.alert(&idle), None);

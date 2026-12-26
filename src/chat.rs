@@ -3596,11 +3596,12 @@ pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> An
         Role::Assistant if message.error => {
             let last = look.last == index;
             let session = look.paint.session.clone();
+            let limited = message.resets.is_some();
             row.pt(px(10.0))
                 .justify_center()
                 .gap(px(8.0))
-                .text_color(theme.orange)
-                .child(div().flex_none().child(icons::LIMITS))
+                .text_color(if limited { theme.orange } else { theme.red })
+                .child(div().flex_none().child(if limited { icons::LIMITS } else { icons::CROSS }))
                 .child(div().min_w_0().child(message.text.clone()))
                 .when(last, |this| {
                     this.child(
@@ -4077,6 +4078,7 @@ fn status(
     session: &Session,
     lines: &[String],
     working: Option<Working>,
+    continues: bool,
     theme: &crate::theme::Theme,
 ) -> Option<(Status, gpui::Hsla)> {
     let (text, color) = match (session.exit, session.activity) {
@@ -4093,6 +4095,9 @@ fn status(
         _ if session.is_codex() && lines.iter().any(|line| codex::status_panel(line)) => None,
         _ if session.chat.asking => Some(("? the agent asks: answer below".into(), theme.orange)),
         _ if session.chat.codex_error.is_some() => session.chat.codex_error.clone().map(|error| (error, theme.orange)),
+        _ if session.failed().is_some() => {
+            session.failure_line(continues).map(|words| (format!("{} {words}", icons::CROSS), theme.red))
+        }
         _ if session.chat.unsent => Some(("not delivered, it is back in the input".into(), theme.orange)),
         (_, Activity::Waiting) => Some(("? waiting for an answer".into(), theme.orange)),
         (_, Activity::Working) => match session.read_retry(lines) {
@@ -5065,7 +5070,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     .flex_1()
     .min_h_0()
     .pb(px(8.0));
-    let status = status(session, &lines, working, &theme);
+    let continues = crate::store::store(cx).read(cx).continues(&session.id, cx);
+    let status = status(session, &lines, working, continues, &theme);
     let status_born = session.chat.entering.show(enter::Part::Status, status.is_some());
     let latest = behind.then_some(unseen);
     let latest = session.chat.entering.latest.follow(latest.as_ref(), |_, _| true, window, cx);
