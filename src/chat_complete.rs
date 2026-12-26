@@ -26,7 +26,7 @@ pub fn token(text: &str, cursor: usize) -> Option<(usize, bool, &str)> {
     if let Some(query) = word.strip_prefix('@') {
         return Some((start, true, query));
     }
-    let query = word.strip_prefix('/').filter(|_| start == 0)?;
+    let query = word.strip_prefix('/').filter(|query| start == 0 && !query.contains('/'))?;
     Some((start, false, query))
 }
 
@@ -139,6 +139,7 @@ mod tests {
         assert_eq!(token("@", 1), Some((0, true, "")));
         assert_eq!(token("/comp", 5), Some((0, false, "comp")));
         assert_eq!(token("say /comp", 9), None);
+        assert_eq!(token("/tmp/garden-marked.png", 22), None);
         assert_eq!(token("plain words", 11), None);
         assert_eq!(token("@a b", 4), None);
         for space in ['\u{a0}', '\u{202f}', '\u{2028}', '\u{3000}'] {

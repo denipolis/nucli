@@ -502,8 +502,21 @@ impl TextInput {
         self.apply(range, text, cx);
     }
 
+    fn spaced(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
+        let (before, after) = self.apart(&range, text);
+        if after {
+            self.text.insert(range.end, ' ');
+        }
+        if before {
+            self.text.insert(range.start, ' ');
+        }
+        let moved = usize::from(before);
+        range.start + moved..range.end + moved
+    }
+
     fn apply(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let text = &self.clean(text);
+        let range = self.spaced(range, text);
         self.text.replace_range(range.clone(), text);
         let end = range.start + text.len();
         self.selected = end..end;
@@ -750,12 +763,7 @@ impl EntityInputHandler for TextInput {
         let range =
             range.map(|range| self.range_from_utf16(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         self.remember(true);
-        let (before, after) = self.apart(&range, text);
-        self.apply(range, &format!("{}{text}{}", if before { " " } else { "" }, if after { " " } else { "" }), cx);
-        if after {
-            let at = self.selected.end - 1;
-            self.selected = at..at;
-        }
+        self.apply(range, text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -769,6 +777,7 @@ impl EntityInputHandler for TextInput {
         let range =
             range.map(|range| self.range_from_utf16(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         self.remember(true);
+        let range = self.spaced(range, text);
         self.text.replace_range(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
         self.selected = selected
@@ -1167,6 +1176,8 @@ impl Render for TextInput {
 
 #[cfg(test)]
 mod tests {
+    use gpui::AppContext;
+
     use super::*;
 
     #[test]
@@ -1196,5 +1207,38 @@ mod tests {
         let swaps: Swaps = vec![(4..14, 4..10), (20..30, 16..18)];
         assert_eq!([0, 4, 9, 14, 17, 20, 30, 32].map(|at| to_shown(at, &swaps)), [0, 4, 4, 10, 13, 16, 18, 20]);
         assert_eq!([0, 4, 6, 8, 10, 13, 17, 18, 20].map(|at| to_real(at, &swaps)), [0, 4, 4, 14, 14, 17, 20, 30, 32]);
+    }
+
+    #[gpui::test]
+    fn keeps_a_space_between_an_atom_and_text_however_it_arrives(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let path = "/tmp/garden-marked.png";
+        let written = |cx: &mut gpui::VisualTestContext,
+                       start: usize,
+                       add: fn(&mut TextInput, &mut Window, &mut Context<TextInput>)| {
+            let atom = |range| Atom { range, label: "Image #1".into(), tip: std::rc::Rc::new(|_, _| unreachable!()) };
+            cx.update(|window, cx| {
+                let input = cx.new(|cx| TextInput::new("", cx).multiline().with_text(path));
+                input.update(cx, |input, cx| {
+                    input.set_atoms(vec![atom(0..path.len())], cx);
+                    input.selected = start..start;
+                    add(input, window, cx);
+                    (input.text.clone(), input.text[..input.cursor()].to_string())
+                })
+            })
+        };
+        let pasted = |input: &mut TextInput, _: &mut Window, cx: &mut Context<TextInput>| input.insert("fix it", cx);
+        let typed = |input: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>| {
+            input.replace_text_in_range(None, "fix it", window, cx)
+        };
+        let composed = |input: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>| {
+            input.replace_and_mark_text_in_range(None, "fix", None, window, cx);
+            input.replace_text_in_range(None, "fix it", window, cx);
+        };
+        for add in [pasted as fn(&mut TextInput, &mut Window, &mut Context<TextInput>), typed, composed] {
+            let after = format!("{path} fix it");
+            assert_eq!(written(cx, path.len(), add), (after.clone(), after));
+            assert_eq!(written(cx, 0, add), (format!("fix it {path}"), "fix it".to_string()));
+        }
     }
 }
