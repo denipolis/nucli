@@ -149,20 +149,30 @@ fn name(id: String, subject: &Subject, color: Hsla, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
+fn named_first(named: Vec<AnyElement>, rest: Vec<AnyElement>) -> Div {
+    let named = div().flex().flex_none().max_w_full().children(named);
+    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().child(named).children(rest)
+}
+
 fn sentence(id: &str, pieces: &[Piece], failed: bool, look: &Look) -> Div {
     let (words, named) = match failed {
         true => (look.theme.red, look.theme.red),
         false => (look.theme.muted, look.theme.text),
     };
-    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().text_color(words).children(
-        pieces.iter().enumerate().map(|(at, piece)| match piece {
-            Piece::Words(words) if at > 0 && at + 1 == pieces.len() => {
-                div().min_w_0().truncate().child(words.clone()).into_any_element()
-            }
-            Piece::Words(words) => div().flex_none().child(words.clone()).into_any_element(),
+    let first = pieces.iter().position(|piece| matches!(piece, Piece::Name(_)));
+    let mut shown: Vec<AnyElement> = pieces
+        .iter()
+        .enumerate()
+        .map(|(at, piece)| match piece {
             Piece::Name(subject) => name(format!("{id}-name-{at}"), subject, named, look),
-        }),
-    )
+            Piece::Words(words) if first.is_some_and(|first| at < first) => {
+                div().flex_none().child(words.clone()).into_any_element()
+            }
+            Piece::Words(words) => div().min_w_0().truncate().child(words.clone()).into_any_element(),
+        })
+        .collect();
+    let rest = shown.split_off(first.map_or(0, |first| first + 1));
+    named_first(shown, rest).text_color(words)
 }
 
 fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
@@ -369,4 +379,50 @@ pub fn reports(reports: &[Act], index: usize, gap: Pixels, look: &Look) -> Div {
     let rows = reports.iter().enumerate().map(|(at, act)| said(act, format!("chat-report-{index}-{at}"), look));
     let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
     div().w_full().px(super::EDGE).pt(gap).child(column)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Line(f32);
+
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let part = |name: &'static str, width: f32| div().w(px(width)).debug_selector(|| name.into());
+            let named = vec![
+                part("before", 40.0).flex_none().into_any_element(),
+                part("name", 100.0).min_w_0().into_any_element(),
+            ];
+            let rest = vec![part("question", 500.0).min_w_0().into_any_element()];
+            div().w(px(self.0)).flex().flex_col().items_start().child(
+                div().flex().max_w_full().min_w_0().child(
+                    div()
+                        .flex()
+                        .max_w_full()
+                        .min_w_0()
+                        .child(part("icon", 20.0).flex_none())
+                        .child(named_first(named, rest)),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_name_keeps_its_width_until_the_text_after_it_is_gone(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Line(0.0));
+        for (width, name, question) in
+            [(700.0, 100.0, 500.0), (300.0, 100.0, 140.0), (160.0, 100.0, 0.0), (120.0, 60.0, 0.0)]
+        {
+            view.update(cx, |line, cx| {
+                line.0 = width;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let mut shown = |part: &'static str| cx.debug_bounds(part).map(|bounds| f32::from(bounds.size.width));
+            assert_eq!((shown("name"), shown("question")), (Some(name), Some(question)), "{width}");
+        }
+    }
 }
