@@ -736,7 +736,9 @@ mod tests {
             ..Default::default()
         };
         let tools = "Bash(nucli:*),Bash(C:\\Users\\Some One\\Nucli Dev\\nucli.exe:*)";
-        let extra = AgentKind::Claude.nucleus_arguments(Some("C:\\Users\\Some One\\Nucli Dev\\nucli.exe"), None);
+        let folder = std::path::Path::new("/no such/\"n\"");
+        let extra =
+            AgentKind::Claude.nucleus_arguments(Some("C:\\Users\\Some One\\Nucli Dev\\nucli.exe"), folder, None);
         assert_eq!(extra, ["--allowedTools", tools, "--disallowedTools", "ListAgents"]);
         assert_eq!(
             profile.windows_command(true, &extra),
@@ -747,12 +749,17 @@ mod tests {
             format!("exec 'claude' --model  opus '--allowedTools' '{tools}' '--disallowedTools' 'ListAgents'")
         );
         assert_eq!(
-            AgentKind::Claude.nucleus_arguments(None, None),
+            AgentKind::Claude.nucleus_arguments(None, folder, None),
             ["--allowedTools", "Bash(nucli:*)", "--disallowedTools", "ListAgents"]
         );
         let skills = std::path::Path::new("/n/.pi/skills");
-        assert_eq!(AgentKind::Pi.nucleus_arguments(None, Some(skills)), ["--no-approve", "--skill", "/n/.pi/skills"]);
-        assert!(AgentKind::Pi.nucleus_arguments(None, None).is_empty());
-        assert!(AgentKind::Codex.nucleus_arguments(None, Some(skills)).iter().all(|argument| argument != "--skill"));
+        assert_eq!(
+            AgentKind::Pi.nucleus_arguments(None, folder, Some(skills)),
+            ["--no-approve", "--skill", "/n/.pi/skills"]
+        );
+        assert!(AgentKind::Pi.nucleus_arguments(None, folder, None).is_empty());
+        let codex = AgentKind::Codex.nucleus_arguments(None, folder, Some(skills));
+        assert_eq!(codex[..2], ["-c", "sandbox_workspace_write.network_access=true"]);
+        assert_eq!(codex[2..], ["-c", r#"projects={"/no such/\"n\""={trust_level="trusted"}}"#]);
     }
 }

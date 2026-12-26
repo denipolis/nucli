@@ -839,7 +839,7 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
                 .then_some(&spec.cwd)
                 .and_then(|cwd| crate::nucleus::skills::directory(cwd, kind))
                 .filter(|path| path.is_dir());
-            kind.nucleus_arguments(nucli_path().as_deref(), skills.as_deref())
+            kind.nucleus_arguments(nucli_path().as_deref(), &spec.cwd, skills.as_deref())
         })
         .unwrap_or_default()
         .into_iter()
