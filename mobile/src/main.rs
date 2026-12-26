@@ -1,15 +1,16 @@
+mod agents;
 mod alerts;
 mod board;
 mod bubbles;
 mod chat;
 mod chat_view;
 mod chips;
-mod computer;
-mod computers;
 mod device;
 mod devtools;
 mod field;
+mod find;
 mod folders;
+mod haptic;
 mod home;
 mod link;
 mod menus;
@@ -17,21 +18,24 @@ mod mirror;
 mod nearby;
 mod nucleus;
 mod page_view;
+mod pages;
 mod pair;
 mod picker;
 mod prefs;
 mod project;
+mod projects;
+mod question;
 mod review;
 mod scanner;
 mod settings;
 mod sheet;
+mod shell;
 mod swipe;
 mod terminal;
 mod transfers;
 mod ui;
 mod viewer;
 mod welcome;
-mod workspace;
 
 use futures::StreamExt;
 use gpui::{App, AppContext, WindowBounds, WindowOptions};
@@ -50,7 +54,8 @@ fn main() {
         let prefs = prefs::load();
         let link = link::start(prefs.name.clone(), cx);
         cx.set_global(prefs);
-        let options = WindowOptions { window_bounds: bounds(cx), ..Default::default() };
+        let tested = std::env::var_os("NUCLI_CONTROL").is_some();
+        let options = WindowOptions { window_bounds: bounds(cx), focus: !tested, ..Default::default() };
         let window = cx.open_window(options, |window, cx| {
             let home = cx.new(|cx| home::Home::new(link, window, cx));
             devtools::start(home.clone(), window, cx);
@@ -68,9 +73,9 @@ fn main() {
                 .detach();
                 cx.spawn(async move |cx| {
                     while let Some(list) = urls.next().await {
-                        let _ = window.update(cx, |home, _, cx| {
+                        let _ = window.update(cx, |home, window, cx| {
                             if let Some(url) = list.first() {
-                                home.open_url(url, cx);
+                                home.open_url(url, window, cx);
                             }
                         });
                     }
@@ -79,7 +84,9 @@ fn main() {
             }
             Err(error) => eprintln!("window: {error}"),
         }
-        cx.activate(true);
+        if !tested {
+            cx.activate(true);
+        }
     });
 }
 

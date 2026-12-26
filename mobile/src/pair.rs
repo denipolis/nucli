@@ -38,16 +38,16 @@ impl Home {
                     .child(div().text_size(px(36.0)).line_height(px(46.0)).text_color(theme.accent).child(sas.clone()))
                     .child(
                         div()
-                            .text_size(px(ui::SMALL))
+                            .text_size(ui::small())
                             .text_color(theme.faint)
                             .child("If the numbers are not the same, cancel."),
                     ),
                 None => {
-                    div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("connecting")
+                    div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("Connecting")
                 }
             };
             status = status.child(waiting).child(
-                ui::secondary("pair-cancel", format!("{} cancel", icons::CLOSE), theme)
+                ui::secondary("pair-cancel", icons::CLOSE, "Cancel", theme)
                     .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.cancel(cx)))),
             );
         } else if let Some(note) = link.note.clone() {
@@ -75,7 +75,7 @@ impl Home {
                     .gap(px(10.0))
                     .px(px(16.0))
                     .py(px(8.0))
-                    .text_size(px(ui::SMALL))
+                    .text_size(ui::small())
                     .text_color(theme.faint)
                     .child(div().text_color(theme.accent).child(spinner::spinner()))
                     .child(div().flex_1().min_w_0().child("Looking for computers on this network with Uplink on…")),
@@ -90,24 +90,19 @@ impl Home {
                     )),
                     theme,
                 )
-                .child(div().flex_none().text_color(theme.accent).child(icons::DEVICE))
+                .child(ui::mark(icons::DEVICE, theme.accent))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(if name.is_empty() { "computer".to_string() } else { name }))
+                        .child(div().truncate().child(if name.is_empty() { "Computer".to_string() } else { name }))
                         .when_some(address, |this, address| {
-                            this.child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(address))
+                            this.child(div().truncate().text_size(ui::small()).text_color(theme.faint).child(address))
                         }),
                 )
-                .child(
-                    div()
-                        .text_size(px(ui::SMALL))
-                        .text_color(theme.accent)
-                        .child(format!("{} connect", icons::CONNECT)),
-                )
+                .child(div().text_size(ui::small()).text_color(theme.accent).child("Connect"))
                 .on_click(cx.listener(move |home, _, window, cx| {
                     window.blur(cx);
                     home.link.update(cx, |link, cx| link.connect(key, cx));
@@ -119,50 +114,51 @@ impl Home {
                 ui::button("back", icons::CHEVRON_LEFT, theme)
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
             )
-            .child(ui::title("add a computer"));
+            .child(ui::title("Add a computer"));
         let body = div()
             .flex()
             .flex_col()
-            .child(ui::section("computers nearby", theme))
+            .child(ui::section("Computers nearby", theme))
             .child(nearby)
             .child(
                 div()
                     .px(px(16.0))
                     .pt(px(6.0))
-                    .text_size(px(ui::SMALL))
+                    .text_size(ui::small())
                     .text_color(theme.faint)
                     .child("Tap one, then allow this phone on it. Uplink must be on there."),
             )
-            .child(ui::section("or scan its code", theme))
+            .child(ui::section("Or scan its code", theme))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
                     .px(px(16.0))
+                    .pt(px(12.0))
                     .pb(px(10.0))
                     .child(
                         div()
                             .text_color(theme.muted)
-                            .child("On the computer choose connect device in Nucli's Uplink sidebar or settings."),
+                            .child("On the computer choose Connect device in Nucli's Uplink sidebar or settings."),
                     )
                     .child(
-                        ui::primary("scan", format!("{} scan qr code", icons::QR_SCAN), theme)
+                        ui::primary("scan", icons::QR_SCAN, "Scan the code", theme)
                             .on_click(cx.listener(|home, _, _, cx| home.scan(cx))),
                     )
-                    .child(ui::secondary("paste", format!("{} paste pairing link", icons::PASTE), theme).on_click(
-                        cx.listener(|home, _, _, cx| {
+                    .child(ui::secondary("paste", icons::PASTE, "Paste a pairing link", theme).on_click(cx.listener(
+                        |home, _, _, cx| {
                             let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
                             home.pair_with_link(&text, cx);
-                        }),
-                    ))
+                        },
+                    )))
                     .when_some(self.scanning.clone(), |this, error| {
-                        this.child(div().text_size(px(ui::SMALL)).text_color(theme.red).child(error))
+                        this.child(div().text_size(ui::small()).text_color(theme.red).child(error))
                     }),
             )
-            .child(ui::section("not listed", theme))
-            .child(div().flex().flex_col().gap(px(10.0)).px(px(16.0)).child(self.address.clone()).child(
-                ui::secondary("connect", format!("{} connect", icons::CONNECT), theme).on_click(cx.listener(
+            .child(ui::section("Not listed", theme))
+            .child(div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(12.0)).child(self.address.clone()).child(
+                ui::secondary("connect", icons::CONNECT, "Connect", theme).on_click(cx.listener(
                     |home, _, window, cx| {
                         window.blur(cx);
                         home.connect_address(cx);

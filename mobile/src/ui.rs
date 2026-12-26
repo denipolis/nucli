@@ -5,21 +5,21 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, App, Bounds, Div, ElementId, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement,
-    LongPressEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput, Point, ScrollEvent,
-    ScrollHandle, ScrollSource, SharedString, Stateful, StatefulInteractiveElement, Styled, TouchEvent, TouchId,
-    TouchPhase, Window, WindowAppearance, canvas, div, point, px,
+    Animation, App, Bounds, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior, Hsla, InteractiveElement,
+    IntoElement, LongPressEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput, Point, Rems,
+    ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful, StatefulInteractiveElement, Styled, TouchEvent,
+    TouchId, TouchPhase, Window, WindowAppearance, canvas, div, point, px, rems,
 };
 use nucli_core::icons;
 use nucli_core::theme::{self, Theme};
 
 use crate::prefs::{self, Appearance};
 
-pub const SMALL: f32 = 12.0;
-pub const ROW: f32 = 48.0;
+pub const ROW: f32 = 50.0;
+pub const HEADER: f32 = 56.0;
+pub const BAR: f32 = 53.0;
 pub const WELCOME_TICK: Duration = Duration::from_millis(110);
 pub const TICK: Duration = Duration::from_millis(500);
-pub const SHIFT: f32 = 24.0;
 
 thread_local! {
     static FOCUS: RefCell<HashMap<ElementId, FocusHandle>> = RefCell::default();
@@ -191,26 +191,56 @@ pub fn reduced_motion() -> bool {
     false
 }
 
+pub fn small() -> Rems {
+    rems(0.84)
+}
+
+pub fn tiny() -> Rems {
+    rems(0.74)
+}
+
+pub fn large() -> Rems {
+    rems(1.27)
+}
+
 pub fn bar(theme: &Theme) -> Div {
-    div().flex().flex_none().items_center().gap(px(4.0)).h(px(ROW)).px(px(6.0)).border_b_1().border_color(theme.border)
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.0))
+        .h(px(HEADER))
+        .px(px(4.0))
+        .border_b_1()
+        .border_color(theme.border)
 }
 
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().px(px(6.0)).truncate().child(text.into())
+    div().flex_1().min_w_0().px(px(6.0)).truncate().font_weight(FontWeight::BOLD).child(text.into())
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+pub fn headline(title: impl Into<SharedString>, detail: impl IntoElement, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .px(px(6.0))
+        .child(div().truncate().font_weight(FontWeight::BOLD).child(title.into()))
+        .child(div().truncate().text_size(small()).text_color(theme.muted).child(detail))
+}
+
+pub fn button(id: impl Into<ElementId>, glyph: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     focusable(id, theme)
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(40.0))
-        .h(px(40.0))
-        .px(px(8.0))
-        .text_color(theme.accent)
-        .active(|style| style.bg(theme.hover))
-        .child(label.into())
+        .size(px(44.0))
+        .text_size(large())
+        .text_color(theme.muted)
+        .active(|style| style.bg(theme.hover).text_color(theme.text))
+        .child(glyph.into())
 }
 
 pub fn key(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
@@ -220,56 +250,93 @@ pub fn key(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &The
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(34.0))
-        .h(px(40.0))
-        .px(px(6.0))
-        .text_size(px(14.0))
-        .text_color(theme.accent)
-        .active(|style| style.bg(theme.hover))
+        .min_w(px(38.0))
+        .h(px(44.0))
+        .px(px(8.0))
+        .text_color(theme.muted)
+        .active(|style| style.bg(theme.hover).text_color(theme.text))
         .child(label.into())
 }
 
-pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+fn labeled(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
     focusable(id, theme)
         .flex()
         .items_center()
         .justify_center()
-        .h(px(ROW))
-        .px(px(16.0))
+        .gap(px(10.0))
+        .min_h(px(ROW - 4.0))
+        .px(px(12.0))
+        .when(!glyph.is_empty(), |this| this.child(icon(glyph)))
+        .child(div().min_w_0().truncate().child(label.into()))
+}
+
+pub fn primary(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    labeled(id, glyph, label, theme)
         .bg(theme.accent)
         .text_color(theme.on_accent)
         .active(|style| style.bg(theme.text).text_color(theme.background))
-        .child(label.into())
 }
 
-pub fn secondary(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    focusable(id, theme)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(ROW))
-        .px(px(16.0))
-        .border_1()
-        .border_color(theme.border)
-        .text_color(theme.accent)
-        .active(|style| style.bg(theme.hover))
-        .child(label.into())
+pub fn secondary(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    labeled(id, glyph, label, theme).border_1().border_color(theme.border).active(|style| style.bg(theme.hover))
 }
 
 pub fn section(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    group("", text, None, theme.muted, theme)
+}
+
+pub fn group(
+    glyph: &'static str,
+    title: impl Into<SharedString>,
+    count: Option<usize>,
+    color: Hsla,
+    theme: &Theme,
+) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.0))
-        .mt(px(-1.0))
         .px(px(16.0))
-        .pt(px(21.0))
-        .pb(px(6.0))
-        .bg(theme.background)
-        .text_size(px(SMALL))
-        .text_color(theme.faint)
-        .child(text.into())
-        .child(div().flex_1().h(px(1.0)).bg(theme.border))
+        .pt(px(18.0))
+        .pb(px(7.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(small())
+        .text_color(theme.muted)
+        .when(!glyph.is_empty(), |this| this.child(icon(nucli_core::spinner::text(glyph)).text_color(color)))
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(color).child(title.into()))
+        .children(count.map(|count| div().flex_none().child(count.to_string())))
+}
+
+pub fn badge(count: usize, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .min_w(px(15.0))
+        .h(px(14.0))
+        .px(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.orange)
+        .text_color(theme.background)
+        .text_size(rems(0.67))
+        .font_weight(FontWeight::BOLD)
+        .child(count.to_string())
 }
 
 pub fn row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
@@ -285,34 +352,93 @@ pub fn row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .active(|style| style.bg(theme.hover))
 }
 
+pub fn icon(glyph: impl IntoElement) -> Div {
+    div().flex_none().w(rems(1.15)).flex().justify_center().child(glyph)
+}
+
+pub fn mark(glyph: impl IntoElement, color: Hsla) -> Div {
+    div().flex_none().w(px(20.0)).flex().justify_center().text_size(rems(1.13)).text_color(color).child(glyph)
+}
+
+pub fn lines(title: impl Into<SharedString>, detail: impl Into<SharedString>, theme: &Theme) -> Div {
+    let detail = detail.into();
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().child(title.into()))
+        .when(!detail.is_empty(), |this| {
+            this.child(div().truncate().text_size(small()).text_color(theme.muted).child(detail))
+        })
+}
+
 pub fn hint(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().px(px(16.0)).py(px(8.0)).text_size(px(SMALL)).text_color(theme.muted).child(text.into())
+    div().px(px(16.0)).py(px(8.0)).text_size(small()).text_color(theme.muted).child(text.into())
+}
+
+pub fn empty(glyph: &'static str, title: &'static str, detail: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(32.0))
+        .pt(px(72.0))
+        .pb(px(24.0))
+        .text_center()
+        .child(div().text_size(rems(2.2)).line_height(rems(3.0)).text_color(theme.faint).child(glyph))
+        .child(div().child(title))
+        .child(div().text_size(small()).text_color(theme.muted).child(detail.into()))
 }
 
 pub fn choice(on: bool, theme: &Theme) -> Div {
     div().flex_none().text_color(if on { theme.accent } else { theme.faint }).child(icons::checkbox(on))
 }
 
-pub fn tabs<const N: usize>(
-    labels: [(&'static str, &'static str); N],
-    active: usize,
+pub fn segments(theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("segments")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.0))
+        .h(px(46.0))
+        .px(px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .overflow_x_scroll()
+}
+
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    count: usize,
+    on: bool,
     theme: &Theme,
-) -> [Stateful<Div>; N] {
-    let mut index = 0;
-    labels.map(|(glyph, label)| {
-        let on = index == active;
-        index += 1;
-        focusable(label, theme)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(32.0))
-            .px(px(10.0))
-            .text_color(if on { theme.on_accent } else { theme.muted })
-            .when(on, |this| this.bg(theme.accent))
-            .child(glyph)
-            .child(label)
-    })
+) -> Stateful<Div> {
+    focusable(id, theme)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(7.0))
+        .h(px(32.0))
+        .px(px(9.0))
+        .text_size(rems(0.92))
+        .text_color(if on { theme.on_accent } else { theme.muted })
+        .when(on, |this| this.bg(theme.accent))
+        .child(label.into())
+        .when(count > 0, |this| this.child(count.to_string()))
+}
+
+pub fn diff(added: usize, removed: usize, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(6.0))
+        .text_size(small())
+        .when(added > 0, |this| this.child(div().text_color(theme.green).child(format!("+{added}"))))
+        .when(removed > 0, |this| this.child(div().text_color(theme.red).child(format!("-{removed}"))))
 }
 
 pub fn label_value(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
@@ -322,6 +448,7 @@ pub fn label_value(label: &'static str, value: impl IntoElement, theme: &Theme) 
         .gap(px(12.0))
         .min_h(px(ROW))
         .px(px(16.0))
+        .py(px(8.0))
         .border_b_1()
         .border_color(theme.border)
         .child(div().flex_none().w(px(110.0)).text_color(theme.muted).child(label))

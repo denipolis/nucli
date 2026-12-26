@@ -36,12 +36,12 @@ impl Home {
                     .justify_center()
                     .gap(px(24.0))
                     .child(logo::pixels(time, 9.0, theme))
-                    .child(div().opacity(fade).text_color(theme.muted).child("remote control for your agents")),
+                    .child(div().opacity(fade).text_color(theme.muted).child("Remote control for your agents")),
             )
             .child(
                 div().opacity(fade).flex().flex_col().child(steps).child(
                     div().px(px(16.0)).pb(px(16.0)).child(
-                        ui::primary("start", format!("{} get started", icons::ARROW_RIGHT), theme)
+                        ui::primary("start", icons::ARROW_RIGHT, "Get started", theme)
                             .on_click(cx.listener(|home, _, window, cx| home.start(window, cx))),
                     ),
                 ),

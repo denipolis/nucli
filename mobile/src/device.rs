@@ -6,6 +6,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
+use nucli_core::uplink::protocol::Response;
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::home::Home;
@@ -42,7 +43,7 @@ impl Home {
         };
         let address = link.address(&key);
         let (state, color) = match &address {
-            Some(address) => (format!("online · {address}"), theme.green),
+            Some(address) => (format!("Online · {address}"), theme.green),
             None => {
                 (format!("{} · seen {}", link.device_error(&key).unwrap_or("offline"), age(device.seen)), theme.faint)
             }
@@ -61,34 +62,36 @@ impl Home {
         let body = div()
             .flex()
             .flex_col()
-            .child(ui::section("status", theme))
-            .child(ui::label_value("state", div().text_color(color).child(state), theme))
+            .child(ui::section("Status", theme))
+            .child(ui::label_value("State", div().text_color(color).child(state), theme))
             .when_some(mismatch, |this, mismatch| {
-                this.child(ui::label_value("version", div().text_color(theme.orange).child(mismatch), theme))
+                this.child(ui::label_value("Version", div().text_color(theme.orange).child(mismatch), theme))
             })
-            .child(ui::label_value("shared tabs", div().child(format!("{tabs}")), theme))
-            .child(ui::label_value("system", div().child(system(&device.os).to_string()), theme))
-            .child(ui::label_value("fingerprint", div().child(wire::fingerprint(&key)), theme))
-            .child(ui::label_value("paired", div().child(age(device.paired)), theme))
-            .child(ui::section("also reach it at", theme))
-            .child(div().px(px(16.0)).child(self.reach.clone()))
+            .child(ui::label_value("Shared tabs", div().child(format!("{tabs}")), theme))
+            .child(ui::label_value("System", div().child(system(&device.os).to_string()), theme))
+            .child(ui::label_value("Fingerprint", div().child(wire::fingerprint(&key)), theme))
+            .child(ui::label_value("Paired", div().child(age(device.paired)), theme))
+            .child(self.keep_awake(key, theme, cx))
+            .child(ui::section("Also reach it at", theme))
+            .child(div().px(px(16.0)).pt(px(12.0)).child(self.reach.clone()))
             .child(ui::hint(
                 "For networks where the phone does not find it by itself, such as a VPN. Nucli also remembers the addresses that worked.",
                 theme,
             ))
             .when(!device.addresses.is_empty(), |this| {
-                this.child(ui::hint(format!("worked before: {}", device.addresses.join(", ")), theme))
+                this.child(ui::hint(format!("Worked before: {}", device.addresses.join(", ")), theme))
             })
-            .child(ui::section("this computer", theme))
+            .child(ui::section("This computer", theme))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
                     .px(px(16.0))
+                    .pt(px(12.0))
                     .pb(px(24.0))
                     .when(online, |this| {
-                        this.child(ui::secondary("disconnect", format!("{} disconnect", icons::DISCONNECT), theme).on_click(cx.listener(
+                        this.child(ui::secondary("disconnect", icons::DISCONNECT, "Disconnect", theme).on_click(cx.listener(
                             move |home, _, _, cx| home.link.update(cx, |link, cx| link.disconnect(&key, cx)),
                         )))
                     })
@@ -103,7 +106,7 @@ impl Home {
                             .border_color(theme.red)
                             .text_color(if forgetting { theme.background } else { theme.red })
                             .when(forgetting, |this| this.bg(theme.red))
-                            .child(format!("{} {}", icons::TRASH, if forgetting { "tap again to forget" } else { "forget" }))
+                            .child(format!("{} {}", icons::TRASH, if forgetting { "Tap again to forget" } else { "Forget this computer" }))
                             .on_click(cx.listener(move |home, _, window, cx| {
                                 if home.forgetting == Some(key) {
                                     home.link.update(cx, |link, cx| link.forget(&key, cx));
@@ -114,7 +117,7 @@ impl Home {
                                 }
                             })),
                     )
-                    .child(div().text_size(px(ui::SMALL)).text_color(theme.faint).child(
+                    .child(div().text_size(ui::small()).text_color(theme.faint).child(
                         "Forgetting removes the pairing on both sides when the computer is online. Pair again to reconnect.",
                     )),
             );
@@ -125,6 +128,48 @@ impl Home {
             .flex_col()
             .child(header)
             .child(ui::scroll("device", &self.scroll).child(body))
+            .into_any_element()
+    }
+
+    pub fn keep_awake(&self, key: Key, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let online = self.link.read(cx).online.get(&key).filter(|online| !online.outbox.is_closed());
+        let on = online.and_then(|online| online.catalog.keep_awake);
+        let request = online.and_then(|online| online.catalog.keep_awake_request());
+        let state = match (online.is_some(), on, request.is_some()) {
+            (_, Some(true), true) => "On",
+            (_, Some(false), true) => "Off",
+            (_, Some(true), false) => "On · View only",
+            (_, Some(false), false) => "Off · View only",
+            (true, None, _) => "Unavailable",
+            (false, None, _) => "Offline",
+        };
+        ui::row("keep-awake", theme)
+            .child(match on {
+                Some(true) => ui::mark(icons::COFFEE, theme.accent),
+                _ => ui::mark(icons::COFFEE_OUTLINE, theme.faint),
+            })
+            .child(div().flex_1().child("Keep awake"))
+            .child(state)
+            .when_some(request, |this, request| {
+                this.on_click(cx.listener(move |home, _, _, cx| {
+                    if home.link.read(cx).online.get(&key).is_none_or(|online| {
+                        online.outbox.is_closed() || online.catalog.keep_awake_request().as_ref() != Some(&request)
+                    }) {
+                        return;
+                    }
+                    home.notice = None;
+                    home.fetch(
+                        key,
+                        request.clone(),
+                        move |home, response| {
+                            if let Response::Failed { reason } = response {
+                                home.notice = Some(reason);
+                            }
+                        },
+                        cx,
+                    );
+                }))
+            })
             .into_any_element()
     }
 }

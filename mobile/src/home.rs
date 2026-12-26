@@ -1,106 +1,127 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnimationExt, AnyElement, AppContext, Autocapitalize, BackGestureEvent, BackGesturePhase, Context, Entity,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render, ScrollHandle, Styled,
-    Task, TextInputAction, Window, div, point, px,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Pixels, Render, ScrollHandle,
+    Styled, Task, TextInputAction, Window, div, point, px, rems,
 };
 use nucli_core::fonts::FAMILY;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
+use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{Request, Response};
-use nucli_core::uplink::wire::Key;
+use nucli_core::uplink::wire::{self, Key};
 
+use crate::agents::asking;
+use crate::board::Lane;
 use crate::field::{Field, FieldEvent};
 use crate::link::Link;
 use crate::menus::Clip;
 use crate::mirror::Mirror;
-use crate::sheet::Sheet;
+use crate::nucleus::nucleus_of;
+use crate::pages::{Page, Travel};
+use crate::sheet::{Gone, Sheet};
 use crate::{prefs, ui};
 
 const TOAST: Duration = Duration::from_secs(4);
+const PARALLAX: f32 = 0.28;
+const DIM: f32 = 0.35;
 
 #[derive(Clone, PartialEq)]
 pub enum Screen {
     Welcome,
-    Computers,
-    Computer(Key),
-    Workspace { key: Key, workspace: String },
+    Main,
     Project { key: Key, project: String },
     Folders { key: Key, workspace: String },
     File { key: Key, project: String, path: String },
     Diff { key: Key, project: String, path: String, commit: Option<String> },
     Commit { key: Key, project: String, hash: String },
+    History { key: Key, workspace: String },
+    Idea { key: Key, workspace: String, idea: String },
+    Tab { key: Key, tab: String },
     Pair,
     Device(Key),
     Settings,
-    Terminal,
-    Nucleus { key: Key, workspace: String },
+    Find,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Section {
-    Projects,
+    Nucleus,
+    Board,
+    #[default]
     Agents,
-    History,
+    Projects,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub enum Panel {
+    #[default]
+    Tabs,
     Files,
     Changes,
     Log,
 }
 
-pub struct Drawer {
+#[derive(Default)]
+pub struct Pane {
     pub panel: Panel,
     pub folder: String,
     pub data: Option<Response>,
-    pub slide: bool,
-    pub fade: bool,
 }
 
 pub struct Home {
     pub link: Entity<Link>,
+    pub page_id: usize,
+    pub page_ids: usize,
     pub screen: Screen,
-    history: Vec<Screen>,
+    pub history: Vec<Page>,
+    pub leaving: Option<Page>,
+    pub travel: Option<Travel>,
+    pub swipe: f32,
+    pub place: Option<(Key, String)>,
     pub section: Section,
-    pub mirror: Option<Entity<Mirror>>,
-    pub notes: bool,
+    pub section_scrolls: [ScrollHandle; 4],
+    pub lane: Lane,
+    pub mirrors: HashMap<(Key, String), Entity<Mirror>>,
+    pub answered: HashMap<(Key, String), Instant>,
+    pub raw: std::collections::HashSet<(Key, String)>,
     pub idea_details: std::collections::HashSet<String>,
     pub address: Entity<Field>,
     pub name: Entity<Field>,
     pub reach: Entity<Field>,
     pub forgetting: Option<Key>,
     pub shown: Instant,
+    pub start_in: Option<String>,
     pub scanning: Option<String>,
     pub conversations: Option<Response>,
     pub folders: Option<Response>,
     pub view: Option<Response>,
     pub page: Option<crate::page_view::Page>,
     pub heading: Option<String>,
-    pub drawer: Option<Drawer>,
+    pub pane: Pane,
     pub notice: Option<String>,
     pub busy: Option<&'static str>,
     pub scroll: ScrollHandle,
-    pub drawer_scroll: ScrollHandle,
-    pub drawer_focus: FocusHandle,
     pub sheet: Option<Sheet>,
+    pub gone: Option<Gone>,
+    pub pulled: f32,
     pub review_sheet: Option<crate::review::Target>,
     pub review_diff: Option<(crate::review::Target, bool)>,
     pub sheet_focus: FocusHandle,
     pub input: Entity<Field>,
+    pub find: Entity<Field>,
     pub message: Entity<Field>,
     pub talk: Entity<Field>,
     pub clip: Option<Clip>,
     pub toast: Option<(String, Instant)>,
     focus: FocusHandle,
     ticker: Option<Task<()>>,
-    moves: usize,
-    shift: f32,
-    swipe: f32,
+    pub moves: usize,
     pub slide: Option<crate::swipe::Slide>,
 }
 
@@ -111,15 +132,14 @@ impl Home {
             if let Some(key) = paired
                 && home.screen == Screen::Pair
             {
-                home.history = vec![Screen::Computers];
-                home.screen = Screen::Computer(key);
-                home.moved(true);
+                home.place = Some((key, String::new()));
+                home.home(Section::Agents, window, cx);
             }
             if let Some((key, tab)) = opened {
                 home.open(key, tab, window, cx);
             }
             home.sync_review(window, cx);
-            home.follow_nucleus(cx);
+            home.follow(cx);
             cx.notify();
         })
         .detach();
@@ -127,13 +147,15 @@ impl Home {
         let field = |placeholder, capitalize, action, cx: &mut Context<Self>| {
             cx.new(|cx| Field::new(placeholder, capitalize, action, cx))
         };
-        let address = field("computer name or address", Autocapitalize::None, TextInputAction::Go, cx);
-        let name = field("this phone's name", Autocapitalize::Words, TextInputAction::Done, cx);
-        let reach = field("names or addresses, comma separated", Autocapitalize::None, TextInputAction::Done, cx);
+        let address = field("Computer name or address", Autocapitalize::None, TextInputAction::Go, cx);
+        let name = field("This phone's name", Autocapitalize::Words, TextInputAction::Done, cx);
+        let reach = field("Names or addresses, comma separated", Autocapitalize::None, TextInputAction::Done, cx);
         let input = field("", Autocapitalize::None, TextInputAction::Done, cx);
-        let message = field("commit message", Autocapitalize::Sentences, TextInputAction::Done, cx);
-        let talk = field("message", Autocapitalize::Sentences, TextInputAction::Send, cx);
+        let message = field("Commit message", Autocapitalize::Sentences, TextInputAction::Done, cx);
+        let talk = field("Message", Autocapitalize::Sentences, TextInputAction::Send, cx);
+        let find = field("Find a tab, project or workspace", Autocapitalize::None, TextInputAction::Search, cx);
         talk.update(cx, |field, _| field.wrap = true);
+        cx.observe(&find, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&talk, window, |home, _, _: &FieldEvent, window, cx| home.send_chat(window, cx)).detach();
         cx.subscribe_in(&input, window, |home, _, _: &FieldEvent, window, cx| home.answer(window, cx)).detach();
         cx.subscribe(&message, |home, _, _: &FieldEvent, cx| home.commit_staged(cx)).detach();
@@ -154,38 +176,50 @@ impl Home {
         })
         .detach();
         let prefs = prefs::get(cx).clone();
-        let screen = if prefs.onboarded { Screen::Computers } else { Screen::Welcome };
+        let screen = if prefs.onboarded { Screen::Main } else { Screen::Welcome };
+        let place = wire::decode_key(&prefs.computer).map(|key| (key, prefs.workspace.clone()));
         name.update(cx, |field, cx| field.set(prefs.name.clone(), cx));
         Home {
             link,
+            page_id: 0,
+            page_ids: 0,
             screen,
             history: Vec::new(),
-            section: Section::Projects,
-            mirror: None,
-            notes: false,
+            leaving: None,
+            travel: None,
+            swipe: 0.0,
+            place,
+            section: prefs.section,
+            section_scrolls: Default::default(),
+            lane: Lane::default(),
+            mirrors: HashMap::new(),
+            answered: HashMap::new(),
+            raw: Default::default(),
             idea_details: Default::default(),
             address,
             name,
             reach,
             forgetting: None,
             shown: Instant::now(),
+            start_in: None,
             scanning: None,
             conversations: None,
             folders: None,
             view: None,
             page: None,
             heading: None,
-            drawer: None,
+            pane: Pane::default(),
             notice: None,
             busy: None,
             scroll: ScrollHandle::new(),
-            drawer_scroll: ScrollHandle::new(),
-            drawer_focus: cx.focus_handle(),
             sheet: None,
+            gone: None,
+            pulled: 0.0,
             review_sheet: None,
             review_diff: None,
             sheet_focus: cx.focus_handle(),
             input,
+            find,
             message,
             talk,
             clip: None,
@@ -193,8 +227,6 @@ impl Home {
             focus: cx.focus_handle(),
             ticker: None,
             moves: 0,
-            shift: 0.0,
-            swipe: 0.0,
             slide: None,
         }
     }
@@ -207,61 +239,28 @@ impl Home {
         cx: &mut Context<Self>,
     ) {
         let receiver = self.link.update(cx, |link, cx| link.ask(key, request, cx));
+        let page = self.page_id;
         cx.spawn(async move |this, cx| {
             let response = receiver.await.unwrap_or(Response::Failed { reason: "No answer.".into() });
             let _ = this.update(cx, |home, cx| {
-                apply(home, response);
+                home.on_page(page, |home| apply(home, response));
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let screen = self.screen.clone();
-        let current = move |home: &Home| home.screen == screen;
+    pub fn load(&mut self, cx: &mut Context<Self>) {
         match self.screen.clone() {
-            Screen::Workspace { key, .. } if self.section == Section::History => {
-                self.conversations = None;
-                self.fetch(
-                    key,
-                    Request::History,
-                    move |home, response| {
-                        if current(home) {
-                            home.conversations = Some(response);
-                        }
-                    },
-                    cx,
-                );
+            Screen::History { key, .. } => {
+                self.fetch(key, Request::History, |home, response| home.conversations = Some(response), cx)
             }
-            Screen::Folders { key, .. } => {
-                self.folders = None;
-                self.fetch(
-                    key,
-                    Request::Folders { path: String::new() },
-                    |home, response| home.folders = Some(response),
-                    cx,
-                );
-            }
+            Screen::Folders { key, .. } => self.browse(key, String::new(), cx),
             Screen::File { key, project, path } => {
-                self.view = None;
-                self.page = None;
-                self.fetch(
-                    key,
-                    Request::File { project, path },
-                    move |home, response| {
-                        if current(home) {
-                            home.view = Some(response);
-                        }
-                    },
-                    cx,
-                );
+                self.fetch(key, Request::File { project, path }, |home, response| home.view = Some(response), cx)
             }
             Screen::Diff { key, project, path, commit } => {
-                let moves = self.moves;
-                let current = move |home: &Home| current(home) && home.moves == moves;
-                self.view = None;
-                self.page = None;
+                let page = self.page_id;
                 let whole = commit.is_none().then(|| Request::File { project: project.clone(), path: path.clone() });
                 let diff = self.link.update(cx, |link, cx| link.ask(key, Request::Diff { project, path, commit }, cx));
                 cx.spawn(async move |this, cx| {
@@ -275,7 +274,7 @@ impl Home {
                         }
                     }
                     let _ = this.update(cx, |home, cx| {
-                        if current(home) {
+                        home.on_page(page, |home| {
                             if home.review_diff.as_ref().is_some_and(|(_, untracked)| *untracked)
                                 && let Response::Diff { lines } = &mut response
                             {
@@ -286,33 +285,17 @@ impl Home {
                                 }
                             }
                             home.view = Some(response);
-                            cx.notify();
-                        }
+                        });
+                        cx.notify();
                     });
                 })
                 .detach();
             }
             Screen::Commit { key, project, hash } => {
-                self.view = None;
-                self.fetch(
-                    key,
-                    Request::Commit { project, hash },
-                    move |home, response| {
-                        if current(home) {
-                            home.view = Some(response);
-                        }
-                    },
-                    cx,
-                );
+                self.fetch(key, Request::Commit { project, hash }, |home, response| home.view = Some(response), cx)
             }
             _ => {}
         }
-    }
-
-    pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.section = section;
-        self.load(cx);
-        cx.notify();
     }
 
     pub fn browse(&mut self, key: Key, path: String, cx: &mut Context<Self>) {
@@ -321,11 +304,10 @@ impl Home {
         cx.notify();
     }
 
-    pub fn open_drawer(&mut self, key: Key, project: String, panel: Panel, folder: String, cx: &mut Context<Self>) {
-        let slide = self.drawer.as_ref().is_none_or(|drawer| drawer.slide);
-        self.drawer = Some(Drawer { panel, folder: folder.clone(), data: None, slide, fade: true });
-        self.drawer_scroll.set_offset(point(px(0.0), px(0.0)));
+    pub fn load_pane(&mut self, key: Key, project: String, cx: &mut Context<Self>) {
+        let (panel, folder) = (self.pane.panel, self.pane.folder.clone());
         let request = match panel {
+            Panel::Tabs => return,
             Panel::Files => Request::Files { project, folder: folder.clone() },
             Panel::Changes => Request::Changes { project },
             Panel::Log => Request::Log { project },
@@ -334,102 +316,32 @@ impl Home {
             key,
             request,
             move |home, response| {
-                if let Some(drawer) = &mut home.drawer
-                    && drawer.panel == panel
-                    && drawer.folder == folder
-                {
-                    drawer.data = Some(response);
+                if home.pane.panel == panel && home.pane.folder == folder {
+                    home.pane.data = Some(response);
                 }
             },
             cx,
         );
-        cx.notify();
     }
 
-    pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-        window.blur(cx);
-        if let Screen::Device(key) = &screen {
-            let manual = self.link.read(cx).device(key).map(|device| device.manual.join(", ")).unwrap_or_default();
-            self.reach.update(cx, |field, cx| field.set(manual, cx));
+    pub fn refresh_pane(&mut self, cx: &mut Context<Self>) {
+        if let Screen::Project { key, project } = self.screen.clone() {
+            self.load_pane(key, project, cx);
         }
-        if screen == Screen::Pair {
-            self.link.update(cx, |link, _| link.note = None);
-            self.scanning = None;
-        }
-        if matches!(screen, Screen::Workspace { .. }) {
-            self.section = Section::Projects;
-        }
-        if matches!(screen, Screen::Nucleus { .. }) {
-            self.notes = false;
-        }
-        if !matches!(screen, Screen::File { .. } | Screen::Diff { .. } | Screen::Commit { .. }) {
-            self.drawer = None;
-        } else if let Some(drawer) = &mut self.drawer {
-            drawer.slide = false;
-            drawer.fade = false;
-        }
-        self.forgetting = None;
-        self.notice = None;
-        self.busy = None;
-        self.slide = None;
-        self.review_diff = None;
-        self.history.push(std::mem::replace(&mut self.screen, screen));
-        self.moved(true);
-        self.shown = Instant::now();
-        self.load(cx);
-        self.follow_nucleus(cx);
-        cx.notify();
     }
 
-    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.blur(cx);
-        if self.sheet.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.drawer.is_some() && matches!(self.screen, Screen::Project { .. }) {
-            self.drawer = None;
-            cx.notify();
-            return;
-        }
-        if let Some((key, tab)) = self.subagent_shown(cx) {
-            self.link.update(cx, |link, cx| {
-                link.show_agent(key, &tab, None);
-                cx.notify();
-            });
-            return;
-        }
-        if matches!(self.screen, Screen::Terminal | Screen::Nucleus { .. }) {
-            self.mirror_tab(None, cx);
-        }
-        if self.screen == Screen::Pair {
-            self.link.update(cx, |link, cx| link.cancel(cx));
-        }
-        self.forgetting = None;
-        self.notice = None;
-        self.busy = None;
-        self.slide = None;
-        self.review_diff = None;
-        self.screen = self.history.pop().unwrap_or(Screen::Computers);
-        if self.screen == Screen::Terminal && self.mirror.is_none() {
-            self.screen = self.history.pop().unwrap_or(Screen::Computers);
-        }
-        self.follow_nucleus(cx);
-        self.moved(false);
-        cx.notify();
-    }
-
-    fn subagent_shown(&self, cx: &Context<Self>) -> Option<(Key, String)> {
-        let shown = matches!(self.screen, Screen::Terminal | Screen::Nucleus { .. });
-        let mirror = self.mirror.as_ref().filter(|_| shown)?.read(cx);
+    pub fn subagent_shown(&self, cx: &Context<Self>) -> Option<(Key, String)> {
+        let mirror = self.mirror(cx)?;
+        let mirror = mirror.read(cx);
         let chat = self.link.read(cx).chats.get(&(mirror.key, mirror.tab.clone()))?;
         chat.agent.as_ref().map(|_| (mirror.key, mirror.tab.clone()))
     }
 
     fn chatting(&self, cx: &Context<Self>) -> bool {
-        self.mirror.as_ref().is_some_and(|mirror| {
+        self.mirror(cx).is_some_and(|mirror| {
             let mirror = mirror.read(cx);
-            self.link.read(cx).chat_capable(&mirror.key, &mirror.tab)
+            !self.raw.contains(&(mirror.key, mirror.tab.clone()))
+                && self.link.read(cx).chat_capable(&mirror.key, &mirror.tab)
         })
     }
 
@@ -440,44 +352,64 @@ impl Home {
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         prefs::update(cx, |prefs| prefs.onboarded = true);
         self.history.clear();
-        self.screen = Screen::Computers;
+        self.screen = Screen::Main;
         self.go(Screen::Pair, window, cx);
     }
 
-    pub fn mirror_tab(&mut self, target: Option<(Key, String)>, cx: &mut Context<Self>) {
-        let current = self.mirror.as_ref().map(|mirror| {
-            let mirror = mirror.read(cx);
-            (mirror.key, mirror.tab.clone())
-        });
-        if current == target {
-            return;
-        }
-        if let Some((key, tab)) = current {
-            self.mirror = None;
-            self.link.update(cx, |link, _| link.unwatch(key, &tab));
-        }
-        if let Some((key, tab)) = target {
-            let link = self.link.clone();
-            let mirror = cx.new(|cx| Mirror::new(link, key, tab, cx));
-            cx.observe(&mirror, |_, _, cx| cx.notify()).detach();
-            self.mirror = Some(mirror);
+    fn target(&self, screen: &Screen, cx: &Context<Self>) -> Option<(Key, String)> {
+        match screen {
+            Screen::Tab { key, tab } => Some((*key, tab.clone())),
+            Screen::Main if self.shown_section(cx) == Section::Nucleus => {
+                let (key, workspace) = self.here(cx)?;
+                let online = self.link.read(cx).online.get(&key)?;
+                let tab = nucleus_of(&online.catalog, &workspace)?.tab.as_ref()?;
+                Some((key, tab.id.clone()))
+            }
+            _ => None,
         }
     }
 
-    pub fn open(&mut self, key: Key, tab: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.mirror_tab(Some((key, tab)), cx);
-        if let Some(mirror) = self.mirror.clone() {
-            if window.last_input_was_keyboard() {
-                mirror.update(cx, |mirror, cx| mirror.focus(window, cx));
-            } else {
-                window.blur(cx);
+    pub fn mirror(&self, cx: &Context<Self>) -> Option<Entity<Mirror>> {
+        self.mirrors.get(&self.target(&self.screen, cx)?).cloned()
+    }
+
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        let screens = [Some(&self.screen), self.history.last().map(|page| &page.screen)];
+        let leaving = self.leaving.as_ref().map(|page| &page.screen);
+        let read: Vec<_> =
+            screens.into_iter().chain([leaving]).flatten().filter_map(|screen| self.target(screen, cx)).collect();
+        let mut needed = read.clone();
+        for (key, online) in &self.link.read(cx).online {
+            needed.extend(asking(&online.catalog).map(|tab| (*key, tab.id.clone())));
+        }
+        let gone: Vec<_> = self.mirrors.keys().filter(|target| !needed.contains(target)).cloned().collect();
+        for (key, tab) in gone {
+            self.mirrors.remove(&(key, tab.clone()));
+            self.answered.remove(&(key, tab.clone()));
+            self.link.update(cx, |link, _| link.unwatch(key, &tab));
+        }
+        for (key, tab) in needed {
+            if self.mirrors.contains_key(&(key, tab.clone())) {
+                continue;
             }
+            let link = self.link.clone();
+            let mirror = cx.new(|cx| Mirror::new(link, key, tab.clone(), cx));
+            cx.observe(&mirror, |_, _, cx| cx.notify()).detach();
+            self.mirrors.insert((key, tab), mirror);
         }
-        if self.screen != Screen::Terminal {
-            self.history.push(std::mem::replace(&mut self.screen, Screen::Terminal));
-            self.moved(true);
+        self.link.update(cx, |link, _| link.read_tabs(read));
+    }
+
+    pub fn open(&mut self, key: Key, tab: String, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = Screen::Tab { key, tab };
+        if self.screen == screen {
+            return;
         }
-        cx.notify();
+        let keyboard = window.last_input_was_keyboard();
+        self.go(screen, window, cx);
+        if let Some(mirror) = self.mirror(cx).filter(|_| keyboard) {
+            mirror.update(cx, |mirror, cx| mirror.focus(window, cx));
+        }
     }
 
     pub fn new_tab(&mut self, key: Key, project: &str, workspace: &str, agent: bool, cx: &mut Context<Self>) {
@@ -547,10 +479,9 @@ impl Home {
             move |home, response| match response {
                 Response::Failed { reason } => home.notice = Some(reason),
                 _ => {
-                    home.screen = home.history.pop().unwrap_or(Screen::Computers);
-                    home.history.push(home.screen.clone());
                     home.screen = Screen::Project { key, project };
-                    home.moved(true);
+                    home.pane = Pane::default();
+                    home.scroll.set_offset(point(px(0.0), px(0.0)));
                 }
             },
             cx,
@@ -563,10 +494,12 @@ impl Home {
         self.link.update(cx, |link, cx| link.connect_address(&address, cx));
     }
 
-    pub fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == Screen::Welcome {
+            self.screen = Screen::Main;
+        }
         if self.screen != Screen::Pair {
-            self.history.push(std::mem::replace(&mut self.screen, Screen::Pair));
-            self.moved(true);
+            self.go(Screen::Pair, window, cx);
         }
         prefs::update(cx, |prefs| prefs.onboarded = true);
         self.pair_with_link(url, cx);
@@ -592,12 +525,6 @@ impl Home {
         );
     }
 
-    fn moved(&mut self, forward: bool) {
-        self.scroll.set_offset(point(px(0.0), px(0.0)));
-        self.moves += 1;
-        self.shift = if forward { ui::SHIFT } else { -ui::SHIFT };
-    }
-
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let plain = !modifiers.modified();
@@ -615,21 +542,18 @@ impl Home {
     }
 
     fn swiped(&mut self, event: &BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.swipe = if event.phase == BackGesturePhase::Progressed { event.progress } else { 0.0 };
-        if event.phase == BackGesturePhase::Committed {
-            self.back(window, cx);
+        let moves = self.sheet.is_none() && !self.history.is_empty() && self.subagent_shown(cx).is_none();
+        match event.phase {
+            BackGesturePhase::Committed => self.back(window, cx),
+            BackGesturePhase::Cancelled if self.swipe > 0.0 => self.stay(),
+            BackGesturePhase::Progressed if moves => self.swipe = event.progress.clamp(0.0, 1.0),
+            _ => {}
         }
         cx.notify();
     }
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = if self.sheet.is_some() {
-            Some(self.sheet_focus.clone())
-        } else if self.drawer.is_some() && matches!(self.screen, Screen::Project { .. }) {
-            Some(self.drawer_focus.clone())
-        } else {
-            None
-        };
+        let scope = self.sheet.is_some().then(|| self.sheet_focus.clone());
         for _ in 0..256 {
             if forward {
                 window.focus_next(cx);
@@ -675,7 +599,7 @@ impl Home {
 
     pub fn control(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let mirror = self.mirror.clone();
+        let mirror = self.mirror(cx);
         match command {
             "open" => {
                 let found = self.link.read(cx).online.iter().find_map(|(key, online)| {
@@ -687,27 +611,48 @@ impl Home {
                 }
             }
             "back" => self.back(window, cx),
+            "swipe" => {
+                self.swipe = rest.parse().unwrap_or(0.0);
+                cx.notify();
+            }
             "start" => self.start(window, cx),
             "computer" => {
                 if let Some(key) = self.computer_named(rest, cx) {
-                    self.go(Screen::Computer(key), window, cx);
+                    self.go(Screen::Device(key), window, cx);
+                }
+            }
+            "places" => self.show(Sheet::Places, cx),
+            "create" => self.show_create(None, cx),
+            "find" => {
+                self.go(Screen::Find, window, cx);
+                self.find.update(cx, |field, cx| field.set(rest, cx));
+            }
+            "settings" => self.go(Screen::Settings, window, cx),
+            "history" => {
+                if let Some((key, workspace)) = self.here(cx) {
+                    self.go(Screen::History { key, workspace }, window, cx);
                 }
             }
             "section" => {
                 let section = match rest {
+                    "nucleus" => Section::Nucleus,
+                    "board" => Section::Board,
                     "agents" => Section::Agents,
-                    "history" => Section::History,
                     _ => Section::Projects,
                 };
-                self.set_section(section, cx);
+                self.home(section, window, cx);
+            }
+            "lane" => {
+                self.lane = Lane::ALL.into_iter().find(|lane| lane.title() == rest).unwrap_or_default();
+                cx.notify();
             }
             "workspace" => {
-                if let Screen::Computer(key) = self.screen {
-                    self.go(Screen::Workspace { key, workspace: rest.to_string() }, window, cx);
+                if let Some((key, _)) = self.here(cx) {
+                    self.visit(key, rest.to_string(), window, cx);
                 }
             }
             "project" => {
-                if let Screen::Computer(key) | Screen::Workspace { key, .. } = self.screen.clone() {
+                if let Some((key, _)) = self.here(cx) {
                     let path = self.link.read(cx).online.get(&key).and_then(|online| {
                         online
                             .catalog
@@ -721,14 +666,15 @@ impl Home {
                     }
                 }
             }
-            "drawer" => {
+            "panel" => {
                 if let Screen::Project { key, project } = self.screen.clone() {
                     let panel = match rest {
                         "changes" => Panel::Changes,
                         "history" => Panel::Log,
+                        "tabs" => Panel::Tabs,
                         _ => Panel::Files,
                     };
-                    self.open_drawer(key, project, panel, String::new(), cx);
+                    self.open_pane(key, project, panel, String::new(), cx);
                 }
             }
             "file" | "diff" | "commit" => {
@@ -752,7 +698,7 @@ impl Home {
                 }
             }
             "resume" => {
-                if let Screen::Workspace { key, .. } = self.screen.clone()
+                if let Screen::History { key, .. } = self.screen.clone()
                     && let Some(Response::History { conversations }) = &self.conversations
                     && let Some(item) = conversations.iter().find(|item| item.title.contains(rest))
                 {
@@ -789,17 +735,9 @@ impl Home {
                     .detach();
                 }
             }
-            "new" => match self.screen.clone() {
-                Screen::Project { key, project } => self.new_tab(key, &project, "", rest != "shell", cx),
-                Screen::Workspace { key, workspace } => self.new_tab(key, "", &workspace, rest != "shell", cx),
-                _ => {}
-            },
-            "nucleus" => match self.screen.clone() {
-                Screen::Workspace { key, workspace } => self.go(Screen::Nucleus { key, workspace }, window, cx),
-                Screen::Nucleus { .. } => {
-                    self.notes = rest == "notes";
-                    cx.notify();
-                }
+            "new" => match (self.screen.clone(), self.here(cx)) {
+                (Screen::Project { key, project }, _) => self.new_tab(key, &project, "", rest != "shell", cx),
+                (_, Some((key, workspace))) => self.new_tab(key, "", &workspace, rest != "shell", cx),
                 _ => {}
             },
             "say" if matches!(self.sheet, Some(Sheet::Ask { .. })) => {
@@ -855,26 +793,17 @@ impl Render for Home {
             cx.set_reduce_motion(still);
         }
         let theme = ui::theme(window, cx);
-        let (shift, swipe) = (self.shift, self.swipe);
-        let insets = window.insets().effective();
+        window.set_rem_size(px(prefs::get(cx).ui_font_size));
         let animated = match &self.screen {
             Screen::Welcome => self.shown.elapsed() < Duration::from_secs(3),
             Screen::Pair => true,
-            Screen::Workspace { .. } if self.section == Section::History => self.conversations.is_none(),
-            Screen::Folders { .. } => self.folders.is_none(),
-            Screen::File { .. } | Screen::Diff { .. } | Screen::Commit { .. } => self.view.is_none(),
-            Screen::Project { .. } | Screen::Workspace { .. } => {
-                self.any_working(cx)
-                    || self.busy.is_some()
-                    || self.drawer.as_ref().is_some_and(|drawer| drawer.data.is_none())
-            }
-            Screen::Terminal => self.any_working(cx) || self.sending(cx),
-            Screen::Nucleus { .. } => self.any_working(cx) || self.sending(cx) || self.nucleus_live(cx),
+            Screen::Tab { .. } => self.any_working(cx) || self.sending(cx),
+            Screen::Main => self.any_working(cx) || self.sending(cx) || self.nucleus_live(cx),
             _ => self.any_working(cx),
         };
         let moving = self.link.read(cx).transfers.values().next().map(|transfer| {
             let more = self.link.read(cx).transfers.len().saturating_sub(1);
-            let verb = if transfer.upload { "uploading" } else { "downloading" };
+            let verb = if transfer.upload { "Uploading" } else { "Downloading" };
             let share = if !transfer.upload && transfer.size > 0 {
                 format!(" {}%", transfer.done * 100 / transfer.size)
             } else {
@@ -889,82 +818,143 @@ impl Render for Home {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let body: AnyElement = match self.screen.clone() {
-            Screen::Welcome => self.welcome(&theme, cx),
-            Screen::Computers => self.computers(&theme, cx),
-            Screen::Computer(key) => self.computer(key, &theme, cx),
-            Screen::Workspace { key, workspace } => self.workspace(key, &workspace, &theme, cx),
-            Screen::Project { key, project } => self.project(key, &project, &theme, cx),
-            Screen::Folders { key, workspace } => self.folders_screen(key, &workspace, &theme, cx),
-            Screen::File { path, .. } => self.file(&path, &theme, cx),
-            Screen::Diff { path, commit, .. } => self.diff(&path, commit, &theme, cx),
-            Screen::Commit { key, project, hash } => self.commit(key, &project, &hash, &theme, cx),
-            Screen::Pair => self.pair(&theme, cx),
-            Screen::Device(key) => self.device(key, &theme, cx),
-            Screen::Settings => self.settings(&theme, cx),
-            Screen::Terminal => match self.mirror.clone() {
-                Some(mirror) if self.chatting(cx) => self.chat_screen(mirror, &theme, window, cx),
-                Some(mirror) => self.terminal(mirror, &theme, window, cx),
-                None => self.computers(&theme, cx),
-            },
-            Screen::Nucleus { key, workspace } => self.nucleus_screen(key, &workspace, &theme, window, cx),
-        };
+        let insets = window.insets();
+        let edges = insets.effective();
+        let bottom = insets.safe_area.bottom;
+        let (body, bar) = self.stage(&theme, window, cx);
+        let above = if bar { px(ui::BAR) + bottom } else { edges.bottom };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .pt(insets.top)
-            .pb(insets.bottom)
-            .pl(insets.left)
-            .pr(insets.right)
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(FAMILY)
-            .text_size(px(prefs::get(cx).ui_font_size))
+            .text_size(rems(1.0))
+            .line_height(rems(1.36))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .relative()
-            .when(!self.history.is_empty() || self.sheet.is_some() || self.drawer.is_some(), |this| {
+            .when(!self.history.is_empty() || self.sheet.is_some() || self.subagent_shown(cx).is_some(), |this| {
                 this.on_back_gesture(cx.listener(Self::swiped))
             })
             .capture_any_mouse_down(cx.listener(Self::tapped_outside))
             .child(ui::taps())
-            .child(
-                div().flex_1().min_h_0().flex().flex_col().relative().left(window.viewport_size().width * swipe).child(
-                    div().flex_1().min_h_0().flex().flex_col().child(body).with_animation(
-                        ("screen", self.moves),
-                        ui::motion(),
-                        move |this, delta| this.opacity(delta).relative().left(px((1.0 - delta) * shift)),
-                    ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().relative().overflow_hidden().child(body))
+            .when(bar, |this| this.child(self.bottom_bar(&theme, bottom, cx)))
             .children(toast.map(|text| {
                 div()
                     .absolute()
-                    .left(insets.left + px(16.0))
-                    .right(insets.right + px(16.0))
-                    .bottom(insets.bottom + px(16.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .bg(theme.surface)
+                    .left(edges.left + px(12.0))
+                    .right(edges.right + px(12.0))
+                    .bottom(above.max(edges.bottom) + px(12.0))
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .bg(theme.elevated)
                     .border_1()
                     .border_color(theme.border)
-                    .text_size(px(ui::SMALL))
+                    .text_size(ui::small())
                     .child(spinner::cover())
                     .child(spinner::text(text))
                     .with_animation(("toast", self.moves), ui::motion(), |this, delta| this.opacity(delta))
             }))
-            .children(self.sheet_view(&theme, cx).map(|sheet| {
+            .children(self.sheet_layer(&theme, window, cx))
+    }
+}
+
+impl Home {
+    fn barred(&self, cx: &Context<Self>) -> bool {
+        matches!(self.screen, Screen::Main | Screen::Project { .. }) && !self.link.read(cx).devices.is_empty()
+    }
+
+    fn stage(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, bool) {
+        let Some(at) = self.position(cx) else {
+            return (self.page_view(false, theme, window, cx), self.barred(cx));
+        };
+        window.request_animation_frame();
+        let width = Home::width(window);
+        let front = self.barred(cx);
+        let (mut page, leaving) = match self.leaving.take() {
+            Some(page) => (page, true),
+            None => match self.history.pop() {
+                Some(page) => (page, false),
+                None => return (self.page_view(false, theme, window, cx), front),
+            },
+        };
+        self.swap(&mut page);
+        let shared = front && self.barred(cx);
+        let other = self.page_view(!shared, theme, window, cx);
+        self.swap(&mut page);
+        let own = self.page_view(!shared, theme, window, cx);
+        if leaving {
+            self.leaving = Some(page);
+        } else {
+            self.history.push(page);
+        }
+        let (under, over) = if leaving { (own, other) } else { (other, own) };
+        let place = |view: AnyElement, left: Pixels| {
+            div().absolute().top_0().left(left).w(width).h_full().overflow_hidden().child(view)
+        };
+        let dim = gpui::black().opacity(DIM * (1.0 - at));
+        let stage = div()
+            .size_full()
+            .child(place(under, width * (PARALLAX * (at - 1.0))))
+            .child(div().absolute().inset_0().occlude().bg(dim))
+            .child(place(over, width * at).border_l_1().border_color(theme.border));
+        (stage.into_any_element(), shared)
+    }
+
+    fn page_view(&mut self, bar: bool, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let insets = window.insets();
+        let (edges, bottom) = (insets.effective(), insets.safe_area.bottom);
+        let barred = self.barred(cx);
+        let below = if barred { (edges.bottom - px(ui::BAR) - bottom).max(px(0.0)) } else { edges.bottom };
+        let body = self.screen_view(theme, window, cx);
+        div()
+            .id(("page", self.page_id))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .pt(insets.top)
-                    .pb(insets.bottom)
-                    .pl(insets.left)
-                    .pr(insets.right)
+                    .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().flex_1().relative().child(sheet))
-            }))
+                    .pt(edges.top)
+                    .pb(below)
+                    .pl(edges.left)
+                    .pr(edges.right)
+                    .child(body),
+            )
+            .when(barred && bar, |this| this.child(self.bottom_bar(theme, bottom, cx)))
+            .into_any_element()
+    }
+
+    fn screen_view(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.screen.clone() {
+            Screen::Welcome => self.welcome(theme, cx),
+            Screen::Main => self.main(theme, window, cx),
+            Screen::Project { key, project } => self.project(key, &project, theme, cx),
+            Screen::Folders { key, workspace } => self.folders_screen(key, &workspace, theme, cx),
+            Screen::File { path, .. } => self.file(&path, theme, cx),
+            Screen::Diff { path, commit, .. } => self.diff(&path, commit, theme, cx),
+            Screen::Commit { key, project, hash } => self.commit(key, &project, &hash, theme, cx),
+            Screen::History { key, workspace } => self.conversations_screen(key, &workspace, theme, cx),
+            Screen::Idea { key, workspace, idea } => self.idea_screen(key, &workspace, &idea, theme, cx),
+            Screen::Pair => self.pair(theme, cx),
+            Screen::Device(key) => self.device(key, theme, cx),
+            Screen::Settings => self.settings(theme, cx),
+            Screen::Find => self.find_screen(theme, cx),
+            Screen::Tab { key, tab } => match self.mirror(cx) {
+                Some(mirror) if self.chatting(cx) => self.chat_screen(mirror, theme, window, cx),
+                Some(mirror) => self.terminal(mirror, theme, window, cx),
+                None => {
+                    let header = self.tab_header(key, &tab, theme, cx);
+                    div().flex_1().flex().flex_col().child(header).into_any_element()
+                }
+            },
+        }
     }
 }

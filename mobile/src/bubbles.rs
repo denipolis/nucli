@@ -6,10 +6,10 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement,
     ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage,
-    StyledText, UnderlineStyle, Window, div, img, px,
+    StyledText, UnderlineStyle, Window, div, img, px, rems,
 };
 use nucli_core::icons;
-use nucli_core::markdown::{Block, block, image_label, image_tags, marked, quoted};
+use nucli_core::markdown::{Block, alignments, block, cells, image_label, image_tags, marked, quoted};
 use nucli_core::react;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
@@ -24,6 +24,7 @@ pub type Media<'a> = dyn Fn(bool, String, String, String) -> AnyElement + 'a;
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 const PICTURE: f32 = 220.0;
+const CELL: usize = 24;
 const TRIM: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', ',', ';', '!', '?', '*'];
 
 pub fn label(link: &ChatLink) -> String {
@@ -168,7 +169,8 @@ pub fn markdown(
     let mut body = div().flex().flex_col().gap(px(2.0)).min_w_0();
     let mut code: Option<(&str, char, usize, Vec<String>)> = None;
     let mut count = 0;
-    for (index, line) in text.lines().enumerate() {
+    let mut rest = text.lines().enumerate().peekable();
+    while let Some((index, line)) = rest.next() {
         let id = SharedString::from(format!("{id}-{index}"));
         if let Some((opening, marker, length, lines)) = code.as_mut() {
             if nucli_core::viz::closing_fence(line, *marker, *length) {
@@ -213,8 +215,15 @@ pub fn markdown(
             body = body.child(div().h(px(6.0)));
             continue;
         }
-        if line.trim_start().starts_with('|') {
-            body = body.child(div().text_color(theme.muted).whitespace_nowrap().child(line.trim().to_string()));
+        if line.trim_start().starts_with('|')
+            && let Some(aligns) = rest.peek().and_then(|(_, next)| alignments(next))
+        {
+            rest.next();
+            let mut rows = vec![cells(line)];
+            while let Some((_, row)) = rest.next_if(|(_, row)| row.trim_start().starts_with('|')) {
+                rows.push(cells(row));
+            }
+            body = body.child(table(id, &rows, &aligns, links, theme, open));
             continue;
         }
         let row = match block(line) {
@@ -247,6 +256,51 @@ pub fn markdown(
     body
 }
 
+fn table(
+    id: SharedString,
+    rows: &[Vec<String>],
+    aligns: &[(bool, bool)],
+    links: &HashMap<String, ChatLink>,
+    theme: &Theme,
+    open: &Open,
+) -> AnyElement {
+    let widths: Vec<usize> = (0..aligns.len())
+        .map(|column| {
+            let texts = rows.iter().filter_map(|cells| cells.get(column));
+            texts.map(|text| marked(text).0.chars().count()).max().unwrap_or(0).clamp(1, CELL)
+        })
+        .collect();
+    let body = rows.iter().enumerate().map(|(row, cells)| {
+        div()
+            .flex()
+            .when(row == 0, |this| this.font_weight(FontWeight::BOLD))
+            .when(row > 0, |this| this.border_t_1().border_color(theme.border))
+            .children(widths.iter().zip(aligns).enumerate().map(|(column, (width, &(left, right)))| {
+                let text = cells.get(column).map_or("", String::as_str);
+                let id = SharedString::from(format!("{id}-{row}-{column}"));
+                div()
+                    .flex()
+                    .flex_none()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .when(column > 0, |this| this.border_l_1().border_color(theme.border))
+                    .child(
+                        div()
+                            .w(rems((width + 1) as f32 * 0.6))
+                            .when(left && right, |this| this.text_center())
+                            .when(right && !left, |this| this.text_right())
+                            .child(inline(id, text, links, theme, open)),
+                    )
+            }))
+    });
+    div()
+        .id(id.clone())
+        .flex()
+        .overflow_x_scroll()
+        .child(div().flex().flex_col().flex_none().border_1().border_color(theme.border).children(body))
+        .into_any_element()
+}
+
 fn code_block(lines: Vec<String>, theme: &Theme) -> Div {
     div()
         .flex()
@@ -256,7 +310,7 @@ fn code_block(lines: Vec<String>, theme: &Theme) -> Div {
         .bg(theme.background)
         .border_1()
         .border_color(theme.border)
-        .text_size(px(ui::SMALL))
+        .text_size(ui::small())
         .children(lines.into_iter().map(|line| {
             let color = match line.chars().next() {
                 Some('+') => theme.green,
@@ -357,7 +411,7 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
             .text_color(theme.muted)
             .child(div().flex_none().child(glyph))
             .child(div().flex_1().min_w_0().truncate().child(task.label.clone()))
-            .child(div().flex_none().text_size(px(ui::SMALL)).text_color(theme.faint).child(status));
+            .child(div().flex_none().text_size(ui::small()).text_color(theme.faint).child(status));
         if task.kind == ChatTaskKind::Agent && !task.id.is_empty() {
             let (agent, id) = (look.agent.clone(), task.id.clone());
             return row
@@ -413,7 +467,7 @@ pub fn bubble(index: usize, shown: &Shown, latest: bool, look: &Look) -> AnyElem
                         .px(px(8.0))
                         .py(px(4.0))
                         .bg(theme.surface)
-                        .text_size(px(ui::SMALL))
+                        .text_size(ui::small())
                         .text_color(theme.muted)
                         .children(message.output.lines().take(80).map(|line| div().child(line.to_string())))
                 });

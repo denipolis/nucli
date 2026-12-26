@@ -44,6 +44,7 @@ pub struct Link {
     watched: HashMap<(Key, String), Sender<Feed>>,
     pub chats: HashMap<(Key, String), Chat>,
     chatting: HashSet<(Key, String)>,
+    reading: HashSet<(Key, String)>,
     pub joining: bool,
     pub note: Option<String>,
     pub check: Option<(String, String)>,
@@ -82,6 +83,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         watched: HashMap::new(),
         chats: HashMap::new(),
         chatting: HashSet::new(),
+        reading: HashSet::new(),
         joining: false,
         note: None,
         check: None,
@@ -270,6 +272,19 @@ impl Link {
         }
     }
 
+    pub fn retry(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if let Some(dialing) = self.dialing.get_mut(key) {
+            dialing.next = Instant::now();
+            dialing.backoff = Duration::from_secs(2);
+        }
+        self.dial();
+        cx.notify();
+    }
+
+    pub fn is_dialing(&self, key: &Key) -> bool {
+        self.shared.is_dialing(key)
+    }
+
     pub fn disconnect(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(online) = self.online.remove(key) {
             online.outbox.close();
@@ -324,7 +339,20 @@ impl Link {
         if let Some(online) = self.online.get(&key) {
             send_watch(online, tab, feeds);
         }
-        self.chat_watch(key);
+    }
+
+    pub fn read_tabs(&mut self, tabs: Vec<(Key, String)>) {
+        let tabs: HashSet<_> = tabs.into_iter().collect();
+        for (key, tab) in tabs.difference(&self.reading) {
+            if let Some(online) = self.online.get(key) {
+                online.outbox.send(&Message::Seen { tab: tab.clone() });
+            }
+        }
+        let keys: HashSet<Key> = tabs.iter().map(|(key, _)| *key).collect();
+        self.reading = tabs;
+        for key in keys {
+            self.chat_watch(key);
+        }
     }
 
     pub fn chat_capable(&self, key: &Key, tab: &str) -> bool {
@@ -335,8 +363,8 @@ impl Link {
 
     fn chat_watch(&mut self, key: Key) {
         let tabs: Vec<String> = self
-            .watched
-            .keys()
+            .reading
+            .iter()
             .filter(|(watched, tab)| {
                 *watched == key && !self.chatting.contains(&(key, tab.clone())) && self.chat_capable(&key, tab)
             })
@@ -376,6 +404,10 @@ impl Link {
             }
             online.outbox.send(&Message::Unwatch { tab: tab.to_string() });
         }
+    }
+
+    pub fn is_read(&self, key: Key, tab: &str) -> bool {
+        self.reading.contains(&(key, tab.to_string()))
     }
 
     pub fn is_watched(&self, key: Key, tab: &str) -> bool {
@@ -530,6 +562,9 @@ impl Link {
         for ((watched_key, tab), feeds) in &self.watched {
             if *watched_key == key {
                 send_watch(&online, tab, feeds.clone());
+                if self.reading.contains(&(key, tab.clone())) {
+                    online.outbox.send(&Message::Seen { tab: tab.clone() });
+                }
             }
         }
         if let Some(previous) = self.online.insert(key, online) {
@@ -618,7 +653,7 @@ impl Link {
         let Some(catalog) = self.online.get(&key).map(|online| &online.catalog) else { return };
         let device = self.device(&key).map(|device| device.name.clone()).unwrap_or_default();
         for alert in nucli_core::uplink::protocol::alerts(previous, catalog) {
-            if self.is_watched(key, &alert.tab) && crate::alerts::active() {
+            if self.is_read(key, &alert.tab) && crate::alerts::active() {
                 continue;
             }
             let project = catalog
@@ -672,5 +707,4 @@ fn send_watch(online: &Online, tab: &str, feeds: Sender<Feed>) {
         routes.insert(tab.to_string(), feeds);
     }
     online.outbox.send(&Message::Watch { tab: tab.to_string() });
-    online.outbox.send(&Message::Seen { tab: tab.to_string() });
 }

@@ -21,19 +21,13 @@ use nucli_core::working::{Working, tool_phrase};
 use crate::bubbles::{self, Look};
 use crate::chat::Shown;
 use crate::home::{Home, Screen};
-use crate::mirror::{Grid, Mirror};
+use crate::mirror::Mirror;
+use crate::question::{self, Question};
 use crate::sheet::{self, Item, Sheet};
 use crate::ui;
 
-const FOOTERS: [&str; 6] = ["to confirm", "to cancel", "to close", "to select", "to navigate", "ctrl+c cancel"];
-const CARD_KEYS: [(&str, &str); 4] = [("up", "↑"), ("down", "↓"), ("enter", icons::KEY_ENTER), ("escape", "esc")];
-
-pub fn asked(grid: &Grid) -> Option<(usize, usize)> {
-    let lines = &grid.lines;
-    strip::strip(lines, grid.cursor)
-        .filter(|(top, last)| strip::dialog(lines, *top, *last))
-        .or_else(|| strip::frame(lines).filter(|(top, bottom)| strip::dialog(lines, *top, *bottom)))
-}
+const CARD_KEYS: [(&str, &str); 6] =
+    [("up", "↑"), ("down", "↓"), ("space", "space"), ("tab", "tab"), ("enter", icons::KEY_ENTER), ("escape", "esc")];
 
 pub fn place(projects: &[RemoteProject], path: &str) -> Option<(String, String)> {
     projects
@@ -93,7 +87,7 @@ fn mode_menu(key: Key, tab: &str, cycle: &[String], now: &str) -> Sheet {
             home.tab_act(key, &tab, TabAction::Mode { mode: mode.clone() }, cx)
         })
     };
-    Sheet::Menu { title: "mode".into(), items: modes::choices(cycle, now).into_iter().map(item).collect() }
+    Sheet::Menu { title: "Permission mode".into(), items: modes::choices(cycle, now).into_iter().map(item).collect() }
 }
 
 impl Home {
@@ -133,12 +127,12 @@ impl Home {
             )
         };
         let running = remote.as_ref().is_some_and(|remote| remote.running);
-        let card = asked(&grid).filter(|_| running);
-        let idle = remote.as_ref().is_some_and(|remote| remote.activity == Activity::Idle) && card.is_none();
+        let question = question::read(&grid).filter(|_| running);
+        let idle = remote.as_ref().is_some_and(|remote| remote.activity == Activity::Idle) && question.is_none();
         let (state, unsent) = self.link.update(cx, |link, _| {
             let chat = link.chats.entry((key, tab.clone())).or_default();
-            let back = chat.stuck(idle).map(|text| (text, "not delivered"));
-            let back = back.or_else(|| Some((chat.stopped(idle, &grid.lines)?, "stopped unanswered")));
+            let back = chat.stuck(idle).map(|text| (text, "Not delivered"));
+            let back = back.or_else(|| Some((chat.stopped(idle, &grid.lines)?, "Stopped before an answer")));
             (chat.list(), back)
         });
         self.link.update(cx, |link, _| link.tell_waiting(key, &tab));
@@ -148,7 +142,7 @@ impl Home {
                 let rest = field.value();
                 field.set(joined(&text, &rest), cx)
             });
-            self.say(format!("{why}: back in the input"));
+            self.say(format!("{why}. The message is back in the input."));
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
         let agent = remote.as_ref().and_then(|remote| remote.agent.as_deref());
@@ -183,7 +177,7 @@ impl Home {
             ui::row("main-chat", theme)
                 .min_h(px(36.0))
                 .py(px(4.0))
-                .text_size(px(ui::SMALL))
+                .text_size(ui::small())
                 .child(div().flex_none().text_color(theme.accent).child(icons::CHEVRON_LEFT))
                 .child(div().flex_none().text_color(theme.faint).child(icons::AGENT))
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -206,7 +200,7 @@ impl Home {
                 .gap(px(8.0))
                 .px(px(12.0))
                 .py(px(4.0))
-                .text_size(px(ui::SMALL))
+                .text_size(ui::small())
                 .text_color(theme.muted)
                 .child(div().flex_none().text_color(color).child(spinner::spinner()))
                 .map(|this| match retry {
@@ -222,13 +216,13 @@ impl Home {
                         .children(line.numbers.map(|numbers| div().flex_none().text_color(theme.faint).child(numbers))),
                 })
                 .when(control, |this| {
-                    this.child(ui::key("stop", icons::STOP, theme).text_color(theme.red).on_click(cx.listener(
-                        |home, _, _, cx| {
-                            if let Some(mirror) = &home.mirror {
+                    this.child(ui::key("stop", icons::STOP, theme).my(px(-6.0)).text_color(theme.red).on_click(
+                        cx.listener(|home, _, _, cx| {
+                            if let Some(mirror) = home.mirror(cx) {
                                 mirror.update(cx, |mirror, cx| mirror.write(b"\x1b", cx));
                             }
-                        },
-                    )))
+                        }),
+                    ))
                 })
         });
         let subagent_rows = subagents.into_iter().map(|subagent| {
@@ -237,7 +231,7 @@ impl Home {
                 .min_h(px(32.0))
                 .py(px(4.0))
                 .gap(px(8.0))
-                .text_size(px(ui::SMALL))
+                .text_size(ui::small())
                 .child(div().flex_none().text_color(theme.accent).child(spinner::spinner()))
                 .child(div().flex_none().child(subagent.description.clone()))
                 .child(
@@ -265,7 +259,7 @@ impl Home {
             .child(messages)
             .children(subagent_rows)
             .children(working_line)
-            .children(card.map(|(top, last)| self.card(&grid, top, last, control, theme, cx)))
+            .children(question.map(|question| self.asks(key, &tab, &question, control, theme, cx)))
             .when(control && remote.is_some(), |this| this.child(self.composer(key, &tab, remote.as_ref(), theme, cx)))
     }
 
@@ -364,110 +358,60 @@ impl Home {
         .into_any_element()
     }
 
-    fn card(&self, grid: &Grid, top: usize, last: usize, control: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let lines = &grid.lines;
-        let options = strip::options(lines, top, last);
-        let (current, rows) = options.unwrap_or((usize::MAX, Vec::new()));
-        let end = rows.last().copied().unwrap_or(usize::MAX);
-        let indent = (top..=last)
-            .filter(|&row| !lines[row].trim().is_empty() && !strip::is_rule(&lines[row]))
-            .filter_map(|row| lines[row].chars().position(|character| !character.is_whitespace()))
-            .min()
-            .unwrap_or(0);
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .mx(px(10.0))
-            .mb(px(8.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .border_1()
-            .border_color(theme.orange)
-            .bg(theme.surface);
-        let mut gap = true;
-        for row in top..=last {
-            let line = &lines[row];
-            let footer = row > end && FOOTERS.iter().any(|hint| line.to_lowercase().contains(hint));
-            if strip::is_rule(line) || footer {
-                continue;
-            }
-            if line.trim().is_empty() {
-                if !gap {
-                    card = card.child(div().h(px(6.0)));
-                }
-                gap = true;
-                continue;
-            }
-            gap = false;
-            if rows.contains(&row) {
-                let selected = row == current;
-                let application = grid.application;
-                card = card.child(
-                    div()
-                        .id(SharedString::from(format!("card-option-{row}")))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .when(selected, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                        .active(|style| style.bg(theme.hover))
-                        .child(strip::label(line))
-                        .when(control, |this| {
-                            this.on_click(cx.listener(move |home, _, _, cx| {
-                                let Some(mirror) = home.mirror.clone() else { return };
-                                let lines = mirror.read(cx).screen().lines;
-                                if let Some(bytes) = strip::choose(&lines, top, last, row, application) {
-                                    mirror.update(cx, |mirror, cx| mirror.write(&bytes, cx));
-                                }
-                            }))
-                        }),
-                );
-                continue;
-            }
-            let text: String = line.trim_end().chars().skip(indent).collect();
-            let color = match text.trim_start().chars().next() {
-                Some('+') => theme.green,
-                Some('-') => theme.red,
-                _ if rows.first().is_some_and(|first| row > *first) => theme.muted,
-                _ => theme.text,
-            };
-            card = card.child(div().text_color(color).child(text));
-        }
+    fn asks(
+        &self,
+        key: Key,
+        tab: &str,
+        question: &Question,
+        control: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let bare = question.choices.is_empty() || question.choices.iter().any(|choice| choice.checked.is_some());
+        let view = self.question_view(key, tab, question, None, theme, cx).pt(px(11.0));
         let keys = CARD_KEYS.into_iter().map(|(name, label)| {
-            ui::key(SharedString::from(format!("card-{name}")), label, theme).on_click(cx.listener(
+            ui::key(SharedString::from(format!("card-{name}")), label, theme).flex_1().on_click(cx.listener(
                 move |home, _, _, cx| {
-                    if let Some(mirror) = &home.mirror {
+                    if let Some(mirror) = home.mirror(cx) {
                         mirror.update(cx, |mirror, cx| mirror.press(name, cx));
                     }
                 },
             ))
         });
-        card.when(control, |this| {
-            this.child(div().flex().gap(px(4.0)).pt(px(4.0)).border_t_1().border_color(theme.border).children(keys))
-        })
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .max_h(gpui::relative(0.6))
+            .border_t_1()
+            .border_color(theme.orange)
+            .bg(theme.surface)
+            .child(div().id("asks").min_h_0().overflow_y_scroll().child(view))
+            .when(control && bare, |this| {
+                this.child(div().flex().flex_none().border_t_1().border_color(theme.border).children(keys))
+            })
     }
 
     fn composer(&self, key: Key, tab: &str, remote: Option<&RemoteTab>, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (attach_tab, paste_tab) = (tab.to_string(), tab.to_string());
+        let attach_tab = tab.to_string();
         let running = remote.is_some_and(|remote| remote.running);
         let mode = remote.filter(|_| running).and_then(|remote| self.mode_chip(key, remote, theme, cx));
+        let ready = !self.talk.read(cx).value().trim().is_empty();
         let row = div()
             .flex()
             .flex_none()
             .items_end()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .when(running, |this| {
                 this.child(
-                    ui::key("attach", icons::ADD, theme)
+                    ui::button("attach", icons::ADD, theme)
                         .on_click(cx.listener(move |home, _, _, cx| home.attach_menu(key, &attach_tab, cx))),
-                )
-                .child(
-                    ui::key("paste", icons::PASTE, theme)
-                        .on_click(cx.listener(move |home, _, _, cx| home.paste_into_chat(key, &paste_tab, cx))),
                 )
             })
             .child(div().flex_1().min_w_0().child(self.talk.clone()))
             .child(
-                ui::key("send", icons::SEND, theme)
+                ui::button("send", icons::SEND, theme)
+                    .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
                     .on_click(cx.listener(|home, _, window, cx| home.send_chat(window, cx))),
             );
         div()
@@ -489,14 +433,14 @@ impl Home {
         let tab = remote.id.clone();
         let chip = ui::key("mode", format!("{now} {}", icons::CHEVRON_DOWN), theme)
             .h(px(32.0))
-            .text_size(px(ui::SMALL))
+            .text_size(ui::small())
             .text_color(modes::color(&now, theme))
             .on_click(cx.listener(move |home, _, _, cx| home.show(mode_menu(key, &tab, &cycle, &now), cx)));
         Some(div().flex().child(chip))
     }
 
     pub fn send_chat(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(mirror) = self.mirror.clone() else { return };
+        let Some(mirror) = self.mirror(cx) else { return };
         let (key, tab) = {
             let mirror = mirror.read(cx);
             (mirror.key, mirror.tab.clone())
@@ -510,7 +454,7 @@ impl Home {
         let agent = remote.and_then(|remote| remote.agent.clone()).unwrap_or_default();
         let running = remote.map(|remote| remote.running);
         let pending = link.chats.get(&(key, tab.clone())).is_some_and(|chat| !chat.sent.is_empty());
-        if let (Screen::Nucleus { workspace, .. }, Some(false)) = (self.screen.clone(), running) {
+        if let (Screen::Main, Some((_, workspace)), Some(false)) = (&self.screen, self.here(cx), running) {
             let action = NucleusAction::Restart { fresh: false, prompt: Some(text) };
             self.nucleus_act(key, &workspace, action, cx);
             self.talk.update(cx, |field, cx| field.set("", cx));
@@ -522,7 +466,7 @@ impl Home {
             None => return self.say("The computer is offline."),
         }
         let rest = mirror.update(cx, |mirror, cx| {
-            let free = !pending && asked(&mirror.screen()).is_none();
+            let free = !pending && crate::question::read(&mirror.screen()).is_none();
             let draft = mirror.draft(&agent).filter(|_| free);
             let rest = match (draft, prompt::aside(&agent)) {
                 (Some(_), Some(Aside::Key(key))) => {
@@ -575,23 +519,13 @@ impl Home {
     }
 
     fn attach_menu(&mut self, key: Key, tab: &str, cx: &mut Context<Self>) {
-        #[cfg(target_os = "ios")]
-        {
-            let (key, tab) = (key, tab.to_string());
-            self.sheet = Some(Sheet::Menu {
-                title: "attach".into(),
-                items: vec![
-                    sheet::action("photo library", {
-                        let (key, tab) = (key.clone(), tab.clone());
-                        move |home, _, cx| home.pick_attachments(key, &tab, true, cx)
-                    }),
-                    sheet::action("files", move |home, _, cx| home.pick_attachments(key, &tab, false, cx)),
-                ],
-            });
-            cx.notify();
-        }
-        #[cfg(not(target_os = "ios"))]
-        self.pick_attachments(key, tab, false, cx);
+        let (photos, files, paste) = (tab.to_string(), tab.to_string(), tab.to_string());
+        let items = vec![
+            sheet::action("Photo library", move |home, _, cx| home.pick_attachments(key, &photos, true, cx)),
+            sheet::action("Files", move |home, _, cx| home.pick_attachments(key, &files, false, cx)),
+            sheet::action("Paste", move |home, _, cx| home.paste_into_chat(key, &paste, cx)),
+        ];
+        self.show(Sheet::Menu { title: "Attach".into(), items }, cx);
     }
 
     fn pick_attachments(&mut self, key: Key, tab: &str, gallery: bool, cx: &mut Context<Self>) {

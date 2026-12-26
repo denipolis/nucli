@@ -99,7 +99,7 @@ impl Render for Field {
             .relative()
             .flex()
             .items_center()
-            .when(!self.wrap, |this| this.h(px(ui::ROW)))
+            .when(!self.wrap, |this| this.h(px(ui::ROW - 4.0)))
             .when(self.wrap, |this| this.items_end().min_h(px(40.0)).py(px(8.0)))
             .px(px(12.0))
             .border_1()

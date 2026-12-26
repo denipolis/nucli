@@ -26,7 +26,7 @@ fn join(path: &str, name: &str) -> String {
 
 impl Home {
     pub fn folders_screen(&mut self, key: Key, workspace: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let header = self.back_bar("add project", theme, cx);
+        let header = self.back_bar("Add a project", theme, cx);
         let (path, folders) = match &self.folders {
             Some(Response::Folders { path, folders }) => (Some(path.clone()), folders.clone()),
             _ => (None, Vec::new()),
@@ -42,7 +42,7 @@ impl Home {
             if let Some(up) = parent(&path) {
                 list = list.child(
                     ui::row("folder-up", theme)
-                        .child(div().flex_none().w(px(18.0)).text_color(theme.muted).child(icons::CHEVRON_UP))
+                        .child(ui::mark(icons::CHEVRON_UP, theme.muted))
                         .child(div().text_color(theme.muted).child(".."))
                         .on_click(cx.listener(move |home, _, _, cx| home.browse(key, up.clone(), cx))),
                 );
@@ -54,7 +54,7 @@ impl Home {
                 let target = join(&path, &name);
                 list = list.child(
                     ui::row(SharedString::from(format!("folder:{name}")), theme)
-                        .child(div().flex_none().w(px(18.0)).text_color(theme.accent).child(icons::FOLDER))
+                        .child(ui::mark(icons::FOLDER, theme.accent))
                         .child(div().flex_1().min_w_0().truncate().child(name))
                         .child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_RIGHT))
                         .on_click(cx.listener(move |home, _, _, cx| home.browse(key, target.clone(), cx))),
@@ -71,12 +71,12 @@ impl Home {
             .border_t_1()
             .border_color(theme.border);
         if let Some(notice) = &self.notice {
-            footer = footer.child(div().text_size(px(ui::SMALL)).text_color(theme.yellow).child(notice.clone()));
+            footer = footer.child(div().text_size(ui::small()).text_color(theme.yellow).child(notice.clone()));
         }
         if let Some(path) = path {
             let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
             let workspace = workspace.to_string();
-            footer = footer.child(ui::primary("add-folder", format!("{} add {name}", icons::ADD), theme).on_click(
+            footer = footer.child(ui::primary("add-folder", icons::ADD, format!("Add {name}"), theme).on_click(
                 cx.listener(move |home, _, window, cx| home.add_project(key, &workspace, path.clone(), window, cx)),
             ));
         }

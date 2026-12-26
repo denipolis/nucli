@@ -1,30 +1,22 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnimationExt, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, div, px, relative,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px,
 };
 use nucli_core::icons;
-use nucli_core::spinner;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{Action, Response};
+use nucli_core::uplink::protocol::{Action, Catalog, RemoteChange, RemoteCommit, RemoteEntry, Response};
 use nucli_core::uplink::wire::Key;
 
-use crate::board::project_name;
+use crate::agents::project_name;
 use crate::device::age;
-use crate::home::{Drawer, Home, Panel, Screen};
+use crate::home::{Home, Pane, Panel, Screen};
 use crate::menus::delete_entry;
 use crate::sheet::Sheet;
-use crate::ui;
+use crate::{haptic, ui};
 
-const PANELS: [(&str, &str); 3] = [(icons::FILES, "files"), (icons::CHANGES, "changes"), (icons::HISTORY, "history")];
-
-fn panel_index(panel: Panel) -> usize {
-    match panel {
-        Panel::Files => 0,
-        Panel::Changes => 1,
-        Panel::Log => 2,
-    }
-}
+const PANELS: [(Panel, &str); 4] =
+    [(Panel::Tabs, "Tabs"), (Panel::Files, "Files"), (Panel::Changes, "Changes"), (Panel::Log, "Commits")];
 
 pub fn status_color(status: &str, theme: &Theme) -> gpui::Hsla {
     match status {
@@ -34,6 +26,11 @@ pub fn status_color(status: &str, theme: &Theme) -> gpui::Hsla {
     }
 }
 
+fn short(path: &str) -> String {
+    let inside = ["/Users/", "/home/"].iter().find_map(|root| path.strip_prefix(root)?.split_once('/'));
+    inside.map_or_else(|| path.to_string(), |(_, rest)| format!("~/{rest}"))
+}
+
 impl Home {
     pub fn project(&mut self, key: Key, project: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let link = self.link.read(cx);
@@ -41,42 +38,84 @@ impl Home {
         let catalog = link.online.get(&key).map(|online| online.catalog.clone());
         let offline = catalog.is_none();
         let catalog = catalog.unwrap_or_default();
-        let scratch = catalog.projects.iter().any(|item| item.path == project && item.name.is_empty());
-        let name = if scratch { "home".to_string() } else { project_name(&catalog, project) };
-        let mut header = self.back_bar(name, theme, cx);
-        if !scratch {
-            for (index, (glyph, label)) in PANELS.into_iter().enumerate() {
-                let panel = [Panel::Files, Panel::Changes, Panel::Log][index];
-                let path = project.to_string();
-                header = header.child(ui::button(SharedString::from(format!("open-{label}")), glyph, theme).on_click(
-                    cx.listener(move |home, _, _, cx| home.open_drawer(key, path.clone(), panel, String::new(), cx)),
-                ));
-            }
+        let remote = catalog.projects.iter().find(|item| item.path == project);
+        let scratch = remote.is_some_and(|item| item.name.is_empty());
+        let name = if scratch { "Without a project".to_string() } else { project_name(&catalog, project) };
+        let folder = self.pane.folder.clone();
+        let deep = !folder.is_empty();
+        let (title, detail) = if deep {
+            (folder.rsplit('/').next().unwrap_or(&folder).to_string(), format!("{name}/{folder}"))
+        } else {
+            (name, short(project))
+        };
+        let (root, held) = (project.to_string(), folder.clone());
+        let header = ui::bar(theme)
+            .child(
+                ui::button("back", icons::CHEVRON_LEFT, theme)
+                    .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
+            )
+            .child(ui::headline(title, detail, theme))
+            .when(control && !deep, |this| {
+                let root = root.clone();
+                this.child(
+                    ui::button("create", icons::ADD, theme)
+                        .on_click(cx.listener(move |home, _, _, cx| home.show_create(Some(root.clone()), cx))),
+                )
+            })
+            .when(control && !scratch, |this| {
+                this.child(ui::button("more", icons::ELLIPSIS, theme).on_click(cx.listener(move |home, _, _, cx| {
+                    let sheet = if held.is_empty() {
+                        home.project_menu(key, &root, cx)
+                    } else {
+                        home.folder_menu(key, &root, &held)
+                    };
+                    home.show(sheet, cx)
+                })))
+            });
+        let running = catalog.tabs.iter().filter(|tab| tab.project == project).count();
+        let mut segments = ui::segments(theme);
+        for (panel, label) in PANELS {
+            let path = project.to_string();
+            let count = if panel == Panel::Tabs { running } else { 0 };
+            segments = segments.child(ui::segment(label, label, count, panel == self.pane.panel, theme).on_click(
+                cx.listener(move |home, _, _, cx| {
+                    haptic::select();
+                    home.open_pane(key, path.clone(), panel, String::new(), cx)
+                }),
+            ));
         }
-        let mut list = div().flex().flex_col().when(!scratch && !project.is_empty(), |this| {
-            this.child(ui::hint(project.to_string(), theme).text_color(theme.faint))
-        });
+        let mut list = div().flex().flex_col().pb(px(24.0)).children(self.notice_row(theme));
         if offline {
-            list = list.child(ui::hint("The computer is offline.", theme));
+            list = list.child(ui::empty(icons::DISCONNECT, "The computer is offline", "", theme));
+        } else {
+            list = list.child(match &self.pane.data {
+                _ if self.pane.panel == Panel::Tabs => self.tabs_pane(key, project, &catalog, control, theme, cx),
+                None => self.loading(theme),
+                Some(Response::Failed { reason }) => div().child(ui::hint(reason.clone(), theme).py(px(24.0))),
+                Some(Response::Files { entries }) => self.files_pane(key, project, entries, control, theme, cx),
+                Some(Response::Changes { branch, changes }) => {
+                    self.changes_pane(key, project, branch, changes, control, theme, cx)
+                }
+                Some(Response::Log { commits }) => self.log_pane(key, project, commits, control, theme, cx),
+                Some(_) => div(),
+            });
         }
-        list = list.children(self.notice_row(theme));
-        if control && !offline {
-            list = list.children(self.launch_rows(key, project, "", theme, cx));
-        }
-        for tab in catalog.tabs.iter().filter(|tab| tab.project == project) {
-            let detail = [tab.branch.clone(), tab.notice.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            list = list.child(self.tab_row(key, tab, detail, theme, cx));
-        }
-        let drawer = self.drawer.as_ref().map(|drawer| self.drawer_view(key, project, drawer, theme, cx));
+        let staged = match &self.pane.data {
+            Some(Response::Changes { changes, .. }) if self.pane.panel == Panel::Changes => {
+                changes.iter().filter(|change| change.staged).count()
+            }
+            _ => 0,
+        };
+        let commit = (control && staged > 0).then(|| self.commit_box(staged, theme, cx));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .relative()
             .child(header)
+            .when(!scratch && !deep, |this| this.child(segments))
             .child(ui::scroll("project", &self.scroll).child(list))
-            .children(drawer)
+            .children(commit)
             .into_any_element()
     }
 
@@ -85,323 +124,258 @@ impl Home {
         Some(div().px(px(16.0)).py(px(8.0)).text_color(theme.yellow).child(notice.clone()))
     }
 
-    pub fn launch_rows(
+    fn tabs_pane(
         &self,
         key: Key,
         project: &str,
-        workspace: &str,
+        catalog: &Catalog,
+        control: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        [(true, icons::ADD, "new agent"), (false, icons::TERMINAL, "new shell")].map(|(agent, glyph, label)| {
-            let (path, space) = (project.to_string(), workspace.to_string());
-            ui::row(label, theme)
-                .text_color(theme.accent)
-                .child(div().flex_none().w(px(18.0)).child(glyph))
-                .child(label)
-                .on_click(cx.listener({
-                    let (path, space) = (path.clone(), space.clone());
-                    move |home, _, _, cx| home.new_tab(key, &path, &space, agent, cx)
-                }))
-                .child(ui::hold(cx.listener(move |home, _, _, cx| {
-                    let sheet = home.launcher_menu(key, &path, &space, agent, cx);
-                    home.show(sheet, cx)
-                })))
-        })
+    ) -> Div {
+        let tabs: Vec<_> = catalog.tabs.iter().filter(|tab| tab.project == project).collect();
+        let mut list = div().flex().flex_col();
+        if tabs.is_empty() {
+            let path = project.to_string();
+            let empty =
+                ui::empty(icons::AGENT, "Nothing runs here", "Agents and shells of this project show here.", theme);
+            return list.child(empty.when(control, |this| {
+                this.child(
+                    ui::primary("first-tab", icons::ADD, "New tab", theme)
+                        .mt(px(16.0))
+                        .w(px(200.0))
+                        .on_click(cx.listener(move |home, _, _, cx| home.show_create(Some(path.clone()), cx))),
+                )
+            }));
+        }
+        for tab in tabs {
+            let detail = [tab.branch.clone(), tab.notice.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            list = list.child(self.tab_row(key, tab, detail, theme, cx));
+        }
+        list
     }
 
-    fn drawer_view(&self, key: Key, project: &str, drawer: &Drawer, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut tabs =
-            div().flex().flex_none().gap(px(2.0)).px(px(10.0)).py(px(6.0)).border_b_1().border_color(theme.border);
-        for (index, tab) in ui::tabs(PANELS, panel_index(drawer.panel), theme).into_iter().enumerate() {
-            let panel = [Panel::Files, Panel::Changes, Panel::Log][index];
-            let path = project.to_string();
-            tabs = tabs.child(tab.on_click(
-                cx.listener(move |home, _, _, cx| home.open_drawer(key, path.clone(), panel, String::new(), cx)),
-            ));
+    fn files_pane(
+        &self,
+        key: Key,
+        project: &str,
+        entries: &[RemoteEntry],
+        control: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pane: &Pane = &self.pane;
+        let mut list = div().flex().flex_col();
+        if entries.is_empty() {
+            list = list.child(ui::empty(icons::FOLDER, "This folder is empty", "", theme));
         }
-        let control = self.link.read(cx).control(&key);
-        let header = ui::bar(theme).child(tabs.border_b_0().px(px(0.0)).flex_1()).child(
-            ui::button("close-drawer", icons::CLOSE, theme)
-                .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
+        for entry in entries {
+            let path =
+                if pane.folder.is_empty() { entry.name.clone() } else { format!("{}/{}", pane.folder, entry.name) };
+            let (glyph, color) = if entry.folder {
+                (icons::FOLDER, theme.accent)
+            } else {
+                let (glyph, color) = icons::file(&entry.name);
+                (glyph, color.color(theme.dark))
+            };
+            let (folder, root) = (entry.folder, project.to_string());
+            let held = (root.clone(), path.clone());
+            let id = SharedString::from(format!("entry:{path}"));
+            let delete = delete_entry(key, &root, &path);
+            let row = ui::row(id.clone(), theme)
+                .child(ui::mark(glyph, color))
+                .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
+                .when(folder, |this| this.child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_RIGHT)))
+                .on_click(cx.listener(move |home, _, window, cx| {
+                    if folder {
+                        home.open_folder(key, root.clone(), path.clone(), window, cx)
+                    } else {
+                        home.go(Screen::File { key, project: root.clone(), path: path.clone() }, window, cx)
+                    }
+                }))
+                .when(control, |this| {
+                    this.child(ui::hold(cx.listener(move |home, _, _, cx| {
+                        let sheet = home.entry_menu(key, &held.0, &held.1, folder);
+                        home.show(sheet, cx)
+                    })))
+                });
+            list = if control {
+                list.child(self.swipeable(id, row, "Delete", delete, theme, cx))
+            } else {
+                list.child(row)
+            };
+        }
+        if control {
+            let (root, folder) = (project.to_string(), pane.folder.clone());
+            list = list.child(
+                ui::row("folder-menu", theme)
+                    .text_color(theme.accent)
+                    .child(ui::mark(icons::ADD, theme.accent))
+                    .child("New file or folder")
+                    .on_click(cx.listener(move |home, _, _, cx| {
+                        let sheet = home.folder_menu(key, &root, &folder);
+                        home.show(sheet, cx)
+                    })),
+            );
+        }
+        list
+    }
+
+    fn commit_box(&self, staged: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_end()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(div().flex_1().min_w_0().child(self.message.clone()))
+            .child(
+                ui::primary("commit", icons::CHECK, format!("Commit {staged}"), theme)
+                    .flex_none()
+                    .on_click(cx.listener(|home, _, _, cx| home.commit_staged(cx))),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn changes_pane(
+        &self,
+        key: Key,
+        project: &str,
+        branch: &str,
+        changes: &[RemoteChange],
+        control: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let root = project.to_string();
+        let mut list = div().flex().flex_col().child(
+            ui::row("branch", theme)
+                .child(ui::mark(icons::BRANCH, theme.accent))
+                .child(div().flex_1().min_w_0().truncate().child(branch.to_string()))
+                .when(control, |this| {
+                    this.child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_DOWN))
+                        .on_click(cx.listener(move |home, _, _, cx| home.branches(key, &root, cx)))
+                }),
         );
-        let body = match &drawer.data {
-            None => self.loading(theme),
-            Some(Response::Failed { reason }) => div().child(ui::hint(reason.clone(), theme).py(px(24.0))),
-            Some(Response::Files { entries }) => {
-                let mut list = div().flex().flex_col();
-                if !drawer.folder.is_empty() {
-                    let parent =
-                        drawer.folder.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default();
-                    let path = project.to_string();
-                    list = list.child(
-                        ui::row("folder-up", theme)
-                            .child(div().flex_none().w(px(18.0)).text_color(theme.muted).child(icons::CHEVRON_UP))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.muted)
-                                    .child(drawer.folder.clone()),
-                            )
-                            .on_click(cx.listener({
-                                let path = path.clone();
-                                move |home, _, _, cx| {
-                                    home.open_drawer(key, path.clone(), Panel::Files, parent.clone(), cx)
-                                }
-                            }))
-                            .when(control, |this| {
-                                let folder = drawer.folder.clone();
-                                this.child(ui::hold(cx.listener(move |home, _, _, cx| {
-                                    let sheet = home.folder_menu(key, &path, &folder);
-                                    home.show(sheet, cx)
-                                })))
-                            }),
-                    );
-                }
-                if control {
-                    let (root, folder) = (project.to_string(), drawer.folder.clone());
-                    list = list.child(
-                        ui::row("folder-menu", theme)
-                            .text_color(theme.accent)
-                            .child(div().flex_none().w(px(18.0)).child(icons::ADD))
-                            .child("new file or folder")
-                            .on_click(cx.listener(move |home, _, _, cx| {
-                                let sheet = home.folder_menu(key, &root, &folder);
-                                home.show(sheet, cx)
-                            })),
-                    );
-                }
-                if entries.is_empty() {
-                    list = list.child(ui::hint("This folder is empty.", theme));
-                }
-                for entry in entries {
-                    let path = if drawer.folder.is_empty() {
-                        entry.name.clone()
-                    } else {
-                        format!("{}/{}", drawer.folder, entry.name)
-                    };
-                    let (glyph, color) = if entry.folder {
-                        (icons::FOLDER, theme.accent)
-                    } else {
-                        let (glyph, color) = icons::file(&entry.name);
-                        (glyph, color.color(theme.dark))
-                    };
-                    let (folder, root) = (entry.folder, project.to_string());
-                    let held = (root.clone(), path.clone());
-                    let id = SharedString::from(format!("entry:{path}"));
-                    let delete = delete_entry(key, &root, &path);
-                    let row = ui::row(id.clone(), theme)
-                        .child(div().flex_none().w(px(18.0)).text_color(color).child(glyph))
-                        .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
-                        .when(folder, |this| {
-                            this.child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_RIGHT))
-                        })
-                        .on_click(cx.listener(move |home, _, window, cx| {
-                            if folder {
-                                home.open_drawer(key, root.clone(), Panel::Files, path.clone(), cx)
-                            } else {
-                                home.go(Screen::File { key, project: root.clone(), path: path.clone() }, window, cx)
-                            }
-                        }))
-                        .when(control, |this| {
-                            this.child(ui::hold(cx.listener(move |home, _, _, cx| {
-                                let sheet = home.entry_menu(key, &held.0, &held.1, folder);
-                                home.show(sheet, cx)
-                            })))
-                        });
-                    list = if control {
-                        list.child(self.swipeable(id, row, "delete", delete, theme, cx))
-                    } else {
-                        list.child(row)
-                    };
-                }
-                list
+        if changes.is_empty() {
+            list = list.child(ui::empty(icons::CHECK, "No changes", "Everything is committed.", theme));
+        }
+        for (staged, title) in [(true, "Staged"), (false, "Changes")] {
+            let rows: Vec<_> = changes.iter().filter(|change| change.staged == staged).collect();
+            if rows.is_empty() {
+                continue;
             }
-            Some(Response::Changes { branch, changes }) => {
-                let root = project.to_string();
-                let mut list = div().flex().flex_col().child(
-                    ui::row("branch", theme)
-                        .child(div().flex_none().w(px(18.0)).text_color(theme.accent).child(icons::BRANCH))
-                        .child(div().flex_1().min_w_0().truncate().child(branch.clone()))
-                        .when(control, |this| {
-                            this.child(div().flex_none().text_color(theme.faint).child(icons::CHEVRON_RIGHT))
-                                .on_click(cx.listener(move |home, _, _, cx| home.branches(key, &root, cx)))
+            let paths: Vec<String> = rows.iter().map(|change| change.path.clone()).collect();
+            let mut heading = ui::group("", title, Some(rows.len()), theme.muted, theme);
+            if control {
+                let link = |id: SharedString, label: &'static str| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .my(px(-7.0))
+                        .py(px(7.0))
+                        .pl(px(8.0))
+                        .active(|style| style.text_color(theme.text))
+                        .child(label)
+                };
+                if !staged {
+                    let (root, paths) = (project.to_string(), paths.clone());
+                    heading = heading.child(link("discard-all".into(), "Discard").text_color(theme.red).on_click(
+                        cx.listener(move |home, _, _, cx| {
+                            let (root, paths) = (root.clone(), paths.clone());
+                            let detail = format!(
+                                "Discard changes to {}? This cannot be undone. New files go to the trash.",
+                                ui::count(paths.len(), "file")
+                            );
+                            let run = std::rc::Rc::new(
+                                move |home: &mut Home, _: &mut gpui::Window, cx: &mut Context<Home>| {
+                                    home.act(key, &root, Action::Discard { paths: paths.clone() }, cx)
+                                },
+                            );
+                            let (title, button) = ("Discard changes?".into(), "Discard".into());
+                            home.show(Sheet::Confirm { title, detail, button, run }, cx)
                         }),
+                    ));
+                }
+                let root = project.to_string();
+                let label = if staged { "Unstage all" } else { "Stage all" };
+                heading = heading.child(
+                    link(SharedString::from(format!("all-{title}")), label).text_color(theme.accent).on_click(
+                        cx.listener(move |home, _, _, cx| {
+                            haptic::press();
+                            let paths = paths.clone();
+                            let action = if staged { Action::Unstage { paths } } else { Action::Stage { paths } };
+                            home.act(key, &root, action, cx)
+                        }),
+                    ),
                 );
-                if control {
-                    list = list.child(
+            }
+            list = list.child(heading);
+            for change in rows {
+                list = list.child(self.change_row(key, project, change, None, theme, cx));
+            }
+        }
+        list
+    }
+
+    fn log_pane(
+        &self,
+        key: Key,
+        project: &str,
+        commits: &[RemoteCommit],
+        control: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut list = div().flex().flex_col();
+        if commits.is_empty() {
+            list = list.child(ui::empty(icons::COMMIT, "No commits yet", "", theme));
+        }
+        for commit in commits {
+            let short: String = commit.hash.chars().take(7).collect();
+            let (hash, root) = (commit.hash.clone(), project.to_string());
+            let refs = commit
+                .refs
+                .iter()
+                .map(|reference| reference.strip_prefix("remote: ").unwrap_or(reference))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let held = (project.to_string(), commit.clone());
+            list = list.child(
+                ui::row(SharedString::from(format!("commit:{}", commit.hash)), theme)
+                    .child(ui::mark(icons::COMMIT, theme.faint))
+                    .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(self.message.clone())
-                            .child(
-                                ui::primary("commit", format!("{} commit", icons::CHECK), theme)
-                                    .on_click(cx.listener(|home, _, _, cx| home.commit_staged(cx))),
-                            ),
-                    );
-                }
-                if changes.is_empty() {
-                    list = list.child(ui::hint("No changes.", theme).py(px(16.0)));
-                }
-                for (staged, title) in [(true, "staged"), (false, "changes")] {
-                    let rows: Vec<_> = changes.iter().filter(|change| change.staged == staged).collect();
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    let paths: Vec<String> = rows.iter().map(|change| change.path.clone()).collect();
-                    let mut section = ui::section(format!("{title} {}", rows.len()), theme);
-                    if control {
-                        let root = project.to_string();
-                        let (label, all) =
-                            if staged { ("unstage all", paths.clone()) } else { ("stage all", paths.clone()) };
-                        section = section.child(
-                            div()
-                                .id(SharedString::from(format!("all-{title}")))
-                                .text_color(theme.accent)
-                                .child(label)
-                                .on_click(cx.listener(move |home, _, _, cx| {
-                                    let paths = all.clone();
-                                    let action =
-                                        if staged { Action::Unstage { paths } } else { Action::Stage { paths } };
-                                    home.act(key, &root, action, cx)
-                                })),
-                        );
-                        if !staged {
-                            let root = project.to_string();
-                            let count = paths.len();
-                            section = section.child(
-                                div()
-                                    .id("discard-all")
-                                    .text_color(theme.red)
-                                    .child("discard")
-                                    .on_click(cx.listener(move |home, _, _, cx| {
-                                        let (root, paths) = (root.clone(), paths.clone());
-                                        home.show(
-                                            Sheet::Confirm {
-                                                title: "discard changes?".into(),
-                                                detail: format!(
-                                                    "Discard changes to {count} {}? This cannot be undone. New files go to the trash.",
-                                                    if count == 1 { "file" } else { "files" }
-                                                ),
-                                                button: "discard".into(),
-                                                run: std::rc::Rc::new(move |home, _, cx| {
-                                                    home.act(key, &root, Action::Discard { paths: paths.clone() }, cx)
-                                                }),
-                                            },
-                                            cx,
-                                        )
-                                    })),
-                            );
-                        }
-                    }
-                    list = list.child(section);
-                    for change in rows {
-                        list = list.child(self.change_row(key, project, change, None, theme, cx));
-                    }
-                }
-                list
-            }
-            Some(Response::Log { commits }) => {
-                let mut list = div().flex().flex_col();
-                if commits.is_empty() {
-                    list = list.child(ui::hint("No commits.", theme).py(px(16.0)));
-                }
-                for commit in commits {
-                    let short: String = commit.hash.chars().take(7).collect();
-                    let (hash, root) = (commit.hash.clone(), project.to_string());
-                    let refs = commit
-                        .refs
-                        .iter()
-                        .map(|reference| reference.strip_prefix("remote: ").unwrap_or(reference))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let held = (project.to_string(), commit.clone());
-                    list = list.child(
-                        ui::row(SharedString::from(format!("commit:{}", commit.hash)), theme)
-                            .child(div().flex_none().w(px(18.0)).text_color(theme.faint).child(icons::COMMIT))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .when(!refs.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(ui::SMALL))
-                                                .text_color(theme.accent)
-                                                .child(refs),
-                                        )
-                                    })
-                                    .child(div().truncate().child(commit.subject.clone()))
-                                    .child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(
-                                        format!("{short} · {} · {}", commit.author, age(commit.time.max(0) as u64)),
-                                    )),
-                            )
-                            .on_click(cx.listener(move |home, _, window, cx| {
-                                home.go(Screen::Commit { key, project: root.clone(), hash: hash.clone() }, window, cx)
-                            }))
-                            .when(control, |this| {
-                                this.child(ui::hold(cx.listener(move |home, _, _, cx| {
-                                    let sheet = home.commit_menu(key, &held.0, &held.1);
-                                    home.show(sheet, cx)
-                                })))
-                            }),
-                    );
-                }
-                list
-            }
-            Some(_) => div(),
-        };
-        let dim = theme.background;
-        let backdrop =
-            div().id("drawer-backdrop").flex_1().on_click(cx.listener(|home, _, window, cx| home.back(window, cx)));
-        let backdrop = if drawer.slide {
-            backdrop
-                .with_animation("drawer-dim", ui::motion(), move |this, delta| this.bg(dim.opacity(0.7 * delta)))
-                .into_any_element()
-        } else {
-            backdrop.bg(dim.opacity(0.7)).into_any_element()
-        };
-        let body = if drawer.fade {
-            body.with_animation(
-                SharedString::from(format!("drawer-{}-{}", panel_index(drawer.panel), drawer.folder)),
-                ui::motion(),
-                |this, delta| this.opacity(delta),
-            )
-            .into_any_element()
-        } else {
-            body.into_any_element()
-        };
-        let panel = div()
-            .track_focus(&self.drawer_focus)
-            .flex()
-            .flex_col()
-            .w(relative(0.88))
-            .h_full()
-            .bg(theme.background)
-            .border_l_1()
-            .border_color(theme.border)
-            .child(header)
-            .child(ui::scroll("drawer", &self.drawer_scroll).child(body));
-        let panel = if drawer.slide {
-            panel
-                .with_animation("drawer-slide", ui::motion(), |this, delta| {
-                    this.relative().left(relative(0.88 * (1.0 - delta)))
-                })
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        };
-        div().absolute().inset_0().flex().occlude().child(spinner::cover()).child(backdrop).child(panel)
+                            .flex_1()
+                            .min_w_0()
+                            .when(!refs.is_empty(), |this| {
+                                this.child(div().truncate().text_size(ui::small()).text_color(theme.accent).child(refs))
+                            })
+                            .child(div().truncate().child(commit.subject.clone()))
+                            .child(div().truncate().text_size(ui::small()).text_color(theme.faint).child(format!(
+                                "{short} · {} · {}",
+                                commit.author,
+                                age(commit.time.max(0) as u64)
+                            ))),
+                    )
+                    .on_click(cx.listener(move |home, _, window, cx| {
+                        home.go(Screen::Commit { key, project: root.clone(), hash: hash.clone() }, window, cx)
+                    }))
+                    .when(control, |this| {
+                        this.child(ui::hold(cx.listener(move |home, _, _, cx| {
+                            let sheet = home.commit_menu(key, &held.0, &held.1);
+                            home.show(sheet, cx)
+                        })))
+                    }),
+            );
+        }
+        list
     }
 
     pub fn change_row(
@@ -420,13 +394,7 @@ impl Home {
         let name = change.path.rsplit('/').next().unwrap_or(&change.path).to_string();
         let folder = change.path.strip_suffix(&name).unwrap_or("").trim_end_matches('/').to_string();
         ui::row(SharedString::from(format!("change:{}:{}:{}", change.staged, change.path, commit.is_some())), theme)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(18.0))
-                    .text_color(status_color(&change.status, theme))
-                    .child(change.status.clone()),
-            )
+            .child(ui::mark(change.status.clone(), status_color(&change.status, theme)))
             .child(
                 div()
                     .flex()
@@ -435,32 +403,24 @@ impl Home {
                     .min_w_0()
                     .child(div().truncate().child(name))
                     .when(!folder.is_empty(), |this| {
-                        this.child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(folder))
+                        this.child(div().truncate().text_size(ui::small()).text_color(theme.faint).child(folder))
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(6.0))
-                    .text_size(px(ui::SMALL))
-                    .when(change.added > 0, |this| {
-                        this.child(div().text_color(theme.green).child(format!("+{}", change.added)))
-                    })
-                    .when(change.removed > 0, |this| {
-                        this.child(div().text_color(theme.red).child(format!("-{}", change.removed)))
-                    }),
-            )
+            .child(ui::diff(change.added, change.removed, theme))
             .when(control && held.2.is_none(), |this| {
                 this.child(
                     div()
                         .id(SharedString::from(format!("quick:{}:{}", quick.2, quick.1)))
                         .flex_none()
-                        .w(px(28.0))
+                        .size(px(44.0))
+                        .mr(px(-12.0))
                         .flex()
+                        .items_center()
                         .justify_center()
+                        .text_size(ui::large())
                         .text_color(theme.accent)
-                        .child(if quick.2 { "−" } else { "+" })
+                        .active(|style| style.bg(theme.selection))
+                        .child(if quick.2 { icons::REMOVE } else { icons::ADD })
                         .on_click(cx.listener(move |home, _, _, cx| {
                             let paths = vec![quick.1.clone()];
                             let action = if quick.2 { Action::Unstage { paths } } else { Action::Stage { paths } };
@@ -486,5 +446,18 @@ impl Home {
                     home.show(sheet, cx)
                 })))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortens_the_home_folder() {
+        assert_eq!(short("/Users/mira/work/ferry"), "~/work/ferry");
+        assert_eq!(short("/home/mira/ferry"), "~/ferry");
+        assert_eq!(short("/srv/ferry"), "/srv/ferry");
+        assert_eq!(short("C:\\work\\ferry"), "C:\\work\\ferry");
     }
 }

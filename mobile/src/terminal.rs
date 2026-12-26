@@ -8,10 +8,10 @@ use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::wire::Key;
 
-use crate::board::{glyph, project_name, status};
+use crate::agents::{glyph, project_name, status};
 use crate::home::Home;
 use crate::mirror::Mirror;
-use crate::ui;
+use crate::{haptic, ui};
 
 const KEYS: [(&str, &str); 11] = [
     ("escape", "esc"),
@@ -52,32 +52,47 @@ impl Home {
                 Some(project) => format!("{device} · {project}"),
                 None => device,
             };
+        let place = (key, tab.to_string());
+        let raw = self.raw.contains(&place);
+        let switch = link.chat_capable(&key, tab).then(|| {
+            ui::button("switch", if raw { icons::CHAT } else { icons::TERMINAL }, theme).on_click(cx.listener(
+                move |home, _, window, cx| {
+                    haptic::select();
+                    window.blur(cx);
+                    if !home.raw.remove(&place) {
+                        home.raw.insert(place.clone());
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        let scratch = online.is_some_and(|online| {
+            let own = |project: &nucli_core::uplink::protocol::RemoteProject| {
+                remote.as_ref().is_some_and(|tab| tab.project == project.path) && project.name.is_empty()
+            };
+            online.catalog.projects.iter().any(own)
+        });
+        let title = remote.as_ref().map(|remote| remote.title.clone()).unwrap_or_default();
+        let detail = div()
+            .flex()
+            .gap(px(8.0))
+            .child(div().min_w_0().truncate().child(detail))
+            .child(div().flex_none().text_color(color).child(spinner::text(state)));
+        let menu = remote.filter(|tab| control && !tab.nucleus).map(|tab| {
+            ui::button("more", icons::ELLIPSIS, theme).on_click(cx.listener(move |home, _, _, cx| {
+                let sheet = home.tab_menu(key, &tab, scratch);
+                home.show(sheet, cx)
+            }))
+        });
         ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(glyph_color.map_or(theme.muted, |color| color.color(theme.dark)))
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(6.0))
-                    .child(
-                        div().truncate().child(remote.as_ref().map(|remote| remote.title.clone()).unwrap_or_default()),
-                    )
-                    .child(div().truncate().text_size(px(ui::SMALL)).text_color(theme.faint).child(detail)),
-            )
-            .child(
-                div().flex_none().pr(px(10.0)).text_size(px(ui::SMALL)).text_color(color).child(spinner::text(state)),
-            )
+            .child(ui::mark(glyph, glyph_color.map_or(theme.muted, |color| color.color(theme.dark))))
+            .child(ui::headline(title, detail, theme))
+            .children(switch)
+            .children(menu)
     }
 
     pub fn terminal(
@@ -99,7 +114,7 @@ impl Home {
         let mut keys = div().id("keys").flex().flex_1().min_w_0().items_center().overflow_x_scroll();
         let on_mirror = |action: fn(&mut Mirror, &mut Window, &mut Context<Mirror>)| {
             cx.listener(move |home: &mut Home, _, window, cx| {
-                if let Some(mirror) = &home.mirror {
+                if let Some(mirror) = home.mirror(cx) {
                     mirror.update(cx, |mirror, cx| action(mirror, window, cx));
                 }
             })
@@ -114,14 +129,14 @@ impl Home {
         );
         for (name, label) in KEYS {
             keys = keys.child(ui::key(name, label, theme).on_click(cx.listener(move |home, _, _, cx| {
-                if let Some(mirror) = &home.mirror {
+                if let Some(mirror) = home.mirror(cx) {
                     mirror.update(cx, |mirror, cx| mirror.press(name, cx));
                 }
             })));
         }
         for symbol in SYMBOLS {
             keys = keys.child(ui::key(symbol, symbol, theme).on_click(cx.listener(move |home, _, _, cx| {
-                if let Some(mirror) = &home.mirror {
+                if let Some(mirror) = home.mirror(cx) {
                     mirror.update(cx, |mirror, cx| mirror.type_text(symbol, cx));
                 }
             })));
@@ -139,7 +154,7 @@ impl Home {
             .child(keys)
             .child(div().flex_none().w(px(1.0)).h(px(24.0)).bg(theme.border))
             .child(ui::key("enter", icons::SEND, theme).on_click(cx.listener(|home, _, _, cx| {
-                if let Some(mirror) = &home.mirror {
+                if let Some(mirror) = home.mirror(cx) {
                     mirror.update(cx, |mirror, cx| mirror.press("enter", cx));
                 }
             })))

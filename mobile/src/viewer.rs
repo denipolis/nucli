@@ -11,7 +11,7 @@ use nucli_core::uplink::wire::Key;
 
 use crate::home::Home;
 use crate::page_view::is_markdown;
-use crate::ui::SMALL;
+use crate::ui::small;
 use crate::{prefs, ui};
 
 const CODE: f32 = 13.0;
@@ -86,7 +86,7 @@ impl Home {
                 .flex_none()
                 .px(px(8.0))
                 .py(px(6.0))
-                .text_size(px(SMALL))
+                .text_size(small())
                 .text_color(if on { theme.on_accent } else { theme.muted })
                 .when(on, |this| this.bg(theme.accent))
                 .child(label)
@@ -196,17 +196,17 @@ impl Home {
                     .flex()
                     .flex_col()
                     .child(div().px(px(16.0)).pt(px(12.0)).pb(px(8.0)).child(message.trim().to_string()))
-                    .child(ui::label_value("commit", div().truncate().child(hash.to_string()), theme))
-                    .child(ui::label_value("date", div().truncate().child(date), theme))
+                    .child(ui::label_value("Commit", div().truncate().child(hash.to_string()), theme))
+                    .child(ui::label_value("Date", div().truncate().child(date), theme))
                     .when(!stats.is_empty(), |this| this.child(ui::hint(stats, theme)))
-                    .child(ui::section(format!("files {}", changes.len()), theme));
+                    .child(ui::section(format!("Files {}", changes.len()), theme));
                 for change in &changes {
                     list = list.child(self.change_row(key, project, change, Some(hash.to_string()), theme, cx));
                 }
-                ui::scroll("commit", &self.scroll).child(list).into_any_element()
+                ui::scroll("Commit", &self.scroll).child(list).into_any_element()
             }
             Some(_) => div().into_any_element(),
         };
-        self.viewer(format!("commit {short}"), body, theme, cx)
+        self.viewer(format!("Commit {short}"), body, theme, cx)
     }
 }

@@ -11,7 +11,7 @@ use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{Catalog, NucleusAction, RemoteReview};
 use nucli_core::uplink::wire::Key;
 
-use crate::board;
+use crate::agents;
 use crate::home::{Home, Screen};
 use crate::sheet::{Sheet, action};
 use crate::ui;
@@ -43,10 +43,8 @@ impl Target {
 impl Home {
     pub fn sync_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_sheet.as_ref().is_some_and(|target| !target.current(self, cx)) {
-            self.review_sheet = None;
-            if self.sheet.take().is_some() {
-                window.blur(cx);
-            }
+            self.dismiss();
+            window.blur(cx);
         }
         if self.review_diff.as_ref().is_some_and(|(target, _)| !target.current(self, cx)) {
             self.back(window, cx);
@@ -67,14 +65,14 @@ impl Home {
         let id = review.id;
         let target = Target { key, workspace: workspace.to_string(), id };
         let from = if review.from.is_empty() { String::new() } else { format!(" · from {}", review.from) };
-        let title = format!("review · {}{from}", board::project_name(catalog, &review.project));
+        let title = format!("Review · {}{from}", agents::project_name(catalog, &review.project));
         let files: Vec<AnyElement> = match &review.files {
             None => {
-                let mark = div().py(px(8.0)).text_size(px(ui::SMALL)).text_color(theme.accent);
+                let mark = div().py(px(8.0)).text_size(ui::small()).text_color(theme.accent);
                 vec![mark.child(spinner::loading("Reading changes")).into_any_element()]
             }
             Some(files) if files.is_empty() => {
-                vec![ui::hint("no uncommitted changes", theme).px(px(0.0)).into_any_element()]
+                vec![ui::hint("No uncommitted changes", theme).px(px(0.0)).into_any_element()]
             }
             Some(files) => files
                 .iter()
@@ -89,11 +87,10 @@ impl Home {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .min_h(px(32.0))
+                        .min_h(px(40.0))
                         .child(div().flex_none().text_color(theme.muted).child(change.status.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(change.path.clone()))
-                        .child(div().flex_none().text_color(theme.green).child(format!("+{}", change.added)))
-                        .child(div().flex_none().text_color(theme.red).child(format!("-{}", change.removed)))
+                        .child(ui::diff(change.added, change.removed, theme))
                         .on_click(cx.listener(move |home, _, window, cx| {
                             if target.current(home, cx) {
                                 home.go(screen.clone(), window, cx);
@@ -121,24 +118,21 @@ impl Home {
             .flex()
             .gap(px(8.0))
             .child(
-                ui::secondary(
-                    SharedString::from(format!("review-{id}-approve")),
-                    format!("{} Approve", icons::CHECK),
-                    theme,
-                )
-                .flex_1()
-                .text_color(theme.green)
-                .on_click(cx.listener(move |home, _, _, cx| {
-                    if approve.current(home, cx) {
-                        home.show(approve_menu(&approve, &options, modern), cx);
-                        home.review_sheet = Some(approve.clone());
-                    }
-                })),
+                ui::secondary(SharedString::from(format!("review-{id}-approve")), icons::CHECK, "Approve", theme)
+                    .flex_1()
+                    .text_color(theme.green)
+                    .on_click(cx.listener(move |home, _, _, cx| {
+                        if approve.current(home, cx) {
+                            home.show(approve_menu(&approve, &options, modern), cx);
+                            home.review_sheet = Some(approve.clone());
+                        }
+                    })),
             )
             .child(
                 ui::secondary(
                     SharedString::from(format!("review-{id}-decline")),
-                    format!("{} Request changes", icons::CROSS),
+                    icons::CROSS,
+                    "Request changes",
                     theme,
                 )
                 .flex_1()
@@ -186,7 +180,7 @@ impl Home {
                     .child(div().text_color(theme.muted).child("Reported checks"))
                     .children(checks.into_iter().map(|check| div().child(check)))
                     .child(div().text_color(theme.muted).child(files_label))
-                    .child(div().flex().flex_col().text_size(px(ui::SMALL)).children(files))
+                    .child(div().flex().flex_col().text_size(ui::small()).children(files))
                     .when(control, |this| this.child(buttons)),
             )
             .into_any_element()
