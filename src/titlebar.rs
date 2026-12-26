@@ -3,8 +3,9 @@ use std::time::{Duration, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, anchored, deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowControlArea, anchored, canvas, deferred,
+    div, fill, point, px,
 };
 
 use crate::chat::act_view::Mark;
@@ -27,6 +28,10 @@ pub const PARTS: [(&str, &str); 4] = [
 ];
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const IDLE_LISTED: Duration = Duration::from_secs(3600);
+const ROW_LEFT: f32 = 10.0;
+const ROW_TOP: f32 = 4.0;
+const NEST: f32 = 20.0;
+const MAX_NEST: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
@@ -74,6 +79,38 @@ fn arranged<S>(rows: Vec<AgentRow<S>>) -> Vec<AgentRow<S>> {
     }
     groups.sort_by_key(|group| group.iter().map(|row| row.status).min());
     groups.into_iter().flatten().collect()
+}
+
+fn branches(depths: &[usize], index: usize) -> Vec<bool> {
+    let below = &depths[index + 1..];
+    (1..=depths[index] + 1).map(|child| below.iter().find(|depth| **depth <= child) == Some(&child)).collect()
+}
+
+fn tree(branches: Vec<bool>, color: Hsla) -> impl IntoElement {
+    let measure = |_, window: &mut Window, _: &mut App| {
+        (window.text_style().font_size.to_pixels(window.rem_size()), window.line_height())
+    };
+    let paint = move |row: Bounds<Pixels>, (icon, line_height): (Pixels, Pixels), window: &mut Window, _: &mut App| {
+        let clear = icon / 2.0 + px(2.0);
+        let column = |level: usize| row.left() + px(ROW_LEFT + NEST * level as f32) + icon / 2.0;
+        let middle = row.top() + px(ROW_TOP) + line_height / 2.0;
+        let half = px(0.5);
+        let mut line = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
+            window.paint_quad(fill(Bounds::from_corners(point(left, top), point(right, bottom)), color));
+        };
+        let own = branches.len() - 1;
+        for (level, more) in branches.iter().enumerate() {
+            let top = if level == own { middle + clear } else { row.top() };
+            let bottom = if *more { row.bottom() } else { middle + half };
+            if *more || level + 1 == own {
+                line(column(level) - half, top, column(level) + half, bottom);
+            }
+        }
+        if own > 0 {
+            line(column(own - 1) + half, middle - half, column(own) - clear, middle + half);
+        }
+    };
+    canvas(measure, paint).absolute().top_0().left_0().size_full()
 }
 
 fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
@@ -221,14 +258,15 @@ fn dropdown(
                 .child(div().min_w_0().truncate().text_color(theme.muted).child(message.clone())),
         );
     }
-    for row in agents {
+    let depths: Vec<usize> = agents.iter().map(|row| row.depth.min(MAX_NEST)).collect();
+    for (index, row) in agents.iter().enumerate() {
+        let branches = branches(&depths, index);
         let data = row.session.read(cx);
         let (glyph, color) = crate::sidebar::status_glyph(data, &theme).unwrap_or((icons::DOT.into(), theme.muted));
         let notice = data.notice.as_ref().filter(|_| data.attention);
         let text = match (row.status, notice) {
             (Status::Retrying, _) => data.retrying().unwrap_or("retrying").to_string(),
-            (Status::Working, _) if data.subagents.is_empty() => "working".to_string(),
-            (Status::Working, _) => format!("working, {} subagents", data.subagents.len()),
+            (Status::Working, _) => crate::subagents::working(data.subagents.len()),
             (Status::Failed, _) => data.failure_words().unwrap_or_else(|| "failed".into()),
             (_, Some((text, _))) => text.clone(),
             (Status::Waiting, None) => "waiting for input".to_string(),
@@ -243,15 +281,18 @@ fn dropdown(
         list = list.child(
             div()
                 .id(gpui::SharedString::from(format!("status-agent-{id}")))
+                .relative()
                 .flex()
                 .flex_col()
-                .pl(px(10.0 + row.depth.min(3) as f32 * 12.0))
+                .pl(px(ROW_LEFT + NEST * depths[index] as f32))
                 .pr(px(10.0))
-                .py(px(4.0))
-                .border_b_1()
-                .border_color(theme.border)
+                .py(px(ROW_TOP))
+                .when(depths.get(index + 1).is_none_or(|depth| *depth == 0), |this| {
+                    this.border_b_1().border_color(theme.border)
+                })
                 .hover(|style| style.bg(theme.hover))
                 .cursor_pointer()
+                .child(tree(branches, theme.faint))
                 .child(
                     div()
                         .flex()
@@ -751,6 +792,14 @@ mod tests {
         for status in [Status::Waiting, Status::Done, Status::Working, Status::Limited] {
             assert!(listed(status, false, SystemTime::UNIX_EPOCH, now));
         }
+    }
+
+    #[test]
+    fn a_line_goes_on_until_the_last_subagent_of_its_agent() {
+        let depths = [0, 1, 2, 1, 0, 0, 1];
+        let lines: Vec<_> = (0..depths.len()).map(|index| branches(&depths, index)).collect();
+        assert_eq!(lines[..4], [vec![true], vec![true, true], vec![true, false, false], vec![false, false]]);
+        assert_eq!(lines[4..], [vec![false], vec![true], vec![false, false]]);
     }
 
     #[test]

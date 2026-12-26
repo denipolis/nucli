@@ -58,10 +58,7 @@ fn status_text(session: &Session) -> String {
         (Some(Some(code)), ..) if code != 0 => format!("exited with code {code}"),
         (Some(_), ..) => "exited".into(),
         (_, Activity::Working, _) if let Some(retry) = session.retrying() => retry.into(),
-        (_, Activity::Working, _) if !session.subagents.is_empty() => {
-            format!("working, {} subagents", session.subagents.len())
-        }
-        (_, Activity::Working, _) => "working".into(),
+        (_, Activity::Working, _) => crate::subagents::working(session.subagents.len()),
         (_, Activity::Waiting, Some((text, _))) => text.clone(),
         (_, Activity::Waiting, None) => "waiting for a decision".into(),
         _ if session.background => "finished, background tasks running".into(),

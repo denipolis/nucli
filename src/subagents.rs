@@ -11,6 +11,14 @@ use crate::transcript::Format;
 
 const TITLE: usize = 60;
 
+pub fn working(count: usize) -> String {
+    match count {
+        0 => "working".into(),
+        1 => "working, 1 subagent".into(),
+        _ => format!("working, {count} subagents"),
+    }
+}
+
 pub fn format(kind: AgentKind) -> Format {
     match kind {
         AgentKind::Codex => Format::Codex,
