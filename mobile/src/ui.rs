@@ -178,6 +178,26 @@ fn status_bar(dark: bool) {
 fn status_bar(_: bool) {}
 
 #[cfg(target_os = "ios")]
+pub fn dress(cx: &App) {
+    use objc2_ui_kit::UIUserInterfaceStyle;
+    let style = match prefs::get(cx).appearance {
+        Appearance::System => UIUserInterfaceStyle::Unspecified,
+        Appearance::Light => UIUserInterfaceStyle::Light,
+        Appearance::Dark => UIUserInterfaceStyle::Dark,
+    };
+    cx.spawn(async move |_| {
+        let Some(main) = objc2::MainThreadMarker::new() else { return };
+        #[allow(deprecated)]
+        let windows = objc2_ui_kit::UIApplication::sharedApplication(main).windows();
+        windows.iter().for_each(|window| window.setOverrideUserInterfaceStyle(style));
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn dress(_: &App) {}
+
+#[cfg(target_os = "ios")]
 pub fn reduced_motion() -> bool {
     #[link(name = "UIKit", kind = "framework")]
     unsafe extern "C" {

@@ -8,6 +8,7 @@ mod chips;
 mod device;
 mod devtools;
 mod field;
+mod field_text;
 mod find;
 mod folders;
 mod haptic;
@@ -63,6 +64,7 @@ fn main() {
         });
         match window {
             Ok(window) => {
+                ui::dress(cx);
                 cx.spawn(async move |cx| {
                     while let Some(id) = clicks.next().await {
                         let Some((key, tab)) = id.split_once(' ') else { continue };

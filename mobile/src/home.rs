@@ -152,7 +152,7 @@ impl Home {
         let reach = field("Names or addresses, comma separated", Autocapitalize::None, TextInputAction::Done, cx);
         let input = field("", Autocapitalize::None, TextInputAction::Done, cx);
         let message = field("Commit message", Autocapitalize::Sentences, TextInputAction::Done, cx);
-        let talk = field("Message", Autocapitalize::Sentences, TextInputAction::Send, cx);
+        let talk = field("Message", Autocapitalize::Sentences, TextInputAction::Enter, cx);
         let find = field("Find a tab, project or workspace", Autocapitalize::None, TextInputAction::Search, cx);
         talk.update(cx, |field, _| field.wrap = true);
         cx.observe(&find, |_, _, cx| cx.notify()).detach();

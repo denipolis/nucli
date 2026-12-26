@@ -88,6 +88,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
         let _ = std::fs::write(file(), format!("{text}\n"));
     }
     cx.set_global(prefs);
+    crate::ui::dress(cx);
     cx.refresh_windows();
 }
 
