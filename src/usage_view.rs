@@ -1,9 +1,9 @@
 use std::collections::HashSet;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Anchor, AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative,
 };
 
@@ -14,6 +14,7 @@ use crate::motion::{self, Pose};
 use crate::settings;
 use crate::theme::Theme;
 use crate::ui;
+use crate::usage;
 use crate::usage_board::{self, Alert, Row, State};
 use crate::window::WorkspaceView;
 
@@ -68,6 +69,32 @@ fn stale(seen: Option<SystemTime>) -> String {
     }
 }
 
+fn every(interval: Duration) -> String {
+    match (interval.as_secs_f32() / 6.0).round() / 10.0 {
+        1.0 => "refreshed every minute".into(),
+        minutes => format!("refreshed every {minutes} minutes"),
+    }
+}
+
+fn refresh(theme: &Theme, cx: &mut Context<WorkspaceView>) -> Div {
+    let control = if usage::busy() {
+        ui::loading("usage-refreshing", "Refreshing", theme).into_any_element()
+    } else {
+        div()
+            .id("usage-refresh")
+            .text_color(theme.muted)
+            .hover(|style| style.text_color(theme.text))
+            .child(icons::REFRESH)
+            .tooltip(ui::tooltip("Refresh now, at most once a minute"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                usage::ask();
+                cx.notify();
+            }))
+            .into_any_element()
+    };
+    div().flex().gap(px(8.0)).child(every(usage::interval())).child(control)
+}
+
 pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let rows = collect(view, cx);
     if rows.is_empty() {
@@ -118,12 +145,22 @@ pub fn button(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         );
     if let Some(pose) = view.usage_fade.pose() {
         let width = (f32::from(window.viewport_size().width) - PANEL_MARGIN).min(PANEL_WIDTH);
-        element = element.child(div().absolute().right_0().bottom_0().child(panel(&rows, pose, width, now, cx)));
+        let own = view.state(cx).is_none_or(|state| state.host.is_none());
+        let refresh = own.then(|| refresh(&theme, cx));
+        element =
+            element.child(div().absolute().right_0().bottom_0().child(panel(&rows, refresh, pose, width, now, cx)));
     }
     Some(element.into_any_element())
 }
 
-fn panel(rows: &[Row], pose: Pose, width: f32, now: SystemTime, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn panel(
+    rows: &[Row],
+    refresh: Option<Div>,
+    pose: Pose,
+    width: f32,
+    now: SystemTime,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let theme = ui::theme(cx);
     let high = settings::get(cx).limits.high();
     let label_width = rows
@@ -157,7 +194,7 @@ fn panel(rows: &[Row], pose: Pose, width: f32, now: SystemTime, cx: &mut Context
                 .border_color(theme.border)
                 .text_color(theme.faint)
                 .child("Usage limits")
-                .child("refreshed every 5 minutes"),
+                .children(refresh),
         );
     for (index, row) in rows.iter().enumerate() {
         list = list.child(profile(index, row, label_width, high, now, &theme));
@@ -276,4 +313,15 @@ fn limit_line(
         )
         .child(div().flex_none().w(px(RESET_WIDTH)).flex().justify_end().text_color(theme.faint).child(reset))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_how_often_numbers_come() {
+        let said = [60, 90, 300].map(|seconds| every(Duration::from_secs(seconds)));
+        assert_eq!(said, ["refreshed every minute", "refreshed every 1.5 minutes", "refreshed every 5 minutes"]);
+    }
 }

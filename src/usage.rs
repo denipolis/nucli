@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -11,15 +12,16 @@ use crate::transcript::Parsed;
 
 pub use nucli_core::chips::Limit;
 
-const INTERVAL: Duration = Duration::from_secs(300);
+const SHORTEST: Duration = Duration::from_secs(60);
 const ANTHROPIC_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const CHATGPT_USAGE: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODE_ASSIST: &str = "https://cloudcode-pa.googleapis.com/v1internal";
 
 pub type Cache<T> = HashMap<String, (Option<Instant>, T)>;
 
-const BACKOFF_STEPS: u32 = 4;
+const BACKOFF_STEPS: u32 = 6;
 const BACKOFF_CAP: Duration = Duration::from_secs(3600);
+const UNUSED: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
@@ -38,18 +40,44 @@ impl Reading {
 struct Online {
     reading: Reading,
     checked: Option<Instant>,
+    used: Option<Instant>,
     failures: u32,
     running: bool,
+    asked: bool,
 }
 
 static ONLINE: Mutex<Option<HashMap<String, Online>>> = Mutex::new(None);
+static INTERVAL: AtomicU64 = AtomicU64::new(300);
 
-pub fn backoff(failures: u32) -> Duration {
-    (INTERVAL * 2u32.pow(failures.min(BACKOFF_STEPS))).min(BACKOFF_CAP)
+pub fn interval() -> Duration {
+    Duration::from_secs(INTERVAL.load(Ordering::Relaxed))
 }
 
-fn due(entry: &Online, now: Instant) -> bool {
-    !entry.running && entry.checked.is_none_or(|checked| now.duration_since(checked) >= backoff(entry.failures))
+pub fn set_interval(interval: Duration) {
+    INTERVAL.store(interval.max(SHORTEST).as_secs(), Ordering::Relaxed);
+}
+
+fn backoff(interval: Duration, failures: u32) -> Duration {
+    (interval * 2u32.pow(failures.min(BACKOFF_STEPS))).min(BACKOFF_CAP).max(interval)
+}
+
+fn due(entry: &Online, interval: Duration, now: Instant) -> bool {
+    let wait = if entry.asked { SHORTEST } else { backoff(interval, entry.failures) };
+    !entry.running && entry.checked.is_none_or(|checked| now.duration_since(checked) >= wait)
+}
+
+fn awaited(entry: &Online, now: Instant) -> bool {
+    entry.running || entry.asked && entry.used.is_some_and(|used| now.duration_since(used) < UNUSED)
+}
+
+pub fn ask() {
+    let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.iter_mut().flat_map(HashMap::values_mut).for_each(|entry| entry.asked = true);
+}
+
+pub fn busy() -> bool {
+    let guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.iter().flat_map(HashMap::values).any(|entry| awaited(entry, Instant::now()))
 }
 
 pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
@@ -61,9 +89,12 @@ pub fn other_api(env: &std::collections::BTreeMap<String, String>) -> bool {
 pub fn online(key: String, fetch: impl FnOnce() -> Option<Vec<Limit>> + Send + 'static) -> Reading {
     let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = guard.get_or_insert_with(HashMap::new).entry(key.clone()).or_default();
-    if due(entry, Instant::now()) {
+    let now = Instant::now();
+    entry.used = Some(now);
+    if due(entry, interval(), now) {
         entry.running = true;
-        entry.checked = Some(Instant::now());
+        entry.asked = false;
+        entry.checked = Some(now);
         std::thread::spawn(move || {
             let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fetch)).ok().flatten();
             let mut guard = ONLINE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -529,22 +560,38 @@ mod tests {
 
     #[test]
     fn backs_off_after_failures() {
-        assert_eq!(backoff(0), Duration::from_secs(300));
-        assert_eq!(backoff(1), Duration::from_secs(600));
-        assert_eq!(backoff(3), Duration::from_secs(2400));
-        assert_eq!(backoff(4), BACKOFF_CAP);
-        assert_eq!(backoff(40), BACKOFF_CAP);
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let waits = |interval| [0, 1, 2, 3, 4, 40].map(|failures| backoff(minutes(interval), failures).as_secs() / 60);
+        assert_eq!(waits(5), [5, 10, 20, 40, 60, 60]);
+        assert_eq!(waits(1), [1, 2, 4, 8, 16, 60]);
+        assert_eq!(waits(90), [90; 6]);
         let start = Instant::now();
         let mut entry = Online::default();
-        assert!(due(&entry, start));
+        assert!(due(&entry, minutes(5), start));
         entry.checked = Some(start);
-        assert!(!due(&entry, start + Duration::from_secs(299)));
-        assert!(due(&entry, start + Duration::from_secs(300)));
+        assert!(!due(&entry, minutes(5), start + Duration::from_secs(299)));
+        assert!(due(&entry, minutes(5), start + minutes(5)));
+        assert!(due(&entry, minutes(1), start + minutes(1)));
         entry.failures = 2;
-        assert!(!due(&entry, start + Duration::from_secs(1199)));
-        assert!(due(&entry, start + Duration::from_secs(1200)));
+        assert!(!due(&entry, minutes(5), start + Duration::from_secs(1199)));
+        assert!(due(&entry, minutes(5), start + minutes(20)));
         entry.running = true;
-        assert!(!due(&entry, start + Duration::from_secs(100000)));
+        assert!(!due(&entry, minutes(5), start + Duration::from_secs(100000)));
+    }
+
+    #[test]
+    fn asking_skips_the_wait_but_not_the_shortest_one() {
+        let start = Instant::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
+        let mut entry = Online { checked: Some(start), used: Some(later(58)), failures: 3, ..Default::default() };
+        assert!(!awaited(&entry, later(59)));
+        entry.asked = true;
+        assert!(awaited(&entry, later(59)));
+        assert!(!awaited(&entry, later(70)), "nothing reads this account any more");
+        assert!(!due(&entry, Duration::from_secs(300), later(59)));
+        assert!(due(&entry, Duration::from_secs(300), later(60)));
+        entry.running = true;
+        assert!(awaited(&entry, later(70)) && !due(&entry, Duration::from_secs(300), later(70)));
     }
 
     #[test]

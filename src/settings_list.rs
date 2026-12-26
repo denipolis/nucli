@@ -739,6 +739,17 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(
         Page::Limits,
         "",
+        "limits.refresh_minutes",
+        "Refresh every",
+        Control::Number { min: 1.0, max: 1440.0, step: 1.0 },
+    )
+    .unit("min")
+    .note("How often each account is asked")
+    .help("Codex writes its numbers itself with each reply. After a refused request Nucli waits longer, up to an hour.")
+    .words("delay interval usage update fetch poll often minutes"),
+    Setting::new(
+        Page::Limits,
+        "",
         "limits.warn_percent",
         "Warn from",
         Control::Number { min: 30.0, max: 100.0, step: 5.0 },

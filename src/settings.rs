@@ -409,6 +409,7 @@ impl ChatSettings {
 pub struct LimitSettings {
     pub message: String,
     pub grace_minutes: u32,
+    pub refresh_minutes: f32,
     pub warn_percent: u32,
 }
 
@@ -416,7 +417,7 @@ pub const LIMIT_MESSAGE: &str = "Your usage limit has reset. Continue where you 
 
 impl Default for LimitSettings {
     fn default() -> Self {
-        LimitSettings { message: LIMIT_MESSAGE.into(), grace_minutes: 1, warn_percent: 80 }
+        LimitSettings { message: LIMIT_MESSAGE.into(), grace_minutes: 1, refresh_minutes: 5.0, warn_percent: 80 }
     }
 }
 
@@ -431,6 +432,10 @@ impl LimitSettings {
 
     pub fn grace(&self) -> std::time::Duration {
         std::time::Duration::from_secs(60 * u64::from(self.grace_minutes.min(720)))
+    }
+
+    pub fn refresh(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.refresh_minutes.clamp(1.0, 1440.0) * 60.0)
     }
 }
 
@@ -1713,7 +1718,7 @@ mod tests {
     #[test]
     fn limit_and_nucleus_options_fall_back_to_sane_values() {
         let (settings, faults) = parse(&document(json!({
-            "limits": { "message": "  ", "grace_minutes": 5, "warn_percent": 400 },
+            "limits": { "message": "  ", "grace_minutes": 5, "refresh_minutes": 0.2, "warn_percent": 400 },
             "nucleus": { "decide_minutes": 0, "profile": "old" },
             "workspaces": { "w": { "nucleus": { "decide_minutes": 5 } } }
         })));
@@ -1721,6 +1726,8 @@ mod tests {
         assert_eq!(settings.limits.message(), LIMIT_MESSAGE);
         assert_eq!(settings.limits.grace().as_secs(), 300);
         assert_eq!(settings.limits.high(), 100);
+        assert_eq!(settings.limits.refresh().as_secs(), 60);
+        assert_eq!(LimitSettings::default().refresh().as_secs(), 300);
         assert_eq!(settings.nucleus.decide_after().as_secs(), 30);
         assert_eq!(NucleusSettings::default().decide_after().as_secs(), 120);
     }

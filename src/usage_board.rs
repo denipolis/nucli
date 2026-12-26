@@ -12,7 +12,7 @@ use crate::transcript::Parsed;
 use crate::usage::{Limit, Reading};
 pub use nucli_core::chips::{UsageRow as Row, UsageState as State};
 
-pub const STALE: Duration = Duration::from_secs(900);
+const LATE: Duration = Duration::from_secs(600);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 const CLOUD: [&str; 3] = ["anthropic", "openai-codex", "github-copilot"];
 
@@ -47,6 +47,7 @@ pub struct Board {
     failing: HashSet<String>,
     loaded: bool,
     dirty: bool,
+    busy: bool,
     saved: Option<Instant>,
 }
 
@@ -86,7 +87,7 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
     let local =
         kind == Some(AgentKind::Pi) && snapshot.provider.as_deref().is_some_and(|provider| !CLOUD.contains(&provider));
     let state = if !snapshot.limits.is_empty() {
-        if failing || age.is_none_or(|age| age > STALE) { State::Stale } else { State::Fresh }
+        if failing || age.is_none_or(|age| age > crate::usage::interval() + LATE) { State::Stale } else { State::Fresh }
     } else if local {
         State::NoLimit
     } else {
@@ -254,6 +255,7 @@ pub fn refresh(tabs: Vec<Tab>, cx: &mut App) -> bool {
     if !settings::get(cx).usage_limits {
         return false;
     }
+    crate::usage::set_interval(settings::get(cx).limits.refresh());
     if !cx.has_global::<Board>() {
         cx.set_global(Board::default());
     }
@@ -264,7 +266,9 @@ pub fn refresh(tabs: Vec<Tab>, cx: &mut App) -> bool {
             board.snapshots = load_from(&path());
             board.loaded = true;
         }
-        let changed = board.apply(&profiles, &tabs, &fetch_idle);
+        let mut changed = board.apply(&profiles, &tabs, &fetch_idle);
+        let busy = crate::usage::busy();
+        changed |= std::mem::replace(&mut board.busy, busy) != busy;
         let due = board.saved.is_none_or(|saved| saved.elapsed() >= SAVE_EVERY);
         if board.dirty && due {
             board.dirty = false;
