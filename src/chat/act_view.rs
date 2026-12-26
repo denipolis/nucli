@@ -22,6 +22,7 @@ fn shape(icon: &str) -> (f32, f32) {
         icons::CHECK => (0.405, 1.0),
         icons::CLOSE => (0.3, 1.2),
         icons::CROSS => (0.3, 1.2),
+        icons::DOT => (0.5, 1.0),
         acts::SENT => (0.295, 1.2),
         icons::EDIT => (0.435, 0.83),
         icons::EYE => (0.405, 1.0),
@@ -55,16 +56,17 @@ fn rise(icon: &str) -> f32 {
 }
 
 #[derive(IntoElement)]
-pub struct Mark(pub &'static str, pub Hsla);
+pub struct Mark<S: Into<SharedString> + 'static>(pub S, pub Hsla);
 
-impl RenderOnce for Mark {
+impl<S: Into<SharedString> + 'static> RenderOnce for Mark<S> {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let size = window.text_style().font_size.to_pixels(window.rem_size());
-        let (center, scale) = shape(self.0);
+        let icon: SharedString = self.0.into();
+        let (center, scale) = shape(&icon);
         div()
             .flex_none()
             .relative()
-            .top(size * rise(self.0) * scale)
+            .top(size * rise(&icon) * scale)
             .w(size * ICON_WIDTH)
             .pl(size * (ICON_WIDTH / 2.0 - center * scale))
             .font_family(settings::FONT)
@@ -72,7 +74,7 @@ impl RenderOnce for Mark {
             .line_height(window.line_height())
             .whitespace_nowrap()
             .text_color(self.1)
-            .child(spinner::text(self.0))
+            .child(spinner::text(icon))
     }
 }
 
@@ -186,7 +188,7 @@ fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
     }
 }
 
-fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark {
+fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark<&'static str> {
     let theme = look.theme;
     let (glyph, color) = match outcome {
         Outcome::Running => (spinner::MARK, theme.accent),

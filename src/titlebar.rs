@@ -7,6 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, anchored, deferred, div, point, px,
 };
 
+use crate::chat::act_view::Mark;
 use crate::commands;
 use crate::motion::{self, Appear, Pose};
 use crate::session::{Activity, Kind, Session};
@@ -212,7 +213,7 @@ fn dropdown(
                 .py(px(4.0))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_none().w(px(14.0)).text_color(theme.accent).child(spinner::spinner()))
+                .child(div().flex_none().w(px(14.0)).child(Mark(spinner::MARK, theme.accent)))
                 .child(div().min_w_0().truncate().text_color(theme.muted).child(message.clone())),
         );
     }
@@ -250,7 +251,7 @@ fn dropdown(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(div().flex_none().w(px(14.0)).text_color(color).child(spinner::text(glyph)))
+                        .child(div().flex_none().w(px(14.0)).child(Mark(glyph, color)))
                         .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                         .children(age.map(|age| div().flex_none().text_color(theme.faint).child(age))),
                 )
