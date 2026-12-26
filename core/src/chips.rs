@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use gpui::Hsla;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::theme::Theme;
+use crate::theme::{ItemColor, Theme};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
@@ -109,6 +109,8 @@ pub struct UsageRow {
     pub id: String,
     pub name: String,
     pub kind: String,
+    pub command: String,
+    pub color: Option<ItemColor>,
     pub state: UsageState,
     pub limits: Vec<Limit>,
     pub seen: Option<SystemTime>,

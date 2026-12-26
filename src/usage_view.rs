@@ -22,6 +22,7 @@ const PANEL_WIDTH: f32 = 500.0;
 const PANEL_MARGIN: f32 = 16.0;
 const RESET_WIDTH: f32 = 164.0;
 const PERCENT_WIDTH: f32 = 40.0;
+const GAP: f32 = 8.0;
 
 fn collect(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<Row> {
     let Some(host) = view.state(cx).and_then(|state| state.host.as_ref()) else {
@@ -169,6 +170,7 @@ fn panel(
         .flat_map(|row| row.limits.iter().map(|limit| limit.label().chars().count()))
         .max()
         .unwrap_or(2);
+    let mark = settings::here(cx).ui_font_size() * 0.6 * 2.0;
     let mut list = div()
         .id("usage-list")
         .occlude()
@@ -197,7 +199,7 @@ fn panel(
                 .children(refresh),
         );
     for (index, row) in rows.iter().enumerate() {
-        list = list.child(profile(index, row, label_width, high, now, &theme));
+        list = list.child(profile(index, row, label_width, mark, high, now, &theme));
     }
     deferred(
         anchored()
@@ -210,7 +212,18 @@ fn panel(
     .into_any_element()
 }
 
-fn profile(index: usize, row: &Row, label_width: usize, high: u64, now: SystemTime, theme: &Theme) -> AnyElement {
+fn profile(
+    index: usize,
+    row: &Row,
+    label_width: usize,
+    mark: f32,
+    high: u64,
+    now: SystemTime,
+    theme: &Theme,
+) -> AnyElement {
+    let (glyph, color) = icons::agent(&row.command);
+    let color = row.color.unwrap_or(color).color(theme.dark);
+    let below = |line: AnyElement| div().pl(px(mark + GAP)).child(line);
     let (badge, tone) = match (row.limited_until, row.state) {
         (Some(until), _) => (limit::status(until), theme.red),
         (None, State::Stale) => (stale(row.seen), theme.orange),
@@ -236,8 +249,9 @@ fn profile(index: usize, row: &Row, label_width: usize, high: u64, now: SystemTi
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(px(GAP))
                         .min_w_0()
+                        .child(div().flex_none().w(px(mark)).text_color(color).child(glyph))
                         .child(div().text_color(theme.text).truncate().child(row.name.clone()))
                         .child(div().flex_none().text_color(theme.faint).child(row.kind.clone())),
                 )
@@ -245,10 +259,10 @@ fn profile(index: usize, row: &Row, label_width: usize, high: u64, now: SystemTi
         );
     match row.state {
         State::NoLimit => {
-            block = block.child(line("local model", "∞ no limit", theme.green, theme));
+            block = block.child(below(line("local model", "∞ no limit", theme.green, theme)));
         }
         State::NotReported => {
-            block = block.child(line("not reported", &row.hint, theme.faint, theme));
+            block = block.child(below(line("not reported", &row.hint, theme.faint, theme)));
         }
         State::Fresh | State::Stale => {
             for limit in &row.limits {
@@ -281,7 +295,7 @@ fn limit_line(
     if usage_board::passed(limit, now) {
         return div()
             .flex()
-            .gap(px(8.0))
+            .gap(px(GAP))
             .child(label)
             .child(div().text_color(theme.faint).child("reset passed"))
             .into_any_element();
@@ -291,7 +305,7 @@ fn limit_line(
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(GAP))
         .when(stale, |this| this.opacity(0.55))
         .child(label)
         .child(

@@ -97,6 +97,8 @@ pub fn row(profile: &AgentProfile, snapshot: Option<&Snapshot>, failing: bool, n
         id: profile.id.clone(),
         name: profile.name.clone(),
         kind: kind.map(|kind| kind.display_name().to_string()).unwrap_or_else(|| profile.executable.clone()),
+        command: crate::agents::command_name(&profile.executable),
+        color: profile.color,
         state,
         limits: snapshot.limits.clone(),
         seen: snapshot.seen,
@@ -423,6 +425,7 @@ mod tests {
         assert_eq!(rows[1].state, State::NotReported);
         assert_eq!(rows[2].state, State::NotReported);
         assert_eq!((rows[3].state, rows[3].hint.as_str()), (State::NotReported, "needs a running tab"));
+        assert_eq!((rows[3].command.as_str(), rows[3].color), ("codex", None));
         assert_eq!(alert(&rows, &active(&["local", "cloud", "none", "cx"]), HIGH_USE, now), None);
     }
 
