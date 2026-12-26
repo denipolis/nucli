@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use gpui::RenderImage;
 use serde_json::Value;
 
-use super::{Details, Picture, Sound};
+use super::{Details, Edit, MADE_RATE, NOT_MADE, Picture, STOPPED, Sound};
 
 const LONGEST: f64 = 1280.0;
 const FASTEST: f64 = 30.0;
+const RUN_UP: f64 = 10.0;
 const PROBE_LIMIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,6 +170,56 @@ pub fn stills(path: &Path, times: &[f64], longest: u32) -> Vec<Option<image::Rgb
         image::RgbaImage::from_raw(width, height, command.output().ok()?.stdout)
     };
     times.iter().map(still).collect()
+}
+
+pub fn make(path: &Path, edit: &Edit, out: &Path, going: &dyn Fn(f64) -> bool) -> Result<(), String> {
+    let mut command = command("ffmpeg").ok_or("install FFmpeg to mark up this video")?;
+    let failed = |_: std::io::Error| NOT_MADE.to_string();
+    let (from, to) = edit.cut;
+    let start = (from - RUN_UP).max(0.0);
+    command.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{start:.3}")]);
+    input(&mut command, path);
+    let ((width, height), (left, top), (across, down)) = (edit.size, edit.corner, edit.whole);
+    let mut filter = format!(
+        "[0:v:0]fps={MADE_RATE}:start_time=0,scale={across}:{down},crop={width}:{height}:{left}:{top},setsar=1[v0]"
+    );
+    let folder = out.with_extension("layers");
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    let always = edit.cover.iter().map(|image| (image, String::new()));
+    let timed = edit.layers.iter().map(|layer| {
+        (&layer.image, format!(":enable='gte(t,{:.3})*lt(t,{:.3})'", layer.from - start, layer.to - start))
+    });
+    let mut last = 0;
+    for (image, when) in always.chain(timed) {
+        let file = folder.join(format!("{last}.png"));
+        image.save(&file).map_err(|_| NOT_MADE)?;
+        command.args(["-protocol_whitelist", "file", "-f", "png_pipe", "-i"]).arg(&file);
+        let next = last + 1;
+        filter += &format!(";[v{last}][{next}:v]overlay=format=auto{when}[v{next}]");
+        last = next;
+    }
+    command.args(["-filter_complex", &filter, "-map", &format!("[v{last}]"), "-map", "0:a:0?", "-sn", "-dn"]);
+    command.args(["-ss", &format!("{:.3}", from - start), "-t", &format!("{:.3}", to - from)]);
+    command.args(["-map_metadata", "-1", "-map_chapters", "-1", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
+    command.args(["-progress", "pipe:1", "-f", "mp4"]).arg(out);
+    let made = run(command, to - from, going);
+    let _ = std::fs::remove_dir_all(&folder);
+    made
+}
+
+fn run(mut command: Command, length: f64, going: &dyn Fn(f64) -> bool) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|_| NOT_MADE)?;
+    let stdout = child.stdout.take().ok_or(NOT_MADE)?;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        let Some(time) = line.strip_prefix("out_time_us=") else { continue };
+        if !going(time.parse::<f64>().unwrap_or(0.0) / 1000000.0 / length) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(STOPPED.into());
+        }
+    }
+    let ended = child.wait().is_ok_and(|status| status.success());
+    if ended { Ok(()) } else { Err(NOT_MADE.into()) }
 }
 
 fn start(path: &Path, from: f64, known: Option<Info>) -> Receiver<Note> {
