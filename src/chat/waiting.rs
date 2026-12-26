@@ -186,7 +186,8 @@ mod tests {
 
     #[test]
     fn the_note_of_a_marked_video_is_typed_but_never_shown() {
-        let (path, note) = ("/tmp/a b/tour-marked.mp4", format!("{NOTE}0:06.0 long. 1 at 0:01.5."));
+        let path = if cfg!(windows) { "C:/tmp/a b/tour-marked.mp4" } else { "/tmp/a b/tour-marked.mp4" };
+        let note = format!("{NOTE}0:06.0 long. 1 at 0:01.5.");
         let mut chat = Chat::default();
         chat.notes.insert(path.into(), note.clone());
         let file = shell_word(path.as_ref());

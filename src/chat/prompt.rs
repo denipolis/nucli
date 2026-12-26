@@ -162,6 +162,8 @@ fn adds(shown: &str, typed: &str) -> bool {
 mod tests {
     use super::*;
 
+    const GATE: &str = if cfg!(windows) { "C:/tmp/gate.png" } else { "/tmp/gate.png" };
+
     #[test]
     fn knows_its_own_text_in_the_prompt_of_the_agent() {
         let shown = |shown: &str, typed: &str| holds(&squash(shown), typed, false);
@@ -192,12 +194,12 @@ mod tests {
     fn sees_text_added_by_hand_to_its_own() {
         let added = |shown: &str, typed: &str| adds(&squash(shown), typed);
         assert!(added("the north gate opens and wait", "the north gate opens"));
-        assert!(added("[Image #1] look at the gate and wait", "look at the gate\n\n/tmp/gate.png"));
-        assert!(added("[Image #1] and wait", "/tmp/gate.png"));
-        assert!(!added("[Image #1]", "/tmp/gate.png"));
+        assert!(added("[Image #1] look at the gate and wait", &format!("look at the gate\n\n{GATE}")));
+        assert!(added("[Image #1] and wait", GATE));
+        assert!(!added("[Image #1]", GATE));
         assert!(!added("the north gate opens", "the north gate opens"));
         assert!(!added("Try something else", "the north gate opens"));
-        assert!(!added("Try something else", "/tmp/gate.png"));
+        assert!(!added("Try something else", GATE));
     }
 
     #[test]
@@ -223,11 +225,8 @@ mod tests {
 
     #[test]
     fn a_message_with_a_picture_is_known_by_its_words() {
-        let sent = Sent::typed_as(&[], "look at the gate\n\n/tmp/gate.png");
-        assert_eq!(
-            (sent.text.as_str(), sent.images.as_slice()),
-            ("look at the gate", ["/tmp/gate.png".into()].as_slice())
-        );
-        assert_eq!(Sent::typed_as(&["/tmp/gate.png".into()], "look at the gate").typed(), sent.typed());
+        let sent = Sent::typed_as(&[], &format!("look at the gate\n\n{GATE}"));
+        assert_eq!((sent.text.as_str(), sent.images.as_slice()), ("look at the gate", [GATE.into()].as_slice()));
+        assert_eq!(Sent::typed_as(&[GATE.into()], "look at the gate").typed(), sent.typed());
     }
 }
