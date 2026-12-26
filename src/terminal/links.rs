@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::index::Point;
+use nucli_core::quoted::{self, unquote};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -46,7 +47,16 @@ pub fn token_at(line: &[char], column: usize) -> Option<(usize, usize, String)> 
 pub fn tokens(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
     let mut found = Vec::new();
     let mut start = None;
+    let mut quoted = 0;
     for (index, character) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if index < quoted {
+            continue;
+        }
+        if let (None, Some(length)) = (start, quoted::path(&text[index..])) {
+            quoted = index + length;
+            found.push((index..quoted, &text[index..quoted]));
+            continue;
+        }
         match (start, is_boundary(character)) {
             (None, false) => start = Some(index),
             (Some(from), true) => {
@@ -103,6 +113,7 @@ pub fn find(token: &str, cwd: &Path, project: &Path, is_file: &dyn Fn(&Path) -> 
             return Some(Target::Url(token.to_string()));
         }
     }
+    let token = &unquote(token);
     let token = token.strip_prefix("file://").or_else(|| token.strip_prefix('@')).unwrap_or(token);
     let (path, line) = split_position(token);
     if path.is_empty() {
@@ -144,6 +155,10 @@ mod tests {
         let text = "see `src/a.rs:3`, (https://x.io/y). and e.g. 1.2 done";
         let found: Vec<&str> = tokens(text).into_iter().map(|(_, token)| token).collect();
         assert_eq!(found, ["see", "src/a.rs:3", "https://x.io/y", "and", "e.g", "1.2", "done"]);
+        let text = "look at it\n\n'/tmp/a b/tour.mp4' '/tmp/c.mp4'";
+        let found: Vec<&str> = tokens(text).into_iter().map(|(_, token)| token).collect();
+        assert_eq!(found, ["look", "at", "it", "'/tmp/a b/tour.mp4'", "/tmp/c.mp4"]);
+        assert!(might_be_target(found[3]));
         let (range, token) = tokens("» héllo src/b.rs").pop().unwrap();
         assert_eq!(&"» héllo src/b.rs"[range], token);
         assert!(might_be_target("src/a.rs:3"));
@@ -166,6 +181,9 @@ mod tests {
         assert_eq!(classify("a.rs", other, cwd), Some(Target::File(dir.join("a.rs"), None)));
         assert_eq!(classify("@a.rs:3", cwd, other), Some(Target::File(dir.join("a.rs"), Some(3))));
         assert_eq!(classify("missing.rs", cwd, other), None);
+        std::fs::write(dir.join("a b.mp4"), "x").unwrap();
+        let quoted = format!("'{}'", dir.join("a b.mp4").display());
+        assert_eq!(classify(&quoted, other, other), Some(Target::File(dir.join("a b.mp4"), None)));
     }
 
     #[test]

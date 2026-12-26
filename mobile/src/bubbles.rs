@@ -41,10 +41,13 @@ pub(crate) fn link_word(word: &str) -> &str {
 fn tokens(line: &str, links: &HashMap<String, ChatLink>) -> Vec<(Range<usize>, ChatLink)> {
     let mut found = Vec::new();
     let mut at = 0;
-    for word in line.split_whitespace() {
-        let start = at + line[at..].find(word).unwrap_or(0);
+    while let Some(skip) = line[at..].find(|character: char| !character.is_whitespace()) {
+        let start = at + skip;
+        let rest = &line[start..];
+        let quoted = nucli_core::quoted::path(rest);
+        let word = &rest[..quoted.or_else(|| rest.find(char::is_whitespace)).unwrap_or(rest.len())];
         at = start + word.len();
-        let trimmed = link_word(word);
+        let trimmed = if quoted.is_some() { word } else { link_word(word) };
         let offset = word.find(trimmed).unwrap_or(0);
         if let Some(link) = links.get(trimmed).or_else(|| links.get(word)) {
             let token = if links.contains_key(trimmed) { trimmed } else { word };
@@ -545,6 +548,11 @@ mod tests {
         let found = tokens("see `src/a.rs:5`.", &links);
         assert_eq!(found.iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), vec![5..15]);
         assert_eq!(label(&link), "a.rs:5");
+        let token = "'/p/a b/tour.mp4'";
+        let video = ChatLink { token: token.into(), path: Some("/p/a b/tour.mp4".into()), ..Default::default() };
+        let found = tokens(&format!("see {token} now"), &HashMap::from([(video.token.clone(), video.clone())]));
+        assert_eq!(found.iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), vec![4..4 + token.len()]);
+        assert_eq!(label(&video), "tour.mp4");
         assert_eq!(command("! ls"), Some("ls"));
         assert_eq!(command("/model opus"), Some("/model opus"));
         assert_eq!(command("/a/b path"), None);

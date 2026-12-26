@@ -7,6 +7,7 @@ pub mod markdown;
 pub mod notes;
 pub mod notice;
 pub mod page;
+pub mod quoted;
 pub mod react;
 pub mod selection;
 pub mod session;

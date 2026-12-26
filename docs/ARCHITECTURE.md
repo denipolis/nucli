@@ -22,6 +22,7 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `core/src/terminal/keys.rs` | Keystroke to bytes: legacy sequences and the kitty protocol. |
 | `core/src/terminal/boxes.rs` | Box and block characters as rectangles. |
 | `terminal/links.rs` | Finding URLs and `path:line:col` under the mouse. `find` takes the test for "is a file": the disk locally, and for a remote tab the project's file list from `Query::Files`, which `remote_actions::project_files` caches in `Uplink.files` per project and fetches again when the project's revision changes. |
+| `core/src/quoted.rs` | Shell-quoted paths, as attachments are written into a message: `unquote`, `end` (where the quoted word ends) and `path` (an absolute path with spaces, which the chats of the desktop app and the phone take as one link). |
 | `terminal/find.rs` | Terminal find bar. |
 | `terminal/snapshot.rs` | Serializes a terminal's state (scrollback, screen, styles, links, modes, cursor) into the bytes that rebuild it, for a remote view joining midway. |
 | `window.rs` | `WorkspaceView` renders the title bar, the active mode and overlays. In Nucleus mode it puts `nucleus_tabs::render` above the canvas. `focus_current` scrolls the active tab into view and focuses its content. |

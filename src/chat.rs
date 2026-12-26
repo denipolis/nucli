@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use nucli_core::quoted::unquote;
 use nucli_core::react::{self, Reaction};
 use nucli_core::working::{Working, tool_phrase};
 
@@ -161,13 +162,6 @@ fn lifted(text: &str) -> (Vec<Reaction>, String) {
     react::take(text).unwrap_or_else(|| (Vec::new(), text.to_string()))
 }
 
-fn unquote(word: &str) -> String {
-    match word.strip_prefix('\'').and_then(|word| word.strip_suffix('\'')) {
-        Some(inner) => inner.replace("'\\''", "'"),
-        None => word.to_string(),
-    }
-}
-
 fn shell_word(path: &std::path::Path) -> String {
     let path = path.to_string_lossy().into_owned();
     if path.contains(char::is_whitespace) { crate::agents::quote(&path) } else { path }
@@ -189,8 +183,8 @@ fn image_words(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
     while let Some(start) = text[at..].find(|c: char| !c.is_whitespace()).map(|skip| at + skip) {
         let rest = &text[start..];
         let bare = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let (length, word) = match rest.strip_prefix('\'').and_then(|_| quoted_end(rest)) {
-            Some(end) => (end, rest[1..end - 1].replace("'\\''", "'")),
+        let (length, word) = match nucli_core::quoted::end(rest) {
+            Some(end) => (end, unquote(&rest[..end])),
             None => (bare, rest[..bare].to_string()),
         };
         let path = PathBuf::from(word);
@@ -200,17 +194,6 @@ fn image_words(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
         at = start + length;
     }
     found
-}
-
-fn quoted_end(rest: &str) -> Option<usize> {
-    let mut at = 1;
-    loop {
-        let close = at + rest[at..].find('\'')?;
-        if !rest[close..].starts_with("'\\''") {
-            return Some(close + 1);
-        }
-        at = close + 4;
-    }
 }
 
 fn without_images(text: &str, found: &[(std::ops::Range<usize>, PathBuf)]) -> String {
@@ -1591,20 +1574,18 @@ impl Session {
         let from = self.chat.scanned.saturating_sub(1);
         self.chat.scanned = self.chat.messages.len();
         let project = self.project.to_string_lossy().into_owned() + "/";
-        let mut wanted: Vec<String> = Vec::new();
+        let mut texts: Vec<String> = self.chat.outgoing.iter().map(|sent| sent.text.clone()).collect();
         for message in self.chat.messages.iter().skip(from) {
-            let texts: Vec<String> = match &message.call {
-                Some(call) => vec![call.detail.clone(), call.detail.replace(&project, "")],
-                None => {
-                    crate::chat_text::shown(message, &Default::default()).into_iter().map(|(_, text, _)| text).collect()
-                }
-            };
-            for text in texts {
-                for (_, token) in crate::terminal::links::tokens(&text) {
-                    if crate::terminal::links::might_be_target(token) && self.chat.checked.insert(token.to_string()) {
-                        wanted.push(token.to_string());
-                    }
-                }
+            match &message.call {
+                Some(call) => texts.extend([call.detail.clone(), call.detail.replace(&project, "")]),
+                None => texts
+                    .extend(crate::chat_text::shown(message, &Default::default()).into_iter().map(|(_, text, _)| text)),
+            }
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        for (_, token) in texts.iter().flat_map(|text| crate::terminal::links::tokens(text)) {
+            if crate::terminal::links::might_be_target(token) && self.chat.checked.insert(token.to_string()) {
+                wanted.push(token.to_string());
             }
         }
         self.resolve(wanted, cx);
@@ -2101,6 +2082,7 @@ impl Session {
         if self.is_codex() {
             self.follow_codex_output(cx);
             self.chat.codex_screen = self.terminal.screen_lines();
+        self.scan_links(cx);
             if self.chat.outgoing.is_empty() {
                 self.chat.codex_queue = codex::queue(&self.chat.codex_screen).unwrap_or_default();
             }
@@ -5722,8 +5704,6 @@ mod tests {
         messages.push(said("again", ahead));
         chat.update(0, messages);
         assert!(chat.outgoing.is_empty());
-        assert_eq!(unquote("'/tmp/a b/it'\\''s.png'"), "/tmp/a b/it's.png");
-        assert_eq!(unquote("/tmp/x.png"), "/tmp/x.png");
     }
 
     #[test]
