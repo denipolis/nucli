@@ -2763,8 +2763,14 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
                 });
             })
         })
-        .child(div().flex_none().text_color(color).child(spinner::text(bullet)))
-        .child(line.min_w_0().truncate())
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .gap(act_view::ICON_GAP)
+                .child(act_view::Mark(bullet, color))
+                .child(line.min_w_0().truncate()),
+        )
         .children(counts(call.added, call.removed, theme))
         .children(running.then(|| running_for(message.at, theme)).flatten())
         .when(more, |this| {
@@ -3357,9 +3363,15 @@ pub fn tools(
         .gap(px(8.0))
         .px(px(6.0))
         .hover(|style| style.bg(theme.hover))
-        .child(div().flex_none().text_color(color).child(spinner::text(bullet)))
         .max_w_full()
-        .child(line.min_w_0().truncate())
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .gap(act_view::ICON_GAP)
+                .child(act_view::Mark(bullet, color))
+                .child(line.min_w_0().truncate()),
+        )
         .children(counts(added, removed, theme))
         .children(live.then(|| running_for(started, theme)).flatten())
         .child(div().flex_none().text_color(theme.muted).child(if open {
@@ -3513,9 +3525,9 @@ fn event_row(
             .pt(px(if line == 0 { 10.0 } else { 0.0 }))
             .flex()
             .justify_center()
-            .gap(px(6.0))
+            .gap(act_view::ICON_GAP)
             .text_color(theme.faint)
-            .child(div().flex_none().text_color(theme.accent).child(icons::NUCLEUS))
+            .child(act_view::Mark(icons::NUCLEUS, theme.accent))
             .child(text)
             .into_any_element()
     });
@@ -3687,7 +3699,7 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
         .px(px(12.0))
         .py(px(2.0))
         .bg(act_view::own_tint(look))
-        .text_size(act_view::small(look))
+        .text_size(px((look.paint.size * 0.92).round()))
         .text_color(theme.text)
         .when(pending, |this| this.opacity(0.6))
         .when(shell, |this| {

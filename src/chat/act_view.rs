@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, ClipboardItem, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, px, relative,
+    Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 use super::Look;
@@ -11,6 +11,29 @@ use crate::acts::{self, Act, Names, Open, Outcome, Piece};
 use crate::messages::Call;
 use crate::session::{Session, SessionEvent};
 use crate::{icons, spinner, ui};
+
+pub const ICON_GAP: Pixels = px(5.0);
+const ICON_WIDTH: f32 = 1.05;
+
+#[derive(IntoElement)]
+pub struct Mark(pub &'static str, pub Hsla);
+
+impl RenderOnce for Mark {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let width = size * ICON_WIDTH;
+        let system = window.text_system();
+        let font = system.resolve_font(&style.font());
+        let right = self
+            .0
+            .chars()
+            .next()
+            .and_then(|glyph| system.typographic_bounds(font, size, glyph).ok().map(|bounds| bounds.right()));
+        let inset = (width - right.unwrap_or(size * 0.6)).max(px(0.0));
+        div().flex_none().w(width).pl(inset).whitespace_nowrap().text_color(self.1).child(spinner::text(self.0))
+    }
+}
 
 #[derive(Default)]
 pub struct Known {
@@ -108,7 +131,7 @@ fn color(icon: &str, theme: &crate::theme::Theme) -> Hsla {
     }
 }
 
-fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Div {
+fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Mark {
     let theme = look.theme;
     let (glyph, color) = match outcome {
         Outcome::Running => (spinner::MARK, theme.accent),
@@ -116,11 +139,11 @@ fn mark(icon: &'static str, outcome: Outcome, look: &Look) -> Div {
         Outcome::Stopped => (icon, theme.faint),
         Outcome::Done => (icon, color(icon, theme)),
     };
-    div().flex_none().text_color(color).child(spinner::text(glyph))
+    Mark(glyph, color)
 }
 
 fn item(id: &str, icon: &'static str, pieces: &[Piece], outcome: Outcome, look: &Look) -> Div {
-    div().flex().min_w_0().max_w_full().gap(px(7.0)).child(mark(icon, outcome, look)).child(sentence(
+    div().flex().min_w_0().max_w_full().gap(ICON_GAP).child(mark(icon, outcome, look)).child(sentence(
         id,
         pieces,
         outcome == Outcome::Failed,
@@ -135,10 +158,6 @@ fn outcome(call: &Call, running: bool) -> Outcome {
         _ if call.done < call.count => Outcome::Stopped,
         _ => Outcome::Done,
     }
-}
-
-pub fn small(look: &Look) -> gpui::Pixels {
-    px((look.paint.size * 0.92).round())
 }
 
 fn words(id: String, text: &str, look: &Look) -> Div {
@@ -184,18 +203,17 @@ fn words(id: String, text: &str, look: &Look) -> Div {
         )
 }
 
-fn row(id: String, look: &Look) -> Stateful<Div> {
-    div().id(SharedString::from(id)).flex().max_w_full().min_w_0().px(px(8.0)).py(px(1.0)).text_size(small(look))
+fn row(id: String) -> Stateful<Div> {
+    div().id(SharedString::from(id)).flex().max_w_full().min_w_0().py(px(1.0))
 }
 
 fn said_text(id: String, text: &str, index: usize, look: &Look) -> Div {
     let born = look.entering.born(super::enter::Part::Message(index));
     crate::motion::born(div(), born, crate::motion::BASE, px(0.0))
         .max_w_full()
-        .pl(px(28.0))
+        .pl(px(look.paint.size * ICON_WIDTH) + ICON_GAP)
         .pr(px(8.0))
         .pb(px(3.0))
-        .text_size(small(look))
         .child(words(id, text, look))
 }
 
@@ -226,7 +244,7 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
             .enumerate()
             .flat_map(|(at, (icon, line, text))| {
                 let id = format!("{id}-{at}");
-                let head = row(id.clone(), look).child(item(&id, icon, &line, state, look));
+                let head = row(id.clone()).child(item(&id, icon, &line, state, look));
                 let head = if text.is_some() && look.replies { toggled(head, index, look) } else { head };
                 let body = text.filter(|_| open).map(|text| said_text(format!("{id}-text"), &text, index, look));
                 [Some(head.into_any_element()), body.map(IntoElement::into_any_element)]
@@ -241,10 +259,9 @@ pub fn rows(calls: &[(usize, &Call)], look: &Look) -> Option<Div> {
 fn why(call: &Call, look: &Look) -> Option<Div> {
     acts::reason(&call.output).map(|reason| {
         div()
-            .pl(px(23.0))
+            .pl(px(look.paint.size * ICON_WIDTH) + ICON_GAP)
             .pr(px(10.0))
             .py(px(1.0))
-            .text_size(small(look))
             .text_color(look.theme.red)
             .child(look.known.names.clear(&reason))
     })
@@ -267,7 +284,7 @@ fn toggled(row: Stateful<Div>, index: usize, look: &Look) -> Stateful<Div> {
 
 pub fn said(act: &Act, id: String, look: &Look) -> Stateful<Div> {
     let line = acts::line(std::slice::from_ref(act), Outcome::Done);
-    row(id.clone(), look)
+    row(id.clone())
         .when_some(act.about.as_ref(), |this, about| {
             let about = about.lines().next().unwrap_or_default().to_string();
             this.tooltip(ui::tooltip(format!("In reply to {about}")))
@@ -283,5 +300,5 @@ pub fn by_user(acts: &[Act], index: usize, look: &Look) -> Div {
         .pt(px(10.0))
         .flex()
         .justify_end()
-        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_end().children(rows))
+        .child(div().max_w(relative(0.8)).min_w_0().flex().flex_col().items_start().children(rows))
 }
