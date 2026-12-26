@@ -267,7 +267,7 @@ fn act(args: &[String]) -> Act {
 }
 
 fn started(rest: &[&str]) -> Act {
-    const TAKES: [&str; 7] = ["-p", "--project", "--title", "--idea", "--model", "--cache", "--summary"];
+    const TAKES: [&str; 8] = ["-p", "--project", "--title", "--idea", "--model", "--effort", "--cache", "--summary"];
     let subject = match (flag(rest, &["--title"]), flag(rest, &["--idea"])) {
         (_, Some(idea)) => Subject::Idea(idea.into(), None),
         (Some(title), None) => Subject::Named(title.into()),

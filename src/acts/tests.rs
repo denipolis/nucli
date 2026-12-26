@@ -95,11 +95,11 @@ fn reads_the_command_from_the_arguments_of_a_tool() {
 
 #[test]
 fn learns_the_agent_and_the_branch_from_the_reply() {
-    let script = "nucli new claude --title 'Fix the pump' --worktree --model big 'Look at the pump'";
+    let script = "nucli new claude --title 'Fix the pump' --worktree --model big --effort high 'Look at the pump'";
     let acts = read(script, "");
     assert_eq!(text(&line(&acts, Outcome::Running)), "Starting Fix the pump…");
     assert_eq!(acts[0].text.as_deref(), Some("Look at the pump"));
-    let acts = read(script, "Started 7d10e5c4 (Claude, model big) in garden.");
+    let acts = read(script, "Started 7d10e5c4 (Claude, model big, effort high) in garden.");
     assert_eq!(names().find(&acts[0].subject).1, Some(Open::Tab("7d10e5c4-b".into())));
     assert_eq!(text(&line(&read("nucli land 1a2b", ""), Outcome::Done)), "Landed Soil test");
     let acts = read("nucli land 1a2b", "Landed soil on main (2 commits); removed the worktree.");

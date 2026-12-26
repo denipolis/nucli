@@ -180,8 +180,11 @@ fn reads_stdin(args: &[String]) -> bool {
         | ["idea", "step" | "block" | "answer", _, _]
         | ["idea", "ask", _, _, ..] => true,
         ["new", args @ ..] => {
-            let (flag, _) =
-                last_value(args, &["-p", "--project", "--title", "--idea", "--model", "--cache"], &["--worktree"]);
+            let (flag, _) = last_value(
+                args,
+                &["-p", "--project", "--title", "--idea", "--model", "--effort", "--cache"],
+                &["--worktree"],
+            );
             flag.is_none_or(|flag| flag == "--title")
         }
         ["note", name, args @ ..] if !matches!(*name, "rm" | "remove") => {

@@ -29,6 +29,8 @@ pub struct Model {
     pub name: String,
     pub about: String,
     pub group: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
 }
 
 pub struct Source {
@@ -86,6 +88,23 @@ fn unused(profile: &AgentProfile) -> bool {
 pub fn of<'a>(profile: &AgentProfile, cx: &'a App) -> &'a [Model] {
     let list = cx.try_global::<Models>().and_then(|models| models.lists.get(&key(profile)));
     list.map_or(&[], |list| &list.models)
+}
+
+pub fn efforts(profile: &AgentProfile, model: Option<&str>, models: &[Model]) -> Vec<String> {
+    let Some(start) = profile.kind().and_then(|kind| kind.agent().start_effort.as_ref()) else { return Vec::new() };
+    let plain = |id: &str| id.trim().trim_end_matches("[1m]").to_string();
+    let model = plain(model.unwrap_or(&profile.model));
+    let known = models.iter().find(|known| plain(&known.id) == model);
+    if let Some(levels) = known.and_then(|known| known.efforts.clone()) {
+        return levels;
+    }
+    let mut lists = models.iter().filter_map(|model| model.efforts.as_ref()).filter(|levels| levels.len() > 1);
+    match lists.next() {
+        Some(first) => {
+            first.iter().filter(|level| lists.clone().all(|levels| levels.contains(level))).cloned().collect()
+        }
+        None => start.choices.iter().map(|(level, _)| level.to_string()).collect(),
+    }
 }
 
 pub fn state(profile: &AgentProfile, cx: &App) -> State {
@@ -213,6 +232,10 @@ fn json_line(text: &str, wanted: impl Fn(&Value) -> bool) -> Value {
     lines.filter_map(|line| serde_json::from_str(line).ok()).find(wanted).unwrap_or_default()
 }
 
+fn words<'a>(values: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+    values.into_iter().filter_map(Value::as_str).map(String::from).collect()
+}
+
 fn word(value: &Value) -> String {
     value.as_str().unwrap_or_default().trim().to_string()
 }
@@ -220,6 +243,7 @@ fn word(value: &Value) -> String {
 pub fn claude(text: &str) -> Vec<Model> {
     let answer = json_line(text, |line| line["type"] == "control_response");
     let listed = answer["response"]["response"]["models"].as_array().cloned().unwrap_or_default();
+    let told = listed.iter().any(|model| model["supportedEffortLevels"].is_array());
     let (mut newest, mut fixed, mut others) = (Vec::new(), Vec::new(), Vec::new());
     for model in listed.iter().filter(|model| model["value"] != "default") {
         let entry = |id: String, group: &str| Model {
@@ -227,6 +251,7 @@ pub fn claude(text: &str) -> Vec<Model> {
             name: word(&model["displayName"]),
             about: word(&model["description"]),
             group: group.into(),
+            efforts: told.then(|| words(model["supportedEffortLevels"].as_array().into_iter().flatten())),
         };
         let (id, resolved) = (word(&model["value"]), word(&model["resolvedModel"]));
         if resolved.is_empty() || resolved == id {
@@ -250,6 +275,9 @@ pub fn codex(text: &str) -> Vec<Model> {
             id: word(&model["slug"]),
             name: word(&model["display_name"]),
             about: word(&model["description"]),
+            efforts: model["supported_reasoning_levels"]
+                .as_array()
+                .map(|levels| words(levels.iter().map(|level| &level["effort"]))),
             ..Default::default()
         })
         .collect()
@@ -257,20 +285,21 @@ pub fn codex(text: &str) -> Vec<Model> {
 
 pub fn pi(text: &str) -> Vec<Model> {
     let rows = text.lines().skip_while(|line| !line.starts_with("provider")).skip(1);
-    let listed: Vec<(&str, &str, &str)> = rows
+    let listed: Vec<(&str, &str, &str, bool)> = rows
         .filter_map(|row| {
             let mut columns = row.split_whitespace();
-            Some((columns.next()?, columns.next()?, columns.next()?))
+            Some((columns.next()?, columns.next()?, columns.next()?, columns.nth(1) == Some("no")))
         })
         .collect();
     listed
         .iter()
-        .map(|(provider, id, context)| {
-            let twins = listed.iter().filter(|(_, other, _)| other == id).count();
+        .map(|(provider, id, context, plain)| {
+            let twins = listed.iter().filter(|(_, other, ..)| other == id).count();
             Model {
                 id: if twins > 1 { format!("{provider}/{id}") } else { id.to_string() },
                 about: format!("{context} context"),
                 group: provider.to_string(),
+                efforts: plain.then(|| vec!["off".into()]),
                 ..Default::default()
             }
         })
@@ -337,6 +366,7 @@ pub fn qwen(text: &str) -> Vec<Model> {
                 name: word(&model["name"]),
                 about: word(&model["description"]),
                 group: provider.clone(),
+                ..Default::default()
             })
         })
         .collect()
@@ -364,6 +394,7 @@ mod tests {
         assert_eq!(told[0], ("big".into(), "Big 2: For hard work".into()));
         assert_eq!(told[1], ("claude-big-1".into(), "Big 1".into()));
         assert_eq!((models[1].name.as_str(), models[1].about.as_str()), ("Big 2", "For hard work"));
+        assert_eq!(models[0].efforts, None);
         let models = codex(concat!(
             r#"{"models":[{"slug":"second","visibility":"list","priority":2},{"slug":"secret","visibility":"hide","priority":0},"#,
             r#"{"slug":"first","display_name":"First","visibility":"list","priority":1}]}"#
@@ -371,6 +402,9 @@ mod tests {
         assert_eq!(ids(&models), ["first", "second"]);
         let table = "provider  model       context  max-out\nalpha     large:free  1.0M     32K\nalpha     small       128K     8K\nbeta      small       128K     8K\n";
         assert_eq!(ids(&pi(table)), ["large:free", "alpha/small", "beta/small"]);
+        let thinking =
+            pi("provider model context max-out thinking images\na small 8K 8K no no\na large 8K 8K yes no\n");
+        assert_eq!((thinking[0].efforts.as_deref(), &thinking[1].efforts), (Some(&["off".to_string()][..]), &None));
         assert!(pi("No models available. Use /login.").is_empty());
         assert_eq!(
             ids(&paths_of("Models which match \"/\":\n- alpha/large\nbeta/small\n")),
@@ -394,6 +428,32 @@ mod tests {
         );
         assert_eq!(ids(&qwen(r#"{"modelProviders":{"alpha":[{"id":"large"},{"id":"small"}]}}"#)), ["large", "small"]);
         assert!(qwen("not json").is_empty());
+    }
+
+    #[test]
+    fn knows_the_efforts_of_a_model() {
+        let profile = |executable: &str| AgentProfile { executable: executable.into(), ..Default::default() };
+        let models = claude(concat!(
+            r#"{"type":"control_response","response":{"response":{"models":[{"value":"big","resolvedModel":"claude-big-2","supportedEffortLevels":["low","high","max"]},"#,
+            r#"{"value":"mid","resolvedModel":"claude-mid-1","supportedEffortLevels":["low","high"]},{"value":"tiny","resolvedModel":"claude-tiny-1"}]}}}"#,
+        ));
+        let mut claude = profile("claude");
+        assert_eq!(efforts(&claude, Some("big[1m]"), &models), ["low", "high", "max"]);
+        assert_eq!(efforts(&claude, Some("claude-mid-1"), &models), ["low", "high"]);
+        assert!(efforts(&claude, Some("tiny"), &models).is_empty());
+        assert_eq!(efforts(&claude, None, &models), ["low", "high"]);
+        assert_eq!(efforts(&claude, Some("unknown"), &models), ["low", "high"]);
+        claude.model = "big".into();
+        assert_eq!(efforts(&claude, None, &models), ["low", "high", "max"]);
+        assert_eq!(efforts(&claude, None, &[]), ["low", "medium", "high", "xhigh", "max"]);
+        let models = codex(
+            r#"{"models":[{"slug":"first","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]}]}"#,
+        );
+        assert_eq!(efforts(&profile("codex"), Some("first"), &models), ["low", "ultra"]);
+        let models = pi("provider model context max-out thinking images\na small 8K 8K no no\na large 8K 8K yes no\n");
+        assert_eq!(efforts(&profile("pi"), Some("small"), &models), ["off"]);
+        assert_eq!(efforts(&profile("pi"), None, &models).len(), 7);
+        assert!(efforts(&profile("goose"), None, &[]).is_empty());
     }
 
     #[cfg(unix)]

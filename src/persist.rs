@@ -129,6 +129,8 @@ pub struct SavedTab {
     pub worktree: Option<Worktree>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -341,10 +341,11 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           subagent of that tab, shown as a tab of its own
   nucli projects                          open projects and their uncommitted changes
   nucli agents                            agent profiles that `nucli new` can start, with the usage
-                                          limits a running tab of the profile reports (for the
-                                          Nucleus also its default, allowlists and reported models)
+                                          limits a running tab of the profile reports and the
+                                          levels --effort takes (for the Nucleus also its default,
+                                          allowlists and reported models)
   nucli new [<agent>] [-p <project>] [--title <title>] [--idea <idea>] [--worktree] [--model <model>]
-            [--cache <time>] [prompt]
+            [--effort <level>] [--cache <time>] [prompt]
                                           start an agent tab, with a first prompt if given; without
                                           <agent> the Nucleus starts its default agent
                                           (- reads the prompt from stdin); --title titles its
@@ -352,7 +353,9 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           instead of a new one; --worktree starts it in a
                                           new git worktree in <project>/.worktrees, on a new branch
                                           named after the title (or the tab id); --model picks the
-                                          agent's model where its CLI takes one; --cache 1h+heartbeat
+                                          agent's model where its CLI takes one; --effort picks how
+                                          hard this agent thinks, one of the levels in `nucli agents`,
+                                          else its profile decides; --cache 1h+heartbeat
                                           keeps a Claude agent's cache over long waits, unless the
                                           user chose a cache time (the Nucleus only)
   nucli land <tab>                        put the commits of a --worktree tab on the project's
@@ -581,15 +584,20 @@ fn agent_line(profile: &AgentProfile, tags: &[String], limits: &str) -> String {
 
 const REPORTED: usize = 40;
 
-fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<String>>) -> String {
+fn reported_models(
+    models: &[nucli_core::chips::Entry],
+    allowed: Option<&Vec<String>>,
+    effort: impl Fn(&str) -> Option<String>,
+) -> String {
     let models: Vec<_> = models
         .iter()
         .filter(|model| allowed.is_none_or(|allowed| allowed.contains(&model.name)))
         .map(|model| {
-            if model.description.is_empty() {
-                format!("{:?}", model.name)
-            } else {
-                format!("{:?} ({:?})", model.name, model.description)
+            let about = (!model.description.is_empty()).then(|| format!("{:?}", model.description));
+            let details: Vec<_> = about.into_iter().chain(effort(&model.name)).collect();
+            match details.is_empty() {
+                true => format!("{:?}", model.name),
+                false => format!("{:?} ({})", model.name, details.join(", ")),
             }
         })
         .collect();
@@ -599,6 +607,15 @@ fn reported_models(models: &[nucli_core::chips::Entry], allowed: Option<&Vec<Str
     };
     let models = &models[..models.len().min(REPORTED)];
     if models.is_empty() { String::new() } else { format!(" · reported models {}{more}", models.join(", ")) }
+}
+
+fn effort_note(usual: &[String], levels: &[String]) -> Option<String> {
+    let more: Vec<_> = levels.iter().filter(|level| !usual.contains(level)).cloned().collect();
+    match (levels.is_empty(), usual.iter().all(|level| levels.contains(level))) {
+        (true, _) => (!usual.is_empty()).then(|| "no effort".into()),
+        (_, true) => (!more.is_empty()).then(|| format!("effort also {}", more.join(", "))),
+        _ => Some(format!("effort only {}", levels.join(", "))),
+    }
 }
 
 fn settings_for<'a>(caller: Option<&str>, cx: &'a App) -> &'a settings::Settings {
@@ -637,20 +654,27 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
                 .unwrap_or_default();
             let tags = nucleus.as_ref().map(|agents| agents.tags(&profile.id)).unwrap_or_default();
             let mut line = agent_line(profile, &tags, &limits);
+            let models = crate::models::of(profile, cx);
+            let efforts = crate::models::efforts(profile, None, models);
+            if !efforts.is_empty() {
+                line.push_str(&format!(" · effort {}", efforts.join(", ")));
+            }
             if let Some(agents) = nucleus.as_ref().filter(|agents| agents.allows(&profile.id)) {
                 if let Some(at) = tabs.clone().filter_map(Session::limited_until).max() {
                     line.push_str(&format!(" · tab {}", crate::limit::status(at)));
                 }
                 if profile.kind().and_then(|kind| kind.model_flag()).is_some() {
                     let allowed = agents.models_of(&profile.id);
-                    let listed = crate::models::entries(crate::models::of(profile, cx), allowed.is_none());
+                    let listed = crate::models::entries(models, allowed.is_none());
                     let running = || tabs.filter_map(|session| session.agent_info.as_ref()).map(|info| &info.models);
                     let listed = if listed.is_empty() {
                         running().find(|models| !models.is_empty()).cloned().unwrap_or_default()
                     } else {
                         listed
                     };
-                    line.push_str(&reported_models(&listed, allowed));
+                    line.push_str(&reported_models(&listed, allowed, |model| {
+                        effort_note(&efforts, &crate::models::efforts(profile, Some(model), models))
+                    }));
                 }
             }
             line
@@ -938,6 +962,7 @@ struct NewTab {
     prompt: Option<String>,
     worktree: bool,
     model: Option<String>,
+    effort: Option<String>,
     idea: Option<String>,
     cache: Option<CacheTime>,
 }
@@ -948,6 +973,7 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let (mut project, mut title, mut worktree, mut model, mut words) = (None, None, false, None, Vec::new());
     let mut idea = None;
     let mut cache = None;
+    let mut effort = None;
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
@@ -967,11 +993,14 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
             "--model" if model.is_none() && words.is_empty() => {
                 model = Some(rest.next().cloned().ok_or("--model needs a value.")?)
             }
+            "--effort" if effort.is_none() && words.is_empty() => {
+                effort = Some(rest.next().cloned().ok_or("--effort needs a value.")?)
+            }
             _ => words.push(arg.clone()),
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt, worktree, model, idea, cache })
+    Ok(NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache })
 }
 
 fn pick_model(
@@ -994,6 +1023,30 @@ fn pick_model(
         return Err(format!("{} does not let Nucli choose its model: start it without --model.", profile.name));
     }
     Ok(model)
+}
+
+fn check_effort(
+    profile: &AgentProfile,
+    model: Option<&str>,
+    effort: &str,
+    models: &[crate::models::Model],
+) -> Result<(), String> {
+    let name = &profile.name;
+    if profile.kind().is_none_or(|kind| kind.agent().start_effort.is_none()) {
+        return Err(format!("{name} does not let Nucli choose its effort: start it without --effort."));
+    }
+    let levels = crate::models::efforts(profile, model, models);
+    let with = model.map(|model| format!(" with {model}")).unwrap_or_default();
+    if levels.is_empty() {
+        return Err(format!("{name}{with} takes no effort: start it without --effort."));
+    }
+    if levels.iter().any(|level| level == effort) {
+        return Ok(());
+    }
+    let own = |known: &&crate::models::Model| known.efforts.iter().flatten().any(|level| level == effort);
+    let other = models.iter().find(own).filter(|_| model.is_none());
+    let hint = other.map(|known| format!(" Some models take it, such as --model {}.", known.id)).unwrap_or_default();
+    Err(format!("\"{effort}\" is not an effort of {name}{with}. It takes: {}.{hint}", levels.join(", ")))
 }
 
 fn reporting(workspace: &str, cx: &App) -> Vec<String> {
@@ -1026,7 +1079,7 @@ fn check_room(nucleus: &NucleusSettings, running: &[String], starting: usize) ->
 }
 
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let NewTab { profile, project, title, prompt, worktree, model, idea, cache: asked } = new_tab(args)?;
+    let NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache: asked } = new_tab(args)?;
     let supervised = is_nucleus(caller, cx);
     if title.is_some() && !supervised {
         return Err("--title titles the task idea, which only the Nucleus gets.".into());
@@ -1062,6 +1115,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         ));
     }
     let model = pick_model(&profile, model, nucleus.as_ref().and_then(|agents| agents.models_of(&profile.id)))?;
+    if let Some(effort) = &effort {
+        check_effort(&profile, model.as_deref(), effort, crate::models::of(&profile, cx))?;
+    }
     let other = nucleus
         .as_ref()
         .and_then(|agents| agents.default.clone())
@@ -1116,8 +1172,15 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let (fallback, project, holds) = (short(&id).to_string(), path.clone(), workspace.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
         let cwd = worktree.as_ref().map(|worktree| worktree.path.clone());
-        let model_name = model.clone();
-        let launcher = Launcher::Task { profile: profile.clone(), prompt, id: Some(id), cwd, model: model_name, cache };
+        let launcher = Launcher::Task {
+            profile: profile.clone(),
+            prompt,
+            id: Some(id),
+            cwd,
+            model: model.clone(),
+            effort: effort.clone(),
+            cache,
+        };
         let store = store::store(cx);
         let Some(id) = store.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx)) else {
             return Err(match worktree {
@@ -1179,7 +1242,12 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .unwrap_or_default();
         let note = task.map(|task| format!(", on the idea {task}")).unwrap_or_default();
         let model = model.as_ref().map(|model| format!(", model {model}")).unwrap_or_default();
-        Ok(format!("Started {} ({}{other}{model}){place}{branch}{note}.{kept_choice}", short(&id), profile.name))
+        let effort = effort.as_ref().map(|effort| format!(", effort {effort}")).unwrap_or_default();
+        Ok(format!(
+            "Started {} ({}{other}{model}{effort}){place}{branch}{note}.{kept_choice}",
+            short(&id),
+            profile.name
+        ))
     };
     if !worktree && !every {
         return Ok(done(start(None, cx)));
@@ -1749,6 +1817,7 @@ mod tests {
                 prompt: Some("fix the search".into()),
                 worktree: false,
                 model: None,
+                effort: None,
                 idea: None,
                 cache: None,
             }
@@ -1772,6 +1841,39 @@ mod tests {
         let model = new_tab(&args("codex --model gpt-5 -p app go")).unwrap();
         assert_eq!((model.model.as_deref(), model.prompt.as_deref()), (Some("gpt-5"), Some("go")));
         assert!(new_tab(&args("codex --model")).is_err());
+        let effort = new_tab(&args("codex --effort high -p app go --effort low")).unwrap();
+        assert_eq!((effort.effort.as_deref(), effort.prompt.as_deref()), (Some("high"), Some("go --effort low")));
+        assert!(new_tab(&args("codex --effort")).is_err());
+    }
+
+    #[test]
+    fn checks_the_effort_of_a_new_agent() {
+        let profile = |name: &str| AgentProfile { name: name.into(), executable: name.into(), ..Default::default() };
+        let model = |id: &str, efforts: &[&str]| crate::models::Model {
+            id: id.into(),
+            efforts: Some(efforts.iter().map(ToString::to_string).collect()),
+            ..Default::default()
+        };
+        let models = [model("big", &["low", "high", "ultra"]), model("small", &["low", "high"]), model("plain", &[])];
+        let codex = profile("codex");
+        let refused = |model: Option<&str>, effort: &str| check_effort(&codex, model, effort, &models).unwrap_err();
+        assert!(check_effort(&codex, Some("big"), "ultra", &models).is_ok());
+        assert!(check_effort(&codex, None, "high", &models).is_ok());
+        assert_eq!(
+            refused(Some("small"), "ultra"),
+            "\"ultra\" is not an effort of codex with small. It takes: low, high."
+        );
+        assert_eq!(
+            refused(None, "ultra"),
+            "\"ultra\" is not an effort of codex. It takes: low, high. Some models take it, such as --model big."
+        );
+        assert_eq!(refused(None, "hihg"), "\"hihg\" is not an effort of codex. It takes: low, high.");
+        assert!(refused(Some("plain"), "low").contains("takes no effort"));
+        assert!(check_effort(&codex, None, "xhigh", &[]).is_ok());
+        assert!(check_effort(&profile("goose"), None, "low", &[]).unwrap_err().contains("without --effort"));
+        let own = AgentProfile { model: "small".into(), ..codex.clone() };
+        assert!(check_effort(&own, None, "ultra", &models).is_err());
+        assert!(check_effort(&own, Some("big"), "ultra", &models).is_ok());
     }
 
     #[test]
@@ -1834,17 +1936,25 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let all = reported_models(&catalog, None);
+        let all = reported_models(&catalog, None, |_| None);
         assert!(all.contains("\"routine\" (\"Economical for small edits\")"));
         assert!(all.contains("\"reasoning\" (\"Supports long-context diagnosis\")"));
         let allowed = vec!["routine".into()];
         assert_eq!(
-            reported_models(&catalog, Some(&allowed)),
+            reported_models(&catalog, Some(&allowed), |_| None),
             " · reported models \"routine\" (\"Economical for small edits\")"
         );
-        assert!(reported_models(&[], Some(&allowed)).is_empty());
+        assert!(reported_models(&[], Some(&allowed), |_| None).is_empty());
         let many = vec![catalog[0].clone(); REPORTED + 2];
-        assert!(reported_models(&many, None).ends_with(" and 2 more"));
+        assert!(reported_models(&many, None, |_| None).ends_with(" and 2 more"));
+        let usual = ["low".to_string(), "high".to_string()];
+        assert_eq!(
+            reported_models(&catalog[1..], None, |_| effort_note(&usual[1..], &usual)),
+            " · reported models \"reasoning\" (\"Supports long-context diagnosis\", effort also low)"
+        );
+        assert_eq!(effort_note(&usual, &usual), None);
+        assert_eq!(effort_note(&usual, &[]).as_deref(), Some("no effort"));
+        assert_eq!(effort_note(&usual, &usual[1..]).as_deref(), Some("effort only high"));
     }
 
     #[test]

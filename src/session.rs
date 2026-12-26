@@ -55,6 +55,7 @@ pub struct Spec {
     pub idea_fork: bool,
     pub cache: Option<CacheTime>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub cut: Option<u64>,
 }
 
@@ -103,6 +104,7 @@ pub struct Session {
     pub task: Option<String>,
     pub worktree: Option<crate::persist::Worktree>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub argument: Option<String>,
     pub inbox: Vec<String>,
     pub owed: Option<crate::nucleus::report::Owed>,
@@ -236,6 +238,7 @@ impl Session {
             session.cache = cache;
             session.heartbeat = heartbeat;
             session.model = spec.model.clone();
+            session.effort = spec.effort.clone();
             session.task = spec.prompt.clone();
             session.cut = spec.cut.filter(|_| spec.resume).map(crate::resume::Cut::new);
             session.chat.capable = spec.profile.as_ref().is_some_and(|profile| {
@@ -343,6 +346,7 @@ impl Session {
                 task: None,
                 worktree: None,
                 model: None,
+                effort: None,
                 argument: None,
                 inbox: Vec::new(),
                 owed: None,
@@ -619,6 +623,7 @@ impl Session {
             draft: Some(self.chat.draft.clone()).filter(|draft| !draft.trim().is_empty()),
             worktree: self.worktree.clone(),
             model: self.model.clone(),
+            effort: self.effort.as_ref().map(|started| effort_now(started, self.agent_info.as_ref())),
             replies: self.inbox.clone(),
             waiting: self.waiting(),
             cut: self.cut_at(),
@@ -749,6 +754,11 @@ fn with_nucli(path: &std::ffi::OsStr) -> String {
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string()).to_string_lossy().into_owned()
 }
 
+fn effort_now(started: &str, info: Option<&crate::agent_info::AgentInfo>) -> String {
+    let shown = info.and_then(|info| info.effort.as_ref().filter(|level| info.efforts.contains(level)));
+    shown.map_or(started, String::as_str).to_string()
+}
+
 pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<String>, Vec<(String, String)>) {
     let extra: Vec<String> = match (&spec.profile, &spec.conversation) {
         (Some(profile), Some(id)) => match profile.kind() {
@@ -763,6 +773,11 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         .and_then(|kind| kind.model_flag())
         .zip(spec.model.clone())
         .map(|(flag, model)| vec![flag.to_string(), model])
+        .unwrap_or_default();
+    let effort = kind
+        .and_then(|kind| kind.agent().start_effort.as_ref())
+        .zip(spec.effort.as_ref())
+        .map(|(start, level)| (start.arguments)(level))
         .unwrap_or_default();
     let prompt = spec.prompt.clone().filter(|_| prompt_argument(spec)).map(|prompt| {
         let flag = kind.and_then(|kind| kind.agent().prompt_flag);
@@ -795,6 +810,7 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
         .chain(log)
         .chain(spec.profile.as_ref().filter(|_| spec.kind == Kind::Agent).map(own).unwrap_or_default())
         .chain(model)
+        .chain(effort)
         .chain(extra)
         .chain(more.iter().cloned())
         .chain(prompt.into_iter().flatten())
@@ -804,7 +820,14 @@ pub fn command(spec: &Spec, visuals: bool, more: &[String]) -> (String, Vec<Stri
     }
     let own_model = spec.model.is_none();
     let cache = spec.profile.as_ref().zip(spec.cache).and_then(|(profile, choice)| profile.cache_variable(choice));
-    match (&spec.profile, spec.kind) {
+    let mut profile = spec.profile.clone();
+    if let Some(profile) = profile.as_mut().filter(|_| spec.effort.is_some()) {
+        profile.effort.clear();
+        if kind == Some(AgentKind::Claude) {
+            profile.env.insert(crate::claude::EFFORT_VARIABLE.into(), String::new());
+        }
+    }
+    match (&profile, spec.kind) {
         (Some(profile), Kind::Agent) => {
             if cfg!(windows) {
                 let env = cache
@@ -940,6 +963,7 @@ mod tests {
             idea_fork: false,
             cache: None,
             model: Some("opus".into()),
+            effort: None,
             cut: None,
         };
         let (_, args, _) = command(&spec, true, &[]);
@@ -960,6 +984,65 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn the_effort_of_a_task_replaces_the_one_of_the_profile() {
+        let started = |executable: &str, arguments: &str, effort: Option<&str>, resume: bool| {
+            let spec = Spec {
+                workspace: String::new(),
+                project: None,
+                shell_name: None,
+                id: None,
+                kind: Kind::Agent,
+                profile: Some(AgentProfile {
+                    executable: executable.into(),
+                    arguments: arguments.into(),
+                    effort: "low".into(),
+                    ..Default::default()
+                }),
+                shell: None,
+                conversation: Some("id".into()),
+                resume,
+                cwd: PathBuf::from("/"),
+                restored: None,
+                prompt: None,
+                nucleus: false,
+                idea_fork: false,
+                cache: None,
+                model: None,
+                effort: effort.map(String::from),
+                cut: None,
+            };
+            command(&spec, false, &[]).1.join(" ").replace('\'', "")
+        };
+        for resume in [false, true] {
+            let line = started("claude", "", Some("high"), resume);
+            assert!(line.contains("--effort high") && !line.contains("--effort low"), "{line}");
+            let line = started("codex", "", Some("high"), resume);
+            assert!(line.contains("-c model_reasoning_effort=high") && !line.contains("effort=low"), "{line}");
+        }
+        assert!(started("pi", "", Some("high"), false).contains("--thinking high"));
+        assert!(started("claude", "", None, false).contains("--effort low"));
+        let cleared = |line: &str| line.contains(crate::claude::EFFORT_VARIABLE);
+        assert_eq!(cleared(&started("claude", "", Some("high"), false)), !cfg!(windows));
+        assert!(!cleared(&started("claude", "", None, false)) && !cleared(&started("codex", "", Some("high"), false)));
+        let line = started("claude", "--effort max", Some("high"), false);
+        assert!(line.find("--effort max") < line.find("--effort high"), "{line}");
+        assert!(!started("goose", "", Some("high"), false).contains("high"));
+    }
+
+    #[test]
+    fn a_restored_tab_keeps_the_effort_chosen_last() {
+        let info = |effort: Option<&str>| crate::agent_info::AgentInfo {
+            effort: effort.map(String::from),
+            efforts: vec!["low".into(), "high".into()],
+            ..Default::default()
+        };
+        assert_eq!(effort_now("low", None), "low");
+        assert_eq!(effort_now("low", Some(&info(None))), "low");
+        assert_eq!(effort_now("low", Some(&info(Some("high")))), "high");
+        assert_eq!(effort_now("low", Some(&info(Some("odd")))), "low");
     }
 
     #[test]
@@ -989,6 +1072,7 @@ mod tests {
                 idea_fork: false,
                 cache: started.then_some(CacheTime::ShortKept),
                 model: None,
+                effort: None,
                 cut: None,
             };
             let (_, _, env) = command(&spec, false, &[]);
@@ -1028,6 +1112,7 @@ mod tests {
             idea_fork: false,
             cache: None,
             model: Some("model-name".into()),
+            effort: None,
             cut: None,
         };
         let marker = "nucli_chat_visualization";

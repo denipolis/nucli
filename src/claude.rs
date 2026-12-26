@@ -12,6 +12,7 @@ use crate::agents::{AgentKind, AgentProfile};
 use crate::history;
 
 const SETTINGS: &str = r#"{"showThinkingSummaries":true}"#;
+pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
 pub fn arguments(profile: &AgentProfile) -> Vec<String> {
     if profile.kind() != Some(AgentKind::Claude) || profile.arguments.contains("--settings") {

@@ -537,6 +537,7 @@ pub enum Launcher {
         id: Option<String>,
         cwd: Option<PathBuf>,
         model: Option<String>,
+        effort: Option<String>,
         cache: Option<CacheTime>,
     },
     Shell(ShellProfile),
@@ -758,11 +759,12 @@ impl Store {
                     .filter(|kind| kind.assigns_conversation_id())
                     .map(|_| uuid::Uuid::new_v4().to_string());
                 let mut spec = spec(Kind::Agent, Some(profile.clone()), None, conversation, false, cwd);
-                if let Launcher::Task { prompt, id, cwd, model, cache, .. } = &launcher {
+                if let Launcher::Task { prompt, id, cwd, model, effort, cache, .. } = &launcher {
                     spec.prompt = prompt.clone();
                     spec.id = id.clone();
                     spec.cwd = cwd.clone().unwrap_or(spec.cwd);
                     spec.model = model.clone();
+                    spec.effort = effort.clone();
                     spec.cache = *cache;
                 }
                 (spec, false)
@@ -1320,6 +1322,7 @@ impl Store {
                     spec.prompt = prompt;
                     draft = restored_draft;
                     spec.model = tab.model.clone();
+                    spec.effort = tab.effort.clone();
                     spec.cut = tab.cut;
                     spec
                 }
@@ -1532,6 +1535,7 @@ pub fn spec(
         idea_fork: false,
         cache: None,
         model: None,
+        effort: None,
         cut: None,
     }
 }

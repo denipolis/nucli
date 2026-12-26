@@ -38,7 +38,7 @@ pub struct Skill {
 pub const SKILLS: [Skill; 6] = [
     Skill {
         name: START_AGENTS,
-        description: "Decide between a new agent and a running one, choose its profile, model, project and worktree, and word its brief. Use before every nucli new and nucli send.",
+        description: "Decide between a new agent and a running one, choose its profile, model, effort, project and worktree, and word its brief. Use before every nucli new and nucli send.",
         when: "before every `nucli new` and `nucli send`.",
         body: include_str!("skills/start-agents.md"),
     },
