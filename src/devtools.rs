@@ -307,7 +307,9 @@ fn run(line: &str, cx: &mut App) {
             let position = gpui::point(gpui::px(x), gpui::px(y));
             let paths = gpui::ExternalPaths(vec![std::path::PathBuf::from(path.trim())].into());
             window.dispatch_event(gpui::FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
-            window.dispatch_event(gpui::FileDropEvent::Submit { position }.to_platform_input(), cx);
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(gpui::FileDropEvent::Submit { position }.to_platform_input(), cx);
+            });
         }
         "hover" => {
             let mut parts = rest.split_whitespace().filter_map(|part| part.parse::<f32>().ok());

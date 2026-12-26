@@ -576,6 +576,7 @@ impl Render for WorkspaceView {
             .on_drop(cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
                 crate::actions::drop_folders(view, paths, window, cx)
             }))
+            .on_drag_move(keep_drop)
             .on_drag_move(cx.listener(|_, event: &gpui::DragMoveEvent<crate::file_ops::DraggedPath>, window, cx| {
                 let path = event.drag(cx).path.clone();
                 drag_out(event.bounds, event.event.position, &path, window, cx);
@@ -673,6 +674,15 @@ fn resize_edges() -> Vec<gpui::Stateful<gpui::Div>> {
     ]
 }
 
+fn keep_drop(event: &gpui::DragMoveEvent<gpui::ExternalPaths>, window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        let moved = event.event.clone();
+        window.defer(cx, move |window, cx| {
+            window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        });
+    }
+}
+
 fn drag_out(
     bounds: gpui::Bounds<Pixels>,
     position: Point<Pixels>,
@@ -682,5 +692,32 @@ fn drag_out(
 ) {
     if !bounds.contains(&position) && crate::drag_out::start(path, cx) {
         cx.stop_active_drag(window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{ExternalPaths, FileDropEvent};
+
+    use super::*;
+
+    struct Target(usize);
+
+    impl Render for Target {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let taken = cx.listener(|target, paths: &ExternalPaths, _, _| target.0 += paths.paths().len());
+            div().size_full().on_drag_move(keep_drop).child(div().id("target").size_full().on_drop(taken))
+        }
+    }
+
+    #[gpui::test]
+    fn takes_a_file_dropped_right_after_typing(cx: &mut gpui::TestAppContext) {
+        let (target, cx) = cx.add_window_view(|_, _| Target(0));
+        cx.simulate_keystrokes("a");
+        let position = point(px(20.0), px(20.0));
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/tour.mp4")].into());
+        cx.simulate_event(FileDropEvent::Entered { position, paths });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(target.read_with(cx, |target, _| target.0), 1);
     }
 }
