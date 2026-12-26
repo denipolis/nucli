@@ -755,7 +755,7 @@ pub static SETTINGS: &[Setting] = &[
         Control::Number { min: 30.0, max: 100.0, step: 5.0 },
     )
     .unit("%")
-    .note("Numbers turn red, the title bar icon orange")
+    .note("Red numbers, orange title bar icon")
     .words("percent threshold color high quota"),
     Setting::new(Page::Limits, "After a limit", "auto_ping", "Continue after the reset", Control::Switch)
         .note("Tells a stopped agent to go on")

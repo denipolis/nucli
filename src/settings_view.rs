@@ -814,19 +814,15 @@ fn setting_row(
         matches!(setting.control, Control::Number { .. }) && !(setting.unit.is_empty() && setting.zero.is_empty());
     let scope = sheet.workspace.clone();
     let words = (idle && worded).then(|| {
-        let text = setting.show(&setting.value(sheet.scope(), cx), cx);
-        (
-            text.chars().count(),
-            div()
-                .id(SharedString::from(format!("{}-words", setting.key)))
-                .cursor_text()
-                .child(text)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    edit_field(view, scope.as_deref(), setting.key, window, cx);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        )
+        div()
+            .id(SharedString::from(format!("{}-words", setting.key)))
+            .cursor_text()
+            .child(setting.show(&setting.value(sheet.scope(), cx), cx))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                edit_field(view, scope.as_deref(), setting.key, window, cx);
+                cx.notify();
+            }))
+            .into_any_element()
     });
     let parts = Parts { input: input.as_ref(), words, fonts: Some(page.fonts(setting)) };
     let mut control = row::control(setting, sheet.scope(), parts, sheet.grid, &theme, cx);

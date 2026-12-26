@@ -537,9 +537,11 @@ pub fn number(value: f64, min: f64, max: f64) -> Value {
     if value.fract() == 0.0 { Value::from(value as i64) } else { Value::from(value) }
 }
 
+const NUMBER_TEXT: usize = 12;
+
 pub struct Parts<'a> {
     pub input: Option<&'a Entity<TextInput>>,
-    pub words: Option<(usize, AnyElement)>,
+    pub words: Option<AnyElement>,
     pub fonts: Option<&'a Entity<FontPicker>>,
 }
 
@@ -571,10 +573,9 @@ pub fn control(
         .into_any_element(),
         Control::Number { .. } => {
             let shown = parts.input.map_or_else(|| setting.show(&value, cx), |input| input.read(cx).text.clone());
-            let count = parts.words.as_ref().map_or_else(|| shown.chars().count(), |(count, _)| *count);
-            let width = grid.char * (count.max(4) as f32 + 1.0);
-            let center = div().w(px(width)).flex().justify_center().child(match (parts.words, parts.input) {
-                (Some((_, words)), _) => words,
+            let width = grid.char * (NUMBER_TEXT + 1) as f32;
+            let center = div().min_w(px(width)).flex().justify_center().child(match (parts.words, parts.input) {
+                (Some(words), _) => words,
                 (None, Some(input)) => {
                     let width = grid.char * shown.chars().count().max(1) as f32 + 2.0;
                     div().w(px(width)).child(input.clone()).into_any_element()
@@ -651,7 +652,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::settings_list::find;
+    use crate::settings_list::{SETTINGS, find};
 
     #[test]
     fn steps_and_reads_numbers() {
@@ -664,5 +665,16 @@ mod tests {
         assert_eq!(typed(find("uplink.port").unwrap(), "80"), Some(json!(1024)));
         assert_eq!(typed(find("nucleus.fork_model").unwrap(), " "), Some(Value::Null));
         assert_eq!(typed(find("nucleus.model").unwrap(), " "), Some(json!("")));
+    }
+
+    #[test]
+    fn every_number_fits_the_one_width() {
+        for setting in SETTINGS {
+            let Control::Number { min, max, step } = setting.control else { continue };
+            let texts = [min, max, max - step].map(|value| format!("{} {}", number_text(value), setting.unit));
+            let longest = texts.iter().map(|text| text.trim().len()).chain([setting.zero.len()]).max();
+            assert!(longest <= Some(NUMBER_TEXT), "{}", setting.key);
+            assert!(setting.note.len() <= 38, "{}", setting.key);
+        }
     }
 }
