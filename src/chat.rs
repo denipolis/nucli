@@ -507,13 +507,18 @@ pub fn kept_edits(session: &Session, cx: &App) -> Vec<String> {
     edited(&session.chat.messages).into_iter().map(|(file, _, _)| file).filter(|file| keep(file)).collect()
 }
 
-fn turn_edits(messages: &[Message], keep: impl Fn(&str) -> bool) -> std::collections::HashMap<usize, Edits> {
+fn turn_edits(
+    messages: &[Message],
+    working: bool,
+    keep: impl Fn(&str) -> bool,
+) -> std::collections::HashMap<usize, Edits> {
     let starts =
         messages.iter().enumerate().filter(|(_, message)| message.role == Role::User && !marker(&message.text));
     let bounds: Vec<usize> =
         std::iter::once(0).chain(starts.map(|(at, _)| at)).chain(std::iter::once(messages.len())).collect();
     bounds
         .windows(2)
+        .take(bounds.len() - 1 - usize::from(working))
         .filter_map(|pair| {
             let turn = &messages[pair[0]..pair[1]];
             let reply = turn.iter().rposition(|message| message.role == Role::Assistant)?;
@@ -4856,11 +4861,11 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .filter(|(row, _)| options.pinned_prompt && *row < top.item_ix);
     let pin_list = list_state.clone();
     let last_message = messages.len().saturating_sub(1);
-    let edits = turn_edits(&messages, in_git(session, cx));
+    let busy = matches!(session.activity, Activity::Working | Activity::Waiting);
+    let edits = turn_edits(&messages, busy, in_git(session, cx));
     let codex = session.is_codex();
     let claude = session.agent().is_some_and(|agent| agent.format == Some(crate::transcript::Format::Claude));
-    let working = matches!(session.activity, Activity::Working | Activity::Waiting)
-        .then(|| working(&messages, &lines, codex, claude.then_some(&mut session.chat.word)));
+    let working = busy.then(|| working(&messages, &lines, codex, claude.then_some(&mut session.chat.word)));
     let thought = working.as_ref().and_then(|working| working.thought.clone());
     let scope = SharedString::from(format!("chat-thought-{id}"));
     let thought_born = crate::motion::changed(scope, thought.clone().unwrap_or_default(), window, cx);
@@ -5855,7 +5860,10 @@ mod tests {
             Message::new(Role::User, "explain"),
             Message::new(Role::Assistant, "it works"),
         ];
-        assert_eq!(turn_edits(&turns, |_| true), [(5, vec![("/p/a.rs".to_string(), 3, 1)])].into_iter().collect());
+        let first = (5, vec![("/p/a.rs".to_string(), 3, 1)]);
+        assert_eq!(turn_edits(&turns, false, |_| true), [first.clone()].into());
+        assert_eq!(turn_edits(&turns, true, |_| true), [first].into());
+        assert_eq!(turn_edits(&turns[..6], true, |_| true), Default::default());
     }
 
     #[test]
