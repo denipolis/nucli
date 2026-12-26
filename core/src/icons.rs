@@ -54,6 +54,7 @@ pub const TERMINAL: &str = "\u{f489}";
 pub const AGENT: &str = "\u{ec10}";
 pub const CHAT: &str = "\u{ea6b}";
 pub const NUCLEUS: &str = "\u{f0768}";
+pub const MEMORY: &str = "\u{f09d1}";
 pub const PLAN: &str = "\u{eab3}";
 pub const NOTE: &str = "\u{eb26}";
 pub const REVIEW: &str = "\u{ea64}";

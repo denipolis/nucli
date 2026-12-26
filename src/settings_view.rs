@@ -5,24 +5,24 @@ mod file_view;
 pub mod git;
 mod keys;
 pub mod look;
-mod memory;
+pub mod memory;
 mod models;
 mod notifications;
 mod nucleus;
 pub mod row;
 mod search;
 mod terminal;
+pub mod undo;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, canvas, div, point, px,
+    Subscription, Window, canvas, div, point, px,
 };
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ use crate::commands::{self, Find, OpenKeybindingsFile, OpenSettingsFile};
 use crate::font_picker::FontPicker;
 use crate::icons;
 use crate::menu;
-use crate::motion::{self, Appear, Kept, Pose};
+use crate::motion::{self, Appear, Pose};
 use crate::palette::{Item, Palette};
 use crate::settings::{self, SettingsError};
 use crate::settings_list::{Control, PAGES, Page, Setting};
@@ -43,7 +43,7 @@ use row::{Grid, Line, Parts, Press, Row, Sheet, act, icon, link};
 pub use row::{button, group};
 
 type Save = Rc<dyn Fn(String, &mut App)>;
-type Undo = Rc<dyn Fn(&mut App)>;
+const STRIP: undo::Place = |view| Some(&mut view.settings.as_mut()?.undo);
 
 struct Field {
     row: SharedString,
@@ -51,12 +51,6 @@ struct Field {
     saved: String,
     save: Save,
     _subscriptions: [Subscription; 2],
-}
-
-struct Removed {
-    text: SharedString,
-    undo: Undo,
-    _expires: Task<()>,
 }
 
 pub struct SettingsPage {
@@ -79,11 +73,9 @@ pub struct SettingsPage {
     keys: keys::State,
     font_picker: Entity<FontPicker>,
     file_font_picker: Entity<FontPicker>,
-    removed: Option<Removed>,
-    strip: Kept<(SharedString, Undo)>,
+    undo: undo::Strip,
     pub device: Option<String>,
     agents: agents::State,
-    memory: memory::State,
     _filter_subscription: Subscription,
 }
 
@@ -106,6 +98,7 @@ fn remember(page: &SettingsPage, cx: &mut App) {
 }
 
 pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    crate::memory_view::leave(view, cx);
     let left = view.settings_left.take().filter(|_| view.settings_fade.pose().is_some());
     if let Some(left) = left {
         view.settings = Some(left);
@@ -113,10 +106,7 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
     if view.settings.is_none() {
         let filter = cx.new(|cx| TextInput::new("Search settings", cx));
         let subscription = cx.subscribe_in(&filter, window, |view, filter, event, window, cx| match event {
-            InputEvent::Cancel if filter.read(cx).text.is_empty() => match view.settings.as_ref() {
-                Some(page) if memory::is_shown(page, cx) => view.focus_current(window, cx),
-                _ => close(view, window, cx),
-            },
+            InputEvent::Cancel if filter.read(cx).text.is_empty() => close(view, window, cx),
             InputEvent::Cancel => filter.update(cx, |filter, cx| filter.clear(cx)),
             InputEvent::Down | InputEvent::Submit => step(view, 1, window, cx),
             InputEvent::NextField => turn(view, !window.modifiers().shift, cx),
@@ -150,14 +140,11 @@ pub fn show(view: &mut WorkspaceView, page: Option<Page>, window: &mut Window, c
             keys: Default::default(),
             font_picker: cx.new(|cx| FontPicker::new(false, window, cx)),
             file_font_picker: cx.new(|cx| FontPicker::new(true, window, cx)),
-            removed: None,
-            strip: Kept::new(motion::BASE),
+            undo: Default::default(),
             device: None,
             agents: Default::default(),
-            memory: Default::default(),
             _filter_subscription: subscription,
         });
-        memory::resume(view, window, cx);
     }
     if let Some(page) = page {
         open_page(view, page, cx);
@@ -192,9 +179,9 @@ pub fn commit_all(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
 }
 
 pub fn leave(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+    crate::memory_view::leave(view, cx);
     commit_all(view, cx);
     let Some(mut page) = view.settings.take() else { return };
-    memory::keep(&page, cx);
     page.fresh = None;
     for picker in [&page.font_picker, &page.file_font_picker] {
         picker.update(cx, |picker, _| picker.hide());
@@ -209,10 +196,7 @@ pub fn close(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wor
 }
 
 pub fn focus(page: &SettingsPage, window: &mut Window, cx: &mut App) {
-    let handle = memory::focus(page, window, cx).unwrap_or_else(|| match page.selected {
-        Some(_) => page.focus.clone(),
-        None => page.filter.focus_handle(cx),
-    });
+    let handle = if page.selected.is_some() { page.focus.clone() } else { page.filter.focus_handle(cx) };
     window.focus(&handle, cx);
 }
 
@@ -220,7 +204,6 @@ fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceVie
     if let Some(settings) = &mut view.settings {
         settings.selected = None;
         settings.keys = Default::default();
-        settings.memory.leave();
         settings.scroll.set_offset(point(px(0.0), px(0.0)));
     }
     store::store(cx).update(cx, |store, cx| {
@@ -232,7 +215,6 @@ fn open_page(view: &mut WorkspaceView, page: Page, cx: &mut Context<WorkspaceVie
 fn open_scope(view: &mut WorkspaceView, scope: Option<String>, cx: &mut Context<WorkspaceView>) {
     if let Some(page) = &mut view.settings {
         page.scope = scope;
-        page.memory.leave();
         remember(page, cx);
     }
     cx.notify();
@@ -473,19 +455,7 @@ pub fn offer_undo(
     undo: impl Fn(&mut App) + 'static,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let expires = cx.spawn(async move |view, cx| {
-        cx.background_executor().timer(Duration::from_secs(10)).await;
-        let _ = view.update(cx, |view, cx| {
-            if let Some(page) = &mut view.settings {
-                page.removed = None;
-            }
-            cx.notify();
-        });
-    });
-    if let Some(page) = &mut view.settings {
-        page.removed = Some(Removed { text: text.into(), undo: Rc::new(undo), _expires: expires });
-    }
-    cx.notify();
+    undo::offer(view, STRIP, text, undo, cx);
 }
 
 fn row_id(setting: &Setting, scope: Option<&str>) -> SharedString {
@@ -895,10 +865,14 @@ fn custom(
 }
 
 fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if page.differs() {
+    if page.differs() && page != Page::Nucleus {
         scope_line(sheet);
     }
     match page {
+        Page::Nucleus if sheet.workspace.is_none() => {
+            sheet.heading("Memory", Vec::new());
+            memory::places(view, sheet, cx);
+        }
         Page::Keybindings => return keys::keys(view, sheet, cx),
         Page::Terminal if sheet.workspace.is_none() || page.differs() => terminal::sample(sheet, window, cx),
         Page::Chat => chat::sample(sheet, cx),
@@ -952,16 +926,17 @@ fn fill(view: &mut WorkspaceView, sheet: &mut Sheet, page: Page, window: &mut Wi
     if page == Page::Git {
         git::projects(view, sheet, window, cx);
     }
-    if page == Page::Nucleus {
-        memory::section(view, sheet, window, cx);
-    }
     shared_line(sheet, Some(page), shared, cx);
 }
 
+fn follows(sheet: &Sheet) -> Option<String> {
+    let (_, name) = sheet.names.iter().find(|(id, _)| Some(id.as_str()) == sheet.scope())?;
+    Some(format!("{name} follows all workspaces until you change a row here"))
+}
+
 fn scope_line(sheet: &mut Sheet) {
-    let name = sheet.names.iter().find(|(id, _)| Some(id.as_str()) == sheet.scope()).map(|(_, name)| name.clone());
-    if let Some(name) = name {
-        sheet.text(format!("{name} follows all workspaces until you change a row here"), sheet.theme.faint);
+    if let Some(line) = follows(sheet) {
+        sheet.text(line, sheet.theme.faint);
     }
 }
 
@@ -1284,7 +1259,6 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
     let content = (frame.width - frame.nav() - margin * 2.0).min(frame.size * 0.6 * 130.0);
     let shown = page.focus.is_focused(window) && window.last_input_was_keyboard();
     let (key, travel, duration) = match current {
-        Some(Page::Nucleus) if memory::is_shown(page, cx) => ("memory", motion::NEAR, motion::SLOW),
         Some(current) => (current.title(), motion::NEAR, motion::SLOW),
         None => ("search", px(0.0), motion::BASE),
     };
@@ -1311,19 +1285,18 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
     };
     page.font_picker.clone().update(cx, |fonts, _| fonts.workspace.clone_from(&workspace));
     let mut panes = None;
+    let bar = (current == Some(Page::Nucleus)).then(|| memory::bar(view, &mut sheet, margin, cx)).flatten();
     match current {
         Some(Page::Agents) if workspace.is_none() => {
             panes = Some(agents::page(view, &mut sheet, frame.width - frame.nav(), window, cx))
         }
-        Some(_) if key == "memory" => panes = Some(memory::page(view, &sheet, margin, cx)),
         Some(current) => fill(view, &mut sheet, current, window, cx),
         None => search::results(view, &mut sheet, window, cx),
     }
     let Sheet { lines, fields, body, locked, heads, .. } = sheet;
     let Some(page) = &mut view.settings else { return div().into_any_element() };
     (page.lines, page.order, page.heads) = (lines, fields, heads);
-    let removed = page.removed.as_ref().map(|removed| (removed.text.clone(), removed.undo.clone()));
-    let removed = page.strip.follow(removed.as_ref(), |old, new| old.0 == new.0, window, cx);
+    let undo = undo::render(view, STRIP, 16.0, window, cx);
     let Some(page) = &view.settings else { return div().into_any_element() };
     let content = div()
         .relative()
@@ -1398,38 +1371,25 @@ fn render(view: &mut WorkspaceView, pose: Pose, window: &mut Window, cx: &mut Co
                         .when(locked, |this| this.child(div().absolute().size_full().block_mouse_except_scroll()))
                         .into_any_element(),
                     None => div()
-                        .id("settings-content")
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&page.scroll)
-                        .child(div().child(content).appear(body_id, duration, travel))
+                        .children(bar)
+                        .child(
+                            div()
+                                .id("settings-content")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&page.scroll)
+                                .child(div().child(content).appear(body_id, duration, travel)),
+                        )
                         .into_any_element(),
                 }),
         )
-        .when_some(removed, |this, ((text, undo), pose)| {
-            let id = SharedString::from(format!("undo-{text}"));
-            let text = div().min_w_0().truncate().child(text).appear(id, motion::BASE, px(0.0));
-            let strip = strip(theme.text, &theme).border_t_1().child(text).child(
-                div()
-                    .id("undo")
-                    .flex_none()
-                    .px(px(8.0))
-                    .text_color(theme.accent)
-                    .hover(|style| style.bg(theme.hover))
-                    .child(format!("{} Undo", icons::DISCARD))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        undo(cx);
-                        if let Some(page) = &mut view.settings {
-                            page.removed = None;
-                        }
-                        cx.notify();
-                    })),
-            );
-            let place = div().flex_none().when(!pose.open, |this| this.absolute().bottom_0().left_0().w_full());
-            this.child(place.child(pose.show(strip, motion::NEAR)))
-        });
+        .children(undo);
     let shade = div()
         .id("settings-backdrop")
         .absolute()

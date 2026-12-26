@@ -99,12 +99,8 @@ impl Sheet {
         found(text, &self.query)
     }
 
-    pub fn marked(&self, name: SharedString) -> AnyElement {
-        let mut spots: Vec<_> = terms(&self.query).iter().filter_map(|term| spot(&name, term)).collect();
-        spots.sort_by_key(|spot| (spot.start, spot.end));
-        spots.dedup_by(|next, kept| next.start < kept.end);
-        let style = HighlightStyle { background_color: Some(self.theme.yellow.opacity(0.35)), ..Default::default() };
-        StyledText::new(name).with_highlights(spots.into_iter().map(|spot| (spot, style))).into_any_element()
+    fn marked(&self, name: SharedString) -> AnyElement {
+        marked(name, &self.query, &self.theme)
     }
 
     pub fn heading(&mut self, title: impl Into<SharedString>, icons: Vec<AnyElement>) {
@@ -140,6 +136,23 @@ impl Sheet {
         let element = row.render(self, cx);
         self.place(key, element);
     }
+}
+
+pub fn marked(text: SharedString, query: &str, theme: &Theme) -> AnyElement {
+    let every = |term: String| {
+        let (text, mut from) = (&text, 0);
+        std::iter::from_fn(move || {
+            let found = spot(&text[from..], &term)?;
+            let found = from + found.start..from + found.end;
+            from = found.end;
+            Some(found)
+        })
+    };
+    let mut spots: Vec<_> = terms(query).into_iter().flat_map(every).collect();
+    spots.sort_by_key(|spot| (spot.start, spot.end));
+    spots.dedup_by(|next, kept| next.start < kept.end);
+    let style = HighlightStyle { background_color: Some(theme.yellow.opacity(0.35)), ..Default::default() };
+    StyledText::new(text).with_highlights(spots.into_iter().map(|spot| (spot, style))).into_any_element()
 }
 
 pub struct Row {

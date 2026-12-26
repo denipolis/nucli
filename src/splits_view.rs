@@ -86,6 +86,7 @@ pub fn can_join(view: &WorkspaceView, id: &str, cx: &App) -> bool {
     let Some(state) = view.state(cx) else { return false };
     let Some(current) = state.selected_tab() else { return false };
     view.settings.is_none()
+        && !view.memory.is_open()
         && !state.file_shown()
         && splits::group(&state.layouts, current)
             .is_none_or(|index| !splits::tabs(&state.layouts[index]).iter().any(|tab| tab == id))
@@ -171,6 +172,7 @@ fn point_at(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Co
     let busy = view.menu.is_some()
         || view.palette.is_some()
         || view.settings.is_some()
+        || view.memory.is_open()
         || view.rename.is_some()
         || cx.has_active_drag()
         || !window.is_window_active();

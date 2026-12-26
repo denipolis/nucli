@@ -50,6 +50,7 @@ mod import;
 mod instance;
 mod limit;
 mod markup;
+mod memory_view;
 mod menu;
 mod messages;
 mod models;

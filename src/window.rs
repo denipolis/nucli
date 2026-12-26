@@ -59,6 +59,7 @@ pub struct WorkspaceView {
     pub settings: Option<crate::settings_view::SettingsPage>,
     pub settings_left: Option<crate::settings_view::SettingsPage>,
     pub settings_fade: Fade,
+    pub memory: crate::memory_view::State,
     pub markup: Option<Entity<crate::markup::view::MarkupView>>,
     pub markup_kept: Kept<Entity<crate::markup::view::MarkupView>>,
     pub markup_drafts: Vec<crate::markup::view::Draft>,
@@ -274,6 +275,7 @@ impl WorkspaceView {
             settings: None,
             settings_left: None,
             settings_fade: Fade::new(motion::BASE),
+            memory: Default::default(),
             markup: None,
             markup_kept: Kept::new(motion::BASE),
             markup_drafts: Vec::new(),
@@ -327,6 +329,9 @@ impl WorkspaceView {
     }
 
     pub fn focus_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::memory_view::focus(self, window, cx) {
+            return;
+        }
         if let Some(page) = &self.settings {
             crate::settings_view::focus(page, window, cx);
             return;
@@ -463,7 +468,7 @@ impl WorkspaceView {
         let popup = self.menu.is_some() || self.palette.is_some() || self.switcher.is_some();
         if popup || self.status_open || self.usage_open || crate::uplink::pairing::is_open(&self.workspace, cx) {
             ui::Layer::Popup
-        } else if self.settings.is_some() || self.markup.is_some() {
+        } else if self.settings.is_some() || self.memory.is_open() || self.markup.is_some() {
             ui::Layer::Dialog
         } else {
             ui::Layer::Window
@@ -600,6 +605,7 @@ impl Render for WorkspaceView {
             crate::docks_view::render(self, viewport, window, cx)
         };
         let settings = crate::settings_view::layer(self, window, cx);
+        let memory = crate::memory_view::layer(self, window, cx);
         let markup = crate::markup::open::layer(self, window, cx);
         let mut root = div()
             .id("workspace")
@@ -648,7 +654,16 @@ impl Render for WorkspaceView {
             .child(crate::titlebar::render(self, window, cx))
             .children(tabs)
             .child(
-                div().relative().flex().flex_col().flex_1().min_h_0().child(body).children(settings).children(markup),
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(settings)
+                    .children(memory)
+                    .children(markup),
             )
             .children(crate::resize::capture(self, cx));
         root = crate::actions::register(root, nucleus, cx);

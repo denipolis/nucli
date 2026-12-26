@@ -1,5 +1,6 @@
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -10,23 +11,22 @@ use gpui::{
 };
 use nucli_core::page::{Drawing, EDGE, Highlighter, Look, Picture, Place, Reader, ReaderEvent, Source, beside, place};
 
-use super::super::row::{Sheet, button, frame};
-use super::super::{SettingsPage, offer_undo, search};
-use super::{delete, folder, here, refresh, row_id};
+use super::table::{LEFT, Sheet, quiet};
+use super::{Dialog, STRIP, delete, folder, refresh};
 use crate::backend::Backend;
 use crate::commands::{Copy, Save, SelectAll};
 use crate::editor::page::FromFile;
 use crate::nucleus::memory::facts::{self, Draft, Fact, Saved};
-use crate::settings_list::Page;
+use crate::settings_view::row::{button, frame};
+use crate::settings_view::undo;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
-use crate::{actions, icons, menu, settings, store, ui};
+use crate::{actions, icons, menu, motion, motion::Appear, settings, ui};
 
 pub type Run = fn(&mut WorkspaceView, String, Fact, &mut Window, &mut Context<WorkspaceView>);
 
 pub struct Open {
-    workspace: String,
     fact: Fact,
     reader: Entity<Reader>,
     focus: FocusHandle,
@@ -47,7 +47,7 @@ struct Edit {
 }
 
 #[derive(Clone)]
-pub struct Kept {
+struct Kept {
     workspace: String,
     old: Fact,
     disk: Option<Fact>,
@@ -55,7 +55,7 @@ pub struct Kept {
 }
 
 #[derive(Default)]
-struct Unsaved(Option<Kept>);
+struct Unsaved(HashMap<String, Kept>);
 
 impl Global for Unsaved {}
 
@@ -92,8 +92,8 @@ impl Open {
         self.edit.is_some()
     }
 
-    pub fn shows(&self, workspace: &str, file: &Path) -> bool {
-        self.workspace == workspace && self.fact.file == file
+    pub fn shows(&self, file: &Path) -> bool {
+        self.fact.file == file
     }
 }
 
@@ -121,30 +121,31 @@ impl Edit {
     }
 }
 
-fn unsaved(open: &Open, cx: &App) -> Option<Kept> {
-    let edit = open.edit.as_ref().filter(|edit| !edit.saving)?;
+fn unsaved(dialog: &Dialog, cx: &App) -> Option<Kept> {
+    let edit = dialog.open.as_ref()?.edit.as_ref().filter(|edit| !edit.saving)?;
     let draft = edit.draft(cx);
     (draft != edit.old.draft()).then(|| Kept {
-        workspace: open.workspace.clone(),
+        workspace: dialog.workspace.clone(),
         old: edit.old.clone(),
         disk: edit.disk.clone(),
         draft,
     })
 }
 
-pub fn keep(page: &SettingsPage, cx: &mut App) {
-    let kept = page.memory.open.as_ref().and_then(|open| unsaved(open, cx));
-    cx.set_global(Unsaved(kept));
+pub fn keep(dialog: &Dialog, cx: &mut App) {
+    if let Some(kept) = unsaved(dialog, cx) {
+        cx.default_global::<Unsaved>().0.insert(kept.workspace.clone(), kept);
+    }
 }
 
-pub fn resume(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if let Some(kept) = cx.default_global::<Unsaved>().0.take() {
+pub fn resume(view: &mut WorkspaceView, workspace: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if let Some(kept) = cx.default_global::<Unsaved>().0.remove(workspace) {
         write(view, kept, window, cx);
     }
 }
 
-pub fn follow(open: &mut Option<Open>, workspace: &str, facts: &[Fact], cx: &mut Context<WorkspaceView>) -> bool {
-    let Some(shown) = open.as_mut().filter(|open| open.workspace == workspace) else { return false };
+pub fn follow(open: &mut Option<Open>, facts: &[Fact], cx: &mut Context<WorkspaceView>) -> bool {
+    let Some(shown) = open.as_mut() else { return false };
     let now = facts.iter().find(|fact| fact.file == shown.fact.file);
     match (&mut shown.edit, now) {
         (Some(edit), now) => {
@@ -169,17 +170,8 @@ pub fn follow(open: &mut Option<Open>, workspace: &str, facts: &[Fact], cx: &mut
     }
 }
 
-fn current<'a>(page: &'a SettingsPage, cx: &App) -> Option<&'a Open> {
-    let here = store::store(cx).read(cx).ui.settings_page == Page::Nucleus && !search::searching(page, cx);
-    page.memory.open.as_ref().filter(|open| here && page.scope.as_ref() == Some(&open.workspace))
-}
-
-pub fn is_shown(page: &SettingsPage, cx: &App) -> bool {
-    current(page, cx).is_some()
-}
-
-pub fn focus(page: &SettingsPage, window: &Window, cx: &App) -> Option<FocusHandle> {
-    let open = current(page, cx)?;
+pub fn focus(dialog: &Dialog, window: &Window, cx: &App) -> Option<FocusHandle> {
+    let open = dialog.open.as_ref()?;
     let Some(edit) = &open.edit else { return Some(open.focus.clone()) };
     let handles = edit.inputs().map(|input| input.focus_handle(cx));
     let focused = handles.iter().find(|handle| handle.is_focused(window));
@@ -187,7 +179,7 @@ pub fn focus(page: &SettingsPage, window: &Window, cx: &App) -> Option<FocusHand
 }
 
 fn opened(view: &mut WorkspaceView) -> Option<&mut Open> {
-    view.settings.as_mut()?.memory.open.as_mut()
+    view.memory.dialog.as_mut()?.open.as_mut()
 }
 
 pub fn show(
@@ -211,9 +203,9 @@ pub fn show(
         }
         ReaderEvent::Scrolled => {}
     });
-    let Some(page) = &mut view.settings else { return };
-    page.selected = Some(row_id(&fact.file));
-    page.memory.open = Some(Open { workspace, fact, reader, focus: cx.focus_handle(), edit: None, _events: events });
+    let Some(dialog) = &mut view.memory.dialog else { return };
+    dialog.selected = Some(fact.file.clone());
+    dialog.open = Some(Open { fact, reader, focus: cx.focus_handle(), edit: None, _events: events });
     view.focus_current(window, cx);
     cx.notify();
 }
@@ -230,8 +222,10 @@ pub fn edit(
 }
 
 fn write(view: &mut WorkspaceView, kept: Kept, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    here(view, &kept.workspace, cx);
-    let shown = opened(view).is_some_and(|open| open.shows(&kept.workspace, &kept.old.file));
+    if view.memory.dialog.as_ref().is_none_or(|dialog| dialog.workspace != kept.workspace) {
+        return;
+    }
+    let shown = opened(view).is_some_and(|open| open.shows(&kept.old.file));
     if !shown {
         show(view, kept.workspace.clone(), kept.old.clone(), window, cx);
     }
@@ -288,7 +282,7 @@ fn drop_edit(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
     if edit.saving {
         return;
     }
-    let kept = opened(view).and_then(|open| unsaved(open, cx));
+    let kept = view.memory.dialog.as_ref().and_then(|dialog| unsaved(dialog, cx));
     if let Some(open) = opened(view) {
         open.edit = None;
     }
@@ -301,13 +295,9 @@ fn offer_draft(view: &mut WorkspaceView, text: String, kept: Kept, cx: &mut Cont
     let own = view.workspace.clone();
     let undo = move |cx: &mut App| {
         let kept = kept.clone();
-        actions::in_window(&own, cx, move |view, window, cx| {
-            if view.settings.is_some() {
-                write(view, kept, window, cx);
-            }
-        });
+        actions::in_window(&own, cx, move |view, window, cx| write(view, kept, window, cx));
     };
-    offer_undo(view, text, undo, cx);
+    undo::offer(view, STRIP, text, undo, cx);
 }
 
 fn cancel(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
@@ -323,21 +313,22 @@ fn cancel(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
 
 fn back(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     drop_edit(view, cx);
-    if let Some(page) = &mut view.settings {
-        page.memory.open = None;
+    if let Some(dialog) = &mut view.memory.dialog {
+        dialog.open = None;
     }
     view.focus_current(window, cx);
     cx.notify();
 }
 
 fn save(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(open) = opened(view) else { return };
-    let (workspace, file) = (open.workspace.clone(), open.fact.file.clone());
+    let Some(dialog) = &mut view.memory.dialog else { return };
+    let dir = folder(&dialog.workspace);
+    let Some(open) = &mut dialog.open else { return };
+    let file = open.fact.file.clone();
     let Some(edit) = open.edit.as_mut().filter(|edit| !edit.saving) else { return };
     edit.saving = true;
     edit.error = None;
     let (old, seen, draft) = (edit.old.clone(), edit.disk.clone(), edit.draft(cx));
-    let dir = folder(&workspace);
     let saved = cx.background_executor().spawn(async move { facts::save(&dir, &file, seen.as_ref(), &old, &draft) });
     cx.spawn_in(window, async move |view, cx| {
         let saved = saved.await;
@@ -364,7 +355,7 @@ fn save(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn take(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
-    let kept = opened(view).and_then(|open| unsaved(open, cx));
+    let kept = view.memory.dialog.as_ref().and_then(|dialog| unsaved(dialog, cx));
     let Some(edit) = opened(view).and_then(|open| open.edit.as_mut()) else { return };
     let Some(now) = edit.disk.clone() else { return };
     edit.old = now.clone();
@@ -377,20 +368,20 @@ fn take(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
 
 fn visit(view: &mut WorkspaceView, url: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Place::File { path, .. } = place(url) else { return };
-    let Some(page) = &view.settings else { return };
-    let Some(open) = &page.memory.open else { return };
+    let Some(dialog) = &view.memory.dialog else { return };
+    let Some(open) = &dialog.open else { return };
     let Some(target) = beside(&open.fact.file.to_string_lossy().replace('\\', "/"), &path) else { return };
-    let facts = page.memory.known.get(&open.workspace).cloned().flatten().unwrap_or_default();
-    if let Some(fact) = facts.iter().find(|fact| fact.file == PathBuf::from(&target)) {
-        show(view, open.workspace.clone(), fact.clone(), window, cx);
+    let facts = view.memory.facts(&dialog.workspace).unwrap_or_default();
+    if let Some(fact) = facts.iter().find(|fact| fact.file == Path::new(&target)) {
+        show(view, dialog.workspace.clone(), fact.clone(), window, cx);
     }
 }
 
 fn act_on(run: Run) -> impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + Clone {
     move |view, window, cx| {
-        if let Some((workspace, fact)) = opened(view).map(|open| (open.workspace.clone(), open.fact.clone())) {
-            run(view, workspace, fact, window, cx);
-        }
+        let Some(dialog) = &view.memory.dialog else { return };
+        let Some(fact) = dialog.open.as_ref().map(|open| open.fact.clone()) else { return };
+        run(view, dialog.workspace.clone(), fact, window, cx);
     }
 }
 
@@ -437,91 +428,68 @@ fn key_down(view: &mut WorkspaceView, event: &KeyDownEvent, window: &mut Window,
     cx.stop_propagation();
 }
 
-fn quiet(id: &'static str, glyph: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let accent = theme.accent;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .gap(px(8.0))
-        .text_color(theme.muted)
-        .hover(move |style| style.text_color(accent))
-        .child(glyph)
-        .child(label)
-}
-
-pub fn page(view: &WorkspaceView, sheet: &Sheet, margin: f32, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let Some(open) = view.settings.as_ref().and_then(|page| page.memory.open.as_ref()) else {
-        return div().into_any_element();
-    };
+pub fn page(view: &WorkspaceView, sheet: &Sheet, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+    let open = view.memory.dialog.as_ref()?.open.as_ref()?;
     let theme = sheet.theme.clone();
-    let left = margin + 12.0;
-    let inner = sheet.grid.width - 16.0;
-    let bar = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(20.0))
-        .h(px(sheet.grid.row() + 6.0))
-        .mt(px(8.0))
-        .ml(px(left))
-        .w(px(inner))
-        .child(
-            quiet("memory-back", icons::CHEVRON_LEFT, "Memory", &theme)
-                .on_click(cx.listener(|view, _, window, cx| back(view, window, cx))),
-        )
-        .child(div().flex_1());
-    let pane = div()
-        .id("memory-open")
-        .key_context("Settings")
-        .flex()
-        .flex_col()
-        .size_full()
-        .on_key_down(cx.listener(key_down));
-    match &open.edit {
+    let back = div()
+        .id("memory-back")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .hover(|style| style.text_color(theme.accent))
+        .child(div().absolute().left(px(-16.0)).text_color(theme.muted).child(icons::CHEVRON_LEFT))
+        .child(sheet.name())
+        .on_click(cx.listener(|view, _, window, cx| back(view, window, cx)));
+    let bar = sheet.bar().child(back);
+    let pane = div().id("memory-open").flex().flex_col().flex_1().min_h_0().on_key_down(cx.listener(key_down));
+    let id = SharedString::from(format!("memory-{}-{}", open.fact.file.display(), open.is_edited()));
+    let shown = |body: gpui::Div| body.flex().flex_col().flex_1().min_h_0().appear(id, motion::SLOW, motion::NEAR);
+    let pane = match &open.edit {
         Some(edit) => pane
             .on_action(cx.listener(|view, _: &Save, window, cx| save(view, window, cx)))
-            .child(bar.child(buttons(edit, &theme, cx)))
-            .child(fields(edit, sheet, left, inner, cx))
-            .into_any_element(),
-        None => pane
-            .track_focus(&open.focus)
-            .on_action(cx.listener(|view, _: &Copy, _, cx| {
-                if let Some(text) = opened(view).and_then(|open| open.reader.read(cx).selected_text()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_action(cx.listener(|view, _: &SelectAll, _, cx| {
-                if let Some(open) = opened(view) {
-                    open.reader.update(cx, |reader, cx| reader.select_all(cx));
-                }
-            }))
-            .child(
-                bar.child(
-                    quiet("memory-edit", icons::EDIT, "Edit", &theme)
-                        .on_click(cx.listener(|view, _, window, cx| act_on(edit)(view, window, cx))),
-                )
-                .child(
-                    quiet("memory-delete", icons::TRASH, "Delete", &theme)
-                        .on_click(cx.listener(|view, _, window, cx| act_on(DELETE)(view, window, cx))),
-                ),
-            )
-            .child(headline(&open.fact, left, inner, cx))
-            .child(div().flex_1().min_h_0().pl(px(left - EDGE)).child(open.reader.clone()))
-            .into_any_element(),
-    }
+            .child(bar.child(buttons(edit, &theme, cx)).child(sheet.close(cx)))
+            .child(shown(div().child(fields(edit, sheet, cx)))),
+        None => {
+            let act = |id, glyph, label, run: Run| {
+                quiet(id, glyph, label, &theme)
+                    .mr(px(24.0))
+                    .on_click(cx.listener(move |view, _, window, cx| act_on(run)(view, window, cx)))
+            };
+            let bar = bar
+                .child(act("memory-edit", icons::EDIT, "Edit", edit))
+                .child(act("memory-delete", icons::TRASH, "Delete", DELETE))
+                .child(sheet.close(cx));
+            pane.track_focus(&open.focus)
+                .on_action(cx.listener(|view, _: &Copy, _, cx| {
+                    if let Some(text) = opened(view).and_then(|open| open.reader.read(cx).selected_text()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &SelectAll, _, cx| {
+                    if let Some(open) = opened(view) {
+                        open.reader.update(cx, |reader, cx| reader.select_all(cx));
+                    }
+                }))
+                .child(bar)
+                .child(shown(
+                    div()
+                        .child(headline(&open.fact, cx))
+                        .child(div().flex_1().min_h_0().pl(px(LEFT - EDGE)).child(open.reader.clone())),
+                ))
+        }
+    };
+    Some(pane.into_any_element())
 }
 
-fn headline(fact: &Fact, left: f32, inner: f32, cx: &App) -> impl IntoElement + use<> {
+fn headline(fact: &Fact, cx: &App) -> impl IntoElement + use<> {
     let theme = ui::theme(cx);
     let size = settings::here(cx).ui_font_size() * 1.3;
     div()
         .flex()
         .flex_col()
         .flex_none()
-        .ml(px(left))
-        .w(px(inner))
-        .pt(px(12.0))
+        .mx(px(LEFT))
+        .pt(px(16.0))
         .pb(px(12.0))
         .border_b_1()
         .border_color(theme.border)
@@ -551,6 +519,7 @@ fn buttons(edit: &Edit, theme: &Theme, cx: &Context<WorkspaceView>) -> impl Into
         .flex()
         .flex_none()
         .gap(px(10.0))
+        .mr(px(16.0))
         .child(
             button("memory-cancel", "Cancel", theme)
                 .on_click(cx.listener(|view, _, window, cx| cancel(view, window, cx))),
@@ -601,24 +570,16 @@ fn warning(edit: &Edit, theme: &Theme, cx: &Context<WorkspaceView>) -> Option<An
     )
 }
 
-fn fields(
-    edit: &Edit,
-    sheet: &Sheet,
-    left: f32,
-    inner: f32,
-    cx: &mut Context<WorkspaceView>,
-) -> impl IntoElement + use<> {
+fn fields(edit: &Edit, sheet: &Sheet, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = sheet.theme.clone();
-    let grid = sheet.grid;
-    let name = grid.name - 12.0;
     let field = |label: &'static str, input: &Entity<TextInput>| {
         div()
             .flex()
             .flex_none()
             .items_center()
-            .h(px(grid.row()))
-            .child(div().flex_none().w(px(name)).child(label))
-            .child(frame(inner - name, &theme).child(input.clone()))
+            .h(px(sheet.row))
+            .child(div().flex_none().w(px(sheet.title)).child(label))
+            .child(frame(0.0, &theme).flex_1().min_w_0().child(input.clone()))
     };
     let line = settings::here(cx).ui_line(1.6).round();
     let known = edit.height.get();
@@ -638,10 +599,9 @@ fn fields(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .ml(px(left))
-        .w(px(inner))
-        .pt(px(6.0))
-        .pb(px(22.0))
+        .px(px(LEFT))
+        .pt(px(12.0))
+        .pb(px(20.0))
         .children(warning(edit, &theme, cx))
         .child(field("Title", &edit.title))
         .child(field("In one line", &edit.line))
