@@ -352,8 +352,7 @@ pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Loo
     let column = if marked { react_view::corner(column.pl(px(14.0)), true, index, look) } else { column };
     div()
         .w_full()
-        .pl(px(14.0))
-        .pr(super::EDGE)
+        .px(super::EDGE)
         .pt(gap)
         .flex()
         .justify_end()
@@ -363,5 +362,5 @@ pub fn by_user(acts: &[Act], index: usize, marked: bool, gap: Pixels, look: &Loo
 pub fn reports(reports: &[Act], index: usize, gap: Pixels, look: &Look) -> Div {
     let rows = reports.iter().enumerate().map(|(at, act)| said(act, format!("chat-report-{index}-{at}"), look));
     let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
-    div().w_full().px(px(14.0)).pt(gap).child(column)
+    div().w_full().px(super::EDGE).pt(gap).child(column)
 }

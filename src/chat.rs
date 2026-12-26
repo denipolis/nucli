@@ -2771,7 +2771,7 @@ fn call(message: &Message, index: usize, row: usize, look: &Look) -> AnyElement 
     let call = message.call.clone().unwrap_or_default();
     if !call.acts.is_empty() {
         let rows = act_view::rows(&[(index, &call)], look);
-        return div().px(px(14.0)).children(rows.map(|rows| rows.pt(px(12.0)))).into_any_element();
+        return div().px(EDGE).children(rows.map(|rows| rows.pt(px(12.0)))).into_any_element();
     }
     let running = call.done < call.count && index >= look.live;
     let open = look.opened.contains(&index);
@@ -3397,9 +3397,9 @@ pub fn tools(
     let theme = look.theme;
     let all = messages.iter().enumerate().filter_map(|(at, message)| Some((start + at, message.call.as_ref()?)));
     let (acting, others): (Vec<_>, Vec<_>) = all.partition(|(_, call)| !call.acts.is_empty());
-    let label = act_view::rows(&acting, look).map(|rows| div().px(px(6.0)).pt(px(6.0)).child(rows));
+    let label = act_view::rows(&acting, look).map(|rows| div().px(TOOL_PAD).pt(px(6.0)).child(rows));
     if others.is_empty() {
-        return div().w_full().px(px(8.0)).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
+        return div().w_full().px(EDGE - TOOL_PAD).children(label.map(|label| label.pt(px(12.0)))).into_any_element();
     }
     let calls: Vec<&Call> = others.iter().map(|(_, call)| *call).collect();
     let pending = calls.iter().any(|call| call.done < call.count);
@@ -3426,7 +3426,7 @@ pub fn tools(
         .id(SharedString::from(format!("chat-tools-{start}")))
         .flex()
         .gap(px(8.0))
-        .px(px(6.0))
+        .px(TOOL_PAD)
         .hover(|style| style.bg(theme.hover))
         .max_w_full()
         .child(
@@ -3455,7 +3455,7 @@ pub fn tools(
         crate::motion::born(div(), look.entering.born(enter::Part::Run(start)), crate::motion::BASE, px(0.0))
             .w_full()
             .ml(px(10.0))
-            .pl(px(4.0))
+            .pl(px(8.0))
             .border_l_1()
             .border_color(theme.border)
             .children(others.iter().map(|(index, _)| {
@@ -3466,7 +3466,7 @@ pub fn tools(
     });
     div()
         .w_full()
-        .px(px(8.0))
+        .px(EDGE - TOOL_PAD)
         .pt(px(6.0))
         .child(
             div()
@@ -3475,7 +3475,7 @@ pub fn tools(
                 .items_start()
                 .max_w(relative(0.85))
                 .child(header)
-                .children(step.map(|step| outcome(step, theme.faint).ml(px(6.0))))
+                .children(step.map(|step| outcome(step, theme.faint).ml(TOOL_PAD)))
                 .children(body),
         )
         .children(label)
@@ -3484,7 +3484,7 @@ pub fn tools(
 
 pub fn bubble(message: &Message, index: usize, pending: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
-    let row = div().w_full().px(px(14.0)).flex();
+    let row = div().w_full().px(EDGE).flex();
     let event = (message.role == Role::User).then(|| crate::chat_text::event(&message.text)).flatten();
     match message.role {
         Role::Tool => call(message, index, index, look),
@@ -3639,8 +3639,7 @@ fn own(
     let copied = Message { text: said.to_string(), ..Message::new(Role::User, "") };
     div()
         .w_full()
-        .pl(px(14.0))
-        .pr(EDGE)
+        .px(EDGE)
         .pt(px(12.0))
         .flex()
         .justify_end()
@@ -3785,8 +3784,7 @@ fn command_row(message: &Message, index: usize, pending: bool, look: &Look) -> A
     });
     div()
         .w_full()
-        .pl(px(14.0))
-        .pr(EDGE)
+        .px(EDGE)
         .pt(px(12.0))
         .flex()
         .justify_end()
@@ -4925,7 +4923,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         };
         match (index + 1 == rows.len()).then(|| thought.show()).flatten() {
             Some(thought) => {
-                let thought = thought.max_w(relative(0.85)).px(px(26.0)).pt(px(12.0));
+                let thought = thought.max_w(relative(0.85)).px(EDGE + px(12.0)).pt(px(12.0));
                 div().child(row).child(thought.italic().text_color(item_theme.muted)).into_any_element()
             }
             None => row,
@@ -4968,7 +4966,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     .right(px(14.0))
                     .flex()
                     .gap(px(6.0))
-                    .px(px(14.0))
+                    .px(EDGE)
                     .bg(theme.background)
                     .border_b_1()
                     .border_color(theme.border)
@@ -5002,7 +5000,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                         session.chat.unseen = 0;
                         cx.notify();
                     }));
-                this.child(div().absolute().bottom(px(12.0)).right(px(14.0)).child(pose.show(button, px(0.0))))
+                this.child(div().absolute().bottom(px(12.0)).right(EDGE).child(pose.show(button, px(0.0))))
             })
             .into_any_element()
     };
@@ -5011,7 +5009,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .flex_none()
         .flex()
         .gap(px(8.0))
-        .px(px(14.0))
+        .px(EDGE)
         .py(px(2.0))
         .children(status.map(|(status, color)| {
             let line = crate::motion::born(div(), status_born, crate::motion::FAST, px(0.0));
@@ -5253,7 +5251,8 @@ fn selection_menu(
 const FRESH_COLUMN: f32 = 720.0;
 pub(crate) const ARRIVING: usize = 4;
 
-const EDGE: gpui::Pixels = px(10.0);
+pub(crate) const EDGE: gpui::Pixels = px(10.0);
+const TOOL_PAD: gpui::Pixels = px(6.0);
 
 pub fn column(fresh: bool, width: crate::settings::ChatWidth) -> gpui::Div {
     div()

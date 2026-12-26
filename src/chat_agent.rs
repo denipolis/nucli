@@ -230,7 +230,7 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
         .flex()
         .items_center()
         .gap(px(8.0))
-        .px(px(14.0))
+        .px(crate::chat::EDGE)
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -265,7 +265,9 @@ pub fn body(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Ses
             .pb(px(8.0))
             .child(header)
             .child(items)
-            .when(empty, |this| this.child(div().px(px(14.0)).text_color(theme.faint).child("no messages yet")))
+            .when(empty, |this| {
+                this.child(div().px(crate::chat::EDGE).text_color(theme.faint).child("no messages yet"))
+            })
             .into_any_element(),
     )
 }

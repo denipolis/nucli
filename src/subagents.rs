@@ -415,7 +415,7 @@ pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<S
             .flex_none()
             .flex()
             .gap(px(12.0))
-            .px(px(14.0))
+            .px(crate::chat::EDGE)
             .py(px(2.0))
             .border_b_1()
             .border_color(theme.border)
