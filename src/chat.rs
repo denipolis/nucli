@@ -2387,20 +2387,7 @@ pub fn inline(line: &str, theme: &crate::theme::Theme) -> StyledText {
     }))
 }
 
-pub fn cells(line: &str) -> Vec<String> {
-    let line = line.trim();
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
-    line.replace("\\|", "\u{0}").split('|').map(|cell| cell.trim().replace('\u{0}', "|")).collect()
-}
-
-pub fn alignments(line: &str) -> Option<Vec<(bool, bool)>> {
-    let cells = cells(line);
-    cells
-        .iter()
-        .all(|cell| cell.contains('-') && cell.chars().all(|character| character == '-' || character == ':'))
-        .then(|| cells.iter().map(|cell| (cell.starts_with(':'), cell.ends_with(':'))).collect())
-}
+pub use nucli_core::markdown::{alignments, cells};
 
 const CELL_PADDING: f32 = 8.0;
 const CELL_WORD: usize = 8;
@@ -6241,13 +6228,6 @@ mod tests {
         assert_eq!(turn_edits(&turns, false, |_| true), [first.clone()].into());
         assert_eq!(turn_edits(&turns, true, |_| true), [first].into());
         assert_eq!(turn_edits(&turns[..6], true, |_| true), Default::default());
-    }
-
-    #[test]
-    fn reads_table_rows() {
-        assert_eq!(cells("| Day | High \\| Low |  |"), ["Day", "High | Low", ""]);
-        assert_eq!(alignments("|---|:---:|--:|"), Some(vec![(false, false), (true, true), (false, true)]));
-        assert_eq!(alignments("| a | b |"), None);
     }
 
     #[test]

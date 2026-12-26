@@ -240,6 +240,21 @@ pub fn block(line: &str) -> Block<'_> {
     }
 }
 
+pub fn cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.replace("\\|", "\u{0}").split('|').map(|cell| cell.trim().replace('\u{0}', "|")).collect()
+}
+
+pub fn alignments(line: &str) -> Option<Vec<(bool, bool)>> {
+    let cells = cells(line);
+    cells
+        .iter()
+        .all(|cell| cell.contains('-') && cell.chars().all(|character| character == '-' || character == ':'))
+        .then(|| cells.iter().map(|cell| (cell.starts_with(':'), cell.ends_with(':'))).collect())
+}
+
 pub fn dedent(line: &str, indent: usize) -> &str {
     let spaces = line.len() - line.trim_start_matches(' ').len();
     &line[spaces.min(indent)..]
@@ -277,6 +292,13 @@ mod tests {
         assert!(matches!(block("***"), Block::Rule));
         assert!(matches!(block("--"), Block::Text(_)));
         assert!(matches!(block("-*-"), Block::Text(_)));
+    }
+
+    #[test]
+    fn reads_table_rows() {
+        assert_eq!(cells("| Day | High \\| Low |  |"), ["Day", "High | Low", ""]);
+        assert_eq!(alignments("|---|:---:|--:|"), Some(vec![(false, false), (true, true), (false, true)]));
+        assert_eq!(alignments("| a | b |"), None);
     }
 
     #[test]
