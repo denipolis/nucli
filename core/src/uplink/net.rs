@@ -1214,16 +1214,17 @@ mod tests {
         assert_eq!(&bytes, b"ok");
     }
 
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    fn serve(shared: &Arc<Shared>) -> Server {
+        let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        (0..20).find_map(|_| listen(free(), shared).ok()).unwrap()
     }
 
     #[test]
     fn pairs_then_connects_and_streams() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
-        let port = free_port();
-        let _server = listen(port, &host).unwrap();
+        let server = serve(&host);
+        let port = server.port;
         let address = format!("127.0.0.1:{port}");
 
         *host.pairing.lock().unwrap() = Some(Pairing::default());
@@ -1273,8 +1274,8 @@ mod tests {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
         let (other, mut other_events) = node("other");
-        let port = free_port();
-        let _server = listen(port, &host).unwrap();
+        let server = serve(&host);
+        let port = server.port;
         let address = format!("127.0.0.1:{port}");
 
         join(vec![address.clone()], None, Some(host.identity.public), Access::View, port, &guest);
@@ -1305,8 +1306,8 @@ mod tests {
     fn three_wrong_codes_end_pairing() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
-        let port = free_port();
-        let _server = listen(port, &host).unwrap();
+        let server = serve(&host);
+        let port = server.port;
         *host.pairing.lock().unwrap() = Some(Pairing::default());
         for attempt in 1..=PAIRING_ATTEMPTS {
             join(vec![format!("127.0.0.1:{port}")], Some("00000000".into()), None, Access::Control, port, &guest);
@@ -1324,8 +1325,8 @@ mod tests {
     fn denied_pairing_pairs_nobody() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
-        let port = free_port();
-        let _server = listen(port, &host).unwrap();
+        let server = serve(&host);
+        let port = server.port;
         *host.pairing.lock().unwrap() = Some(Pairing::default());
         for _ in 0..PAIRING_ATTEMPTS {
             let mut junk = TcpStream::connect(("127.0.0.1", port)).unwrap();
