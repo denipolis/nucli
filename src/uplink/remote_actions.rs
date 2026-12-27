@@ -116,6 +116,21 @@ pub fn tab_action(workspace: &str, id: &str, action: TabAction, cx: &mut App) {
     }
 }
 
+pub fn hand_over(workspace: &str, id: &str, computer: String, cx: &mut App) -> Task<Result<String, String>> {
+    let Some((key, uplink)) = tab_key(workspace, id, cx).zip(super::uplink(cx)) else {
+        return Task::ready(Err("This tab is gone.".into()));
+    };
+    let request = Request::Tab { tab: tab_of(id), action: TabAction::HandOver { computer } };
+    let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
+    cx.background_executor().spawn(async move {
+        match answered.await {
+            Ok(Response::Done) => Ok(String::new()),
+            Ok(Response::Failed { reason }) => Err(reason),
+            _ => Err("The other computer did not answer.".into()),
+        }
+    })
+}
+
 pub fn project_action(workspace: &str, path: &Path, action: Action, cx: &mut App) {
     if let Some((key, project)) = owner(workspace, path, cx) {
         send(workspace.to_string(), key, Request::Act { project, action }, cx);

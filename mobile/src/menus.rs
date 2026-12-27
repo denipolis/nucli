@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui::{App, Context};
 use nucli_core::icons;
 use nucli_core::session::Kind;
-use nucli_core::uplink::devices;
+use nucli_core::uplink::devices::{self, Device};
 use nucli_core::uplink::protocol::{
     Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteTab, Request, Reset, Response, TabAction,
 };
@@ -439,9 +439,13 @@ impl Home {
         Sheet::Menu { title: format!("On {current}"), items }
     }
 
-    fn hand_over_menu(&self, key: Key, tab: &str, cx: &App) -> Sheet {
+    fn hand_over_menu(&self, key: Key, tab: &str, owner: Option<&str>, cx: &App) -> Sheet {
         let link = self.link.read(cx);
-        let others = link.computers().filter(|device| device.public().is_some_and(|other| other != key));
+        let here = |device: &&Device| match owner {
+            Some(owner) => device.name == owner,
+            None => device.public() == Some(key),
+        };
+        let others = link.computers().filter(|device| !here(device));
         let items: Vec<Item> = others
             .map(|device| {
                 let (tab, computer) = (tab.to_string(), devices::slug(&device.name));
@@ -476,9 +480,9 @@ impl Home {
                 .push(action("Move out of project", move |home, _, cx| home.tab_act(key, &id, TabAction::MoveOut, cx)));
         }
         if !scratch && tab.kind == Kind::Agent {
-            let id = id.clone();
-            items.push(action("Hand over to another computer", move |home, _, cx| {
-                let sheet = home.hand_over_menu(key, &id, cx);
+            let (id, owner) = (id.clone(), tab.computer.clone());
+            items.push(action("Hand over to another computer…", move |home, _, cx| {
+                let sheet = home.hand_over_menu(key, &id, owner.as_deref(), cx);
                 home.show(sheet, cx)
             }));
         }

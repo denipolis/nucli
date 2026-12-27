@@ -7,7 +7,7 @@ use super::act;
 use super::net::Outbox;
 use super::protocol::{
     Action, LineKind, Message, RemoteChange, RemoteCommit, RemoteConversation, RemoteEntry, RemoteLine, Request,
-    Response, Step,
+    Response, Step, TabAction,
 };
 use super::wire::Key;
 use super::{Uplink, mirror_id, project_key};
@@ -456,7 +456,8 @@ impl Uplink {
             _ if !control => reply(&outbox, view_only()),
             Request::Tab { tab, action } => {
                 let tab = self.own_tab(tab, cx);
-                match self.tab_owner(&tab).filter(|_| super::shared(&tab, cx)) {
+                let elsewhere = !matches!(action, TabAction::HandOver { .. }) && super::shared(&tab, cx);
+                match self.tab_owner(&tab).filter(|_| elsewhere) {
                     Some((owner, tab)) => {
                         let answered = self.ask(owner, Request::Tab { tab, action });
                         cx.background_executor()

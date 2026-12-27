@@ -30,7 +30,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Task};
 use nucli_core::notice::Event;
 
 use crate::notices::Banner;
-use crate::session::{Remote, Session};
+use crate::session::{Activity, Remote, Session};
 use crate::settings::{self, Alert};
 use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
@@ -1261,6 +1261,10 @@ impl Uplink {
             }
             session.update(cx, |session, cx| {
                 let mut changed = meta.as_ref().is_some_and(|meta| session.apply_remote(meta));
+                if !online && session.activity == Activity::Working {
+                    session.activity = Activity::Idle;
+                    changed = true;
+                }
                 if let Some(remote) = &mut session.remote {
                     let next = Remote {
                         device: device.clone(),

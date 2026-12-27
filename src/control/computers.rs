@@ -508,7 +508,7 @@ fn chosen(
 
 pub fn start(caller: Option<&str>, aim: Aim, tab: NewTab, notes: bool, cx: &mut App) -> Result<Answer, String> {
     let Aim { key, raw } = aim;
-    let NewTab { profile, title, prompt, worktree, mut model, mut effort, idea, cache, package, like, .. } = tab;
+    let NewTab { profile, title, prompt, worktree, mut model, mut effort, idea, cache, package, like, id, .. } = tab;
     let moved = package.is_some();
     let uplink = link(caller, key, false, cx)?;
     let holder = idea.as_ref().filter(|_| moved).and_then(|idea| {
@@ -532,7 +532,7 @@ pub fn start(caller: Option<&str>, aim: Aim, tab: NewTab, notes: bool, cx: &mut 
     if moved && command.is_some_and(|command| command != command_there(&key, &profile, cx)) {
         (model, effort) = (None, None);
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let known = |idea: &String| {
         let store = store::store(cx).read(cx);
         store.workspace(&home).is_some_and(|state| state.nucleus.ideas.iter().any(|known| known.id == *idea))
@@ -587,7 +587,7 @@ pub fn start(caller: Option<&str>, aim: Aim, tab: NewTab, notes: bool, cx: &mut 
             }
         };
         let task = cx.update(|cx| {
-            if led && !raw.is_empty() {
+            if !raw.is_empty() {
                 store::store(cx).update(cx, |store, cx| store.add_away(&home, place::path(&key, &raw), cx));
             }
             uplink.update(cx, |uplink, cx| uplink.sync_remotes(&key, cx));

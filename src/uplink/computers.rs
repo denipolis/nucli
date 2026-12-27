@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::devices::Device;
-use super::protocol::{Catalog, RemoteTab, TabAction};
+use super::protocol::{Catalog, RemoteTab};
 use super::sidebar::{open_workspace, seen, status_glyph};
 use super::wire::Key;
 use super::{Uplink, place, remote_actions};
@@ -285,14 +285,20 @@ pub fn hand_over(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &
 
 fn send_over(view: &WorkspaceView, tab: &str, computer: String, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
-    if view.state(cx).is_some_and(|state| state.host.is_some()) {
-        return remote_actions::tab_action(&workspace, tab, TabAction::HandOver { computer }, cx);
-    }
-    let moved = crate::handover::by_user(tab, &computer, cx);
+    let title = view.store(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
+    let progress = store::begin_progress(format!("handing {title} over to {computer}"), cx);
+    let moved = match view.state(cx).is_some_and(|state| state.host.is_some()) {
+        true => remote_actions::hand_over(&workspace, tab, computer, cx),
+        false => crate::handover::by_user(tab, &computer, cx),
+    };
     cx.spawn(async move |_, cx| {
-        if let Err(reason) = moved.await {
-            cx.update(|cx| crate::actions::alert(&workspace, "The task did not move", reason, cx));
-        }
+        let moved = moved.await;
+        cx.update(|cx| {
+            store::finish_progress(progress, cx);
+            if let Err(reason) = moved {
+                crate::actions::alert(&workspace, "The task did not move", reason, cx);
+            }
+        });
     })
     .detach();
 }

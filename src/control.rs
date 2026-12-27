@@ -64,7 +64,7 @@ pub fn user(workspace: &str, args: Vec<String>, cx: &mut App) -> gpui::Task<Resu
     SCOPE.with(|scope| *scope.borrow_mut() = Some(workspace.to_string()));
     let answer = handle(Request { token: String::new(), tab: None, args }, cx);
     SCOPE.with(|scope| *scope.borrow_mut() = None);
-    cx.background_executor().spawn(async move { answer() })
+    cx.background_executor().spawn(settled(answer))
 }
 
 struct Credentials {

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AppContext, BorrowAppContext, Entity, TestAppContext};
+use serde_json::json;
 
 use super::devices::Device;
 use super::net::{self, NetEvent, Shared};
@@ -571,6 +572,86 @@ fn a_guest_reaches_what_is_shared_and_only_works_where_it_may(cx: &mut TestAppCo
         assert!(ask("projects", cx).is_err());
         assert!(crate::control::run_here("", "true", cx)().is_err());
     });
+}
+
+#[gpui::test]
+fn no_request_of_another_computer_stops_this_one(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    let mirror = shed(cx, &pair);
+    let (nucleus, folder) =
+        (pair.nucleus.read_with(cx, |session, _| session.id.clone()), pair.folder.to_string_lossy().into_owned());
+    let own = |cx: &mut gpui::App| {
+        let remote = pair.nucleus.read(cx).remote.clone().unwrap();
+        let tab = RemoteTab { kind: Kind::Agent, running: true, ..Default::default() };
+        let (session, _) = Session::mirror("rake0002".into(), remote, &tab, Box::new(|_| true), cx);
+        session.update(cx, |session, _| session.remote = None);
+        store::store(cx).update(cx, |store, _| store.sessions.insert("rake0002".into(), session));
+    };
+    cx.update(|cx| {
+        own(cx);
+        store::store(cx).update(cx, |store, _| {
+            let mut project = store::Project::new(pair.folder.clone());
+            project.tabs.push("rake0002".into());
+            store.workspaces[0].projects.push(project);
+        });
+    });
+    let away = super::place::path(&pair.key, "/work/beds").to_string_lossy().into_owned();
+    let mut requests: Vec<serde_json::Value> = vec![
+        json!({ "kind": "folders", "path": folder }),
+        json!({ "kind": "rename_workspace", "workspace": "Personal", "name": "Home" }),
+        json!({ "kind": "mute_workspace", "workspace": "Home", "muted": true }),
+        json!({ "kind": "nucleus", "workspace": "Home", "action": { "do": "fold", "note": "plan", "folded": true } }),
+        json!({ "kind": "run", "project": away, "command": "true" }),
+        json!({ "kind": "fetch", "path": format!("{folder}/beds.png") }),
+        json!({ "kind": "put", "name": "../beds.png", "size": 3 }),
+        json!({ "kind": "add_project", "path": folder, "workspace": "Home" }),
+        json!({ "kind": "nothing" }),
+    ];
+    for project in [&folder, &away, "/elsewhere"] {
+        for kind in ["files", "file", "changes", "diff", "log", "commit", "branches", "tree", "download", "upload"] {
+            requests.push(
+                json!({ "kind": kind, "project": project, "folder": "", "path": "beds.png", "hash": "abc", "name": "a", "size": 1 }),
+            );
+        }
+        for action in ["create", "rename", "duplicate", "stage", "commit", "write", "close", "color"] {
+            let action = json!({ "do": action, "path": "a", "from": "a", "to": "b", "folder": false, "paths": ["a"], "message": "a", "text": "a" });
+            requests.push(json!({ "kind": "act", "project": project, "action": action }));
+        }
+    }
+    for tab in [&mirror, &nucleus, "rake0002", "nobody"] {
+        for action in ["rename", "color", "move_out", "hand_over", "mute", "mode", "close", "later"] {
+            let action = json!({ "do": action, "title": "Rake", "muted": true, "mode": "plan", "computer": "shed" });
+            requests.push(json!({ "kind": "tab", "tab": tab, "action": action }));
+        }
+        for step in ["task", "pack", "look", "box", "repository", "settle", "later"] {
+            let step = json!({ "do": step, "tab": tab, "known": [], "whole": false, "halts": false, "path": "/elsewhere", "base": "", "root": "abc", "package": "/elsewhere" });
+            requests.push(json!({ "kind": "step", "step": step }));
+        }
+        for post in ["tell", "stop", "idea", "news", "later"] {
+            let post = json!({ "do": post, "tab": tab, "line": "Rest", "args": ["idea", "list"], "workspace": "Home", "news": { "tab": tab } });
+            requests.push(json!({ "kind": "post", "id": format!("{tab}{post}"), "post": post }));
+        }
+        for args in ["tabs", "read", "send", "keys", "close", "land", "new", "move", "copy", "computers", "idea"] {
+            requests.push(json!({ "kind": "command", "from": "garden", "led": true, "args": [args, tab, "enter"] }));
+        }
+        requests.push(json!({ "kind": "idea", "tab": tab, "args": ["idea", "list"] }));
+        requests.push(json!({ "kind": "attach", "tab": tab, "name": "a", "size": 1 }));
+    }
+    for access in [super::Access::Control, super::Access::View] {
+        pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = access);
+        for (id, request) in requests.iter().enumerate() {
+            let request: Request = serde_json::from_value(request.clone()).unwrap_or(Request::Unknown);
+            cx.update(|cx| {
+                if store::store(cx).read(cx).session("rake0002").is_none() {
+                    own(cx);
+                }
+            });
+            pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, id as u64, request, cx));
+            cx.run_until_parked();
+        }
+    }
+    assert!(pair.folder.join("beds.png").is_file());
 }
 
 #[gpui::test]

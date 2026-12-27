@@ -86,8 +86,11 @@ pub fn project_name(catalog: &Catalog, path: &str) -> String {
         .projects
         .iter()
         .find(|project| project.path == path)
-        .map(|project| project.name.clone())
-        .filter(|name| !name.is_empty())
+        .filter(|project| !project.name.is_empty())
+        .map(|project| match &project.computer {
+            Some(computer) => format!("{} on {computer}", project.name),
+            None => project.name.clone(),
+        })
         .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
 }
 

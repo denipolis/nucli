@@ -557,6 +557,7 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
             };
             let project = settled.as_str().unwrap_or_default().to_string();
             let title = manifest.title.clone();
+            let fresh = uuid::Uuid::new_v4().to_string();
             let prompt = format!(
                 "You take over the task \"{title}\" from an agent on {}. All of its work is in your folder: its commits are on your branch and what it had not committed is uncommitted here. The task and the whole conversation are in {NOTES}: read that first, then go on where it stopped.",
                 names.0
@@ -574,7 +575,7 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                 effort: manifest.effort.clone(),
                 idea: idea.as_ref().map(|(_, idea)| idea.clone()),
                 cache: None,
-                id: None,
+                id: Some(fresh.clone()),
                 package: Some(package),
                 like: Some((manifest.agent.clone(), manifest.command.clone())),
             };
@@ -585,6 +586,8 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                 if let Some((home, idea)) = &idea {
                     note(home, idea, &line, cx);
                 }
+                let fresh = target.key().map_or(fresh.clone(), |key| mirror_id(&key, &fresh));
+                store::store(cx).update(cx, |store, cx| store.follow(&old, &fresh, cx));
                 match source {
                     Spot::Here => stop(&id, &line, cx),
                     Spot::There(key) => {

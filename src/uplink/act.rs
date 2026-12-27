@@ -288,9 +288,12 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
             });
         }
         TabAction::HandOver { computer } => {
-            let done = crate::handover::by_user(&tab, &computer, cx);
             let outbox = outbox.clone();
-            cx.background_executor().spawn(async move { reply(&outbox, id, done.await.map(drop)) }).detach();
+            cx.spawn(async move |cx| {
+                let done = cx.update(|cx| crate::handover::by_user(&tab, &computer, cx));
+                reply(&outbox, id, done.await.map(drop))
+            })
+            .detach();
             return;
         }
         TabAction::Mute { muted } => actions::set_tab_notifications(&tab, !muted, cx),

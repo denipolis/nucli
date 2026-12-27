@@ -1069,6 +1069,15 @@ impl Store {
         self.changed(cx);
     }
 
+    pub fn follow(&mut self, old: &str, fresh: &str, cx: &mut Context<Self>) {
+        let shown =
+            |state: &&Workspace| state.selected == Some(Selected::Tab(old.into())) && state.project_of(fresh).is_some();
+        let shown: Vec<String> = self.workspaces.iter().filter(shown).map(|state| state.id.clone()).collect();
+        for workspace in shown {
+            self.select(&workspace, Some(Selected::Tab(fresh.into())), cx);
+        }
+    }
+
     pub fn close_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.sessions.get(id).is_some_and(|session| session.read(cx).subagent.is_some()) {
             self.dismiss_subagent(id);
