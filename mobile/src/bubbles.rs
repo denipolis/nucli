@@ -304,11 +304,13 @@ fn fenced(id: &str, opening: &str, lines: Vec<String>, theme: &Theme) -> Div {
         .h_full()
         .px(px(10.0))
         .active(|style| style.bg(theme.hover))
-        .child(icons::COPY)
-        .child("Copy")
-        .on_click(move |_, _, cx| {
-            crate::haptic::success();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()));
+        .map(|this| match ui::copied(id) {
+            true => this.text_color(theme.accent).child(icons::CHECK).child("Copied"),
+            false => this.child(icons::COPY).child("Copy"),
+        })
+        .on_click({
+            let id = id.to_string();
+            move |_, window, cx| ui::copy(&id, source.clone(), window, cx)
         });
     let head = div()
         .flex()
