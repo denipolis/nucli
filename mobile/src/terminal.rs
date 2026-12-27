@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
@@ -107,7 +107,7 @@ impl Home {
     ) -> AnyElement {
         let (key, tab, ctrl, focused) = {
             let mirror = mirror.read(cx);
-            (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window))
+            (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window) && ui::keyboard_open(window))
         };
         let header = self.tab_header(key, &tab, theme, cx);
         let link = self.link.read(cx);
@@ -153,7 +153,7 @@ impl Home {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.surface)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .child(keys)
             .child(div().flex_none().w(px(1.0)).h(px(24.0)).bg(theme.border))
             .child(ui::key("enter", icons::SEND, theme).on_click(cx.listener(|home, _, _, cx| {

@@ -122,7 +122,7 @@ impl Home {
     pub fn reply_to(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.change_draft(|draft| draft.reply = Some(text), cx);
         let focus = self.talk.read(cx).focus.clone();
-        window.focus(&focus, cx);
+        crate::ui::type_into(&focus, window, cx);
     }
 
     pub fn attached_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {

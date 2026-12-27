@@ -96,7 +96,7 @@ impl Mirror {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
+        crate::ui::type_into(&self.focus, window, cx);
     }
 
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -131,10 +131,10 @@ impl Mirror {
     }
 
     pub fn toggle_keyboard(&self, window: &mut Window, cx: &mut App) {
-        if self.focus.is_focused(window) {
+        if self.focus.is_focused(window) && crate::ui::keyboard_open(window) {
             window.blur(cx);
         } else {
-            window.focus(&self.focus, cx);
+            self.focus(window, cx);
         }
     }
 

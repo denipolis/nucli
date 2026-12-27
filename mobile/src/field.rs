@@ -164,8 +164,15 @@ impl Field {
         Some(bounds.origin + at - self.scroll)
     }
 
+    fn type_here(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.fixed {
+            true => window.focus(&self.focus, cx),
+            false => ui::type_into(&self.focus, window, cx),
+        }
+    }
+
     fn tapped(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        self.type_here(window, cx);
         let ClickEvent::Mouse(click) = event else { return };
         let Some(index) = self.index_at(click.up.position) else { return };
         match event.click_count() {
@@ -192,7 +199,7 @@ impl Field {
     pub fn held(&mut self, phase: TouchPhase, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match phase {
             TouchPhase::Started => {
-                window.focus(&self.focus, cx);
+                self.type_here(window, cx);
                 let Some(index) = self.index_at(position) else { return };
                 let word = word_at(&self.text, index);
                 haptic::select();
@@ -436,7 +443,9 @@ impl Render for Field {
                     .bg(theme.surface)
             })
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|field, _, window, _| field.ready = field.focus.is_focused(window)))
+            .capture_any_mouse_down(cx.listener(|field, _, window, _| {
+                field.ready = field.focus.is_focused(window) && (field.fixed || ui::keyboard_open(window));
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_click(cx.listener(Self::tapped))
             .on_scroll(cx.listener(Self::scrolling))

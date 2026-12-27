@@ -29,7 +29,7 @@ impl Home {
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.update(cx, |field, cx| field.set("", cx));
         self.go(Screen::Find, window, cx);
-        window.focus(&self.find.focus_handle(cx), cx);
+        ui::type_into(&self.find.focus_handle(cx), window, cx);
     }
 
     pub fn find_screen(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

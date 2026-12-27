@@ -138,7 +138,7 @@ impl Home {
             field.set(value, cx)
         });
         self.show(Sheet::Ask { title, run }, cx);
-        window.focus(&self.input.focus_handle(cx), cx);
+        ui::type_into(&self.input.focus_handle(cx), window, cx);
     }
 
     pub fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, App, Bounds, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior, Hsla, InteractiveElement,
-    IntoElement, LongPressEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput, Point, Rems,
-    ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful, StatefulInteractiveElement, Styled, TouchEvent,
-    TouchId, TouchPhase, Window, WindowAppearance, canvas, div, point, px, rems,
+    Animation, App, Bounds, ClipboardItem, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior, Hsla,
+    InteractiveElement, IntoElement, LongPressEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput,
+    Point, Rems, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    TouchEvent, TouchId, TouchPhase, Window, WindowAppearance, canvas, div, point, px, rems,
 };
 use nucli_core::icons;
 use nucli_core::theme::{self, Theme};
@@ -20,6 +20,7 @@ pub const HEADER: f32 = 56.0;
 pub const BAR: f32 = 53.0;
 pub const WELCOME_TICK: Duration = Duration::from_millis(110);
 pub const TICK: Duration = Duration::from_millis(500);
+const CONFIRMED: Duration = Duration::from_millis(1500);
 
 thread_local! {
     static FOCUS: RefCell<HashMap<ElementId, FocusHandle>> = RefCell::default();
@@ -27,6 +28,38 @@ thread_local! {
     static REVEAL: Cell<bool> = const { Cell::new(false) };
     static SETTLED: Cell<Option<(Point<Pixels>, Instant)>> = const { Cell::new(None) };
     static CAUGHT: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+    static ENDED: Cell<bool> = const { Cell::new(false) };
+    static COPIED: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
+}
+
+pub fn end_scroll() {
+    ENDED.set(true);
+}
+
+pub fn type_into(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    window.focus(focus, cx);
+    window.request_virtual_keyboard();
+}
+
+pub fn keyboard_open(window: &Window) -> bool {
+    !cfg!(target_os = "ios") || window.insets().ime.bottom > px(0.0)
+}
+
+pub fn copied(id: &str) -> bool {
+    COPIED.with_borrow(|copied| copied.as_ref().is_some_and(|(last, at)| last == id && at.elapsed() < CONFIRMED))
+}
+
+pub fn copy(id: &str, text: String, window: &mut Window, cx: &mut App) {
+    crate::haptic::success();
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    COPIED.set(Some((id.to_string(), Instant::now())));
+    window.refresh();
+    let shown = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CONFIRMED).await;
+        let _ = shown.update(cx, |_, window, _| window.refresh());
+    })
+    .detach();
 }
 
 pub fn reveal() {
@@ -105,9 +138,14 @@ pub fn taps() -> impl IntoElement {
         |_, _, _| SCROLL.set(None),
         |_, _, window, _| {
             window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
-                if phase.capture() && event.source == ScrollSource::Touch {
-                    caught(event, window, cx);
+                if !phase.capture() || event.source != ScrollSource::Touch {
+                    return;
                 }
+                if ENDED.get() && event.touch_phase != TouchPhase::Started {
+                    return cx.stop_propagation();
+                }
+                ENDED.set(false);
+                caught(event, window, cx);
             })
         },
     )

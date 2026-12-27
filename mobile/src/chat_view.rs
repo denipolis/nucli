@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClipboardEntry, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, ClipboardEntry, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, px,
 };
 use nucli_core::acts;
@@ -584,10 +584,10 @@ impl Home {
             .items_end()
             .gap(px(4.0))
             .when(running, |this| {
-                this.child(
-                    ui::button("attach", icons::ADD, theme)
-                        .on_click(cx.listener(move |home, _, _, cx| home.attach_menu(key, &attach_tab, cx))),
-                )
+                this.child(ui::button("attach", icons::ADD, theme).on_click(cx.listener(move |home, _, window, cx| {
+                    window.blur(cx);
+                    home.attach_menu(key, &attach_tab, cx)
+                })))
             })
             .child(div().flex_1().min_w_0().child(self.talk.clone()))
             .child(
@@ -602,7 +602,7 @@ impl Home {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.surface)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .children(attached)
             .child(row)
             .children(mode)
@@ -617,7 +617,10 @@ impl Home {
             .h(px(32.0))
             .text_size(ui::small())
             .text_color(modes::color(&now, theme))
-            .on_click(cx.listener(move |home, _, _, cx| home.show(mode_menu(key, &tab, &cycle, &now), cx)));
+            .on_click(cx.listener(move |home, _, window, cx| {
+                window.blur(cx);
+                home.show(mode_menu(key, &tab, &cycle, &now), cx)
+            }));
         Some(div().flex().child(chip))
     }
 
