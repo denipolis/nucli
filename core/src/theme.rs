@@ -63,6 +63,23 @@ pub enum Token {
     Variable,
 }
 
+impl Token {
+    pub const ALL: [Token; 12] = [
+        Token::Keyword,
+        Token::String,
+        Token::Number,
+        Token::Comment,
+        Token::Type,
+        Token::Function,
+        Token::Constant,
+        Token::Attribute,
+        Token::Punctuation,
+        Token::Property,
+        Token::Tag,
+        Token::Variable,
+    ];
+}
+
 impl Syntax {
     pub fn color(&self, token: Token) -> Hsla {
         match token {

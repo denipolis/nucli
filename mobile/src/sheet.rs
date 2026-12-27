@@ -133,6 +133,7 @@ impl Home {
 
     pub fn ask(&mut self, title: String, value: String, run: Answer, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |field, cx| {
+            field.wrap = false;
             field.placeholder = "";
             field.set(value, cx)
         });

@@ -14,13 +14,13 @@ use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::theme::{ItemColor, Theme};
 use nucli_core::uplink::protocol::{
-    Catalog, ChatLink, NotePick, NucleusAction, RemoteIdea, RemoteNote, RemoteNucleus, RemoteTab, Request,
+    Catalog, ChatLink, NotePick, NucleusAction, RemoteChange, RemoteIdea, RemoteNote, RemoteNucleus, RemoteTab, Request,
 };
 use nucli_core::uplink::wire::Key;
 
 use crate::agents;
 use crate::bubbles::{self, Open};
-use crate::home::{Home, Screen};
+use crate::home::Home;
 use crate::projects::in_workspace;
 use crate::sheet::{Item, Sheet, action, confirm};
 use crate::ui;
@@ -311,9 +311,11 @@ impl Home {
             .child(div().text_color(theme.green).child(format!("+{}", note.added)))
             .child(div().text_color(theme.red).child(format!("-{}", note.removed)));
         let project = note.changes.clone().unwrap_or_default();
+        let walk: Vec<RemoteChange> =
+            note.files.iter().map(|path| RemoteChange { path: path.clone(), ..Default::default() }).collect();
         let rows = note.files.iter().enumerate().map(|(index, file)| {
             let (glyph, color) = icons::file(file);
-            let screen = Screen::Diff { key, project: project.clone(), path: file.clone(), commit: None };
+            let (place, walk) = ((key, project.clone(), file.clone()), walk.clone());
             div()
                 .id(SharedString::from(format!("note-{}-file-{index}", note.name)))
                 .flex()
@@ -322,7 +324,9 @@ impl Home {
                 .min_h(px(32.0))
                 .child(div().flex_none().text_color(color.color(theme.dark)).child(glyph))
                 .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-                .on_click(cx.listener(move |home, _, window, cx| home.go(screen.clone(), window, cx)))
+                .on_click(
+                    cx.listener(move |home, _, window, cx| home.go_diff(place.clone(), None, walk.clone(), window, cx)),
+                )
                 .into_any_element()
         });
         std::iter::once(total.into_any_element()).chain(rows).collect()

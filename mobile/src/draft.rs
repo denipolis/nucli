@@ -95,6 +95,19 @@ impl Home {
         save(&self.drafts);
     }
 
+    pub fn add_to_draft(&mut self, key: Key, tab: &str, text: &str, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        let place = (key, tab.to_string());
+        let draft = self.drafts.entry(place.clone()).or_default();
+        let gap = if draft.text.trim().is_empty() { "" } else { "\n\n" };
+        draft.text = format!("{}{gap}{text}", draft.text.trim_end());
+        let whole = draft.text.clone();
+        save(&self.drafts);
+        if self.talking.as_ref() == Some(&place) {
+            self.talk.update(cx, |field, cx| field.set(whole, cx));
+        }
+    }
+
     pub fn draft(&self) -> Option<&Draft> {
         self.drafts.get(self.talking.as_ref()?)
     }

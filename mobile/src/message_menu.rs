@@ -9,7 +9,7 @@ use gpui::{
 use nucli_core::icons;
 use nucli_core::react;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::ChatRole;
+use nucli_core::uplink::protocol::{ChatRole, RemoteChange};
 use nucli_core::uplink::wire::Key;
 
 use crate::home::Home;
@@ -173,35 +173,22 @@ impl Home {
         let Some(online) = link.online.get(&key) else { return };
         let project = online.catalog.tab(tab).map(|tab| tab.project.clone()).unwrap_or_default();
         let edits = runs::edits(chat.shown(), end, &chat.changed);
-        let screen = |file: &str| {
-            let (project, path) = crate::chat_view::place(&online.catalog.projects, file)
+        let place = |file: &str| {
+            crate::chat_view::place(&online.catalog.projects, file)
                 .or_else(|| {
                     let rest = file.strip_prefix(&project)?.trim_start_matches(['/', '\\']);
                     (!rest.is_empty()).then(|| (project.clone(), rest.to_string()))
                 })
-                .unwrap_or_else(|| (project.clone(), file.to_string()));
-            crate::home::Screen::Diff { key, project, path, commit: None }
+                .unwrap_or_else(|| (project.clone(), file.to_string()))
         };
-        let mut items: Vec<(String, crate::home::Screen)> = edits
-            .iter()
-            .map(|(file, added, removed)| {
-                let counts = [(added, '+'), (removed, '-')].map(|(count, sign)| match count {
-                    0 => String::new(),
-                    count => format!("  {sign}{count}"),
-                });
-                (format!("{}{}", runs::name(file), counts.concat()), screen(file))
-            })
-            .collect();
-        if items.len() > 1 {
-            let items = items.into_iter().map(|(label, screen)| {
-                sheet::action(label, move |home, window, cx| home.go(screen.clone(), window, cx))
-            });
-            let sheet = Sheet::Menu { title: "Edited files".into(), items: items.collect() };
-            return self.show(sheet, cx);
-        }
-        if let Some((_, screen)) = items.pop() {
-            self.go(screen, window, cx);
-        }
+        let changes = edits.iter().map(|(file, added, removed)| {
+            let (project, path) = place(file);
+            (project, RemoteChange { path, added: *added, removed: *removed, ..Default::default() })
+        });
+        let changes: Vec<_> = changes.collect();
+        let Some((project, first)) = changes.first().cloned() else { return };
+        let walk = changes.into_iter().filter(|(other, _)| *other == project).map(|(_, change)| change).collect();
+        self.go_diff((key, project, first.path), None, walk, window, cx);
     }
 
     pub fn read_view(&self, theme: &Theme) -> Div {

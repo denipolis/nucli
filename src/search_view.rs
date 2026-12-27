@@ -189,6 +189,7 @@ impl SearchPanel {
             exclude: text(&self.exclude),
             template: saved.replace.then(|| self.replacement.read(cx).text.clone()),
             max_file_mb: 0,
+            limit: None,
         }
         .limited(&crate::settings::of(cx, &self.workspace).search)
     }

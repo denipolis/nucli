@@ -55,6 +55,14 @@ impl Home {
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
             )
             .child(ui::headline(title, detail, theme))
+            .when(!scratch && !offline, |this| {
+                let root = root.clone();
+                this.child(
+                    ui::button("search", icons::SEARCH, theme).on_click(
+                        cx.listener(move |home, _, window, cx| home.open_search(key, root.clone(), window, cx)),
+                    ),
+                )
+            })
             .when(control && !deep, |this| {
                 let root = root.clone();
                 this.child(
@@ -261,6 +269,7 @@ impl Home {
                         .on_click(cx.listener(move |home, _, _, cx| home.branches(key, &root, cx)))
                 }),
         );
+        list = list.children(self.notes_row(key, project, theme, cx));
         if changes.is_empty() {
             list = list.child(ui::empty(icons::CHECK, "No changes", "Everything is committed.", theme));
         }
@@ -378,6 +387,15 @@ impl Home {
         list
     }
 
+    pub fn pane_changes(&self) -> Vec<RemoteChange> {
+        match (&self.view, &self.pane.data) {
+            (Some(Response::Commit { changes, .. }), _) | (None, Some(Response::Changes { changes, .. })) => {
+                changes.clone()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn change_row(
         &self,
         key: Key,
@@ -430,11 +448,8 @@ impl Home {
                 )
             })
             .on_click(cx.listener(move |home, _, window, cx| {
-                home.go(
-                    Screen::Diff { key, project: root.clone(), path: path.clone(), commit: commit.clone() },
-                    window,
-                    cx,
-                )
+                let walk = home.pane_changes();
+                home.go_diff((key, root.clone(), path.clone()), commit.clone(), walk, window, cx)
             }))
             .when(control, |this| {
                 this.child(ui::hold(cx.listener(move |home, _, _, cx| {

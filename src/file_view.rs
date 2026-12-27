@@ -301,6 +301,7 @@ fn references(
         exclude: String::new(),
         template: None,
         max_file_mb: 0,
+        limit: None,
     }
     .limited(&crate::settings::of(cx, &view.workspace).search);
     let progress = store::begin_progress("finding references", cx);

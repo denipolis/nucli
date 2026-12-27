@@ -267,36 +267,51 @@ impl Home {
     }
 
     pub fn change_menu(&self, key: Key, project: &str, change: &RemoteChange) -> Sheet {
-        let deleted = change.status == "D";
         let mut items = Vec::new();
-        if !(deleted && !change.staged) {
-            let (root, path) = (project.to_string(), change.path.clone());
+        if change.status != "D" || change.staged {
+            let place = (key, project.to_string(), change.path.clone());
             items.push(action("Open changes", move |home, window, cx| {
-                let screen = Screen::Diff { key, project: root.clone(), path: path.clone(), commit: None };
-                home.go(screen, window, cx)
+                let walk = home.pane_changes();
+                home.go_diff(place.clone(), None, walk, window, cx)
             }));
         }
-        let paths = vec![change.path.clone()];
-        let root = project.to_string();
+        items.extend(self.stage_items(key, project, change));
+        items.extend(self.location_items(key, project, &change.path, change.status != "D"));
+        Sheet::Menu { title: change.path.clone(), items }
+    }
+
+    pub fn diff_menu(&self, key: Key, project: &str, path: &str, change: Option<RemoteChange>) -> Sheet {
+        let here = change.as_ref().is_none_or(|change| change.status != "D");
+        let mut items = Vec::new();
+        if here {
+            let screen = Screen::File { key, project: project.to_string(), path: path.to_string() };
+            items.push(action("Open the whole file", move |home, window, cx| home.go(screen.clone(), window, cx)));
+        }
+        items.extend(change.iter().flat_map(|change| self.stage_items(key, project, change)));
+        items.extend(self.location_items(key, project, path, here));
+        Sheet::Menu { title: path.to_string(), items }
+    }
+
+    fn stage_items(&self, key: Key, project: &str, change: &RemoteChange) -> Vec<Item> {
+        let (root, paths) = (project.to_string(), vec![change.path.clone()]);
         if change.staged {
-            items.push(action("Unstage", move |home, _, cx| {
+            return vec![action("Unstage", move |home, _, cx| {
                 home.act(key, &root, Action::Unstage { paths: paths.clone() }, cx)
-            }));
-        } else {
-            let (stage_root, stage_paths) = (root.clone(), paths.clone());
-            items.push(action("Stage", move |home, _, cx| {
+            })];
+        }
+        let (stage_root, stage_paths) = (root.clone(), paths.clone());
+        vec![
+            action("Stage", move |home, _, cx| {
                 home.act(key, &stage_root, Action::Stage { paths: stage_paths.clone() }, cx)
-            }));
-            items.push(confirm(
+            }),
+            confirm(
                 "Discard changes",
                 "Discard changes?",
                 format!("Discard changes to {}? This cannot be undone. New files go to the trash.", change.path),
                 "Discard",
                 move |home, _, cx| home.act(key, &root, Action::Discard { paths: paths.clone() }, cx),
-            ));
-        }
-        items.extend(self.location_items(key, project, &change.path, !deleted));
-        Sheet::Menu { title: change.path.clone(), items }
+            ),
+        ]
     }
 
     pub fn commit_file_menu(&self, key: Key, project: &str, hash: &str, change: &RemoteChange) -> Sheet {

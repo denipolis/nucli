@@ -12,7 +12,7 @@ use nucli_core::uplink::protocol::{Catalog, NucleusAction, RemoteReview};
 use nucli_core::uplink::wire::Key;
 
 use crate::agents;
-use crate::home::{Home, Screen};
+use crate::home::Home;
 use crate::sheet::{Sheet, action};
 use crate::ui;
 
@@ -33,6 +33,10 @@ impl Target {
             .is_some_and(|nucleus| nucleus.reviews.iter().any(|review| review.id == self.id))
     }
 
+    pub fn decline(&self, home: &mut Home, reason: String, cx: &mut Context<Home>) {
+        self.send(home, NucleusAction::Decline { review: self.id, reason }, cx);
+    }
+
     fn send(&self, home: &mut Home, action: NucleusAction, cx: &mut Context<Home>) {
         if self.current(home, cx) {
             home.nucleus_act(self.key, &self.workspace, action, cx);
@@ -46,7 +50,7 @@ impl Home {
             self.dismiss();
             window.blur(cx);
         }
-        if self.review_diff.as_ref().is_some_and(|(target, _)| !target.current(self, cx)) {
+        if self.review_diff.as_ref().is_some_and(|target| !target.current(self, cx)) {
             self.back(window, cx);
         }
     }
@@ -78,10 +82,9 @@ impl Home {
                 .iter()
                 .enumerate()
                 .map(|(index, change)| {
-                    let screen =
-                        Screen::Diff { key, project: review.project.clone(), path: change.path.clone(), commit: None };
+                    let place = (key, review.project.clone(), change.path.clone());
+                    let walk = files.clone();
                     let target = target.clone();
-                    let untracked = change.status == "U";
                     div()
                         .id(SharedString::from(format!("review-{id}-file-{index}")))
                         .flex()
@@ -93,8 +96,8 @@ impl Home {
                         .child(ui::diff(change.added, change.removed, theme))
                         .on_click(cx.listener(move |home, _, window, cx| {
                             if target.current(home, cx) {
-                                home.go(screen.clone(), window, cx);
-                                home.review_diff = Some((target.clone(), untracked));
+                                home.go_diff(place.clone(), None, walk.clone(), window, cx);
+                                home.review_diff = Some(target.clone());
                             }
                         }))
                         .into_any_element()
@@ -142,7 +145,7 @@ impl Home {
                         let answer = target.clone();
                         let run =
                             Rc::new(move |reason: String, home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
-                                answer.send(home, NucleusAction::Decline { review: id, reason }, cx);
+                                answer.decline(home, reason, cx);
                             });
                         home.ask("Request changes · describe what to fix".into(), String::new(), run, window, cx);
                         home.review_sheet = Some(target.clone());

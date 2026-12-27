@@ -12,6 +12,7 @@ use crate::uplink::wire::Key;
 const QUERY_PROTOCOL: u32 = 2;
 pub const WRITE_PROTOCOL: u32 = 3;
 const REPLACE_PROTOCOL: u32 = 4;
+const COLORED_LINES: usize = 10000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Backend {
@@ -48,6 +49,11 @@ pub enum Query {
     Load {
         path: String,
         commit: Option<String>,
+    },
+    Colors {
+        path: String,
+        commit: Option<String>,
+        diff: bool,
     },
     Resolve {
         path: String,
@@ -98,6 +104,13 @@ pub fn compute(root: &Path, query: Query) -> Result<Value, String> {
             let commit = commit.map(|text| hash(&text).map(String::from)).transpose()?;
             json(crate::editor::load(root, &path, commit.as_deref()))
         }
+        Query::Colors { path, commit, diff } => {
+            if Path::new(&path).is_absolute() || crate::uplink::host::inside(root, &path).is_none() {
+                return Err("This file was not found in the project.".into());
+            }
+            let commit = commit.map(|text| hash(&text).map(String::from)).transpose()?;
+            json(colors(root, &path, commit.as_deref(), diff))
+        }
         Query::Resolve { path, text, offset, language } => {
             if Path::new(&path).is_absolute() || crate::uplink::host::inside(root, &path).is_none() {
                 return Err("This file is outside the project.".into());
@@ -116,6 +129,23 @@ pub fn compute(root: &Path, query: Query) -> Result<Value, String> {
         }
         Query::Paths { texts, cwd } => json(crate::path_links::answer(texts, &cwd, root)),
     }
+}
+
+fn colors(root: &Path, path: &str, commit: Option<&str>, diff: bool) -> Vec<Vec<(usize, usize, u8)>> {
+    let full = root.join(path);
+    let lines = match diff {
+        true => crate::git::file_diff(root, path, commit),
+        false => std::fs::read_to_string(&full).ok().map(|text| crate::git::text_lines(&text)),
+    };
+    let lines = lines.filter(|lines| lines.len() <= COLORED_LINES).unwrap_or_default();
+    let rows: Vec<_> = lines
+        .into_iter()
+        .map(|line| crate::editor::Row { kind: line.kind, text: line.text, old: line.old, new: line.new })
+        .collect();
+    let tokens = crate::editor::highlights(crate::highlight::language_name(&full), &rows);
+    let short =
+        |(range, token): (std::ops::Range<usize>, nucli_core::theme::Token)| (range.start, range.end, token as u8);
+    tokens.into_iter().map(|line| line.into_iter().map(short).collect()).collect()
 }
 
 fn confined(root: &Path, outcome: crate::navigate::Outcome) -> crate::navigate::Outcome {
@@ -267,6 +297,23 @@ mod tests {
 
     fn location(path: PathBuf) -> Location {
         Location { path, line: 0, cols: 0..0, name: "run".into(), kind: "", container: None, preview: String::new() }
+    }
+
+    #[test]
+    fn colors_the_lines_of_a_file() {
+        let root = std::env::temp_dir().join(format!("nucli-colors-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("lib.rs"), "\nfn run() {}\n").unwrap();
+        let ask = |path: &str| {
+            answer(&root, serde_json::json!({ "query": "colors", "path": path, "commit": null, "diff": false }))
+        };
+        let lines: Vec<Vec<(usize, usize, usize)>> = serde_json::from_value(ask("lib.rs").unwrap()).unwrap();
+        assert_eq!((lines.len(), lines[0].len()), (2, 0));
+        assert_eq!((lines[1][0].0, lines[1][0].1), (0, 2));
+        assert_eq!(nucli_core::theme::Token::ALL[lines[1][0].2], nucli_core::theme::Token::Keyword);
+        assert!(nucli_core::theme::Token::ALL.iter().enumerate().all(|(index, token)| *token as usize == index));
+        assert!(ask("../lib.rs").is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

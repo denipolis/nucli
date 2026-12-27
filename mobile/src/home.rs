@@ -12,18 +12,21 @@ use nucli_core::fonts::FAMILY;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{Request, Response};
+use nucli_core::uplink::protocol::{LineKind, RemoteChange, Request, Response};
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::agents::asking;
 use crate::board::Lane;
+use crate::code::Code;
 use crate::draft::Drafts;
 use crate::field::{Field, FieldEvent};
 use crate::link::Link;
 use crate::menus::Clip;
 use crate::mirror::Mirror;
+use crate::notes::Note;
 use crate::nucleus::nucleus_of;
 use crate::pages::{Page, Travel};
+use crate::search::Search;
 use crate::sheet::{Gone, Sheet};
 use crate::{prefs, ui};
 
@@ -47,6 +50,7 @@ pub enum Screen {
     Device(Key),
     Settings,
     Find,
+    Search { key: Key, project: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -112,7 +116,15 @@ pub struct Home {
     pub gone: Option<Gone>,
     pub pulled: f32,
     pub review_sheet: Option<crate::review::Target>,
-    pub review_diff: Option<(crate::review::Target, bool)>,
+    pub review_diff: Option<crate::review::Target>,
+    pub code: Option<Code>,
+    pub target: Option<usize>,
+    pub walk: Vec<RemoteChange>,
+    pub way: f32,
+    pub colors: Option<crate::code::Colors>,
+    pub notes: Vec<Note>,
+    pub seek: Entity<Field>,
+    pub search: Search,
     pub sheet_focus: FocusHandle,
     pub input: Entity<Field>,
     pub find: Entity<Field>,
@@ -159,6 +171,8 @@ impl Home {
         let talk = field("Message", Autocapitalize::Sentences, TextInputAction::Enter, cx);
         let find = field("Find a tab, project or workspace", Autocapitalize::None, TextInputAction::Search, cx);
         talk.update(cx, |field, _| field.wrap = true);
+        let seek = field("Search in the files", Autocapitalize::None, TextInputAction::Search, cx);
+        cx.observe(&seek, |home, _, cx| home.seek(cx)).detach();
         let reader = field("", Autocapitalize::None, TextInputAction::Done, cx);
         reader.update(cx, |field, _| (field.wrap, field.fixed) = (true, true));
         cx.observe_window_activation(window, |home, window, cx| {
@@ -229,6 +243,14 @@ impl Home {
             pulled: 0.0,
             review_sheet: None,
             review_diff: None,
+            code: None,
+            target: None,
+            walk: Vec::new(),
+            way: 0.0,
+            colors: None,
+            notes: crate::notes::load(),
+            seek,
+            search: Search::default(),
             sheet_focus: cx.focus_handle(),
             input,
             find,
@@ -272,10 +294,11 @@ impl Home {
             }
             Screen::Folders { key, .. } => self.browse(key, String::new(), cx),
             Screen::File { key, project, path } => {
-                self.fetch(key, Request::File { project, path }, |home, response| home.view = Some(response), cx)
+                self.fetch(key, Request::File { project, path }, Home::read_code, cx);
+                self.fetch_colors(cx);
             }
             Screen::Diff { key, project, path, commit } => {
-                let page = self.page_id;
+                let (page, asked) = (self.page_id, self.screen.clone());
                 let whole = commit.is_none().then(|| Request::File { project: project.clone(), path: path.clone() });
                 let diff = self.link.update(cx, |link, cx| link.ask(key, Request::Diff { project, path, commit }, cx));
                 cx.spawn(async move |this, cx| {
@@ -290,26 +313,66 @@ impl Home {
                     }
                     let _ = this.update(cx, |home, cx| {
                         home.on_page(page, |home| {
-                            if home.review_diff.as_ref().is_some_and(|(_, untracked)| *untracked)
-                                && let Response::Diff { lines } = &mut response
-                            {
-                                use nucli_core::uplink::protocol::LineKind;
-                                for line in lines.iter_mut().filter(|line| line.kind == LineKind::Context) {
-                                    line.kind = LineKind::Added;
-                                    line.old = None;
-                                }
+                            if home.screen == asked {
+                                home.read_code(response);
                             }
-                            home.view = Some(response);
                         });
                         cx.notify();
                     });
                 })
                 .detach();
+                self.fetch_colors(cx);
             }
+            Screen::Search { key, project } => self.start_search(key, project, cx),
             Screen::Commit { key, project, hash } => {
                 self.fetch(key, Request::Commit { project, hash }, |home, response| home.view = Some(response), cx)
             }
             _ => {}
+        }
+    }
+
+    fn read_code(&mut self, mut response: Response) {
+        let new = |path: &str| self.walk.iter().any(|change| change.path == path && change.status == "U");
+        if let (Response::Diff { lines }, Screen::Diff { path, .. }) = (&mut response, &self.screen)
+            && new(path)
+        {
+            for line in lines.iter_mut().filter(|line| line.kind == LineKind::Context) {
+                (line.kind, line.old) = (LineKind::Added, None);
+            }
+        }
+        self.code = Code::of(&response);
+        if let (Some(code), Some(target)) = (&self.code, self.target) {
+            code.show(target);
+        }
+        self.view = Some(response);
+        self.color_code();
+    }
+
+    fn fetch_colors(&mut self, cx: &mut Context<Self>) {
+        let (key, project, path, commit, diff) = match self.screen.clone() {
+            Screen::File { key, project, path } => (key, project, path, None, false),
+            Screen::Diff { key, project, path, commit } => (key, project, path, commit, true),
+            _ => return,
+        };
+        self.colors = None;
+        let asked = self.screen.clone();
+        let query = serde_json::json!({ "query": "colors", "path": path, "commit": commit, "diff": diff });
+        let receive = move |home: &mut Home, response| {
+            if home.screen == asked
+                && let Response::Answer { value } = response
+            {
+                home.colors = serde_json::from_value(value).ok();
+                home.color_code();
+            }
+        };
+        self.fetch(key, Request::Query { project, query }, receive, cx);
+    }
+
+    fn color_code(&mut self) {
+        if let Some(code) = &mut self.code
+            && let Some(colors) = self.colors.take()
+        {
+            code.paint(colors);
         }
     }
 
@@ -692,6 +755,12 @@ impl Home {
                     self.open_pane(key, project, panel, String::new(), cx);
                 }
             }
+            "search" => {
+                if let Screen::Project { key, project } = self.screen.clone() {
+                    self.open_search(key, project, window, cx);
+                    self.seek.update(cx, |field, cx| field.set(rest, cx));
+                }
+            }
             "file" | "diff" | "commit" => {
                 if let Screen::Project { key, project } = self.screen.clone() {
                     let (project, path) = (project, rest.to_string());
@@ -772,6 +841,9 @@ impl Home {
             "say" if matches!(self.sheet, Some(Sheet::Ask { .. })) => {
                 self.input.update(cx, |field, cx| field.set(rest, cx));
                 self.answer(window, cx);
+            }
+            "answer" => {
+                self.input.update(cx, |field, cx| field.set(rest, cx));
             }
             "say" => {
                 self.talk.update(cx, |field, cx| field.set(rest, cx));
@@ -976,6 +1048,7 @@ impl Home {
             Screen::Device(key) => self.device(key, theme, cx),
             Screen::Settings => self.settings(theme, cx),
             Screen::Find => self.find_screen(theme, cx),
+            Screen::Search { key, project } => self.search_screen(key, &project, theme, cx),
             Screen::Tab { key, tab } => match self.mirror(cx) {
                 Some(mirror) if self.chatting(cx) => self.chat_screen(mirror, theme, window, cx),
                 Some(mirror) => self.terminal(mirror, theme, window, cx),

@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Pixels, ScrollHandle, Window, point, px};
-use nucli_core::uplink::protocol::Response;
+use nucli_core::uplink::protocol::{RemoteChange, Response};
 use nucli_core::uplink::wire::Key;
 
+use crate::code::Code;
 use crate::home::{Home, Pane, Panel, Screen, Section};
 use crate::ui;
 
@@ -21,7 +22,12 @@ pub struct Page {
     conversations: Option<Response>,
     notice: Option<String>,
     busy: Option<&'static str>,
-    review_diff: Option<(crate::review::Target, bool)>,
+    review_diff: Option<crate::review::Target>,
+    code: Option<Code>,
+    target: Option<usize>,
+    walk: Vec<RemoteChange>,
+    way: f32,
+    colors: Option<crate::code::Colors>,
 }
 
 impl Page {
@@ -39,6 +45,11 @@ impl Page {
             notice: None,
             busy: None,
             review_diff: None,
+            code: None,
+            target: None,
+            walk: Vec::new(),
+            way: 0.0,
+            colors: None,
         }
     }
 }
@@ -70,6 +81,11 @@ impl Home {
         std::mem::swap(&mut self.notice, &mut page.notice);
         std::mem::swap(&mut self.busy, &mut page.busy);
         std::mem::swap(&mut self.review_diff, &mut page.review_diff);
+        std::mem::swap(&mut self.code, &mut page.code);
+        std::mem::swap(&mut self.target, &mut page.target);
+        std::mem::swap(&mut self.walk, &mut page.walk);
+        std::mem::swap(&mut self.way, &mut page.way);
+        std::mem::swap(&mut self.colors, &mut page.colors);
     }
 
     pub fn on_page(&mut self, id: usize, run: impl FnOnce(&mut Home)) {

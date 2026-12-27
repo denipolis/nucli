@@ -46,6 +46,8 @@ pub struct Request {
     pub exclude: String,
     pub template: Option<String>,
     pub max_file_mb: u32,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 impl Request {
@@ -199,6 +201,7 @@ pub fn files(root: &Path, request: &Request) -> Result<Vec<String>, String> {
 pub fn search(root: &Path, request: &Request, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Outcome, String> {
     Query::new(&request.text, request.options)?;
     let files = files(root, request)?;
+    let limit = request.limit.unwrap_or(LIMIT).min(LIMIT);
     let total = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
     let chunk = files.len().div_ceil(threads).max(1);
@@ -211,7 +214,7 @@ pub fn search(root: &Path, request: &Request, cancelled: &(dyn Fn() -> bool + Sy
                     let Ok(query) = Query::new(&request.text, request.options) else { return Vec::new() };
                     let mut results = Vec::new();
                     for path in paths {
-                        if cancelled() || total.load(Ordering::Relaxed) >= LIMIT {
+                        if cancelled() || total.load(Ordering::Relaxed) >= limit {
                             break;
                         }
                         let Some(text) = read(&root.join(path), request.largest()) else { continue };
@@ -230,15 +233,15 @@ pub fn search(root: &Path, request: &Request, cancelled: &(dyn Fn() -> bool + Sy
     let mut outcome = Outcome::default();
     let mut count = 0;
     for mut file in chunks.into_iter().flatten() {
-        if count + file.found.len() > LIMIT {
-            file.found.truncate(LIMIT - count);
+        if count + file.found.len() > limit {
+            file.found.truncate(limit - count);
             outcome.capped = true;
         }
         count += file.found.len();
         if !file.found.is_empty() {
             outcome.files.push(file);
         }
-        if count >= LIMIT {
+        if count >= limit {
             outcome.capped = true;
             break;
         }

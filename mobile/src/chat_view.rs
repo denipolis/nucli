@@ -695,7 +695,7 @@ impl Home {
             })
             .or_else(|| upload(&path));
         match found {
-            Some((project, path)) => self.go(Screen::File { key, project, path }, window, cx),
+            Some((project, path)) => self.go_line(key, project, path, target.line, window, cx),
             None => self.say("This file is outside the shared projects."),
         }
     }
