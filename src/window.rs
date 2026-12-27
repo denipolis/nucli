@@ -405,7 +405,9 @@ impl WorkspaceView {
         };
         let workspace = self.workspace.clone();
         let tab = id.to_string();
-        self.select(Some(Selected::Project(path.clone())), window, cx);
+        if crate::nucleus::shown(self, cx) || self.current_project_path(cx).as_ref() != Some(&path) {
+            self.select(Some(Selected::Project(path.clone())), window, cx);
+        }
         store::store(cx).update(cx, |store, cx| {
             if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&path)) {
                 project.active_terminal = Some(tab.clone());

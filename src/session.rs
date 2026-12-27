@@ -612,7 +612,7 @@ impl Session {
     }
 
     pub fn is_starting(&self) -> bool {
-        self.silent_for().is_some_and(|age| age >= PROGRESS_DELAY)
+        self.remote.is_none() && self.silent_for().is_some_and(|age| age >= PROGRESS_DELAY)
     }
 
     pub fn apply_look(&mut self, workspace: Option<&str>, cx: &App) {
