@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, PromptLevel, Task, Window};
 
@@ -16,14 +17,14 @@ pub fn host(workspace: &str, cx: &App) -> Option<Key> {
     store.workspace(workspace)?.host.as_ref().and_then(|host| wire::decode_key(&host.key))
 }
 
-pub fn catalog(key: &Key, cx: &App) -> Option<Catalog> {
+pub fn catalog(key: &Key, cx: &App) -> Option<Arc<Catalog>> {
     super::uplink(cx)?.read(cx).links.get(key)?.catalog.clone()
 }
 
 pub fn keep_awake_catalog<'a>(workspace: &str, cx: &'a App) -> Option<&'a Catalog> {
     let key = host(workspace, cx)?;
     let link = super::uplink(cx)?.read(cx).links.get(&key)?;
-    if link.outbox.is_closed() { None } else { link.catalog.as_ref() }
+    if link.outbox.is_closed() { None } else { link.catalog.as_deref() }
 }
 
 pub fn toggle_keep_awake(workspace: &str, cx: &mut App) {
@@ -532,8 +533,7 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
     let Some(key) = host(&view.workspace, cx) else { return items };
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
     let muted = catalog(&key, cx)
-        .and_then(|catalog| catalog.workspaces.into_iter().find(|workspace| workspace.name == name))
-        .is_some_and(|workspace| workspace.muted);
+        .is_some_and(|catalog| catalog.workspaces.iter().any(|workspace| workspace.name == name && workspace.muted));
     if control(&view.workspace, cx) {
         items.push(Item::Separator);
         items.push(menu::action(actions::notifications_label(!muted), move |view, _, cx| {

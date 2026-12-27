@@ -30,7 +30,7 @@ fn collect(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<Row> {
     };
     let link = crate::uplink::wire::decode_key(&host.key)
         .and_then(|key| crate::uplink::uplink(cx)?.read(cx).links.get(&key)?.catalog.clone());
-    let mut rows = link.map(|catalog| catalog.usage).unwrap_or_default();
+    let mut rows = link.map(|catalog| catalog.usage.clone()).unwrap_or_default();
     for row in &mut rows {
         row.id = row.name.clone();
     }

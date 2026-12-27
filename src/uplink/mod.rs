@@ -102,7 +102,7 @@ pub struct Link {
     initiator: bool,
     outbox: Outbox,
     routes: Routes,
-    pub catalog: Option<Catalog>,
+    pub catalog: Option<Arc<Catalog>>,
     sent: Option<Catalog>,
 }
 
@@ -151,7 +151,7 @@ pub struct Uplink {
     transfers: transfers::Transfers,
     pub histories: HashMap<Key, (Instant, Option<Vec<protocol::RemoteConversation>>)>,
     chats: HashMap<(u64, String), chat::Synced>,
-    last: HashMap<Key, (u64, Catalog)>,
+    last: HashMap<Key, (u64, Arc<Catalog>)>,
     pub heard: VecDeque<String>,
     pub missed: HashSet<(String, Key)>,
 }
@@ -558,9 +558,9 @@ impl Uplink {
     }
 
     pub fn known(&self, key: &Key) -> Option<(&Catalog, Option<u64>)> {
-        match self.links.get(key).and_then(|link| link.catalog.as_ref()) {
+        match self.links.get(key).and_then(|link| link.catalog.as_deref()) {
             Some(catalog) => Some((catalog, None)),
-            None => self.last.get(key).map(|(at, catalog)| (catalog, Some(*at))),
+            None => self.last.get(key).map(|(at, catalog)| (&**catalog, Some(*at))),
         }
     }
 
@@ -1096,14 +1096,12 @@ impl Uplink {
         for nucleus in catalog.workspaces.iter_mut().filter_map(|workspace| workspace.nucleus.as_mut()) {
             nucleus.tab = nucleus.tab.take().filter(|tab| valid_tab(&tab.id));
         }
-        let previous = self.links.get(&key).and_then(|link| link.catalog.clone());
-        if let Some(link) = self.links.get_mut(&key) {
-            link.catalog = Some(catalog.clone());
-        }
+        let catalog = Arc::new(catalog);
+        let previous = self.links.get_mut(&key).and_then(|link| link.catalog.replace(catalog.clone()));
         let wishes = |catalog: &Catalog| -> Vec<Vec<protocol::RemoteConnection>> {
             catalog.workspaces.iter().map(|workspace| workspace.connections.clone()).collect()
         };
-        if previous.as_ref().map(wishes) != Some(wishes(&catalog)) {
+        if previous.as_deref().map(wishes) != Some(wishes(&catalog)) {
             self.schedule_push(cx);
         }
         if let Some(previous) = previous {

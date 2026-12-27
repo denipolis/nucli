@@ -167,7 +167,7 @@ impl Pair {
                 initiator: true,
                 outbox: connection.outbox,
                 routes: connection.routes,
-                catalog: Some(catalog("nucleus", false)),
+                catalog: Some(catalog("nucleus", false).into()),
                 sent: None,
             };
             uplink.outboxes.lock().unwrap().insert(key, link.outbox.clone());
