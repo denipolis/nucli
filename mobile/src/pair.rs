@@ -109,6 +109,7 @@ impl Home {
                 })),
             );
         }
+        let lost = self.lost_rows(theme, cx);
         let header = ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
@@ -118,6 +119,7 @@ impl Home {
         let body = div()
             .flex()
             .flex_col()
+            .when(!lost.is_empty(), |this| this.child(ui::section("Were in your network", theme)).children(lost))
             .child(ui::section("Computers nearby", theme))
             .child(nearby)
             .child(

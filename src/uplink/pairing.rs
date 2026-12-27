@@ -7,7 +7,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 
-use super::devices::{Access, Device};
+use super::devices::{Access, Device, Lost};
 use super::network::{self, Role, phone};
 use super::protocol::Hello;
 use super::wire::Key;
@@ -207,9 +207,25 @@ impl Uplink {
         let Some(name) = self.nearby.iter().find(|nearby| nearby.key == key).map(|nearby| nearby.name.clone()) else {
             return;
         };
-        let addresses = self.nearby_addresses(&key);
+        self.connect_known(key, name, self.nearby_addresses(&key), cx);
+    }
+
+    fn connect_known(&mut self, key: Key, name: String, addresses: Vec<String>, cx: &mut Context<Self>) {
         self.set_step(Step::Waiting { key: Some(key), name, sas: None }, cx);
         net::join(addresses, None, Some(key), Access::View, settings::get(cx).uplink.port, &self.shared);
+    }
+
+    pub fn lost_computers(&self) -> Vec<(Key, String)> {
+        let lost = self.lost.iter().flat_map(Lost::computers);
+        lost.map(|(key, device)| (key, device.name.clone())).collect()
+    }
+
+    pub fn add_again(&mut self, key: Key, cx: &mut Context<Self>) {
+        let found = self.lost.iter().flat_map(Lost::computers).find(|(lost, _)| *lost == key);
+        let Some((_, device)) = found else { return };
+        let (name, known) = (device.name.clone(), device.manual.iter().chain(&device.addresses).cloned());
+        let addresses = self.nearby_addresses(&key).into_iter().chain(known).collect();
+        self.connect_known(key, name, addresses, cx);
     }
 
     pub fn connect_to(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -509,9 +525,33 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
                 .into_any_element(),
         );
     }
+    let lost = uplink.lost_computers();
+    if !lost.is_empty() {
+        body.push(section("Were in your network", theme).into_any_element());
+        let rows = lost.iter().cloned().enumerate().map(|(index, (key, name))| {
+            div()
+                .id(("pairing-lost", index))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .when(index > 0, |this| this.border_t_1().border_color(theme.border))
+                .hover(|style| style.bg(theme.hover))
+                .child(div().text_color(theme.orange).child(icons::DEVICE))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(button(SharedString::from(format!("pairing-again-{index}")), "add again", theme))
+                .on_click(move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.add_again(key, cx)))
+        });
+        body.push(group(theme).children(rows).into_any_element());
+    }
     body.push(section("Computers nearby", theme).into_any_element());
     let mut nearby = group(theme);
-    let found: Vec<_> = uplink.nearby.iter().filter(|nearby| uplink.device(&nearby.key).is_none()).collect();
+    let found: Vec<_> = uplink
+        .nearby
+        .iter()
+        .filter(|nearby| uplink.device(&nearby.key).is_none() && lost.iter().all(|(key, _)| *key != nearby.key))
+        .collect();
     if found.is_empty() {
         nearby = nearby.child(
             div()
@@ -534,8 +574,7 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
                 .gap(px(8.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .border_b_1()
-                .border_color(theme.border)
+                .when(index > 0, |this| this.border_t_1().border_color(theme.border))
                 .hover(|style| style.bg(theme.hover))
                 .child(div().text_color(theme.accent).child(icons::DEVICE))
                 .child(div().flex_none().child(if device.name.is_empty() {

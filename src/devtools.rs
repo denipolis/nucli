@@ -66,6 +66,12 @@ fn uplink(line: &str, cx: &mut App) {
             }
         }
         "leave" => uplink.leave(cx),
+        "again" => {
+            uplink.open_dialog(&workspace, true, cx);
+            if let Some((key, _)) = uplink.lost_computers().into_iter().find(|(_, name)| name == rest) {
+                uplink.add_again(key, cx);
+            }
+        }
         "invite" => uplink.invite_all(cx),
         "here" => {
             let (name, path) = rest.split_once(' ').unwrap_or((rest, ""));

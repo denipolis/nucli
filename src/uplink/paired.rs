@@ -455,10 +455,117 @@ fn a_computer_decides_for_itself_whether_others_work_on_it(cx: &mut TestAppConte
         uplink.network = Some(other);
         uplink.changed_network(None, cx);
         assert_eq!(state(uplink), (Role::Controller, super::Access::None));
-        let (.., open) = super::devices::load(&uplink.path);
+        let open = super::devices::load(&uplink.path).1.open;
         assert!(!open);
         uplink.set_role(&me, Role::Both, cx).unwrap();
         assert_eq!(state(uplink), (Role::Both, super::Access::Control));
+    });
+}
+
+#[gpui::test]
+fn a_removed_computer_says_who_did_it_and_is_added_again(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let (studio, laptop) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
+    pair.uplink.update(cx, |uplink, cx| {
+        let member = |key: &str, sign: &str, name: &str| Member {
+            key: key.into(),
+            sign: sign.into(),
+            name: name.into(),
+            os: "macos".into(),
+            role: Role::Both,
+        };
+        let me = (uplink.me().to_string(), uplink.signer.sign.clone());
+        let mut home = Network::found(&studio, "studio", "macos");
+        home.add(&studio, member(&laptop.key, &laptop.sign, "laptop"));
+        home.add(&studio, member(&me.0, &me.1, "macbook"));
+        let key = wire::decode_key(&studio.key).unwrap();
+        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
+        uplink.joining = Some(key);
+        uplink.hear_network(key, home.gossip(), cx);
+        assert!(uplink.lost.is_none() && uplink.devices.len() == 2);
+
+        home.remove(&laptop, &me.0);
+        uplink.hear_network(key, home.farewell(&me.0), cx);
+        let kept = super::devices::load(&uplink.path).1.lost;
+        assert_eq!(kept.as_ref().unwrap().text, "laptop removed this computer from the network.");
+        assert!(uplink.lost == kept && uplink.network.is_none() && uplink.devices.is_empty());
+        let mut names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
+        names.sort();
+        assert_eq!(names, ["laptop", "studio"]);
+
+        home.add(&studio, member(&me.0, &me.1, "macbook"));
+        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
+        uplink.joining = Some(key);
+        uplink.hear_network(key, home.gossip(), cx);
+        assert!(uplink.lost.is_none() && uplink.role() == Role::Both);
+
+        home.remove(&laptop, &studio.key);
+        let laptop = wire::decode_key(&laptop.key).unwrap();
+        uplink.hear_network(laptop, home.gossip(), cx);
+        assert_eq!(uplink.note.as_deref(), Some("laptop removed studio from the network."));
+        assert!(uplink.lost.is_none());
+        uplink.remove_member(&laptop, cx).unwrap();
+        assert!(uplink.role() == Role::Both && uplink.devices.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_member_that_someone_put_out_before_going_too_is_named_and_added_again(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let (studio, laptop) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
+    pair.uplink.update(cx, |uplink, cx| {
+        let me = Signer::new(&uplink.shared.identity);
+        let mut home = Network::found(&me, "macbook", "macos");
+        for (signer, name) in [(&studio, "studio"), (&laptop, "laptop")] {
+            let (key, sign, os) = (signer.key.clone(), signer.sign.clone(), "macos".into());
+            home.add(&me, Member { key, sign, name: name.into(), os, role: Role::Both });
+        }
+        let mut away = home.clone();
+        away.remove(&laptop, &studio.key);
+        (uplink.network, uplink.open) = (Some(home), true);
+        uplink.changed_network(None, cx);
+        uplink.remove_member(&wire::decode_key(&laptop.key).unwrap(), cx).unwrap();
+        assert!(uplink.lost.is_none());
+
+        uplink.hear_network(wire::decode_key(&studio.key).unwrap(), away.gossip(), cx);
+        assert_eq!(uplink.lost.as_ref().unwrap().text, "laptop removed studio from the network.");
+        let names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
+        assert!(names == ["studio"] && uplink.role() == Role::Both && uplink.devices.is_empty());
+        uplink.dismiss_lost(cx);
+        assert!(super::devices::load(&uplink.path).1.lost.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_member_entered_with_a_wrong_key_is_out_once_it_connects(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let (shed, other) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
+    pair.uplink.update(cx, |uplink, cx| {
+        let me = Signer::new(&uplink.shared.identity);
+        let link = uplink.links.remove(&pair.key).unwrap();
+        let connection = |sign: &str| net::Connection {
+            id: 7,
+            key: pair.key,
+            initiator: true,
+            address: link.address,
+            hello: Hello { name: "shed".into(), sign: sign.into(), protocol: PROTOCOL, ..Default::default() },
+            outbox: link.outbox.clone(),
+            routes: link.routes.clone(),
+        };
+        let key = wire::encode_key(&pair.key);
+        for (entered, stays) in [(&shed, true), (&other, false)] {
+            let mut network = Network::found(&me, "macbook", "macos");
+            let sign = entered.sign.clone();
+            network
+                .add(&me, Member { key: key.clone(), sign, name: "shed".into(), os: "macos".into(), role: Role::Both });
+            uplink.network = Some(network);
+            uplink.changed_network(None, cx);
+            uplink.links.clear();
+            uplink.connected(connection(&shed.sign), cx);
+            assert_eq!(uplink.network.as_ref().unwrap().member(&key).is_some(), stays);
+            assert_eq!(uplink.links.contains_key(&pair.key), stays);
+        }
+        assert!(uplink.note.as_ref().unwrap().contains("Add shed again"));
     });
 }
 

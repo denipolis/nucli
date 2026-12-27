@@ -213,6 +213,7 @@ Paths are under `src/` unless they start with `core/` or `grammars/`.
 | `core/src/uplink/network.rs` | The network: `Member`, `Role`, and `Network`, the list of signed changes every member keeps and passes on (`Gossip`). See Uplink, The member list. |
 | `core/src/uplink/place.rs` | Paths of projects on other computers: `uplink:<computer key>/<path there>`. `split`, `raw` and `plain` take them apart; a path can hold another one, when the computer in between has the project from a third one. |
 | `uplink/members.rs` | The network on this computer: invite, role, remove, leave, what goes to the others and what is heard from them. |
+| `uplink/lost.rs` | The line under the title bar that says who removed this computer or its members, with Add again. |
 | `uplink/relay.rs` | Requests for a project that this computer has from another one: `aim` finds the owner in the request, `Uplink::relay` checks the asking device against this computer's rules, passes the request on and answers with the answer. |
 | `uplink/computers.rs` | The computers in the Projects view, also in the window of another computer's workspace (`listed`), the computer a tab names as its place (`runs_on`), the choice of one for Open Project on Another Computer…, and Hand Over to Another Computer…. |
 | `uplink/pairing.rs` | Add a device: the full-window pairing dialog drawn over one workspace window, its step in `Uplink::dialog` (connect, asked, waiting, permissions), the pairing code it keeps fresh, and how pairing events move it on. |

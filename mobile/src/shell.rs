@@ -307,6 +307,7 @@ impl Home {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.lost_note(theme, cx))
             .child(
                 ui::empty(icons::UPLINK, "No computers yet", detail, theme).child(
                     ui::primary("add-computer", icons::QR_SCAN, "Add a computer", theme)
@@ -335,7 +336,7 @@ impl Home {
                 ))
             })
             .collect();
-        let mut list = div().flex().flex_col();
+        let mut list = div().flex().flex_col().children(self.lost_note(theme, cx));
         for (key, name, os, state, seen, catalog) in devices {
             let id = wire::encode_key(&key);
             let (state, color) = match state {

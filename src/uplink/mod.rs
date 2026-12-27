@@ -3,6 +3,7 @@ pub mod chat;
 pub mod computers;
 pub mod files;
 pub(crate) mod host;
+pub mod lost;
 mod members;
 pub mod nucleus;
 pub mod page;
