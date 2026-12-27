@@ -379,6 +379,19 @@ mod media_tests {
         assert!(parse("image\n").is_none());
         assert!(parse("video\nclip.mp4\ncaption\nextra").is_none());
     }
+
+    #[test]
+    fn the_kind_may_stand_beside_the_fence() {
+        let clip = || Viz::Media { video: true, path: "/tmp/a b.mp4".into(), caption: "Tour".into() };
+        let drawn = |line: &str, body: &str| assistant_visual(line, body, Some("```"), 0);
+        assert_eq!(drawn("```viz", "video\n/tmp/a b.mp4\nTour"), Some(clip()));
+        assert_eq!(drawn("```viz video", "/tmp/a b.mp4\nTour"), Some(clip()));
+        assert_eq!(drawn("```viz video ", "video\n/tmp/a b.mp4\nTour"), Some(clip()));
+        assert_eq!(drawn("```viz video /tmp/a b.mp4", "Tour"), Some(clip()));
+        assert!(matches!(drawn("```viz pie", "9 Pass\n1 Fail"), Some(Viz::Pie(_))));
+        assert_eq!(drawn("```viz script", "9 Pass"), None);
+        assert_eq!(drawn("```vizier", "pie\n9 Pass"), None);
+    }
 }
 
 pub const VISUAL_LIMIT: usize = 16;
@@ -397,9 +410,19 @@ pub fn closing_fence(line: &str, marker: char, length: usize) -> bool {
     fence(line).is_some_and(|(m, n, rest)| m == marker && n >= length && rest.trim().is_empty())
 }
 
+fn named(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("```viz")?;
+    (rest.is_empty() || rest.starts_with(' ')).then(|| rest.trim())
+}
+
+pub fn is_visual(line: &str) -> bool {
+    named(line).is_some()
+}
+
 pub fn assistant_visual(line: &str, body: &str, closing: Option<&str>, count: usize) -> Option<Viz> {
-    if count >= VISUAL_LIMIT || line != "```viz" || closing != Some("```") {
-        return None;
+    let kind = named(line).filter(|_| count < VISUAL_LIMIT && closing == Some("```"))?;
+    if kind.is_empty() || body.lines().next().is_some_and(|first| first.trim() == kind) {
+        return parse(body);
     }
-    parse(body)
+    parse(&format!("{}\n{body}", kind.replacen(' ', "\n", 1)))
 }

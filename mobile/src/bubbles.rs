@@ -197,7 +197,7 @@ pub fn markdown(
                             }),
                     );
                 } else {
-                    if visual_scale.is_some() && *opening == "```viz" {
+                    if visual_scale.is_some() && nucli_core::viz::is_visual(opening) {
                         lines.insert(0, opening.to_string());
                         lines.push(line.to_string());
                     }
@@ -250,7 +250,7 @@ pub fn markdown(
         body = body.child(row);
     }
     if let Some((opening, _, _, mut lines)) = code {
-        if visual_scale.is_some() && opening == "```viz" {
+        if visual_scale.is_some() && nucli_core::viz::is_visual(opening) {
             lines.insert(0, opening.to_string());
         }
         body = body.child(code_block(lines, theme));

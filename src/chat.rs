@@ -2476,7 +2476,7 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
             let start = at;
             let indent = line.len() - line.trim_start().len();
             at = fence_end(&lines, start, marker, length);
-            let raw_source = (line == "```viz").then(|| fence_body(text, &lines, start, at));
+            let raw_source = (nucli_core::viz::is_visual(line)).then(|| fence_body(text, &lines, start, at));
             let visual = visuals
                 .then(|| assistant_visual(line, raw_source.unwrap_or_default(), lines.get(at).copied(), visual_count))
                 .flatten();
@@ -2589,7 +2589,7 @@ fn markdown(text: &str, index: usize, offset: usize, paint: &Paint, visuals: boo
                             .border_color(theme.border)
                             .gap(px(8.0))
                             .child(
-                                if visuals && line == "```viz" {
+                                if visuals && nucli_core::viz::is_visual(line) {
                                     if has_preview { "viz source" } else { "viz source (preview unavailable)" }
                                 } else if language.trim().is_empty() {
                                     "code"
