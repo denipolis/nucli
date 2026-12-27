@@ -38,7 +38,6 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Nucleus: flash the note of an idea | `show_idea` | | |
 | Nucleus: answer an agent's idea question | `answer_idea_question` | `cmd-alt-j` | `ctrl-alt-j` |
 | Open project | `open_project` | `cmd-o` | `ctrl-o` |
-| Open project on another computer | `open_project_elsewhere` | | |
 | Command palette: commands, files, tabs, projects, workspaces, agents and conversations | `command_palette` (also `quick_open`) | `cmd-p` | `ctrl-p` |
 | Command palette on commands only (`>`) | `show_commands` | `cmd-shift-p` | `ctrl-shift-p` |
 | Close file tab, else tab | `close` | `cmd-w` | `ctrl-w` |

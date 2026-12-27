@@ -857,9 +857,6 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
         return items;
     }
     items.push(menu::command("Open Project…", "open_project", cx));
-    if crate::uplink::computers::reachable(cx) {
-        items.push(menu::command("Open Project on Another Computer…", "open_project_elsewhere", cx));
-    }
     items.push(menu::command("Nucleus", "toggle_nucleus", cx));
     items.push(menu::command("New Workspace…", "new_workspace", cx));
     items.push(menu::command("Rename Workspace…", "rename_workspace", cx));
@@ -935,18 +932,14 @@ pub fn set_tab_notifications(id: &str, on: impl Into<Option<bool>>, cx: &mut App
 }
 
 pub fn add_menu(cx: &App) -> Vec<Item> {
-    let mut items = vec![
+    vec![
         menu::command("New Shell", "new_shell", cx),
         menu::command("New Agent", "new_agent", cx),
         menu::command("New Tab…", "new_tab_picker", cx),
         menu::command("New Tab Without Project…", "new_tab_without_project", cx),
         menu::command("New Terminal", "new_terminal", cx),
         menu::command("Open Project…", "open_project", cx),
-    ];
-    if crate::uplink::computers::reachable(cx) {
-        items.push(menu::command("Open Project on Another Computer…", "open_project_elsewhere", cx));
-    }
-    items
+    ]
 }
 
 pub fn color_project(workspace: &str, path: &Path, color: Option<crate::theme::ItemColor>, cx: &mut App) {
@@ -1674,16 +1667,9 @@ fn workspace_tools(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -
                 }
             })
         }))
-        .on_action(cx.listener(|view, _: &OpenProject, window, cx| {
-            choose_folder(view, window, cx, |path, view, window, cx| {
-                open_folder(view, path, window, cx);
-            })
-        }))
-        .on_action(cx.listener(|view, _: &crate::commands::OpenProjectElsewhere, window, cx| {
-            if !remote(view, cx) {
-                crate::uplink::computers::choose(view, window, cx);
-            }
-        }))
+        .on_action(
+            cx.listener(|view, _: &OpenProject, window, cx| crate::uplink::computers::open_project(view, window, cx)),
+        )
         .on_action(cx.listener(|view, _: &SelectLanguage, window, cx| crate::palettes::languages(view, window, cx)))
         .on_action(cx.listener(|view, _: &crate::commands::GoBack, window, cx| {
             crate::file_view::go_back(view, false, window, cx)

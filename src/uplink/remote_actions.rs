@@ -611,8 +611,15 @@ pub fn browse_on(
     let device = uplink.read(cx).device_name(&key);
     let asked = uplink.update(cx, |uplink, _| uplink.ask(key, Request::Folders { path }));
     cx.spawn_in(window, async move |this, cx| {
-        let Ok(Response::Folders { path, folders }) = asked.await else { return };
+        let answer = asked.await;
         let _ = this.update_in(cx, |view, window, cx| {
+            let (path, folders) = match answer {
+                Ok(Response::Folders { path, folders }) => (path, folders),
+                Ok(Response::Failed { reason }) => {
+                    return actions::alert(&view.workspace.clone(), "The folder did not open", reason, cx);
+                }
+                _ => return,
+            };
             let slash = separator(&path);
             let trimmed = path.trim_end_matches(slash).to_string();
             let mut items = Vec::new();
@@ -620,7 +627,7 @@ pub fn browse_on(
                 let (target, workspace) = (path.clone(), name.clone());
                 let folder = trimmed.rsplit(slash).next().unwrap_or(&trimmed).to_string();
                 items.push(
-                    palette::Item::new(format!("add {folder}"), move |view, _, cx| {
+                    palette::Item::new(format!("open {folder}"), move |view, _, cx| {
                         if elsewhere {
                             return add_here(view, key, target.clone(), cx);
                         }

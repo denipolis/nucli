@@ -1,24 +1,19 @@
-use gpui::prelude::FluentBuilder;
-use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-};
+use std::sync::Arc;
+
+use gpui::{App, AppContext, Context, Window};
 
 use super::devices::Device;
-use super::protocol::{Catalog, RemoteTab};
-use super::sidebar::{open_workspace, seen, status_glyph};
+use super::protocol::{Catalog, RemoteProject, RemoteTab};
+use super::sidebar::seen;
 use super::wire::Key;
 use super::{Uplink, place, remote_actions};
-use crate::menu::{self, Item};
 use crate::palette::{self, Palette};
-use crate::persist::Selected;
 use crate::session::{Activity, Kind};
 use crate::sidebar::matches;
-use crate::theme::Theme;
 use crate::window::WorkspaceView;
-use crate::{icons, spinner, store, ui};
+use crate::{icons, store, ui};
 
-fn known(cx: &App) -> Vec<(Key, Device, Option<std::sync::Arc<Catalog>>)> {
+fn known(cx: &App) -> Vec<(Key, Device, Option<Arc<Catalog>>)> {
     let Some(entity) = super::uplink(cx).filter(|_| Uplink::enabled(cx)) else { return Vec::new() };
     let uplink = entity.read(cx);
     let catalog = |key: &Key| uplink.links.get(key).and_then(|link| link.catalog.clone());
@@ -30,7 +25,7 @@ fn known(cx: &App) -> Vec<(Key, Device, Option<std::sync::Arc<Catalog>>)> {
         .collect()
 }
 
-fn listed(state: &store::Workspace, cx: &App) -> Vec<(Key, Device, Option<std::sync::Arc<Catalog>>)> {
+fn listed(state: &store::Workspace, cx: &App) -> Vec<(Key, Device, Option<Arc<Catalog>>)> {
     let mut computers = known(cx);
     let Some(host) = &state.host else { return computers };
     computers.retain(|(_, device, _)| device.key != host.key);
@@ -50,10 +45,6 @@ fn listed(state: &store::Workspace, cx: &App) -> Vec<(Key, Device, Option<std::s
         computers.sort_by_key(|(_, device, _)| device.name.to_lowercase());
     }
     computers
-}
-
-fn loudest<'a>(tabs: impl Iterator<Item = &'a RemoteTab>) -> Option<&'a RemoteTab> {
-    tabs.filter(|tab| tab.running || tab.stopped().is_some()).min_by_key(|tab| group(tab)).filter(|tab| group(tab) < 4)
 }
 
 fn group(tab: &RemoteTab) -> usize {
@@ -86,180 +77,6 @@ pub fn agents(query: &str, cx: &App) -> Vec<(usize, Key, RemoteTab, String)> {
         }
     }
     agents
-}
-
-fn unfold(key: &str, cx: &mut App) {
-    store::store(cx).update(cx, |store, cx| {
-        let open = &mut store.ui.computers;
-        match open.iter().position(|item| item == key) {
-            Some(index) => drop(open.remove(index)),
-            None => open.push(key.to_string()),
-        }
-        store.changed(cx);
-    });
-}
-
-fn row(id: String, indent: f32, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
-    div()
-        .id(SharedString::from(id))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .pl(px(indent))
-        .pr(px(8.0))
-        .hover(move |style| style.bg(hover))
-}
-
-fn status(tab: Option<&RemoteTab>, theme: &Theme) -> Option<gpui::Div> {
-    let (glyph, color) = status_glyph(tab?, theme)?;
-    Some(div().flex_none().text_color(color).child(spinner::text(glyph)))
-}
-
-fn count(tabs: usize, theme: &Theme) -> Option<gpui::Div> {
-    (tabs > 0).then(|| div().flex_none().text_color(theme.faint).child(tabs.to_string()))
-}
-
-fn computer_menu(key: Key, catalog: Option<&Catalog>, cx: &App) -> Vec<Item> {
-    let mut items = Vec::new();
-    let Some(catalog) = catalog else { return items };
-    let own = super::uplink(cx).is_some_and(|uplink| *uplink.read(cx).identity() == key);
-    if catalog.control && !own {
-        items.push(menu::action("Open Folder Here…", move |view, window, cx| {
-            remote_actions::browse_on(view, key, String::new(), window, cx)
-        }));
-        items.push(Item::Separator);
-    }
-    items.push(Item::Header("open workspace".into()));
-    for workspace in &catalog.workspaces {
-        let name = workspace.name.clone();
-        let label = if workspace.open { format!("  {name}") } else { format!("  {name} (closed)") };
-        items.push(menu::action(label, move |_, _, cx| open_workspace(key, name.clone(), cx)));
-    }
-    items
-}
-
-pub fn rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<(SharedString, AnyElement)> {
-    let Some(state) = view.state(cx) else { return Vec::new() };
-    let host = state.host.as_ref().and_then(|host| super::wire::decode_key(&host.key));
-    let theme = ui::theme(cx);
-    let here: Vec<_> = state.projects.iter().map(|project| project.path.clone()).collect();
-    let unfolded = store::store(cx).read(cx).ui.computers.clone();
-    let searching = !query.trim().is_empty();
-    let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
-    for (key, device, catalog) in listed(state, cx) {
-        let hit = matches(query, &[&device.name]);
-        let projects: Vec<_> = catalog
-            .iter()
-            .flat_map(|catalog| &catalog.projects)
-            .filter(|project| !project.name.is_empty() && project.computer.is_none())
-            .filter(|project| hit || matches(query, &[&project.name, &project.path]))
-            .cloned()
-            .collect();
-        if searching && !hit && projects.is_empty() {
-            continue;
-        }
-        let open = catalog.is_some() && (searching || unfolded.contains(&device.key));
-        let own = catalog.iter().flat_map(|catalog| &catalog.tabs).filter(|tab| tab.computer.is_none());
-        let chevron = match (&catalog, open) {
-            (None, _) => " ",
-            (_, true) => icons::CHEVRON_DOWN,
-            _ => icons::CHEVRON_RIGHT,
-        };
-        let (toggle, listed) = (device.key.clone(), catalog.clone());
-        let online = catalog.is_some();
-        rows.push((
-            SharedString::from(format!("computer-{}", device.key)),
-            row(format!("computer-{}", device.key), 6.0, &theme)
-                .child(div().w(px(12.0)).text_color(theme.faint).child(chevron))
-                .child(div().text_color(if online { theme.accent } else { theme.faint }).child(icons::os(&device.os)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if online { theme.text } else { theme.faint })
-                        .child(device.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.faint)
-                        .when(!online, |this| this.child(format!("offline, {}", seen(&device)))),
-                )
-                .children((!open).then(|| status(loudest(own), &theme)).flatten())
-                .on_click(cx.listener(move |_, _, _, cx| unfold(&toggle, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                        let items = computer_menu(key, listed.as_deref(), cx);
-                        if !items.is_empty() {
-                            view.open_menu(event.position, items, cx);
-                        }
-                    }),
-                )
-                .into_any_element(),
-        ));
-        let Some(catalog) = catalog.filter(|_| open) else { continue };
-        for workspace in &catalog.workspaces {
-            let inside: Vec<_> = projects.iter().filter(|project| project.workspace == workspace.name).collect();
-            if searching && !hit && inside.is_empty() {
-                continue;
-            }
-            let id = format!("computer-{}-{}", device.key, workspace.name);
-            let name = workspace.name.clone();
-            rows.push((
-                SharedString::from(id.clone()),
-                row(id.clone(), 26.0, &theme)
-                    .text_color(theme.muted)
-                    .child(icons::WINDOW)
-                    .child(div().flex_1().min_w_0().truncate().child(workspace.name.clone()))
-                    .tooltip(ui::tooltip(format!("Open {} of {} in its own window", workspace.name, device.name)))
-                    .on_click(move |_, _, cx| open_workspace(key, name.clone(), cx))
-                    .into_any_element(),
-            ));
-            for project in inside {
-                let mut path = place::path(&key, &project.path);
-                if let Some(host) = &host {
-                    path = place::path(host, &path.to_string_lossy());
-                }
-                let added = here.contains(&path);
-                let tabs = || catalog.tabs.iter().filter(|tab| tab.project == project.path && !tab.panel);
-                let tint = project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);
-                let (raw, id) = (project.path.clone(), format!("{id}-{}", project.path));
-                rows.push((
-                    SharedString::from(id.clone()),
-                    row(id, 44.0, &theme)
-                        .child(div().text_color(tint).child(icons::FOLDER))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(if added { theme.faint } else { theme.text })
-                                .child(project.name.clone()),
-                        )
-                        .children(status(loudest(tabs()), &theme))
-                        .children(count(tabs().count(), &theme))
-                        .tooltip(ui::tooltip(match added {
-                            true => "Already in this workspace".to_string(),
-                            false => format!("Open here, everything in it runs on {}", device.name),
-                        }))
-                        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| match added {
-                            true => view.select(Some(Selected::Project(path.clone())), window, cx),
-                            false => remote_actions::add_here(view, key, raw.clone(), cx),
-                        }))
-                        .into_any_element(),
-                ));
-            }
-        }
-    }
-    if !rows.is_empty() {
-        let title = div().px(px(8.0)).pt(px(8.0)).text_color(theme.faint).child("Computers").into_any_element();
-        rows.insert(0, ("computers".into(), title));
-    }
-    rows
 }
 
 pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option<String> {
@@ -338,29 +155,77 @@ fn send_over(view: &WorkspaceView, tab: &str, computer: String, cx: &mut Context
     .detach();
 }
 
-pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let theme = ui::theme(cx);
-    let computers: Vec<(Key, Device, bool)> = known(cx)
-        .into_iter()
-        .map(|(key, device, catalog)| (key, device, catalog.is_some_and(|catalog| catalog.control)))
-        .collect();
-    let online: Vec<&(Key, Device, bool)> = computers.iter().filter(|(_, _, ready)| *ready).collect();
-    if let [(key, ..)] = online[..] {
-        return remote_actions::browse_on(view, *key, String::new(), window, cx);
+pub fn open_project(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(state) = view.state(cx).cloned() else { return };
+    let me = super::uplink(cx).map(|uplink| *uplink.read(cx).identity());
+    let host = state.host.as_ref().and_then(|host| super::wire::decode_key(&host.key));
+    let ready = |key: &Key, catalog: &Option<Arc<Catalog>>| {
+        Some(*key) == me || catalog.as_ref().is_some_and(|catalog| catalog.control)
+    };
+    let others = listed(&state, cx);
+    if !others.iter().any(|(key, _, catalog)| ready(key, catalog)) {
+        return open_here(view, window, cx);
     }
-    let items = computers
-        .iter()
-        .map(|(key, device, ready)| {
-            let (key, ready) = (*key, *ready);
-            palette::Item::new(device.name.clone(), move |view, window, cx| {
-                if ready {
-                    remote_actions::browse_on(view, key, String::new(), window, cx);
-                }
-            })
-            .subtitle(if ready { "online".to_string() } else { format!("offline, {}", seen(device)) })
-            .glyph(icons::os(&device.os), ready.then_some(theme.accent))
-        })
-        .collect();
-    let palette = cx.new(|cx| Palette::new("computers", "open a folder of", items, 0, cx));
+    let theme = ui::theme(cx);
+    let (name, os, about) = match &state.host {
+        Some(host) => {
+            let known = known(cx).into_iter().find(|(_, device, _)| device.key == host.key);
+            (
+                host.device.clone(),
+                known.map(|(_, device, _)| device.os).unwrap_or_default(),
+                "the computer of this window",
+            )
+        }
+        None => (crate::settings::get(cx).uplink.device_name(), std::env::consts::OS.into(), "this computer"),
+    };
+    let here = palette::Item::new(name, open_here).subtitle(about).glyph(icons::os(&os), Some(theme.accent));
+    let mut items = vec![here];
+    for (key, device, catalog) in &others {
+        let (key, own, ready) = (*key, Some(*key) == me, ready(key, catalog));
+        let about = match (own, ready, catalog) {
+            (true, ..) => "this computer".into(),
+            (_, true, _) => "online".into(),
+            (_, _, Some(_)) => "this computer only watches there".into(),
+            _ => format!("offline, {}", seen(device)),
+        };
+        let open = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| match own {
+            true => crate::actions::pick_folder(window, cx, move |path, view, _, cx| {
+                remote_actions::add_here(view, key, path.to_string_lossy().into_owned(), cx)
+            }),
+            false if ready => remote_actions::browse_on(view, key, String::new(), window, cx),
+            false => {}
+        };
+        let glyph = icons::os(&device.os);
+        items.push(
+            palette::Item::new(device.name.clone(), open).subtitle(about).glyph(glyph, ready.then_some(theme.accent)),
+        );
+    }
+    let open: Vec<_> = state.projects.iter().map(|project| project.path.clone()).collect();
+    for (key, device, catalog) in others.iter().filter(|(key, _, catalog)| ready(key, catalog)) {
+        let own = |project: &&RemoteProject| !project.name.is_empty() && project.computer.is_none();
+        for project in catalog.iter().flat_map(|catalog| &catalog.projects).filter(own) {
+            let there = place::path(key, &project.path);
+            let path = host.map_or_else(|| there.clone(), |host| place::path(&host, &there.to_string_lossy()));
+            if open.contains(&path) {
+                continue;
+            }
+            let (key, raw) = (*key, project.path.clone());
+            items.push(
+                palette::Item::new(project.name.clone(), move |view, _, cx| {
+                    remote_actions::add_here(view, key, raw.clone(), cx)
+                })
+                .subtitle(format!("{} · {}", device.name, project.path))
+                .glyph(icons::FOLDER, project.color.map(|color| color.color(theme.dark))),
+            );
+        }
+    }
+    let palette =
+        cx.new(|cx| Palette::new("open project", "a computer to browse, or one of its projects", items, 0, cx));
     view.show_palette(palette, window, cx);
+}
+
+fn open_here(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    crate::actions::choose_folder(view, window, cx, |path, view, window, cx| {
+        crate::actions::open_folder(view, path, window, cx);
+    });
 }

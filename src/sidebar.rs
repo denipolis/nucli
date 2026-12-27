@@ -621,7 +621,6 @@ fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Con
             rows.push((key, tab_row(view, project, info, selected, link, status, cx)));
         }
     }
-    rows.extend(crate::uplink::computers::rows(view, query, cx));
     rows
 }
 
