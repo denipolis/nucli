@@ -197,7 +197,7 @@ impl Home {
         })
         .detach();
         cx.observe(&find, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&talk, window, |home, _, _: &FieldEvent, window, cx| home.send_chat(window, cx)).detach();
+        cx.subscribe_in(&talk, window, |home, _, _: &FieldEvent, _, cx| home.send_draft(cx)).detach();
         cx.subscribe_in(&input, window, |home, _, _: &FieldEvent, window, cx| home.answer(window, cx)).detach();
         cx.subscribe(&message, |home, _, _: &FieldEvent, cx| home.commit_staged(cx)).detach();
         cx.subscribe(&address, |home, _, _: &FieldEvent, cx| home.connect_address(cx)).detach();
@@ -878,7 +878,7 @@ impl Home {
             }
             "say" => {
                 self.talk.update(cx, |field, cx| field.set(rest, cx));
-                self.send_chat(window, cx);
+                self.send_draft(cx);
             }
             "focus" => {
                 if let Some(mirror) = mirror {
@@ -933,8 +933,9 @@ impl Render for Home {
             Screen::Main => self.any_working(cx) || self.sending(cx) || self.nucleus_live(cx),
             _ => self.any_working(cx),
         };
-        let moving = self.link.read(cx).transfers.values().next().map(|transfer| {
-            let more = self.link.read(cx).transfers.len().saturating_sub(1);
+        let loud = self.link.read(cx).transfers.values().filter(|transfer| !transfer.quiet);
+        let more = loud.clone().count().saturating_sub(1);
+        let moving = loud.last().map(|transfer| {
             let verb = if transfer.upload { "Uploading" } else { "Downloading" };
             let share = if !transfer.upload && transfer.size > 0 {
                 format!(" {}%", transfer.done * 100 / transfer.size)

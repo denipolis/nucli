@@ -16,6 +16,7 @@ pub const LOST: &str = "The computer is offline.";
 pub struct Transfer {
     pub name: String,
     pub upload: bool,
+    pub quiet: bool,
     pub size: u64,
     pub done: u64,
     limit: u64,
@@ -105,7 +106,7 @@ impl Link {
         match self.raw(key, request) {
             Ok((id, _, answered)) => {
                 self.sinks.insert(id, sink);
-                self.transfers.insert(id, Transfer { name, upload: false, size: 0, done: 0, limit });
+                self.transfers.insert(id, Transfer { name, upload: false, quiet: false, size: 0, done: 0, limit });
                 if limit != u64::MAX {
                     cx.spawn(async move |this, cx| {
                         let mut previous = 0;
@@ -188,7 +189,7 @@ impl Link {
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<Response, String>> {
         let (project, folder) = (project.to_string(), folder.to_string());
-        self.send_file(key, file, move |name, size| Request::Upload { project, folder, name, size }, cx)
+        self.send_file(key, file, false, move |name, size| Request::Upload { project, folder, name, size }, cx)
     }
 
     pub fn attach(
@@ -199,13 +200,14 @@ impl Link {
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<Response, String>> {
         let tab = tab.to_string();
-        self.send_file(key, file, move |name, size| Request::Attach { tab, name, size }, cx)
+        self.send_file(key, file, true, move |name, size| Request::Attach { tab, name, size }, cx)
     }
 
     fn send_file(
         &mut self,
         key: Key,
         file: PathBuf,
+        quiet: bool,
         request: impl FnOnce(String, u64) -> Request,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<Response, String>> {
@@ -220,7 +222,7 @@ impl Link {
             Ok((id, outbox, answered)) => {
                 let stop = transfer::stopper();
                 self.stops.insert(id, stop.clone());
-                self.transfers.insert(id, Transfer { name, upload: true, size, done: 0, limit: u64::MAX });
+                self.transfers.insert(id, Transfer { name, upload: true, quiet, size, done: 0, limit: u64::MAX });
                 let executor = cx.background_executor().clone();
                 let sending = cx.background_executor().spawn(async move {
                     if transfer::send(&outbox, id, &file, transfer::WHOLE, &stop, &executor).await.is_ok() {

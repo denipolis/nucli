@@ -16,6 +16,7 @@ public final class NucliPhotoPicker: NSObject, PHPickerViewControllerDelegate {
             var configuration = PHPickerConfiguration()
             configuration.filter = .images
             configuration.selectionLimit = 0
+            configuration.preferredAssetRepresentationMode = .compatible
             let picker = PHPickerViewController(configuration: configuration)
             let delegate = NucliPhotoPicker()
             delegate.handler = handler
@@ -47,9 +48,10 @@ public final class NucliPhotoPicker: NSObject, PHPickerViewControllerDelegate {
             var paths: [String] = []
             for result in results {
                 let provider = result.itemProvider
-                guard provider.hasItemConformingToTypeIdentifier("public.image") else { continue }
+                let types = ["public.jpeg", "public.png", "public.image"]
+                guard let type = types.first(where: provider.hasItemConformingToTypeIdentifier) else { continue }
                 group.enter()
-                provider.loadFileRepresentation(forTypeIdentifier: "public.image") { url, _ in
+                provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
                     if let url = url {
                         let suffix = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
                         let copy = URL(fileURLWithPath: NSTemporaryDirectory())

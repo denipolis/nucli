@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -16,9 +15,7 @@ use nucli_core::session::Activity;
 use nucli_core::spinner;
 use nucli_core::strip;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::protocol::{
-    ChatLink, ChatRole, NucleusAction, RemoteNucleus, RemoteProject, RemoteTab, Response, TabAction,
-};
+use nucli_core::uplink::protocol::{ChatRole, NucleusAction, RemoteNucleus, RemoteProject, RemoteTab, TabAction};
 use nucli_core::uplink::wire::Key;
 use nucli_core::working::{Working, tool_phrase};
 
@@ -59,7 +56,7 @@ fn split_last(path: &str) -> Option<(&str, &str)> {
     Some((&path[..index], &path[index + 1..]))
 }
 
-fn joined(text: &str, more: &str) -> String {
+pub fn joined(text: &str, more: &str) -> String {
     match text.trim_end() {
         "" => more.to_string(),
         text => format!("{text} {more}"),
@@ -190,10 +187,7 @@ impl Home {
         self.talk_to(key, &tab, cx);
         if let Some((text, why)) = unsent {
             mirror.update(cx, |mirror, cx| mirror.erase(&text, cx));
-            self.talk.update(cx, |field, cx| {
-                let rest = field.value();
-                field.set(joined(&text, &rest), cx)
-            });
+            self.give_back(key, &tab, &text, cx);
             self.say(format!("{why}. The message is back in the input."));
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
@@ -575,9 +569,11 @@ impl Home {
         let attach_tab = tab.to_string();
         let running = remote.is_some_and(|remote| remote.running);
         let mode = remote.filter(|_| running).and_then(|remote| self.mode_chip(key, remote, theme, cx));
-        let bare = self.draft().is_none_or(Draft::bare);
+        let bare = self.draft().is_none_or(Draft::empty);
         let ready = !bare || !self.talk.read(cx).value().trim().is_empty();
         let attached = self.attached_line(theme, cx);
+        let files = self.attached_files(theme, cx);
+        let leaving = self.draft().is_some_and(|draft| draft.leaving);
         let row = div()
             .flex()
             .flex_none()
@@ -591,9 +587,10 @@ impl Home {
             })
             .child(div().flex_1().min_w_0().child(self.talk.clone()))
             .child(
-                ui::button("send", icons::SEND, theme)
+                ui::button("send", if leaving { "" } else { icons::SEND }, theme)
+                    .when(leaving, |this| this.child(spinner::spinner()))
                     .when(ready, |this| this.bg(theme.accent).text_color(theme.on_accent))
-                    .on_click(cx.listener(|home, _, window, cx| home.send_chat(window, cx))),
+                    .on_click(cx.listener(|home, _, _, cx| home.send_draft(cx))),
             );
         div()
             .flex_none()
@@ -604,6 +601,7 @@ impl Home {
             .bg(theme.surface)
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .children(attached)
+            .children(files)
             .child(row)
             .children(mode)
     }
@@ -624,7 +622,10 @@ impl Home {
         Some(div().flex().child(chip))
     }
 
-    pub fn send_chat(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_draft(&mut self, cx: &mut Context<Self>) {
+        if self.draft().is_some_and(Draft::loading) {
+            return self.change_draft(|draft| draft.leaving = true, cx);
+        }
         let Some(mirror) = self.mirror(cx) else { return };
         let (key, tab) = {
             let mirror = mirror.read(cx);
@@ -746,27 +747,6 @@ impl Home {
             });
         })
         .detach();
-    }
-
-    pub fn attach(&mut self, key: Key, tab: &str, files: Vec<PathBuf>, cx: &mut Context<Self>) {
-        for file in files {
-            let done = self.link.update(cx, |link, cx| link.attach(key, tab, file, cx));
-            cx.spawn(async move |this, cx| {
-                let outcome = done.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
-                let _ = this.update(cx, |home, cx| {
-                    match outcome {
-                        Ok(Response::Attached { text }) => home.talk.update(cx, |field, cx| {
-                            let typed = field.value();
-                            field.set(format!("{} ", joined(&typed, &text)), cx)
-                        }),
-                        Ok(_) => {}
-                        Err(reason) => home.say(reason),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
     }
 }
 

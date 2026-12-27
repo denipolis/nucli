@@ -1,5 +1,6 @@
 mod agents;
 mod alerts;
+mod attach;
 mod board;
 mod bubbles;
 mod chat;

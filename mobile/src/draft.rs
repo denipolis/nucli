@@ -9,7 +9,9 @@ use nucli_core::theme::Theme;
 use nucli_core::uplink::wire::Key;
 use serde::{Deserialize, Serialize};
 
+use crate::attach::Attached;
 use crate::bubbles::command;
+use crate::chat_view::joined;
 use crate::home::Home;
 use crate::{prefs, ui};
 
@@ -18,6 +20,9 @@ use crate::{prefs, ui};
 pub struct Draft {
     pub text: String,
     pub reply: Option<String>,
+    pub files: Vec<Attached>,
+    #[serde(skip)]
+    pub leaving: bool,
     #[serde(skip)]
     pub reacting: BTreeMap<usize, &'static str>,
 }
@@ -29,6 +34,14 @@ impl Draft {
         self.reply.is_none() && self.reacting.is_empty()
     }
 
+    pub fn empty(&self) -> bool {
+        self.bare() && self.files.is_empty()
+    }
+
+    pub fn loading(&self) -> bool {
+        self.files.iter().any(|file| file.path.is_empty())
+    }
+
     fn quoted(&self, typed: &str) -> String {
         let quote = self.reply.iter().flat_map(|reply| reply.lines()).map(|line| format!("> {line}\n"));
         let quote: String = quote.collect();
@@ -37,8 +50,9 @@ impl Draft {
     }
 
     pub fn message(&mut self, typed: &str, aim: impl Fn(usize, &'static str) -> Reaction) -> String {
-        let text = self.quoted(typed);
-        self.reply = None;
+        let text =
+            std::mem::take(&mut self.files).iter().fold(self.quoted(typed), |text, file| joined(&text, &file.path));
+        (self.reply, self.leaving) = (None, false);
         self.text.clear();
         if command(&text).is_some() {
             return text;
@@ -62,11 +76,15 @@ fn file() -> PathBuf {
 pub fn load() -> Drafts {
     let text = std::fs::read_to_string(file()).unwrap_or_default();
     let saved: Vec<(Key, String, Draft)> = serde_json::from_str(&text).unwrap_or_default();
-    saved.into_iter().map(|(key, tab, draft)| ((key, tab), draft)).collect()
+    let whole = |mut draft: Draft| {
+        draft.files.retain(|file| !file.path.is_empty());
+        draft
+    };
+    saved.into_iter().map(|(key, tab, draft)| ((key, tab), whole(draft))).collect()
 }
 
 fn save(drafts: &Drafts) {
-    let kept = drafts.iter().filter(|(_, draft)| !draft.text.trim().is_empty() || draft.reply.is_some());
+    let kept = drafts.iter().filter(|(_, draft)| !draft.text.trim().is_empty() || !draft.empty());
     let kept: Vec<_> = kept.map(|((key, tab), draft)| (key, tab, draft)).collect();
     if let Ok(text) = serde_json::to_string(&kept) {
         let _ = std::fs::create_dir_all(prefs::dir());
@@ -186,5 +204,9 @@ mod tests {
         draft.react(3, "👍");
         draft.react(3, "👍");
         assert_eq!(draft.message("", aim), "");
+        draft.files = vec![Attached { path: "'/T/nucli-uplink/a/beds.png'".into(), ..Default::default() }];
+        assert!(!draft.empty() && !draft.loading());
+        assert_eq!(draft.message("Compare", aim), "Compare '/T/nucli-uplink/a/beds.png'");
+        assert!(draft.empty());
     }
 }

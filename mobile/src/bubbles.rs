@@ -16,6 +16,7 @@ use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::{ChatLink, ChatRole, ChatTaskKind};
 
+use crate::attach::apart;
 use crate::chat::Shown;
 use crate::{runs, ui};
 
@@ -535,7 +536,7 @@ fn own(id: &str, text: &str, pictures: Option<Div>, reaction: Option<Div>, look:
 pub fn pending(index: usize, text: &str, sending: bool, look: &Look) -> AnyElement {
     let theme = look.theme;
     let taken = react::take(text);
-    let text = taken.as_ref().map_or(text, |(_, text)| text);
+    let (text, files) = apart(taken.as_ref().map_or(text, |(_, text)| text));
     let emoji =
         taken.iter().flat_map(|(reactions, _)| reactions).map(|reaction| react::glyph(reaction.emoji, px(REACTION)));
     div()
@@ -554,10 +555,23 @@ pub fn pending(index: usize, text: &str, sending: bool, look: &Look) -> AnyEleme
                 .border_color(theme.border)
                 .text_color(theme.muted)
                 .children(emoji)
-                .when(!text.is_empty(), |this| {
-                    let id = format!("pending-{index}");
-                    this.child(markdown(&id, &brief(text), look.links, theme, &look.open, None, look.media))
-                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .when(!text.is_empty(), |this| {
+                            let id = format!("pending-{index}");
+                            this.child(markdown(&id, &brief(&text), look.links, theme, &look.open, None, look.media))
+                        })
+                        .children(files.into_iter().map(|file| {
+                            let glyph = div()
+                                .flex_none()
+                                .text_color(theme.accent)
+                                .child(icons::file(file.path.trim_end_matches('\'')).0);
+                            div().flex().gap(px(8.0)).child(glyph).child(div().min_w_0().truncate().child(file.name))
+                        })),
+                )
                 .child(div().flex_none().map(|this| match sending {
                     true => this.text_color(theme.accent).child(spinner::loading("Sending")),
                     false => this.text_color(theme.faint).child(icons::CLOCK),
