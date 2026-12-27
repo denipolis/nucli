@@ -168,6 +168,14 @@ impl Message {
         }
     }
 
+    pub fn missing() -> Self {
+        Message::new(Role::Tool, "")
+    }
+
+    pub fn is_missing(&self) -> bool {
+        self.role == Role::Tool && self.call.is_none() && self.text.is_empty()
+    }
+
     pub fn lift(&mut self) {
         if self.role != Role::Tool
             && self.reactions.is_empty()

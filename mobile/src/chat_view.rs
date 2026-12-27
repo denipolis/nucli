@@ -393,12 +393,13 @@ impl Home {
         let reacting = self.draft().map(|draft| draft.reacting.clone()).unwrap_or_default();
         let slides = self.slide.is_some().then(|| cx.entity().downgrade());
         let replies = control && self.link.read(cx).chats.get(&place).is_some_and(|chat| chat.agent.is_none());
-        let bottom = state.clone();
-        let list = list(state, move |index, window, cx| {
+        self.link.update(cx, |link, _| link.read_older(key, &tab));
+        let list = list(state, move |row, window, cx| {
             let theme = ui::theme(window, cx);
             let link = link.read(cx);
             let Some(chat) = link.chats.get(&(key, tab.clone())) else { return div().into_any_element() };
             let shown = chat.shown();
+            let index = row + chat.first_row();
             let item = shown.get(index);
             let preview = crate::viz_media::Preview {
                 link: &link_entity,
@@ -430,7 +431,9 @@ impl Home {
             let mut last = index;
             let rows = item.is_some_and(|item| item.message.call.is_some() || item.event.is_some());
             let content = match item {
-                Some(_) if chat.placed.hidden.contains(&index) => return div().into_any_element(),
+                Some(item) if item.message.missing || chat.placed.hidden.contains(&index) => {
+                    return div().into_any_element();
+                }
                 Some(item) if item.message.call.is_some() => {
                     let run = runs::around(shown, index);
                     last = run.end - 1;
@@ -468,7 +471,11 @@ impl Home {
             };
             let thought = thought.clone().filter(|_| chat.agent.is_none() && last + 1 == shown.len());
             div()
-                .when(index == 0, |this| this.pt(px(12.0)))
+                .when(row == 0, |this| this.pt(px(12.0)))
+                .when(row == 0 && index > 0, |this| {
+                    let older = div().flex().justify_center().pb(px(10.0)).text_color(theme.faint);
+                    this.child(older.child(spinner::spinner()))
+                })
                 .pb(px(if rows { 2.0 } else { 10.0 }))
                 .child(content)
                 .children(
@@ -478,13 +485,13 @@ impl Home {
         })
         .size_full();
         let theme = ui::theme(window, cx);
-        let away = bottom.is_scrolled_to_end() == Some(false);
-        let unseen = self.link.update(cx, |link, _| {
+        let (away, unseen) = self.link.update(cx, |link, _| {
             let chat = link.chats.entry(place.clone()).or_default();
+            let away = chat.away();
             if !away {
                 chat.unseen = 0;
             }
-            chat.unseen
+            (away, chat.unseen)
         });
         let latest = away.then(|| {
             div()

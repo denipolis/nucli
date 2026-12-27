@@ -10,6 +10,7 @@ use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
 pub const PROTOCOL: u32 = 11;
+pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
 pub const NETWORK_PROTOCOL: u32 = 10;
 pub const SAME_PROTOCOL: u32 = 9;
@@ -35,6 +36,10 @@ pub struct Hello {
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+fn unmarked(mark: &u64) -> bool {
+    *mark == 0
 }
 
 impl Hello {
@@ -261,6 +266,10 @@ pub struct ChatMessage {
     pub resets: Option<u64>,
     pub output: String,
     pub thought: Option<String>,
+    #[serde(skip)]
+    pub missing: bool,
+    #[serde(skip_serializing_if = "unmarked")]
+    pub mark: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -289,6 +298,8 @@ pub struct AgentChat {
     pub id: String,
     pub start: usize,
     pub messages: Vec<ChatMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -302,6 +313,10 @@ pub struct RemoteChat {
     pub nested: Option<Vec<ChatTask>>,
     pub agent: Option<AgentChat>,
     pub waiting: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -579,6 +594,8 @@ pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
     found
 }
 
+pub type Held = (usize, usize, u64);
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -643,10 +660,14 @@ pub enum Message {
         tab: String,
         #[serde(default)]
         agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        have: Option<Vec<Held>>,
     },
     Chat {
         tab: String,
-        chat: RemoteChat,
+        chat: Box<RemoteChat>,
     },
     Waiting {
         tab: String,
@@ -1463,7 +1484,7 @@ mod tests {
         };
         let chat = Message::Chat {
             tab: "t".into(),
-            chat: RemoteChat {
+            chat: Box::new(RemoteChat {
                 start: 4,
                 messages: Some(vec![message]),
                 links: Some(vec![ChatLink {
@@ -1475,10 +1496,15 @@ mod tests {
                 }]),
                 agent: Some(AgentChat { id: "a1".into(), ..Default::default() }),
                 ..Default::default()
-            },
+            }),
         };
         assert!(matches!(decode(&self::message(&chat)), Some(Frame::Message(decoded)) if decoded == chat));
-        let watch = Message::ChatWatch { tab: "t".into(), agent: None };
+        let watch = Message::ChatWatch {
+            tab: "t".into(),
+            agent: None,
+            from: Some(3),
+            have: Some(vec![(3, 32, u64::MAX), (35, 1, 7)]),
+        };
         assert!(matches!(decode(&self::message(&watch)), Some(Frame::Message(decoded)) if decoded == watch));
         let newer = br#"{"type":"chat","tab":"t","chat":{"messages":[{"role":"narrator","task":{"kind":"robot"}}]}}"#;
         let Some(Frame::Message(Message::Chat { chat, .. })) = decode(&[b"\x00".as_slice(), newer].concat()) else {

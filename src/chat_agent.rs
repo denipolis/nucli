@@ -56,19 +56,12 @@ impl Chat {
             return false;
         }
         let loaded = std::mem::replace(&mut agent.loaded, true);
-        let first = agent
-            .messages
-            .iter()
-            .zip(&messages)
-            .position(|(old, new)| old != new)
-            .unwrap_or(agent.messages.len().min(messages.len()));
-        agent.messages = Rc::new(messages);
-        let rows = crate::chat::rows(&agent.messages);
-        let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
+        let rows = crate::chat::rows(&messages);
         let old = agent.list.item_count();
-        let row = row.min(old);
-        agent.list.splice(row..old, rows.len() - row);
-        if loaded && (old + 1..=old + crate::chat::ARRIVING).contains(&rows.len()) {
+        crate::chat::Changed::between(&agent.messages, &messages, &agent.rows, &rows).show(&agent.list, rows.len());
+        let filled = agent.messages.len() == messages.len();
+        agent.messages = Rc::new(messages);
+        if loaded && !filled && (old + 1..=old + crate::chat::ARRIVING).contains(&rows.len()) {
             agent.arrived = Some((old..rows.len(), std::time::Instant::now()));
         }
         agent.rows = rows;

@@ -19,7 +19,7 @@ mod transfers;
 
 pub(crate) use host::landing;
 pub use nucli_core::uplink::place::MIRROR;
-pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, roster, transfer, wire};
+pub use nucli_core::uplink::{devices, history, invite, net, network, place, protocol, roster, transfer, wire};
 pub use transfers::{LOST, OFFLINE};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1056,8 +1056,8 @@ impl Uplink {
                 }
             }
             Message::Request { id, request } => self.host_request(key, id, request, cx),
-            Message::ChatWatch { tab, agent } => self.chat_watch(conn, &tab, agent, cx),
-            Message::Chat { tab, chat } => self.receive_chat(key, &tab, chat, cx),
+            Message::ChatWatch { tab, agent, from, have } => self.chat_watch(conn, &tab, agent, from, have, cx),
+            Message::Chat { tab, chat } => self.receive_chat(key, &tab, *chat, cx),
             Message::Waiting { tab, texts } => {
                 if let Some(session) = self.controlled(conn, key, &tab, cx) {
                     session.update(cx, |session, _| session.chat.note_all(key, texts));
@@ -1400,7 +1400,8 @@ impl Uplink {
         let (key, tab) = (target.key, target.tab.clone());
         if let Some(session) = store::store(cx).read(cx).session(id).cloned() {
             let agent = session.read(cx).chat.agent.as_ref().map(|agent| agent.id.clone());
-            self.send_chat_watch(&key, &tab, agent);
+            let have = history::held(&session.read(cx).chat.marks);
+            self.send_chat_watch(&key, &tab, agent, Some(have));
             session.update(cx, |session, cx| {
                 session.terminal.revote();
                 cx.notify();

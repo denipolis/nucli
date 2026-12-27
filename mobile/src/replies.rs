@@ -132,7 +132,7 @@ impl Home {
     }
 
     fn last_answer(&self, place: &(Key, String), cx: &Context<Self>) -> Option<String> {
-        let chat = self.link.read(cx).chats.get(place)?;
+        let chat = self.link.read(cx).chats.get(place).filter(|chat| chat.synced)?;
         let last = &chat.messages.last()?.message;
         (last.role == ChatRole::Assistant).then(|| start_of(&last.text)).filter(|text| !text.is_empty())
     }

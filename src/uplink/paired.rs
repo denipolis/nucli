@@ -9,11 +9,12 @@ use gpui::{AppContext, BorrowAppContext, Entity, TestAppContext};
 use serde_json::json;
 
 use super::devices::{self, Device};
+use super::history;
 use super::net::{self, NetEvent, Outbox, Server, Shared};
 use super::network::{Member, Met, Network, Role, Signer};
 use super::protocol::{
-    self, Action, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus,
-    RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step,
+    self, Action, Catalog, ChatMessage, ChatRole, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteChat,
+    RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step,
 };
 use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
@@ -334,6 +335,41 @@ fn a_remote_nucleus_chat_opens_media_of_every_project(cx: &mut TestAppContext) {
         std::sync::Arc::make_mut(catalog).control = false;
     });
     assert_eq!(found(film, cx), Err(super::files::OUTSIDE.to_string()));
+}
+
+fn part(start: usize, count: usize, total: usize) -> RemoteChat {
+    let message = |index| ChatMessage {
+        role: ChatRole::User,
+        text: format!("Bed {index}"),
+        mark: index as u64 + 1,
+        ..Default::default()
+    };
+    let messages = (start..start + count).map(message).collect();
+    RemoteChat { start, total: Some(total), messages: Some(messages), ..Default::default() }
+}
+
+#[gpui::test]
+fn a_long_chat_of_another_computer_fills_from_its_end_and_stays(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let tab = pair.nucleus.read_with(cx, |session, _| session.remote.clone().unwrap().tab);
+    let receive = |chat: RemoteChat, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, cx| uplink.receive_chat(pair.key, &tab, chat, cx));
+        pair.nucleus.read_with(cx, |session, _| {
+            let there = |message: &crate::messages::Message| !message.is_missing();
+            let messages = &session.chat.messages;
+            assert_eq!(messages.len(), session.chat.marks.len());
+            (messages.iter().position(there), messages.last().unwrap().text.clone(), messages.len())
+        })
+    };
+    assert_eq!(receive(part(90, 10, 100), cx), (Some(90), "Bed 99".into(), 100));
+    assert_eq!(receive(part(40, 50, 100), cx), (Some(40), "Bed 99".into(), 100));
+    let held = pair.nucleus.read_with(cx, |session, _| history::held(&session.chat.marks));
+    assert_eq!(held.iter().map(|held| held.1).sum::<usize>(), 60);
+    let back = RemoteChat { kept: Some(60), ..part(100, 2, 102) };
+    assert_eq!(receive(back, cx), (Some(60), "Bed 101".into(), 102));
+    let nothing_new = RemoteChat { kept: Some(60), total: Some(102), ..Default::default() };
+    assert_eq!(receive(nothing_new, cx), (Some(60), "Bed 101".into(), 102));
+    assert_eq!(receive(RemoteChat { total: None, ..part(0, 3, 3) }, cx), (Some(0), "Bed 2".into(), 3));
 }
 
 #[gpui::test]

@@ -1,4 +1,5 @@
 pub mod devices;
+pub mod history;
 pub mod invite;
 pub mod net;
 pub mod network;

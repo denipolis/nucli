@@ -34,6 +34,10 @@ impl Chat {
         self.rewound.is_some()
     }
 
+    pub(crate) fn received(&self) -> Vec<Message> {
+        self.messages.iter().chain(&self.rewound).cloned().collect()
+    }
+
     fn rewind(&mut self, message: Message) {
         self.rewound = Some(message);
         let messages = (*self.messages).clone();

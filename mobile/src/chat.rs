@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,13 +9,16 @@ use nucli_core::acts::{self, Act, Event};
 use nucli_core::prompt;
 use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
 use nucli_core::strip;
-use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatRole, RemoteChat, RemoteSubagent};
+use nucli_core::uplink::history;
+use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatPicture, ChatRole, Held, RemoteChat, RemoteSubagent};
 
 use crate::bubbles::command;
 use crate::runs;
 
 const STUCK: Duration = Duration::from_secs(6);
 const KEPT: usize = 200;
+const OLDER: usize = 100;
+const NEAR: usize = 30;
 
 pub struct Shown {
     pub message: ChatMessage,
@@ -24,6 +28,17 @@ pub struct Shown {
     pub pictures: Vec<(Arc<Image>, u32, u32)>,
     pub acts: Vec<Act>,
     pub event: Option<Event>,
+}
+
+impl Shown {
+    fn blank() -> Shown {
+        shown(ChatMessage { role: ChatRole::Tool, missing: true, ..Default::default() }, None)
+    }
+
+    fn holds(&self, token: &str) -> bool {
+        let call = self.message.call.iter().flat_map(|call| [&call.detail, &call.input, &call.output]);
+        std::iter::once(&self.text).chain(call).any(|text| text.contains(token))
+    }
 }
 
 pub struct Sent {
@@ -52,7 +67,17 @@ pub struct Chat {
     pub word: Option<(Option<u64>, String)>,
     pub mode: Option<String>,
     pub media: HashMap<String, crate::viz_media::MediaState>,
+    pub synced: bool,
     list: Option<ListState>,
+    listed: Listed,
+    asked: Option<usize>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+struct Listed {
+    low: usize,
+    len: usize,
+    count: usize,
 }
 
 fn shown(mut message: ChatMessage, origin: Option<crate::viz_media::Origin>) -> Shown {
@@ -92,18 +117,22 @@ fn replace_messages(
     messages: &mut Vec<Shown>,
     start: usize,
     added: Vec<ChatMessage>,
+    total: Option<usize>,
+    kept: Option<usize>,
     origin: &Option<crate::viz_media::Origin>,
-) {
-    let start = start.min(messages.len());
-    let replaced = messages.split_off(start);
-    messages.extend(added.into_iter().enumerate().map(|(index, message)| {
-        let origin = replaced
+) -> Range<usize> {
+    let known = messages.get(start..).unwrap_or_default();
+    let added = added.into_iter().enumerate().map(|(index, message)| {
+        let origin = known
             .get(index)
-            .filter(|old| old.message.role == message.role && message.text.starts_with(&old.message.text))
+            .filter(|old| !old.message.missing && old.message.role == message.role)
+            .filter(|old| message.text.starts_with(&old.message.text))
             .map(|old| old.origin.clone())
             .unwrap_or_else(|| origin.clone());
         shown(message, origin)
-    }));
+    });
+    let added = added.collect();
+    history::lay(messages, start, added, total, kept, Shown::blank)
 }
 
 fn said(text: &str) -> String {
@@ -122,22 +151,84 @@ impl Chat {
         if self.agent.is_some() { &self.agent_messages } else { &self.messages }
     }
 
-    pub fn rows(&self) -> usize {
-        self.shown().len() + if self.agent.is_some() { 0 } else { self.waiting.len() + self.sent.len() }
+    pub fn low(&self) -> usize {
+        self.shown().iter().position(|shown| !shown.message.missing).unwrap_or(self.shown().len())
+    }
+
+    fn rows(&self) -> Listed {
+        let unsent = if self.agent.is_some() { 0 } else { self.waiting.len() + self.sent.len() };
+        let (low, len) = (self.low(), self.shown().len());
+        Listed { low, len, count: len - low + unsent }
     }
 
     pub fn list(&mut self) -> ListState {
-        let count = self.rows();
-        self.list.get_or_insert_with(|| ListState::new(count, ListAlignment::Bottom, px(600.0))).clone()
+        if let Some(list) = &self.list {
+            return list.clone();
+        }
+        self.listed = self.rows();
+        self.list.insert(ListState::new(self.listed.count, ListAlignment::Bottom, px(600.0))).clone()
     }
 
-    fn relist(&mut self, first: usize) {
-        let count = self.rows();
-        let first = if first < self.shown().len() { runs::around(self.shown(), first).start } else { first };
-        if let Some(list) = &self.list {
-            let old = list.item_count();
-            let first = first.min(old).min(count);
-            list.splice(first..old, count - first);
+    pub fn first_row(&self) -> usize {
+        self.listed.low
+    }
+
+    pub fn older(&mut self) -> Option<usize> {
+        let list = self.list.as_ref().filter(|_| self.synced && self.agent.is_none())?;
+        let low = self.listed.low;
+        let drawn = list.viewport_bounds().size.height > px(0.0);
+        let near = drawn && (list.logical_scroll_top().item_ix < NEAR || list.max_offset_for_scrollbar().y <= px(0.0));
+        if low == 0 || !near || self.asked.is_some_and(|asked| asked < low) {
+            return None;
+        }
+        self.asked = Some(low.saturating_sub(OLDER));
+        self.asked
+    }
+
+    pub fn held(&self) -> Vec<Held> {
+        history::held(&self.messages.iter().map(|shown| shown.message.mark).collect::<Vec<_>>())
+    }
+
+    pub fn rest(&mut self) {
+        self.sent.clear();
+        self.waiting.clear();
+        self.told.clear();
+        self.taken = None;
+        self.rewound = None;
+        self.unsynced();
+        self.relist(None);
+    }
+
+    pub fn unsynced(&mut self) {
+        self.synced = false;
+        self.asked = None;
+    }
+
+    pub fn sync(&mut self) {
+        if !std::mem::replace(&mut self.synced, true) {
+            self.sent.iter_mut().for_each(|sent| sent.at = Instant::now());
+        }
+    }
+
+    fn relist(&mut self, changed: Option<Range<usize>>) {
+        let now = self.rows();
+        let was = std::mem::replace(&mut self.listed, now);
+        let Some(list) = &self.list else { return };
+        let (top, bottom) = (now.low.max(was.low), now.len.min(was.len));
+        if top >= bottom {
+            return list.splice(0..was.count, now.count);
+        }
+        list.splice(bottom - was.low..was.count, now.count - (bottom - now.low));
+        list.splice(0..top - was.low, top - now.low);
+        if now.low < was.low {
+            list.remeasure_items(top - now.low..top - now.low + 1);
+        }
+        if let Some(changed) = changed.filter(|changed| !changed.is_empty()) {
+            let start = runs::around(self.shown(), changed.start).start.max(top);
+            let end = runs::around(self.shown(), changed.end - 1).end.max(changed.end).min(bottom);
+            if start < end {
+                list.remeasure_items(start - now.low..end - now.low);
+            }
         }
     }
 
@@ -151,8 +242,8 @@ impl Chat {
         }
     }
 
-    pub fn remeasure(&self, row: usize) {
-        if let Some(list) = &self.list {
+    pub fn remeasure(&self, index: usize) {
+        if let (Some(list), Some(row)) = (&self.list, index.checked_sub(self.listed.low)) {
             list.remeasure_items(row..row + 1);
         }
     }
@@ -164,10 +255,17 @@ impl Chat {
     }
 
     pub fn apply(&mut self, chat: RemoteChat, origin: Option<crate::viz_media::Origin>) {
-        let mut first = usize::MAX;
+        let mut changed_rows: Option<Range<usize>> = None;
+        let mut relist = false;
         if let Some(links) = chat.links {
-            self.links.extend(links.into_iter().map(|link| (link.token.clone(), link)));
-            first = 0;
+            let new: Vec<ChatLink> =
+                links.into_iter().filter(|link| self.links.get(&link.token) != Some(link)).collect();
+            for (index, shown) in self.shown().iter().enumerate() {
+                if !shown.message.missing && new.iter().any(|link| shown.holds(&link.token)) {
+                    self.remeasure(runs::around(self.shown(), index).start);
+                }
+            }
+            self.links.extend(new.into_iter().map(|link| (link.token.clone(), link)));
         }
         if let Some(changed) = chat.changed {
             self.changed = changed;
@@ -178,17 +276,21 @@ impl Chat {
         if let Some(agent) = chat.agent
             && self.agent.as_ref() == Some(&agent.id)
         {
-            first = first.min(agent.start.min(self.agent_messages.len()));
-            replace_messages(&mut self.agent_messages, agent.start, agent.messages, &origin);
+            relist = true;
+            let messages = &mut self.agent_messages;
+            changed_rows = Some(replace_messages(messages, agent.start, agent.messages, agent.total, None, &origin));
         }
-        if let Some(added) = chat.messages {
+        if chat.messages.is_some() || chat.kept.is_some() {
             let (old, away) = (self.messages.len(), self.away());
-            if self.agent.is_none() {
-                first = first.min(chat.start.min(self.messages.len()));
-            }
             let gone = self.rewound.as_ref().map(|shown| shown.message.clone());
             self.messages.extend(self.rewound.take());
-            replace_messages(&mut self.messages, chat.start, added, &origin);
+            self.asked.take_if(|_| chat.total.is_some_and(|total| total < old));
+            let added = chat.messages.unwrap_or_default();
+            let laid = replace_messages(&mut self.messages, chat.start, added, chat.total, chat.kept, &origin);
+            if self.agent.is_none() {
+                relist = true;
+                changed_rows = Some(laid);
+            }
             let messages = &self.messages;
             if away {
                 let news = messages.iter().skip(old).filter(|shown| shown.message.role == ChatRole::Assistant);
@@ -210,28 +312,44 @@ impl Chat {
         if let Some(waiting) = chat.waiting {
             self.sent.retain(|sent| !waiting.iter().any(|text| said(text) == said(&sent.text)));
             self.waiting = waiting;
-            if self.agent.is_none() {
-                first = first.min(self.messages.len());
-            }
+            relist = true;
         }
-        if first != usize::MAX {
-            self.relist(first);
+        if relist {
+            self.relist(changed_rows);
             self.place();
         }
     }
 
     pub fn keep(&self) -> RemoteChat {
-        let first = self.messages.len().saturating_sub(KEPT);
+        let loaded = self.messages.iter().position(|shown| !shown.message.missing).unwrap_or(self.messages.len());
+        let first = self.messages.len().saturating_sub(KEPT).max(loaded);
+        let bare = |shown: &Shown| {
+            let picture = |(image, width, height): &(Arc<Image>, u32, u32)| ChatPicture {
+                format: image.format.mime_type().to_string(),
+                width: *width,
+                height: *height,
+                ..Default::default()
+            };
+            let images: Vec<ChatPicture> = shown.pictures.iter().map(picture).collect();
+            let mark = if images.is_empty() { shown.message.mark } else { 0 };
+            ChatMessage { images, mark, ..shown.message.clone() }
+        };
+        let messages: Vec<ChatMessage> =
+            self.messages[first..].iter().take_while(|shown| !shown.message.missing).map(bare).collect();
+        let links =
+            self.links.values().filter(|link| self.messages[first..].iter().any(|shown| shown.holds(&link.token)));
         RemoteChat {
-            messages: Some(self.messages[first..].iter().map(|shown| shown.message.clone()).collect()),
-            links: Some(self.links.values().cloned().collect()),
+            start: first,
+            total: Some(first + messages.len()),
+            links: Some(links.cloned().collect()),
+            messages: Some(messages),
             changed: Some(self.changed.clone()),
             ..Default::default()
         }
     }
 
     pub fn away(&self) -> bool {
-        self.list.as_ref().is_some_and(|list| list.is_scrolled_to_end() == Some(false))
+        self.list.as_ref().is_some_and(|list| list.logical_scroll_top().item_ix < list.item_count())
     }
 
     pub fn latest(&mut self) {
@@ -257,14 +375,16 @@ impl Chat {
         self.expanded.clear();
         self.unfolded.clear();
         self.place();
+        self.asked = None;
+        self.listed = self.rows();
         if let Some(list) = &self.list {
-            list.reset(self.rows());
+            list.reset(self.listed.count);
         }
     }
 
     pub fn send(&mut self, text: &str) {
         self.sent.push(Sent { text: text.to_string(), after: self.messages.len(), at: Instant::now() });
-        self.relist(self.messages.len());
+        self.relist(None);
         self.latest();
     }
 
@@ -290,19 +410,19 @@ impl Chat {
             return None;
         }
         self.rewound = self.messages.pop();
-        self.relist(self.messages.len());
+        self.relist(None);
         self.place();
         self.taken.take()
     }
 
     pub fn stuck(&mut self, idle: bool) -> Option<String> {
         let stuck = |sent: &Sent| sent.at.elapsed() >= STUCK && command(&sent.text).is_none();
-        if !idle || !self.sent.iter().any(stuck) {
+        if !idle || !self.synced || !self.sent.iter().any(stuck) {
             return None;
         }
         let (unsent, kept): (Vec<Sent>, Vec<Sent>) = self.sent.drain(..).partition(stuck);
         self.sent = kept;
-        self.relist(self.messages.len());
+        self.relist(None);
         Some(unsent.into_iter().map(|sent| sent.text).collect::<Vec<_>>().join("\n\n"))
     }
 }
@@ -412,13 +532,13 @@ mod tests {
         assert_eq!(chat.stopped(true, &screen("Water the trees and wait")), None);
         assert_eq!(chat.stopped(false, &screen("Water the trees")), None);
         assert_eq!(chat.stopped(true, &screen("Water the trees")).as_deref(), Some("Water the trees"));
-        assert_eq!((chat.rows(), chat.stopped(true, &screen("Water the trees"))), (2, None));
+        assert_eq!((chat.rows().count, chat.stopped(true, &screen("Water the trees"))), (2, None));
         chat.apply(update(0, &[&plan, &answer, &stopped]), None);
-        assert_eq!(chat.rows(), 2);
+        assert_eq!(chat.rows().count, 2);
         chat.apply(update(2, &[&said(ChatRole::User, "Water the young trees")]), None);
-        assert_eq!((chat.rows(), chat.messages[2].text.as_str()), (3, "Water the young trees"));
+        assert_eq!((chat.rows().count, chat.messages[2].text.as_str()), (3, "Water the young trees"));
         chat.apply(update(0, &[&plan, &answer, &stopped]), None);
-        assert_eq!(chat.rows(), 3);
+        assert_eq!(chat.rows().count, 3);
         chat.apply(update(0, &[&stopped]), None);
         assert_eq!(chat.stopped(true, &screen("Water the trees")), None);
     }
@@ -447,12 +567,78 @@ mod tests {
         let mut chat = Chat::default();
         chat.apply(RemoteChat { messages: Some(vec![user("a")]), ..Default::default() }, None);
         chat.send("b");
-        assert_eq!(chat.rows(), 2);
+        assert_eq!(chat.rows().count, 2);
         chat.show_agent(Some("x".into()));
-        let agent = nucli_core::uplink::protocol::AgentChat { id: "x".into(), start: 0, messages: vec![user("c")] };
+        let agent =
+            nucli_core::uplink::protocol::AgentChat { id: "x".into(), messages: vec![user("c")], ..Default::default() };
         chat.apply(RemoteChat { agent: Some(agent), ..Default::default() }, None);
-        assert_eq!((chat.rows(), chat.shown()[0].message.text.as_str()), (1, "c"));
+        assert_eq!((chat.rows().count, chat.shown()[0].message.text.as_str()), (1, "c"));
         chat.show_agent(None);
-        assert_eq!(chat.rows(), 2);
+        assert_eq!(chat.rows().count, 2);
+    }
+
+    fn part(start: usize, count: usize, total: usize) -> RemoteChat {
+        let message = |index| ChatMessage { mark: index as u64 + 1, ..user(&format!("m{index}")) };
+        let messages = (start..start + count).map(message).collect();
+        RemoteChat { start, total: Some(total), messages: Some(messages), ..Default::default() }
+    }
+
+    fn reads(chat: &Chat) -> String {
+        let top = chat.list.as_ref().unwrap().logical_scroll_top();
+        let index = chat.first_row() + top.item_ix;
+        format!("{}+{}", chat.messages[index].text, f32::from(top.offset_in_item))
+    }
+
+    #[test]
+    fn the_place_stays_while_older_and_newer_messages_arrive() {
+        let mut chat = Chat::default();
+        chat.apply(part(900, 100, 1000), None);
+        let list = chat.list();
+        assert_eq!((list.item_count(), chat.first_row(), chat.away()), (100, 900, false));
+        chat.apply(part(1000, 1, 1001), None);
+        assert_eq!((list.item_count(), chat.away(), chat.unseen), (101, false, 0));
+        list.scroll_to(gpui::ListOffset { item_ix: 20, offset_in_item: px(7.0) });
+        assert_eq!(reads(&chat), "m920+7");
+        chat.apply(part(800, 100, 1001), None);
+        assert_eq!((list.item_count(), reads(&chat)), (201, "m920+7".into()));
+        chat.apply(part(1001, 2, 1003), None);
+        assert_eq!((list.item_count(), reads(&chat), chat.away()), (203, "m920+7".into(), true));
+        let link = ChatLink { token: "m9".into(), ..Default::default() };
+        chat.apply(RemoteChat { links: Some(vec![link]), ..Default::default() }, None);
+        chat.apply(part(920, 1, 1003), None);
+        assert_eq!(reads(&chat), "m920+7");
+        chat.latest();
+        assert!(!chat.away());
+    }
+
+    #[test]
+    fn a_chat_that_comes_back_drops_only_what_is_gone() {
+        let mut chat = Chat::default();
+        chat.apply(part(900, 100, 1000), None);
+        chat.list();
+        assert_eq!(chat.held().iter().map(|held| held.1).sum::<usize>(), 100);
+        chat.send("later");
+        chat.rest();
+        assert!(!chat.synced && chat.sent.is_empty() && chat.list().item_count() == 100);
+        chat.apply(RemoteChat { kept: Some(950), ..part(999, 3, 1002) }, None);
+        assert_eq!((chat.low(), chat.list().item_count()), (950, 52));
+        chat.apply(RemoteChat { kept: Some(6), ..part(5, 1, 6) }, None);
+        assert_eq!((chat.low(), chat.list().item_count(), chat.messages[5].text.as_str()), (5, 1, "m5"));
+        let mut again = Chat::default();
+        again.apply(chat.keep(), None);
+        assert_eq!((again.messages.len(), again.low()), (6, 5));
+        assert_eq!(again.held(), chat.held());
+    }
+
+    #[test]
+    fn gives_nothing_back_before_the_chat_is_current() {
+        let mut chat = Chat::default();
+        chat.send("fix it");
+        chat.sent[0].at = Instant::now() - STUCK;
+        assert_eq!(chat.stuck(true), None);
+        chat.sync();
+        assert_eq!(chat.stuck(true), None);
+        chat.sent[0].at = Instant::now() - STUCK;
+        assert_eq!(chat.stuck(true).as_deref(), Some("fix it"));
     }
 }

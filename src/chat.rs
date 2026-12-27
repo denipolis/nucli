@@ -354,6 +354,7 @@ pub struct Chat {
     pub shown: bool,
     pub length: Option<u64>,
     pub messages: std::rc::Rc<Vec<Message>>,
+    pub marks: Vec<u64>,
     replies: Vec<usize>,
     pub outgoing: Vec<Sent>,
     noted: Vec<(Option<crate::uplink::wire::Key>, Sent)>,
@@ -427,6 +428,12 @@ pub enum Row {
 }
 
 impl Row {
+    pub fn start(self) -> usize {
+        match self {
+            Row::Message(index) | Row::Tools(index, _) => index,
+        }
+    }
+
     pub fn end(self) -> usize {
         match self {
             Row::Message(index) => index + 1,
@@ -440,7 +447,11 @@ pub fn rows(messages: &[Message]) -> Vec<Row> {
     let mut index = 0;
     while index < messages.len() {
         let start = index;
-        while index < messages.len() && messages[index].role == Role::Tool {
+        if messages[index].is_missing() {
+            index += 1;
+            continue;
+        }
+        while index < messages.len() && messages[index].role == Role::Tool && !messages[index].is_missing() {
             index += 1;
         }
         if index > start {
@@ -451,6 +462,37 @@ pub fn rows(messages: &[Message]) -> Vec<Row> {
         }
     }
     rows
+}
+
+pub struct Changed {
+    pub first: usize,
+    pub tail: usize,
+}
+
+impl Changed {
+    pub fn between(old: &[Message], new: &[Message], old_rows: &[Row], new_rows: &[Row]) -> Changed {
+        let pairs = || old.iter().zip(new);
+        let first = pairs().position(|(old, new)| old != new).unwrap_or(old.len().min(new.len()));
+        let last = match old.len() == new.len() {
+            true => pairs().rposition(|(old, new)| old != new).map_or(first, |last| last + 1),
+            false => new.len(),
+        };
+        let row = new_rows.iter().position(|row| row.end() > first).unwrap_or(new_rows.len());
+        let same = old_rows.iter().zip(new_rows).take_while(|(old, new)| old == new).count();
+        let first = row.min(same);
+        let rest = old_rows.len().min(new_rows.len()) - first;
+        let ends = old_rows.iter().rev().zip(new_rows.iter().rev()).take(rest);
+        let tail = ends.take_while(|(old, new)| old == new && new.start() >= last).count();
+        Changed { first, tail }
+    }
+
+    pub fn show(&self, list: &ListState, count: usize) {
+        let kept = self.first..list.item_count() - self.tail;
+        match count - self.tail - self.first {
+            same if same == kept.len() => list.remeasure_items(kept),
+            other => list.splice(kept, other),
+        }
+    }
 }
 
 pub fn live_from(messages: &[Message], working: bool) -> usize {
@@ -725,29 +767,30 @@ impl Chat {
             waits
         });
         if *self.messages != messages || before != self.outgoing.len() {
-            self.messages = std::rc::Rc::new(messages);
+            let old = std::mem::replace(&mut self.messages, std::rc::Rc::new(messages));
             let replied = |message: &Message| message.role == Role::User && crate::idea_view::has_reply(&message.text);
             self.replies = (0..self.messages.len()).filter(|&at| replied(&self.messages[at])).collect();
             let mut rows = rows(&self.messages);
             let reacted = self.place(loaded);
             rows.retain(|row| !matches!(row, Row::Message(at) if self.placed.hidden.contains(at)));
             if self.list.as_ref().is_some_and(behind) && !self.entering.gliding() {
-                self.unseen += rows.len().saturating_sub(self.rows.len());
+                self.unseen += rows.iter().filter(|row| row.start() >= had).count();
             }
-            let row = rows.iter().position(|row| row.end() > first).unwrap_or(rows.len());
-            let changed = self
-                .rows
-                .iter()
-                .zip(&rows)
-                .position(|(old, new)| old != new)
-                .unwrap_or(self.rows.len().min(rows.len()));
+            let changed = Changed::between(&old, &self.messages, &self.rows, &rows);
             if loaded && rows.len() == self.rows.len() && (had + 1..=had + ARRIVING).contains(&self.messages.len()) {
                 for index in had..self.messages.len() {
                     self.entering.start(enter::Part::NewCall(index));
                 }
             }
             self.rows = rows;
-            self.relist(row.min(changed));
+            let quiet = before == self.outgoing.len() && self.listed_outgoing == before;
+            match &self.list {
+                Some(list) if quiet && changed.tail > 0 => {
+                    let tail = changed.tail + before;
+                    Changed { tail, ..changed }.show(list, self.rows.len() + before);
+                }
+                _ => self.relist(changed.first),
+            }
             self.remeasure(&reacted);
             if !loaded {
                 self.arrived = arrived;
@@ -6204,5 +6247,28 @@ mod tests {
         for plain in ["5 * 3 * 2", "my_file_name.rs", "__init__", "a ~~ b", "*", "x_"] {
             assert_eq!(marks(plain), (plain.to_string(), Vec::new()), "{plain}");
         }
+    }
+
+    #[test]
+    fn older_messages_come_in_above_without_moving_the_chat() {
+        let said = |index: usize| Message::new(Role::User, format!("Bed {index}"));
+        let known = |from: usize, total: usize| -> Vec<Message> {
+            (0..total).map(|index| if index < from { Message::missing() } else { said(index) }).collect()
+        };
+        let mut chat = Chat::default();
+        chat.relist(0);
+        chat.update(0, known(90, 100));
+        let list = chat.list.clone().unwrap();
+        assert_eq!((list.item_count(), list.logical_scroll_top().item_ix), (10, 10));
+        list.scroll_to(gpui::ListOffset { item_ix: 4, offset_in_item: px(3.0) });
+        chat.update(0, known(50, 100));
+        assert_eq!((list.item_count(), list.logical_scroll_top().item_ix, chat.unseen), (50, 44, 0));
+        chat.update(0, known(50, 101));
+        assert_eq!((list.item_count(), list.logical_scroll_top().item_ix, chat.unseen), (51, 44, 1));
+        let mut changed = known(50, 101);
+        changed[94] = said(7);
+        chat.update(0, changed);
+        let top = list.logical_scroll_top();
+        assert_eq!((list.item_count(), top.item_ix, top.offset_in_item), (51, 44, px(3.0)));
     }
 }

@@ -23,6 +23,7 @@ use crate::replies::Post;
 
 const PORT: u16 = 47100;
 const CHAT_PROTOCOL: u32 = 5;
+const RESTING: usize = 8;
 const SAVING: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(4);
 const DIALING: usize = 80;
@@ -65,6 +66,8 @@ pub struct Link {
     watched: HashMap<(Key, String), Sender<Feed>>,
     pub chats: HashMap<(Key, String), Chat>,
     chatting: HashSet<(Key, String)>,
+    resting: Vec<(Key, String)>,
+    recalling: HashSet<(Key, String)>,
     reading: HashSet<(Key, String)>,
     pub joining: bool,
     pub note: Option<String>,
@@ -113,6 +116,8 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         watched: HashMap::new(),
         chats: HashMap::new(),
         chatting: HashSet::new(),
+        resting: Vec::new(),
+        recalling: HashSet::new(),
         reading: HashSet::new(),
         joining: false,
         added: None,
@@ -308,6 +313,7 @@ impl Link {
         }
         self.drop_asks(*key);
         self.chatting.retain(|(watched, _)| watched != key);
+        self.chats.iter_mut().filter(|((watched, _), _)| watched == key).for_each(|(_, chat)| chat.unsynced());
         Some(online)
     }
 
@@ -539,18 +545,25 @@ impl Link {
         if self.chats.get(&place).is_some_and(|chat| !chat.messages.is_empty()) {
             return;
         }
+        if !self.recalling.insert(place.clone()) {
+            return;
+        }
         let read = cx.background_executor().spawn({
             let tab = place.1.clone();
             async move { kept::chat(&key, &tab) }
         });
         cx.spawn(async move |this, cx| {
-            let Some(chat) = read.await else { return };
+            let chat = read.await;
             let _ = this.update(cx, |link, cx| {
+                link.recalling.remove(&place);
                 let origin = link.origin(key, &place.1);
-                let shown = link.chats.entry(place).or_default();
-                if shown.messages.is_empty() {
+                let shown = link.chats.entry(place.clone()).or_default();
+                if let Some(chat) = chat.filter(|_| shown.messages.is_empty()) {
                     shown.apply(chat, origin);
                     cx.notify();
+                }
+                if link.reading.contains(&place) {
+                    link.read_chat(place.0, place.1);
                 }
             });
         })
@@ -583,12 +596,22 @@ impl Link {
     pub fn read_chat(&mut self, key: Key, tab: String) {
         let place = (key, tab);
         let Some(online) = self.online.get(&key) else { return };
-        if self.chatting.contains(&place) || !self.chat_capable(&key, &place.1) {
+        if self.chatting.contains(&place) || self.recalling.contains(&place) || !self.chat_capable(&key, &place.1) {
             return;
         }
-        let agent = self.chats.get(&place).and_then(|chat| chat.agent.clone());
-        online.outbox.send(&Message::ChatWatch { tab: place.1.clone(), agent });
+        let chat = self.chats.get(&place);
+        let agent = chat.and_then(|chat| chat.agent.clone());
+        let have = Some(chat.map(Chat::held).unwrap_or_default());
+        online.outbox.send(&Message::ChatWatch { tab: place.1.clone(), agent, from: None, have });
         self.chatting.insert(place);
+    }
+
+    pub fn read_older(&mut self, key: Key, tab: &str) {
+        let place = (key, tab.to_string());
+        let Some(online) = self.online.get(&key).filter(|_| self.chatting.contains(&place)) else { return };
+        if let Some(from) = self.chats.get_mut(&place).and_then(Chat::older) {
+            online.outbox.send(&Message::ChatWatch { tab: place.1, agent: None, from: Some(from), have: None });
+        }
     }
 
     pub fn tell_waiting(&mut self, key: Key, tab: &str) {
@@ -603,7 +626,7 @@ impl Link {
         if self.chatting.contains(&(key, tab.to_string()))
             && let Some(online) = self.online.get(&key)
         {
-            online.outbox.send(&Message::ChatWatch { tab: tab.to_string(), agent });
+            online.outbox.send(&Message::ChatWatch { tab: tab.to_string(), agent, from: None, have: None });
         }
     }
 
@@ -611,9 +634,20 @@ impl Link {
         if self.unsaved.remove(&(key, Some(tab.to_string()))) {
             self.keep_chat(key, tab, cx);
         }
-        self.watched.remove(&(key, tab.to_string()));
-        self.chats.remove(&(key, tab.to_string()));
-        self.chatting.remove(&(key, tab.to_string()));
+        let place = (key, tab.to_string());
+        self.watched.remove(&place);
+        self.chatting.remove(&place);
+        if let Some(chat) = self.chats.get_mut(&place) {
+            chat.rest();
+            self.resting.retain(|resting| *resting != place);
+            self.resting.push(place);
+        }
+        while self.resting.len() > RESTING {
+            let place = self.resting.remove(0);
+            if !self.watched.contains_key(&place) {
+                self.chats.remove(&place);
+            }
+        }
         if let Some(online) = self.online.get(&key) {
             if let Ok(mut routes) = online.routes.lock() {
                 routes.remove(tab);
@@ -840,7 +874,9 @@ impl Link {
                 if self.chatting.contains(&(key, tab.clone())) {
                     let origin = self.origin(key, &tab);
                     self.unsaved.insert((key, Some(tab.clone())));
-                    self.chats.entry((key, tab)).or_default().apply(chat, origin);
+                    let shown = self.chats.entry((key, tab)).or_default();
+                    shown.apply(*chat, origin);
+                    shown.sync();
                 }
             }
             Message::Response { id, response } => {
