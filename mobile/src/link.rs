@@ -382,7 +382,7 @@ impl Link {
                 stop.store(true, std::sync::atomic::Ordering::Release);
             }
             if let Some((_, sender)) = self.asks.remove(&id) {
-                let _ = sender.send(Response::Failed { reason: "The computer went offline.".into() });
+                let _ = sender.send(Response::Failed { reason: crate::transfers::LOST.into() });
             }
         }
     }
@@ -558,7 +558,7 @@ impl Link {
     }
 
     fn origin(&self, key: Key, tab: &str) -> Option<crate::viz_media::Origin> {
-        let remote = self.catalog(&key)?.tab(tab).filter(|tab| !tab.project.is_empty())?;
+        let remote = self.catalog(&key)?.tab(tab)?;
         Some(crate::viz_media::Origin {
             key,
             tab: tab.to_string(),

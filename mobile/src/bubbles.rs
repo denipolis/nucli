@@ -184,16 +184,7 @@ pub fn markdown(
                     count += 1;
                     let preview =
                         nucli_core::viz_view::render(visual, theme, id.to_string(), visual_scale.unwrap_or(1.), media);
-                    let source = text[start..end + line.len()].to_string();
-                    body = body.child(preview).child(
-                        div()
-                            .id(SharedString::from(format!("{id}-source")))
-                            .text_color(theme.accent)
-                            .child("Copy visualization source")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()))
-                            }),
-                    );
+                    body = body.child(preview);
                 } else {
                     if visual_scale.is_some() && nucli_core::viz::is_visual(opening) {
                         lines.insert(0, opening.to_string());

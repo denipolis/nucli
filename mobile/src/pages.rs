@@ -131,6 +131,11 @@ impl Home {
     }
 
     pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::File { key, project, path } = &screen
+            && self.opens_beside(*key, project, path, cx)
+        {
+            return;
+        }
         window.blur(cx);
         if let Screen::Device(key) = &screen {
             let manual = self.link.read(cx).device(key).map(|device| device.manual.join(", ")).unwrap_or_default();

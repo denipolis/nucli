@@ -410,7 +410,7 @@ impl Home {
                 link: &link_entity,
                 origin: item.and_then(|item| item.origin.clone()),
                 media: &chat.media,
-                accent: theme.accent,
+                theme: &theme,
             };
             let media = |video, path, caption, id| preview.render(video, path, caption, id);
             let waiting = reacting.get(&index).copied();
@@ -690,34 +690,6 @@ impl Home {
         self.talk.update(cx, |field, cx| field.set(left.text.clone(), cx));
         self.change_draft(|draft| *draft = left, cx);
         self.keep_draft(cx);
-    }
-
-    pub fn open_link(&mut self, key: Key, tab: &str, target: ChatLink, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(url) = target.url {
-            cx.open_url(&url);
-            return;
-        }
-        let link = self.link.read(cx);
-        let Some(online) = link.online.get(&key) else { return };
-        let Some(path) = target.path else {
-            let found =
-                online.catalog.tabs.iter().find(|item| item.id.starts_with(&target.token)).map(|item| item.id.clone());
-            if let Some(found) = found.filter(|_| !target.token.is_empty()) {
-                self.open(key, found, window, cx);
-            }
-            return;
-        };
-        let found = place(&online.catalog.projects, &path)
-            .or_else(|| {
-                let project = online.catalog.tab(tab).map(|tab| tab.project.clone()).unwrap_or_default();
-                let project = RemoteProject { path: project, ..Default::default() };
-                place(&[project], &path)
-            })
-            .or_else(|| upload(&path));
-        match found {
-            Some((project, path)) => self.go_line(key, project, path, target.line, window, cx),
-            None => self.say("This file is outside the shared projects."),
-        }
     }
 
     fn attach_menu(&mut self, key: Key, tab: &str, cx: &mut Context<Self>) {
