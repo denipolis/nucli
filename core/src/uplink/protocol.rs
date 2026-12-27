@@ -653,6 +653,7 @@ pub enum Message {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     History,
+    OwnHistory,
     SetKeepAwake {
         enabled: bool,
     },

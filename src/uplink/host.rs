@@ -424,10 +424,11 @@ impl Uplink {
             return;
         }
         match request {
-            Request::History => {
+            Request::History | Request::OwnHistory => {
+                let everywhere = request == Request::History;
                 let sources = history::sources(&settings::get(cx).agents);
                 let settings = settings::get(cx).clone();
-                let elsewhere = self.relayed_history(cx);
+                let elsewhere = if everywhere { self.relayed_history(cx) } else { Vec::new() };
                 cx.background_executor()
                     .spawn(async move {
                         let mut conversations: Vec<RemoteConversation> = history::all(&sources, HISTORY_LIMIT)

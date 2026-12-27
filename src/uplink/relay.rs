@@ -118,7 +118,7 @@ impl Uplink {
         match request {
             Request::Download { project, path } => {
                 let name = Path::new(&path.replace('\\', "/")).file_name().map(PathBuf::from).unwrap_or_default();
-                let target = passing().join(name);
+                let target = crate::handover::passing(&name.to_string_lossy());
                 let fetched = self.download(owner, &project, &path, target, cx);
                 cx.spawn(async move |_, cx| {
                     let file = fetched.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
@@ -130,15 +130,16 @@ impl Uplink {
                 .detach();
             }
             Request::Upload { project, folder, name, size } => {
-                let received = self.accept_file(from, id, name, size, cx);
+                let received = self.accept_at(from, id, crate::handover::passing(&name), name, size, cx);
                 cx.spawn(async move |this, cx| {
-                    let sent = match received.await {
-                        Ok(file) => {
-                            this.update(cx, |uplink, cx| uplink.upload(owner, &project, &folder, file, cx)).ok()
-                        }
+                    let file = match received.await {
+                        Ok(file) => file,
                         Err(reason) => return reply(&outbox, failed(reason)),
                     };
+                    let copy = file.clone();
+                    let sent = this.update(cx, |uplink, cx| uplink.upload(owner, &project, &folder, copy, cx)).ok();
                     reply(&outbox, passed(sent).await);
+                    crate::handover::done_with(&file);
                 })
                 .detach();
             }
@@ -164,10 +165,16 @@ impl Uplink {
         size: u64,
         cx: &mut Context<Self>,
     ) {
-        let received = self.accept_file(from, id, name, size, cx);
+        let received = self.accept_at(from, id, crate::handover::passing(&name), name, size, cx);
         cx.spawn(async move |this, cx| {
             let response = match received.await {
-                Ok(file) => passed(this.update(cx, |uplink, cx| uplink.attach(owner.0, &owner.1, file, cx)).ok()).await,
+                Ok(file) => {
+                    let copy = file.clone();
+                    let sent = this.update(cx, |uplink, cx| uplink.attach(owner.0, &owner.1, copy, cx)).ok();
+                    let response = passed(sent).await;
+                    crate::handover::done_with(&file);
+                    response
+                }
                 Err(reason) => failed(reason),
             };
             outbox.send(&Message::Response { id, response });
@@ -203,7 +210,7 @@ impl Uplink {
                 None => owners.push((key, vec![place::raw(&project.path)])),
             }
         }
-        owners.into_iter().map(|(key, projects)| (key, projects, self.ask(key, Request::History))).collect()
+        owners.into_iter().map(|(key, projects)| (key, projects, self.ask(key, Request::OwnHistory))).collect()
     }
 }
 
@@ -215,10 +222,6 @@ pub(super) fn conversations(owner: &Key, projects: &[String], response: Response
         .filter(|item| projects.contains(&item.project))
         .map(|item| RemoteConversation { id: there(&item.id), project: there(&item.project), ..item })
         .collect()
-}
-
-fn passing() -> PathBuf {
-    std::env::temp_dir().join("nucli-uplink").join(uuid::Uuid::new_v4().to_string())
 }
 
 async fn passed(sent: Option<futures::channel::oneshot::Receiver<Result<Response, String>>>) -> Response {
