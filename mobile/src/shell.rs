@@ -146,9 +146,12 @@ impl Home {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_color(if on { theme.on_accent } else { theme.muted })
-                    .when(on, |this| this.bg(theme.accent))
-                    .when(!on, |this| this.active(|style| style.bg(theme.hover)))
+                    .text_color(if on { theme.accent } else { theme.muted })
+                    .active(|style| style.bg(theme.hover))
+                    .when(on, |this| {
+                        let line = div().absolute().top(px(-7.0)).left_0().right_0().h(px(2.0)).bg(theme.accent);
+                        this.font_weight(FontWeight::BOLD).child(line)
+                    })
                     .child(div().text_size(ui::large()).line_height(rems(1.45)).child(glyph))
                     .child(div().text_size(ui::tiny()).line_height(rems(0.95)).child(label))
                     .when(count > 0, |this| {
