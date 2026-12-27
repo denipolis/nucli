@@ -38,14 +38,13 @@ fn folder(project: &Path, branch: &str) -> PathBuf {
     project.join(FOLDER).join(branch)
 }
 
-fn exclude(project: &Path) -> Result<(), String> {
+pub fn exclude(project: &Path, line: &str) -> Result<(), String> {
     let file = project.join(git::run_checked(project, &["rev-parse", "--git-path", "info/exclude"])?.trim());
-    let failed = |error: std::io::Error| format!("Could not hide {FOLDER} from git in {}: {error}", file.display());
+    let failed = |error: std::io::Error| format!("Could not hide {line} from git in {}: {error}", file.display());
     let text = match std::fs::read(&file) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
         read => read.unwrap_or_default(),
     };
-    let line = format!("/{FOLDER}/");
     if text.split(|byte| *byte == b'\n').any(|known| known.trim_ascii() == line.as_bytes()) {
         return Ok(());
     }
@@ -119,7 +118,7 @@ pub fn add(
             "\"{entry}\" of the files to copy leads out of the project (Settings › Git and worktrees): nothing was made."
         ));
     }
-    exclude(project)?;
+    exclude(project, &format!("/{FOLDER}/"))?;
     let taken = |name: &str| has_branch(project, &format!("{prefix}{name}")) || folder(project, name).exists();
     let name = if taken(name) { format!("{name}-{fallback}") } else { name.to_string() };
     let (path, branch) = (folder(project, &name), format!("{prefix}{name}"));

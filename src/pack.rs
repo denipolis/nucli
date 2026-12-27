@@ -9,7 +9,8 @@ const MANIFEST: &str = "task.json";
 const BUNDLE: &str = "work.bundle";
 const FILES: &str = "files";
 const FOLDER: &str = "folder.tar";
-pub const NOTES: &str = "handover.md";
+const NOTES: &str = "handover.md";
+pub const LEFT: &str = ".nucli-task.md";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -285,8 +286,13 @@ pub fn open(archive: &Path, folder: PathBuf) -> Result<Package, String> {
 }
 
 impl Package {
-    pub fn notes(&self) -> PathBuf {
+    fn notes(&self) -> PathBuf {
         self.folder.join(NOTES)
+    }
+
+    pub fn leave_notes(&self, folder: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(folder.join(LEFT));
+        std::fs::copy(self.notes(), folder.join(LEFT)).map(drop).map_err(|error| error.to_string())
     }
 
     fn bundle(&self) -> String {

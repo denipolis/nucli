@@ -1295,11 +1295,6 @@ fn start_new(caller: Option<&str>, wanted: NewTab, cx: &mut App) -> Result<Answe
         store::store(cx).read(cx).workspaces.iter().find(holds).map(|state| state.id.clone())
     });
     let tracked = tracked.or_else(|| idea.clone().filter(|_| ideas_at.is_some()));
-    let notes_file = crate::handover::shelf().join(format!("{id}.md"));
-    let prompt = match moved {
-        true => prompt.map(|prompt| prompt.replacen(crate::handover::NOTES, &notes_file.display().to_string(), 1)),
-        false => prompt,
-    };
     let prompt = match tracked {
         Some(tracked) => {
             let read = crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some();
@@ -1367,10 +1362,7 @@ fn start_new(caller: Option<&str>, wanted: NewTab, cx: &mut App) -> Result<Answe
         let Some(package) = package else { return Ok(done(start(None, cx))) };
         return Ok(later(
             async move |cx| {
-                let opened = move || {
-                    let package = open_package(&package)?;
-                    std::fs::copy(package.notes(), notes_file).map_err(|error| error.to_string())
-                };
+                let opened = move || open_package(&package)?.leave_notes(&project);
                 cx.background_executor().spawn(async move { opened() }).await?;
                 cx.update(|cx| start(None, cx))
             },
@@ -1395,9 +1387,7 @@ fn start_new(caller: Option<&str>, wanted: NewTab, cx: &mut App) -> Result<Answe
         };
         let made = match &unsuited {
             Some(_) => Ok(None),
-            None => prepare(project, name, fallback, options, env, package.map(|package| (package, notes_file)))
-                .await
-                .map(Some),
+            None => prepare(project, name, fallback, options, env, package).await.map(Some),
         };
         cx.update(|cx| {
             if let Some(place) = &place {
@@ -1504,7 +1494,7 @@ async fn prepare(
     fallback: String,
     options: WorktreeSettings,
     env: std::collections::BTreeMap<String, String>,
-    package: Option<(String, PathBuf)>,
+    package: Option<String>,
 ) -> Result<Made, String> {
     let (sender, receiver) = futures::channel::oneshot::channel();
     let making = crate::worktree::Making::start();
@@ -1521,14 +1511,16 @@ fn set_up(
     fallback: &str,
     options: &WorktreeSettings,
     env: &std::collections::BTreeMap<String, String>,
-    package: Option<(String, PathBuf)>,
+    package: Option<String>,
 ) -> Result<Made, String> {
-    let package = package.map(|(package, notes)| Ok::<_, String>((open_package(&package)?, notes))).transpose()?;
-    let start = package.as_ref().map(|(package, _)| package.bring(project)).transpose()?;
+    let package = package.map(|package| open_package(&package)).transpose()?;
+    let start = package.as_ref().map(|package| package.bring(project)).transpose()?;
     let made = crate::worktree::add(project, name, fallback, options, start.as_deref())?;
-    if let Some((package, notes)) = package {
-        let unfolded = package.unfold(&made.worktree.path);
-        let noted = unfolded.and_then(|_| std::fs::copy(package.notes(), notes).map_err(|error| error.to_string()));
+    if let Some(package) = package {
+        let folder = &made.worktree.path;
+        let noted = crate::worktree::exclude(project, &format!("/{}", crate::pack::LEFT))
+            .and_then(|_| package.unfold(folder))
+            .and_then(|_| package.leave_notes(folder));
         noted.map_err(|error| format!("{error}. {}", crate::worktree::undo(project, &made.worktree)))?;
     }
     let folder = &made.worktree.path;

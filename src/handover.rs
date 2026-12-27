@@ -17,12 +17,11 @@ use crate::{agents, messages, paths, settings};
 const LIMIT: u64 = 2000000000;
 const NOTES_HEAD: usize = 20000;
 const NOTES_TAIL: usize = 180000;
-const PATIENCE: Duration = Duration::from_secs(10);
-const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+const PATIENCE: Duration = Duration::from_secs(15);
+const AGAIN: Duration = Duration::from_secs(2);
 const PASSING: Duration = Duration::from_secs(24 * 3600);
 const COPY: &str = "Run `nucli copy <from> <to>`: at least one of them is <computer>:<path>.";
 const MOVE: &str = "Run `nucli move <tab> <computer>[/<project>] [<agent>]`.";
-pub const NOTES: &str = "{notes}";
 const ASIDE: &str = "The other computer did not answer.";
 
 pub fn shelf() -> PathBuf {
@@ -54,8 +53,6 @@ pub fn clean() {
         let path = entry.path();
         if path.is_dir() && path.file_name().is_some_and(|name| name != "standby") && old(&path, PASSING) {
             let _ = std::fs::remove_dir_all(&path);
-        } else if path.is_file() && old(&path, KEPT) {
-            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -145,7 +142,7 @@ fn repository(project: Option<PathBuf>, root: &str, open: Vec<PathBuf>) -> Resul
     Ok(json!({ "project": project, "tips": tips }))
 }
 
-fn notes_of(tab: &str, title: &str, task: Option<&str>, talked: &str) -> String {
+fn notes_of(tab: &str, title: &str, task: Option<&str>, talked: &str, before: Option<&str>) -> String {
     let cut = |text: &str| -> String {
         let letters: Vec<char> = text.chars().collect();
         if letters.len() <= NOTES_HEAD + NOTES_TAIL {
@@ -161,9 +158,11 @@ fn notes_of(tab: &str, title: &str, task: Option<&str>, talked: &str) -> String 
         lines.collect::<Vec<_>>().join("\n").trim_end().to_string()
     };
     let task = task.map(|task| format!("## Task\n\n{}\n\n", own(task))).unwrap_or_default();
+    let before = before.map(|before| format!("\n## Before it came to that computer\n\n{}\n", cut(before)));
     format!(
-        "# {title}\n\nThe notes of tab {tab}, for the agent that takes over.\n\n{task}## Conversation\n\n{}\n",
-        cut(&own(talked))
+        "# {title}\n\nThe notes of tab {tab}, for the agent that takes over.\n\n{task}## Conversation\n\n{}\n{}",
+        cut(&own(talked)),
+        before.unwrap_or_default()
     )
 }
 
@@ -213,12 +212,13 @@ fn root_of(folder: &Path) -> String {
 
 async fn halt(session: &gpui::Entity<crate::session::Session>, cx: &mut AsyncApp) -> Result<(), String> {
     let working = |cx: &mut AsyncApp| session.read_with(cx, |session, _| session.activity == Activity::Working);
-    if !working(cx) {
-        return Ok(());
-    }
-    session.update(cx, |session, _| session.terminal.write(b"\x1b"));
     let start = std::time::Instant::now();
+    let mut pressed: Option<std::time::Instant> = None;
     while working(cx) {
+        if pressed.is_none_or(|at| at.elapsed() > AGAIN) {
+            session.update(cx, |session, _| session.terminal.write(b"\x1b"));
+            pressed = Some(std::time::Instant::now());
+        }
         if start.elapsed() > PATIENCE {
             return Err(
                 "The agent is still working and did not stop. Move it once it finished, or interrupt it first.".into(),
@@ -281,7 +281,9 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
                 let run = move || {
                     let talked = transcript.map(|(path, format)| crate::control::told(&messages::read(&path, format)));
                     let talked = talked.filter(|text| !text.trim().is_empty()).unwrap_or(screen);
-                    let notes = notes_of(crate::control::short(&tab), &title, task.as_deref(), &talked);
+                    let before = std::fs::read_to_string(folder.join(pack::LEFT)).ok();
+                    let notes =
+                        notes_of(crate::control::short(&tab), &title, task.as_deref(), &talked, before.as_deref());
                     let out = passing("task.tar");
                     out.parent().map(std::fs::create_dir_all).transpose().map_err(|error| error.to_string())?;
                     let wanted = Wanted { folder, project, known, whole, copy, limit: limit.unwrap_or(LIMIT), unlike };
@@ -559,8 +561,9 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
             let title = manifest.title.clone();
             let fresh = uuid::Uuid::new_v4().to_string();
             let prompt = format!(
-                "You take over the task \"{title}\" from an agent on {}. All of its work is in your folder: its commits are on your branch and what it had not committed is uncommitted here. The task and the whole conversation are in {NOTES}: read that first, then go on where it stopped.",
-                names.0
+                "You take over the task \"{title}\" from an agent on {}. All of its work is in your folder: its commits are on your branch and what it had not committed is uncommitted here. The task and the whole conversation are in {} there: read that first, then go on where it stopped.",
+                names.0,
+                pack::LEFT
             );
             let tab = NewTab {
                 profile: agent,
@@ -610,4 +613,29 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
         },
         cx,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_keep_what_happened_on_every_computer_before() {
+        let task = "Rake\n\n[nucli] idea a is assigned to you. Report.";
+        let first = notes_of("a", "Rake", Some(task), "[user]\nRake", None);
+        assert!(first.contains("## Task\n\nRake\n\n## Conversation") && !first.contains("assigned"), "{first}");
+        let second = notes_of("b", "Rake", None, "[assistant]\nHalf done", Some(&first));
+        let third = notes_of("c", "Rake", None, "[assistant]\nDone", Some(&second));
+        let at = |text: &str| third.find(text).unwrap();
+        assert!(at("Done") < at("Half done") && at("Half done") < at("[user]\nRake"), "{third}");
+    }
+
+    #[test]
+    fn a_computer_and_a_path_are_told_apart() {
+        assert_eq!(elsewhere("studio:web/a.txt"), Some(("studio", "web/a.txt")));
+        assert_eq!(elsewhere("studio:"), Some(("studio", "")));
+        for own in ["C:\\work", "./a:b", "/a:b", "~/a:b", "notes.txt"] {
+            assert_eq!(elsewhere(own), None, "{own}");
+        }
+    }
 }
