@@ -38,7 +38,7 @@ pub struct Online {
     address: String,
     pub(crate) outbox: Outbox,
     routes: Routes,
-    pub catalog: Catalog,
+    pub catalog: Arc<Catalog>,
     pub hello: Hello,
     pub since: Instant,
     fresh: bool,
@@ -225,11 +225,11 @@ impl Link {
         }
     }
 
-    pub fn catalog(&self, key: &Key) -> Option<&Catalog> {
+    pub fn catalog(&self, key: &Key) -> Option<&Arc<Catalog>> {
         self.online.get(key).map(|online| &online.catalog).or_else(|| self.kept.get(key).map(|kept| &kept.catalog))
     }
 
-    pub fn catalogs(&self) -> impl Iterator<Item = (Key, &Catalog)> {
+    pub fn catalogs(&self) -> impl Iterator<Item = (Key, &Arc<Catalog>)> {
         let keys = self.devices.iter().filter_map(|device| device.public());
         keys.filter_map(|key| Some((key, self.catalog(&key)?)))
     }
@@ -288,7 +288,7 @@ impl Link {
     fn lose(&mut self, key: &Key, cx: &App) -> Option<Online> {
         let online = self.online.remove(key)?;
         if online.fresh {
-            let kept = Kept::new(online.catalog.clone(), now());
+            let kept = Kept::new(Arc::unwrap_or_clone(online.catalog.clone()), now());
             self.kept.insert(*key, kept.clone());
             self.unsaved.remove(&(*key, None));
             let key = *key;
@@ -306,8 +306,9 @@ impl Link {
                 Some(tab) => self.keep_chat(key, &tab, cx),
                 None => {
                     let Some(online) = self.online.get(&key) else { continue };
-                    let kept = Kept::new(online.catalog.clone(), now());
-                    cx.background_executor().spawn(async move { kept.save(&key) }).detach();
+                    let (catalog, at) = (online.catalog.clone(), now());
+                    let save = async move { Kept::new(Arc::unwrap_or_clone(catalog), at).save(&key) };
+                    cx.background_executor().spawn(save).detach();
                 }
             }
         }
@@ -759,7 +760,7 @@ impl Link {
             Message::Catalog(catalog) => {
                 if let Some(online) = self.online.get_mut(&key) {
                     online.since = Instant::now();
-                    let previous = std::mem::replace(&mut online.catalog, catalog);
+                    let previous = std::mem::replace(&mut online.catalog, Arc::new(catalog));
                     let fresh = std::mem::replace(&mut online.fresh, true);
                     self.unsaved.insert((key, None));
                     if crate::prefs::get(cx).notifications && (fresh || !crate::alerts::active()) {

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use nucli_core::session::Activity;
 use nucli_core::uplink::devices::write_private;
@@ -15,7 +16,7 @@ const CHATS: usize = 30;
 pub struct Kept {
     pub at: u64,
     pub control: bool,
-    pub catalog: Catalog,
+    pub catalog: Arc<Catalog>,
 }
 
 fn folder(key: &Key) -> PathBuf {
@@ -45,7 +46,7 @@ impl Kept {
             nucleus.starting = false;
             nucleus.tab.iter_mut().for_each(rest);
         }
-        Kept { at, control, catalog }
+        Kept { at, control, catalog: Arc::new(catalog) }
     }
 
     pub fn load(key: &Key) -> Option<Kept> {

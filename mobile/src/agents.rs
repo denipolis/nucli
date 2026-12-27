@@ -191,7 +191,7 @@ impl Home {
                 list = list.child(self.agent_row(key, catalog, tab, theme, cx));
             }
         }
-        let elsewhere: Vec<(Key, String, RemoteTab, Catalog)> = {
+        let elsewhere: Vec<(Key, String, RemoteTab)> = {
             let link = self.link.read(cx);
             link.online
                 .iter()
@@ -200,14 +200,14 @@ impl Home {
                     let waits = |tab: &&RemoteTab| matches!(group(tab), Group::Waiting | Group::Failed);
                     let tabs = online.catalog.tabs.iter().filter(|tab| tab.kind == Kind::Agent).filter(waits);
                     tabs.filter(move |tab| !(here && in_workspace(&online.catalog, tab, workspace)))
-                        .map(|tab| (*other, workspace_of(&online.catalog, tab), tab.clone(), online.catalog.clone()))
+                        .map(|tab| (*other, workspace_of(&online.catalog, tab), tab.clone()))
                 })
                 .collect()
         };
         if !elsewhere.is_empty() {
             list =
                 list.child(ui::group(icons::WINDOW, "In other workspaces", Some(elsewhere.len()), theme.orange, theme));
-            for (other, place, tab, _) in &elsewhere {
+            for (other, place, tab) in &elsewhere {
                 list = list.child(self.tab_row(*other, tab, place.clone(), theme, cx));
             }
         }

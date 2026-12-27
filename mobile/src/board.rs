@@ -346,8 +346,9 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let catalog = self.link.read(cx).catalog(&key).cloned().unwrap_or_default();
-        let nucleus = nucleus_of(&catalog, workspace).cloned().unwrap_or_default();
-        let ideas = nucleus.ideas.clone().unwrap_or_default();
+        let none = RemoteNucleus::default();
+        let nucleus = nucleus_of(&catalog, workspace).unwrap_or(&none);
+        let ideas = nucleus.ideas.as_deref().unwrap_or_default();
         let page = |header: Div, body: AnyElement| {
             div().flex_1().min_h_0().flex().flex_col().child(header).child(body).into_any_element()
         };

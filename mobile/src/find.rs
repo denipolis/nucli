@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, Context, Focusable, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
@@ -34,7 +36,7 @@ impl Home {
         let words: Vec<String> =
             self.find.read(cx).value().to_lowercase().split_whitespace().map(String::from).collect();
         let link = self.link.read(cx);
-        let computers: Vec<(Key, String, Catalog)> = link
+        let computers: Vec<(Key, String, Arc<Catalog>)> = link
             .devices
             .iter()
             .filter_map(|device| {
