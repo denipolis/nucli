@@ -402,7 +402,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
   - `nucli new ... -p <computer>[/<project>]`: starts an agent there.
   - `nucli open <computer>:<folder>`: adds a folder of that computer to this workspace as a project. The Nucleus only.
   - `nucli run <computer>[/<project>] '<command>'`: runs a command there in the login shell, in the project's folder or the home folder, and prints its output and how it ended.
-  - `nucli copy <from> <to>`: copies a file or a folder between computers. `<computer>:<path>` is a path there, any other path is on this computer; a relative path starts in the project or the home folder. A folder that exists is not overwritten.
+  - `nucli copy <from> <to>`: copies a file or a folder between computers. `<computer>:<path>` is a path there, any other path is on this computer; a relative path starts in the project or the home folder. A file that exists is replaced, a folder that exists is not. The copy has the name that was typed; a path without a name (`studio:`, `studio:~`) copies a folder, which keeps its name.
   - `nucli move <tab> <computer>[/<project>] [<agent>]`: hands the task of an agent over (see Uplink, Moving a task).
   - What takes longer than a minute goes on without the command, and a `[nucli]` line brings the result.
   - A computer that only watches is refused everything that changes something. A computer whose Nucli is older than 2.42 is named as such.

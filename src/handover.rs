@@ -81,6 +81,20 @@ fn look(path: &Path) -> Result<Value, String> {
     Ok(json!({ "path": path, "folder": meta.is_dir(), "name": name }))
 }
 
+fn last_part(path: &str) -> Option<&str> {
+    let part = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next();
+    part.filter(|part| valid_name(part) && *part != "~")
+}
+
+fn landing(asked: &str, found: &str, folder: bool) -> Result<String, String> {
+    match last_part(asked) {
+        Some(part) if part == found => Ok(part.into()),
+        Some(part) => Err(format!("{part} was asked for and {found} came back, so nothing was copied.")),
+        None if folder && valid_name(found) && !found.starts_with('.') => Ok(found.into()),
+        None => Err("Nothing was copied: name the file or folder to copy.".into()),
+    }
+}
+
 fn boxed(folder: &Path) -> Result<PathBuf, String> {
     let out = passing("folder.tar");
     out.parent().map(std::fs::create_dir_all).transpose().map_err(|error| error.to_string())?;
@@ -100,7 +114,8 @@ fn put_down(from: &Path, name: &str, folder: bool, target: &Path, into: bool) ->
         let stage = parent.join(format!(".nucli-{}", uuid::Uuid::new_v4().simple()));
         let moved = pack::extract(from, &stage).and_then(|_| {
             let inner = std::fs::read_dir(&stage).ok().and_then(|mut entries| entries.next()?.ok());
-            std::fs::rename(inner.ok_or("The folder is empty.")?.path(), &target).map_err(failed)
+            let inner = inner.filter(|inner| inner.file_type().is_ok_and(|kind| kind.is_dir()));
+            std::fs::rename(inner.ok_or("This is not a folder.")?.path(), &target).map_err(failed)
         });
         let _ = std::fs::remove_dir_all(&stage);
         moved?;
@@ -446,8 +461,10 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
         caller,
         "The copy still runs. A [nucli] line tells you when it is done. Do not start it again.",
         async move |cx| {
-            let found = at(source, Step::Look { path, base }, cx).await?;
-            let (path, name, folder) = (text(&found, "path"), text(&found, "name"), found["folder"] == true);
+            let found = at(source, Step::Look { path: path.clone(), base }, cx).await?;
+            let folder = found["folder"] == true;
+            let name = landing(&path, &text(&found, "name"), folder)?;
+            let path = text(&found, "path");
             let sent = match folder {
                 true => text(&json!({ "path": at(source, Step::Box { path: path.clone() }, cx).await? }), "path"),
                 false => path.clone(),
@@ -628,6 +645,18 @@ mod tests {
         let third = notes_of("c", "Rake", None, "[assistant]\nDone", Some(&second));
         let at = |text: &str| third.find(text).unwrap();
         assert!(at("Done") < at("Half done") && at("Half done") < at("[user]\nRake"), "{third}");
+    }
+
+    #[test]
+    fn a_copy_has_the_name_that_was_asked_for() {
+        for asked in ["web/notes.txt", "notes.txt", "~/notes.txt", "C:\\web\\notes.txt", "web/notes.txt/"] {
+            assert_eq!(landing(asked, "notes.txt", false).as_deref(), Ok("notes.txt"), "{asked}");
+            assert!(landing(asked, ".profile", false).is_err() && landing(asked, "other", true).is_err(), "{asked}");
+        }
+        for asked in ["", "~", "/", ".", "web/..", "~/"] {
+            assert_eq!(landing(asked, "web", true).as_deref(), Ok("web"), "{asked}");
+            assert!(landing(asked, "web", false).is_err() && landing(asked, ".config", true).is_err(), "{asked}");
+        }
     }
 
     #[test]
