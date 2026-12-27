@@ -36,7 +36,7 @@ pub enum NetEvent {
     DialFailed(Key, String),
     Paired { key: Key, hello: Hello, address: Option<String>, access: Access, invites: bool },
     PairingFailed { attempts: u32, ended: bool },
-    Approve { key: Key, hello: Hello, sas: String, answer: std::sync::mpsc::Sender<Option<Access>> },
+    Approve { key: Key, hello: Hello, sas: String, invites: bool, answer: std::sync::mpsc::Sender<Option<Access>> },
     Declined { key: Key, name: String },
     Confirm { name: String, sas: String },
     JoinFailed(String),
@@ -568,7 +568,7 @@ fn host_pairing(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
         }
     };
     drop(watchdog);
-    let Some(verdict) = ask(key, &hello, sas, reader, shared) else {
+    let Some(verdict) = ask(key, &hello, sas, reader, true, shared) else {
         if let Ok(mut pairing) = shared.pairing.lock()
             && let Some(current) = pairing.as_mut().filter(|current| current.code == code)
         {
@@ -593,12 +593,19 @@ fn host_request(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
     let sas = channel.sas.clone();
     let Ok((key, hello, reader, writer)) = exchange_hello(channel, &shared.hello()) else { return };
     drop(watchdog);
-    if let Some(verdict) = ask(key, &hello, sas, reader, shared) {
+    if let Some(verdict) = ask(key, &hello, sas, reader, false, shared) {
         settle(verdict, key, hello, writer, address, false, shared);
     }
 }
 
-fn ask(key: Key, hello: &Hello, sas: String, mut reader: wire::Reader, shared: &Shared) -> Option<Option<Access>> {
+fn ask(
+    key: Key,
+    hello: &Hello,
+    sas: String,
+    mut reader: wire::Reader,
+    invites: bool,
+    shared: &Shared,
+) -> Option<Option<Access>> {
     if shared.asking.swap(true, Ordering::AcqRel) {
         return None;
     }
@@ -608,7 +615,7 @@ fn ask(key: Key, hello: &Hello, sas: String, mut reader: wire::Reader, shared: &
         let _ = reader.read();
         let _ = withdrawn.send(None);
     });
-    shared.post(NetEvent::Approve { key, hello: hello.clone(), sas, answer });
+    shared.post(NetEvent::Approve { key, hello: hello.clone(), sas, invites, answer });
     let verdict = answered.recv_timeout(APPROVAL).ok().flatten();
     shared.asking.store(false, Ordering::Release);
     Some(verdict)

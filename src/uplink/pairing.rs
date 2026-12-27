@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::devices::{Access, Device};
-use super::network::{Role, phone};
+use super::network::{self, Role, phone};
 use super::protocol::Hello;
 use super::wire::Key;
 use super::{Uplink, invite, net};
@@ -35,10 +35,10 @@ pub struct Dialog {
 
 pub enum Step {
     Connect,
-    Asked { key: Key, name: String, sas: String, answer: Sender<Option<Access>> },
+    Asked { key: Key, name: String, sas: String, joins: bool, answer: Sender<Option<Access>> },
     Waiting { key: Option<Key>, name: String, sas: Option<String> },
     Permissions { key: Key, name: String },
-    Role { key: Key, name: String, os: String, role: Role },
+    Role { key: Key, name: String, os: String, role: Role, chosen: bool },
     Joining { name: String },
     Joined { name: String, role: Role },
 }
@@ -147,8 +147,8 @@ impl Uplink {
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(Step::Role { key, role, .. }) = self.dialog.as_ref().map(|dialog| &dialog.step) {
-            let (key, role) = (*key, *role);
+        if let Some(Step::Role { key, role, chosen, .. }) = self.dialog.as_ref().map(|dialog| &dialog.step) {
+            let (key, role) = (*key, if *chosen { *role } else { Role::Watcher });
             self.invite(&key, role, cx);
         }
         let Some(mut dialog) = self.dialog.take() else { return };
@@ -168,6 +168,13 @@ impl Uplink {
         }
         self.dialog_left = Some(dialog);
         cx.notify();
+    }
+
+    fn finish_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(Step::Role { chosen, .. }) = self.dialog.as_mut().map(|dialog| &mut dialog.step) {
+            *chosen = true;
+        }
+        self.close_dialog(cx);
     }
 
     fn set_step(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -268,6 +275,7 @@ impl Uplink {
         key: Key,
         hello: Hello,
         sas: String,
+        invites: bool,
         answer: Sender<Option<Access>>,
         cx: &mut Context<Self>,
     ) {
@@ -295,7 +303,9 @@ impl Uplink {
             return;
         };
         self.open_dialog(&workspace, false, cx);
-        self.set_step(Step::Asked { key, name: short(&hello.name), sas, answer }, cx);
+        let invites = network::invites(self.network.as_ref(), self.me(), std::env::consts::OS, &hello, invites);
+        let joins = !hello.sign.is_empty() && invites == Ok(false);
+        self.set_step(Step::Asked { key, name: short(&hello.name), sas, joins, answer }, cx);
         if let Some(handle) = window_of(&workspace, cx) {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -347,10 +357,12 @@ impl Uplink {
     }
 
     pub(super) fn dialog_role(&mut self, key: Key, name: String, os: &str, cx: &mut Context<Self>) {
-        let role = Role::choices(os)[0];
         match self.dialog.is_some() {
-            true => self.set_step(Step::Role { key, name, os: os.into(), role }, cx),
-            false => self.invite(&key, role, cx),
+            true => {
+                let role = Role::choices(os)[0];
+                self.set_step(Step::Role { key, name, os: os.into(), role, chosen: false }, cx)
+            }
+            false => self.invite(&key, Role::Watcher, cx),
         }
     }
 
@@ -376,8 +388,8 @@ impl Uplink {
 
     pub fn choose(&mut self, chosen: Role, cx: &mut Context<Self>) {
         let own = match self.dialog.as_mut().map(|dialog| &mut dialog.step) {
-            Some(Step::Role { role, .. }) => {
-                *role = chosen;
+            Some(Step::Role { role, chosen: made, .. }) => {
+                (*role, *made) = (chosen, true);
                 false
             }
             Some(Step::Joined { .. }) => true,
@@ -406,9 +418,9 @@ impl Uplink {
         let Some(dialog) = &self.dialog else { return };
         match (event.keystroke.key.as_str(), &dialog.step) {
             ("escape", Step::Asked { .. }) => self.deny(cx),
-            ("escape", _) | ("enter", Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. }) => {
-                self.close_dialog(cx)
-            }
+
+            ("escape", _) => self.close_dialog(cx),
+            ("enter", Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. }) => self.finish_dialog(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -570,7 +582,8 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
     body
 }
 
-fn asked(name: &str, sas: &str, theme: &Theme) -> Vec<AnyElement> {
+fn asked(name: &str, sas: &str, joins: bool, theme: &Theme) -> Vec<AnyElement> {
+    let after = format!("This computer then joins the network of {name}, and {name} chooses what it does there.");
     vec![
         heading(
             1,
@@ -580,7 +593,11 @@ fn asked(name: &str, sas: &str, theme: &Theme) -> Vec<AnyElement> {
         )
         .into_any_element(),
         number(Some(sas), theme).into_any_element(),
-        div().text_color(theme.faint).child("If the numbers are not the same, deny.").into_any_element(),
+        div()
+            .text_color(theme.faint)
+            .child("If the numbers are not the same, deny.")
+            .when(joins, |this| this.child(div().pt(px(8.0)).text_color(theme.text).child(after)))
+            .into_any_element(),
     ]
 }
 
@@ -639,7 +656,7 @@ fn role_steps(name: &str, os: &str, role: Role, theme: &Theme) -> Vec<AnyElement
         true => "A phone works on your computers. Nothing works on a phone.",
         false => "This counts for every computer of the network, not only for this one.",
     };
-    let later = "Change it any time in Settings › Uplink, where you also throw out a lost device.";
+    let later = "Without a choice (esc) it only watches. Change it any time in Settings › Uplink, where you also throw out a lost device.";
     vec![
         heading(2, title, about.into(), theme).into_any_element(),
         choices.into_any_element(),
@@ -758,7 +775,7 @@ fn actions(step: &Step, theme: &Theme) -> Div {
         Step::Joining { .. } => row.child(close(format!("{} close", icons::CLOSE))),
         Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. } => row.child(
             primary("pairing-done", format!("{} done", icons::CHECK), theme)
-                .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.close_dialog(cx))),
+                .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.finish_dialog(cx))),
         ),
     }
 }
@@ -779,7 +796,7 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<Any
     let theme = ui::theme(cx);
     let mut body = match &dialog.step {
         Step::Connect => connect(dialog, uplink, cx, &theme),
-        Step::Asked { name, sas, .. } => asked(name, sas, &theme),
+        Step::Asked { name, sas, joins, .. } => asked(name, sas, *joins, &theme),
         Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme),
         Step::Permissions { key, name } => permissions(*key, name, uplink.device(key), &theme),
         Step::Role { name, os, role, .. } => role_steps(name, os, *role, &theme),

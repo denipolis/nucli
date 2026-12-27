@@ -485,7 +485,7 @@ impl Uplink {
             NetEvent::Paired { key, hello, address, access, invites } => {
                 self.paired(key, hello, address, access, invites, cx)
             }
-            NetEvent::Approve { key, hello, sas, answer } => self.asked(key, hello, sas, answer, cx),
+            NetEvent::Approve { key, hello, sas, invites, answer } => self.asked(key, hello, sas, invites, answer, cx),
             NetEvent::Declined { key, name } => self.declined(key, name, cx),
             NetEvent::Confirm { name, sas } => self.confirmed(name, sas, cx),
             NetEvent::PairingFailed { attempts, ended } => self.pairing_failed(attempts, ended, cx),
