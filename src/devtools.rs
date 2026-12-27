@@ -57,6 +57,20 @@ fn uplink(line: &str, cx: &mut App) {
                 crate::uplink::sidebar::open_workspace(key, rest.to_string(), cx);
             }
         }
+        "ask" => {
+            let request = match serde_json::from_str(rest) {
+                Ok(request) => request,
+                Err(error) => return eprintln!("ANSWER bad request: {error}"),
+            };
+            let Some(key) = uplink.links.keys().next().copied() else { return eprintln!("ANSWER offline") };
+            let answer = uplink.ask(key, request);
+            cx.background_executor()
+                .spawn(async move {
+                    let answer = answer.await.map(|answer| serde_json::to_string(&answer).unwrap_or_default());
+                    eprintln!("ANSWER {}", answer.unwrap_or_else(|_| "none".into()));
+                })
+                .detach();
+        }
         "open" => {
             let first = uplink.links.iter().find_map(|(key, link)| {
                 let tab = link.catalog.as_ref()?.tabs.iter().find(|tab| rest.is_empty() || tab.title.contains(rest))?;
