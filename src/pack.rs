@@ -86,9 +86,19 @@ fn snapshot(dir: &Path, head: &str) -> Result<String, String> {
     Ok(made.trim().to_string())
 }
 
+fn changed(dir: &Path) -> Result<u64, String> {
+    let names = checked(dir, &["ls-files", "-z", "-o", "-m", "--exclude-standard"])?;
+    let sizes = names.split('\0').filter(|name| !name.is_empty()).map(|name| dir.join(name).symlink_metadata());
+    Ok(sizes.flatten().map(|meta| meta.len()).sum())
+}
+
 fn bundle(wanted: &Wanted, out: &Path, id: &str) -> Result<Option<Work>, String> {
     let (dir, project) = (&wanted.folder, &wanted.project);
     let head = checked(dir, &["rev-parse", "--verify", "HEAD"])?;
+    let bytes = changed(dir)?;
+    if bytes > wanted.limit {
+        return Err(too_large(bytes, wanted.limit));
+    }
     let tree = snapshot(dir, &head)?;
     if wanted.unlike.as_ref() == Some(&tree) {
         return Ok(None);
@@ -101,7 +111,7 @@ fn bundle(wanted: &Wanted, out: &Path, id: &str) -> Result<Option<Work>, String>
     let known: Vec<&String> = wanted
         .known
         .iter()
-        .filter(|_| !wanted.whole)
+        .filter(|known| !wanted.whole && commit(known))
         .filter(|commit| git::run(dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_some())
         .collect();
     let path = out.join(BUNDLE).to_string_lossy().into_owned();
@@ -255,6 +265,9 @@ fn commit(text: &str) -> bool {
 pub fn open(archive: &Path, folder: PathBuf) -> Result<Package, String> {
     let package = Package { folder: folder.clone(), manifest: Manifest::default() };
     extract(archive, &folder)?;
+    if [MANIFEST, BUNDLE, FILES, FOLDER, NOTES].iter().any(|name| folder.join(name).is_symlink()) {
+        return Err("The package of this work is damaged.".into());
+    }
     let text = std::fs::read_to_string(folder.join(MANIFEST)).map_err(|_| "This is not the work of an agent.")?;
     let manifest: Manifest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     let fine = manifest.work.as_ref().is_none_or(|work| {
@@ -291,6 +304,9 @@ impl Package {
                 let moved = extract(&self.folder.join(FOLDER), &stage).and_then(|_| {
                     let inner = std::fs::read_dir(&stage).ok().and_then(|mut entries| entries.next()?.ok());
                     let inner = inner.ok_or("The folder of this work is empty.")?;
+                    let git = inner.path().join(".git");
+                    let removed = if git.is_dir() { std::fs::remove_dir_all(&git) } else { Ok(()) };
+                    removed.map_err(|error| error.to_string())?;
                     std::fs::rename(inner.path(), &folder).map_err(|error| error.to_string())
                 });
                 let _ = std::fs::remove_dir_all(&stage);
@@ -360,8 +376,12 @@ impl Package {
             let _ = git::run(folder, &["update-ref", "-d", name]);
         }
         let mut brought = 0;
+        let files = std::fs::canonicalize(self.folder.join(FILES)).unwrap_or_default();
         for file in &self.manifest.files {
-            let (source, target) = (self.folder.join(FILES).join(file), folder.join(file));
+            let (source, target) = (files.join(file), folder.join(file));
+            if std::fs::canonicalize(&source).ok().as_ref() != Some(&source) {
+                continue;
+            }
             let linked = |part: &Path| !part.as_os_str().is_empty() && folder.join(part).is_symlink();
             if !source.symlink_metadata().is_ok_and(|meta| meta.is_file()) || Path::new(file).ancestors().any(linked) {
                 continue;
@@ -527,12 +547,60 @@ mod tests {
         let folder = place.at("notes");
         std::fs::create_dir_all(folder.join("deep")).unwrap();
         write(&folder, "deep/plan.md", "Plan\n");
+        git(&folder, &["init", "-q"]);
         let manifest = Manifest { name: "notes".into(), ..Default::default() };
         make(&wanted(&folder, &folder, Vec::new()), manifest, "", &out).unwrap().unwrap();
         let there = open(&out, place.fresh()).unwrap().settle(&place.0).unwrap();
         assert_eq!((there.clone(), read(&there, "deep/plan.md").as_deref()), (place.at("notes copy"), Some("Plan\n")));
+        assert!(!there.join(".git").exists() && folder.join(".git").exists());
         let small = Wanted { limit: 2, ..wanted(&folder, &folder, Vec::new()) };
         assert!(make(&small, Manifest::default(), "", &out).unwrap_err().contains("larger"));
+    }
+
+    #[test]
+    fn large_work_is_refused_before_git_stores_it() {
+        let place = Place::new();
+        let (project, tree) = worked(&place);
+        write(&tree, "film.mp4", &"x".repeat(3000));
+        let stored = || git(&project, &["count-objects"]);
+        let before = stored();
+        let small = Wanted { limit: 2000, ..wanted(&project, &tree, Vec::new()) };
+        assert!(make(&small, Manifest::default(), "", &place.at("task.tar")).unwrap_err().contains("larger"));
+        assert_eq!(stored(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_with_links_reads_nothing_of_this_computer() {
+        use std::os::unix::fs::symlink;
+        let place = Place::new();
+        let (project, tree) = worked(&place);
+        write(&place.0, "secret", "KEY=2\n");
+        let out = place.at("task.tar");
+        let made = make(&wanted(&project, &tree, Vec::new()), Manifest::default(), "", &out).unwrap().unwrap();
+        let forged = |change: &dyn Fn(&Path)| {
+            let stage = place.fresh();
+            extract(&out, &stage).unwrap();
+            change(&stage);
+            let bad = place.at("bad.tar");
+            tar(&["-cf".as_ref(), bad.as_ref(), "-C".as_ref(), stage.as_ref(), ".".as_ref()]).unwrap();
+            open(&bad, place.fresh())
+        };
+        assert!(
+            forged(&|stage| {
+                std::fs::remove_file(stage.join(NOTES)).unwrap();
+                symlink(place.at("secret"), stage.join(NOTES)).unwrap();
+            })
+            .is_err()
+        );
+        let package = forged(&|stage| {
+            std::fs::remove_file(stage.join(FILES).join(".env")).unwrap();
+            symlink(place.at("secret"), stage.join(FILES).join(".env")).unwrap();
+        })
+        .unwrap();
+        let there = place.at("linked");
+        git(&project, &["worktree", "add", "-q", "--detach", &there.to_string_lossy(), &made.work.unwrap().head]);
+        assert_eq!((package.unfold(&there).unwrap(), read(&there, ".env")), (0, None));
     }
 
     #[test]
