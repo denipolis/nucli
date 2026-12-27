@@ -2,13 +2,16 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use futures::channel::oneshot;
-use gpui::Context;
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use gpui::{Context, Task};
 use nucli_core::uplink::protocol::{Message, Request, Response};
 use nucli_core::uplink::transfer::{self, Piece};
 use nucli_core::uplink::wire::Key;
 
 use crate::link::Link;
+
+pub const LOST: &str = "The computer is offline.";
 
 pub struct Transfer {
     pub name: String,
@@ -24,7 +27,7 @@ impl Link {
         key: Key,
         request: Request,
     ) -> Result<(u64, nucli_core::uplink::net::Outbox, oneshot::Receiver<Response>), String> {
-        let outbox = self.online.get(&key).map(|online| online.outbox.clone()).ok_or("The computer is offline.")?;
+        let outbox = self.online.get(&key).map(|online| online.outbox.clone()).ok_or(LOST)?;
         self.next_ask += 1;
         let id = self.next_ask;
         let (sender, receiver) = oneshot::channel();
@@ -98,7 +101,7 @@ impl Link {
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
         let (target, limit) = target;
         let (sink, finished) = transfer::receive(target, false, limit, cx.background_executor());
-        let request = Request::Download { project: project.to_string(), path: path.to_string() };
+        let request = Request::Download { project: project.to_string(), path: path.to_string(), part: None };
         match self.raw(key, request) {
             Ok((id, _, answered)) => {
                 self.sinks.insert(id, sink);
@@ -147,6 +150,35 @@ impl Link {
         received
     }
 
+    pub fn part(
+        &mut self,
+        key: Key,
+        project: &str,
+        path: &str,
+        part: (u64, u64),
+        cx: &Context<Self>,
+    ) -> Task<Result<Vec<u8>, String>> {
+        let request = Request::Download { project: project.to_string(), path: path.to_string(), part: Some(part) };
+        let (id, _, answered) = match self.raw(key, request) {
+            Ok(asked) => asked,
+            Err(reason) => return Task::ready(Err(reason)),
+        };
+        let (sink, mut pieces) = mpsc::unbounded();
+        self.sinks.insert(id, sink);
+        cx.background_executor().spawn(async move {
+            let mut bytes = Vec::new();
+            while let Some(Piece::Data(data)) = pieces.next().await {
+                bytes.extend(data);
+            }
+            match answered.await {
+                Ok(Response::Done) if bytes.len() as u64 == part.1 => Ok(bytes),
+                Ok(Response::Done) => Err("The file changed on the computer.".into()),
+                Ok(Response::Failed { reason }) => Err(reason),
+                _ => Err(LOST.into()),
+            }
+        })
+    }
+
     pub fn upload(
         &mut self,
         key: Key,
@@ -191,7 +223,7 @@ impl Link {
                 self.transfers.insert(id, Transfer { name, upload: true, size, done: 0, limit: u64::MAX });
                 let executor = cx.background_executor().clone();
                 let sending = cx.background_executor().spawn(async move {
-                    if transfer::send(&outbox, id, &file, &stop, &executor).await.is_ok() {
+                    if transfer::send(&outbox, id, &file, transfer::WHOLE, &stop, &executor).await.is_ok() {
                         outbox.after_chunks(&Message::Sent { id });
                     }
                 });

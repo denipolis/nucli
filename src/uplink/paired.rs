@@ -29,6 +29,8 @@ enum Heard {
     Typed(String, String),
     Asked(Request),
     Answered(Response),
+    Sending(u64),
+    Piece(Vec<u8>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,15 +77,25 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
         let mode = wire::read_preamble(&mut stream).unwrap();
         assert!(mode == Mode::Session);
         let (mut reader, mut writer) = wire::accept(stream, &identity, mode, |_| true).unwrap().split().unwrap();
-        let mut write = |message: Message| writer.write(&protocol::message(&message)).unwrap();
-        write(Message::Hello(Hello { name: "shed".into(), protocol: PROTOCOL, ..Default::default() }));
+        let mut send = |frame: Vec<u8>| writer.write(&frame).unwrap();
+        send(protocol::message(&Message::Hello(Hello {
+            name: "shed".into(),
+            protocol: PROTOCOL,
+            ..Default::default()
+        })));
         let mut files: HashMap<u64, (String, Vec<u8>)> = HashMap::new();
         while let Ok(bytes) = reader.read() {
             match protocol::decode(&bytes) {
                 Some(Frame::Input(tab, data)) => {
                     let _ = tell.send(Heard::Typed(tab, String::from_utf8(data).unwrap()));
                 }
-                Some(Frame::Chunk(id, data)) => files.get_mut(&id).unwrap().1.extend(data),
+                Some(Frame::Chunk(id, data)) => match files.get_mut(&id) {
+                    Some(file) => file.1.extend(data),
+                    None => drop(tell.send(Heard::Piece(data))),
+                },
+                Some(Frame::Message(Message::Sending { size, .. })) => {
+                    let _ = tell.send(Heard::Sending(size));
+                }
                 Some(Frame::Message(Message::Request { id, request: Request::Attach { name, .. } })) => {
                     files.insert(id, (name, Vec::new()));
                 }
@@ -93,7 +105,7 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         true => Response::Failed { reason: "The disk is full.".into() },
                         false => Response::Attached { text: format!("'/there/{name}'") },
                     };
-                    write(Message::Response { id, response });
+                    send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::File(name, data));
                 }
                 Some(Frame::Message(Message::Request { id, request: Request::Nucleus { workspace, action } })) => {
@@ -105,18 +117,22 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         Refuses::Restart => Response::Failed { reason: "It has no agent.".into() },
                         _ => Response::Done,
                     };
-                    write(Message::Response { id, response });
+                    send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::Prompt(prompt));
                 }
                 Some(Frame::Message(Message::Request { id, request })) => {
                     let response = match &request {
                         Request::Post { .. } => Response::Done,
+                        Request::Download { part: Some((from, count)), .. } => {
+                            send(protocol::chunk(id, &vec![*from as u8; *count as usize]));
+                            Response::Done
+                        }
                         Request::Step { step: Step::Look { .. } } => Response::Answer {
                             value: json!({ "path": "/there/a", "name": ".profile", "folder": false }),
                         },
                         _ => Response::Answer { value: "no project".into() },
                     };
-                    write(Message::Response { id, response });
+                    send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::Asked(request));
                 }
                 Some(Frame::Message(Message::Response { response, .. })) => {
@@ -1051,6 +1067,56 @@ fn a_project_of_a_third_computer_comes_and_goes_without_closing_there(cx: &mut T
     let close = Request::Act { project: path.to_string_lossy().into_owned(), action: Action::CloseProject };
     assert_eq!(ask(close, cx), []);
     assert!(pair.heard.try_iter().all(|heard| matches!(heard, Heard::Answered(_))));
+}
+
+#[gpui::test]
+fn a_phone_gets_the_part_of_a_video_it_asks_for(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    let film: Vec<u8> = (0..700000u32).map(|index| (index % 251) as u8).collect();
+    let path = pair.folder.join("long tour.mp4");
+    std::fs::write(&path, &film).unwrap();
+    let project = pair.folder.to_string_lossy().into_owned();
+    pair.uplink.update(cx, |uplink, _| {
+        uplink.roster.devices.push(Device { key: wire::encode_key(&pair.key), ..Default::default() });
+    });
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            store.workspaces[0].projects.push(store::Project::new(pair.folder.clone()));
+        });
+    });
+    let shed = super::place::path(&pair.key, "/there");
+    let mut ask = |project: &str, path: &str, part: Option<(u64, u64)>, cx: &mut TestAppContext| {
+        let request = Request::Download { project: project.into(), path: path.into(), part };
+        pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+        let (mut size, mut bytes) = (0, Vec::new());
+        wait("answer", || {
+            pair.pump(cx);
+            match pair.heard.try_recv().ok()? {
+                Heard::Sending(count) => size = count,
+                Heard::Piece(data) => bytes.extend(data),
+                Heard::Answered(response) => return Some((response, size, std::mem::take(&mut bytes))),
+                _ => {}
+            }
+            None
+        })
+    };
+    let part = |from: usize, count: usize| (Response::Done, count as u64, film[from..from + count].to_vec());
+    let outside = path.to_string_lossy().into_owned();
+    for (project, path) in [(project.as_str(), "long tour.mp4"), ("", outside.as_str())] {
+        assert_eq!(ask(project, path, Some((0, 2)), cx), part(0, 2));
+        assert_eq!(ask(project, path, Some((300001, 300000)), cx), part(300001, 300000));
+        assert_eq!(ask(project, path, Some((699990, 100)), cx), part(699990, 10));
+        assert_eq!(ask(project, path, None, cx), part(0, film.len()));
+    }
+    let gone = ask("", &format!("{outside}.gone"), Some((0, 2)), cx).0;
+    assert!(matches!(gone, Response::Failed { .. }));
+
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| store.workspaces[0].projects.push(store::Project::new(shed.clone())));
+    });
+    let relayed = ask(&shed.to_string_lossy(), "tour.mp4", Some((7, 5)), cx);
+    assert_eq!(relayed, (Response::Done, 5, vec![7; 5]));
 }
 
 #[gpui::test]

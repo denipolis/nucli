@@ -9,7 +9,8 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
+pub const PART_PROTOCOL: u32 = 11;
 pub const NETWORK_PROTOCOL: u32 = 10;
 pub const SAME_PROTOCOL: u32 = 9;
 
@@ -717,6 +718,8 @@ pub enum Request {
     Download {
         project: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<(u64, u64)>,
     },
     Upload {
         project: String,

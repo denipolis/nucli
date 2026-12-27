@@ -83,7 +83,13 @@ pub fn tree(root: &Path) -> Vec<String> {
     files
 }
 
-pub fn serve(outbox: Outbox, id: u64, find: impl FnOnce() -> Option<PathBuf> + Send + 'static, cx: &mut App) {
+pub fn serve(
+    outbox: Outbox,
+    id: u64,
+    find: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    part: Option<(u64, u64)>,
+    cx: &mut App,
+) {
     let executor = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {
@@ -91,9 +97,10 @@ pub fn serve(outbox: Outbox, id: u64, find: impl FnOnce() -> Option<PathBuf> + S
                 reply(&outbox, id, failed("This file was not found."));
                 return;
             };
-            let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            let part = part.unwrap_or(transfer::WHOLE);
+            let size = file.metadata().map_or(0, |metadata| metadata.len()).saturating_sub(part.0).min(part.1);
             outbox.send(&Message::Sending { id, size });
-            let response = match transfer::send(&outbox, id, &file, &AtomicBool::new(false), &executor).await {
+            let response = match transfer::send(&outbox, id, &file, part, &AtomicBool::new(false), &executor).await {
                 Ok(()) => Response::Done,
                 Err(reason) => failed(reason),
             };
@@ -289,7 +296,12 @@ impl Uplink {
         target: (PathBuf, u64),
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<PathBuf, String>> {
-        self.fetch(key, Request::Download { project: project.to_string(), path: path.to_string() }, target, cx)
+        self.fetch(
+            key,
+            Request::Download { project: project.to_string(), path: path.to_string(), part: None },
+            target,
+            cx,
+        )
     }
 
     pub fn fetch(
@@ -387,7 +399,7 @@ impl Uplink {
                 let executor = cx.background_executor().clone();
                 cx.background_executor()
                     .spawn(async move {
-                        if transfer::send(&outbox, id, &file, &stop, &executor).await.is_ok() {
+                        if transfer::send(&outbox, id, &file, transfer::WHOLE, &stop, &executor).await.is_ok() {
                             outbox.after_chunks(&Message::Sent { id });
                         }
                         let outcome = match answered.await {

@@ -405,8 +405,8 @@ impl Uplink {
         if project_of(&request) == Some("") {
             if !control || !shares_something(cx) {
                 reply(&outbox, failed(super::files::OUTSIDE));
-            } else if let Request::Download { path, .. } = request {
-                super::transfers::serve(outbox, id, move || any_file(&path), cx);
+            } else if let Request::Download { path, part, .. } = request {
+                super::transfers::serve(outbox, id, move || any_file(&path), part, cx);
             } else {
                 cx.background_executor().spawn(async move { reply(&outbox, answer_any_file(request)) }).detach();
             }
@@ -429,8 +429,8 @@ impl Uplink {
                 act::act(outbox, id, root, source, action, cx);
                 return;
             }
-            if let Request::Download { path, .. } = request {
-                super::transfers::serve(outbox, id, move || resolved(&root, &path), cx);
+            if let Request::Download { path, part, .. } = request {
+                super::transfers::serve(outbox, id, move || resolved(&root, &path), part, cx);
                 return;
             }
             if let Request::Upload { .. } = request {
@@ -512,7 +512,7 @@ impl Uplink {
                 })
                 .detach();
             }
-            Request::Fetch { path } => super::transfers::serve(outbox, id, move || Some(PathBuf::from(path)), cx),
+            Request::Fetch { path } => super::transfers::serve(outbox, id, move || Some(PathBuf::from(path)), None, cx),
             Request::Put { name, size } => {
                 let received = self.accept_at(key, id, crate::handover::passing(&name), name, size, cx);
                 cx.background_executor()

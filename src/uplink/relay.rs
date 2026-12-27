@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Context};
 
 use super::net::Outbox;
-use super::protocol::{Action, Message, RemoteConversation, Request, Response};
+use super::protocol::{Action, Message, PART_PROTOCOL, RemoteConversation, Request, Response};
 use super::wire::Key;
 use super::{Uplink, place, transfers};
 use crate::store;
@@ -32,7 +32,7 @@ fn project_mut(request: &mut Request) -> Option<&mut String> {
 
 fn single(request: &mut Request) -> Option<&mut String> {
     match request {
-        Request::File { project, path } | Request::Download { project, path } if project.is_empty() => Some(path),
+        Request::File { project, path } | Request::Download { project, path, .. } if project.is_empty() => Some(path),
         _ => None,
     }
 }
@@ -119,14 +119,18 @@ impl Uplink {
             return reply(&outbox, failed("This project is not shared."));
         }
         match request {
-            Request::Download { project, path } => {
+            Request::Download { part: Some(_), .. } if self.protocol(&owner) < PART_PROTOCOL => {
+                reply(&outbox, failed("Update Nucli on the computer that has this file."));
+            }
+            Request::Download { project, path, part } => {
                 let name = Path::new(&path.replace('\\', "/")).file_name().map(PathBuf::from).unwrap_or_default();
                 let target = crate::handover::passing(&name.to_string_lossy());
-                let fetched = self.download(owner, &project, &path, target, cx);
+                let request = Request::Download { project, path, part };
+                let fetched = self.fetch(owner, request, (target, u64::MAX), cx);
                 cx.spawn(async move |_, cx| {
                     let file = fetched.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
                     cx.update(|cx| match file {
-                        Ok(file) => transfers::serve(outbox, id, move || Some(file), cx),
+                        Ok(file) => transfers::serve(outbox, id, move || Some(file), None, cx),
                         Err(reason) => reply(&outbox, failed(reason)),
                     });
                 })

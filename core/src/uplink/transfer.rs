@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +11,7 @@ use gpui::BackgroundExecutor;
 use super::net::Outbox;
 
 pub const PIECE: usize = 262144;
+pub const WHOLE: (u64, u64) = (0, u64::MAX);
 const WAIT: Duration = Duration::from_millis(10);
 
 pub enum Piece {
@@ -41,10 +42,13 @@ pub async fn send(
     outbox: &Outbox,
     id: u64,
     path: &Path,
+    (from, count): (u64, u64),
     stop: &AtomicBool,
     executor: &BackgroundExecutor,
 ) -> Result<(), String> {
     let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    file.seek(SeekFrom::Start(from)).map_err(|error| error.to_string())?;
+    let mut file = file.take(count);
     let mut buffer = vec![0u8; PIECE];
     loop {
         while outbox.backed_up() && !outbox.is_closed() && !stop.load(Ordering::Acquire) {
