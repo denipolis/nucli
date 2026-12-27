@@ -14,6 +14,7 @@ use nucli_core::uplink::wire::Key;
 
 use crate::agents::{Group, glyph, group, status};
 use crate::home::{Home, Screen};
+use crate::link::State;
 use crate::nucleus::{Card, nucleus_of};
 use crate::{haptic, ui};
 
@@ -59,11 +60,12 @@ impl Stage {
         }
     }
 
-    fn look(self, theme: &Theme) -> (&'static str, &'static str, Hsla) {
+    fn look(self, live: bool, theme: &Theme) -> (&'static str, &'static str, Hsla) {
         match self {
             Stage::NeedsYou => (icons::QUESTION, "Needs you", theme.orange),
             Stage::Review => (icons::EYE, "Review", theme.cyan),
-            Stage::Working => (spinner::MARK, "Working", theme.accent),
+            Stage::Working if live => (spinner::MARK, "Working", theme.accent),
+            Stage::Working => (icons::CLOCK, "Was working", theme.muted),
             Stage::Todo => ("", "To do", theme.muted),
             Stage::Done => (icons::CHECK, "Done", theme.green),
         }
@@ -219,13 +221,14 @@ impl Home {
                 list = list.child(div().px(px(12.0)).pt(px(12.0)).child(review));
             }
         }
+        let live = self.link.read(cx).state(&key) != State::Offline;
         for stage in [Stage::NeedsYou, Stage::Review, Stage::Working, Stage::Todo, Stage::Done] {
             let found: Vec<_> = tasks.iter().filter(|(own, ..)| *own == stage && stage.lane() == self.lane).collect();
             if found.is_empty() {
                 continue;
             }
             if self.lane == Lane::Now {
-                let (glyph, title, color) = stage.look(theme);
+                let (glyph, title, color) = stage.look(live, theme);
                 list = list.child(ui::group(glyph, title, Some(found.len()), color, theme).border_b_0());
             } else {
                 list = list.child(div().h(px(12.0)));
@@ -266,7 +269,8 @@ impl Home {
             let next = steps.next.as_ref().map(|next| format!(" · next: {next}")).unwrap_or_default();
             format!("{} of {} steps{next}", steps.done, steps.total)
         });
-        let (glyph, _, tint) = stage.look(theme);
+        let live = self.link.read(cx).state(&key) != State::Offline;
+        let (glyph, _, tint) = stage.look(live, theme);
         let screen = Screen::Idea { key, workspace: workspace.to_string(), idea: root.id.clone() };
         div().px(px(12.0)).pb(px(10.0)).child(
             ui::focusable(SharedString::from(format!("task:{}", root.id)), theme)
@@ -328,7 +332,7 @@ impl Home {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let catalog = self.link.read(cx).online.get(&key).map(|online| online.catalog.clone()).unwrap_or_default();
+        let catalog = self.link.read(cx).catalog(&key).cloned().unwrap_or_default();
         let nucleus = nucleus_of(&catalog, workspace).cloned().unwrap_or_default();
         let ideas = nucleus.ideas.clone().unwrap_or_default();
         let page = |header: Div, body: AnyElement| {
@@ -342,7 +346,8 @@ impl Home {
         let tabs = workers(&catalog, &family);
         let groups: Vec<Group> = tabs.iter().map(|tab| group(tab)).collect();
         let stage = stage(&family, &groups);
-        let (glyph, word, color) = stage.look(theme);
+        let live = self.link.read(cx).state(&key) != State::Offline;
+        let (glyph, word, color) = stage.look(live, theme);
         let card = self.card(key, workspace, &catalog, &nucleus, cx);
         let header = self.back_bar("Task", theme, cx).child(
             div()

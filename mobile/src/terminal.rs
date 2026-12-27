@@ -10,6 +10,7 @@ use nucli_core::uplink::wire::Key;
 
 use crate::agents::{glyph, project_name, status};
 use crate::home::Home;
+use crate::link::State;
 use crate::mirror::Mirror;
 use crate::{haptic, ui};
 
@@ -33,12 +34,14 @@ impl Home {
     pub fn tab_header(&self, key: Key, tab: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let link = self.link.read(cx);
         let device = link.device(&key).map(|device| device.name.clone()).unwrap_or_default();
-        let online = link.online.get(&key);
-        let remote = online.and_then(|online| online.catalog.tab(tab)).cloned();
-        let project = online.zip(remote.as_ref()).map(|(online, tab)| project_name(&online.catalog, &tab.project));
-        let control = online.is_some_and(|online| online.catalog.control);
-        let (state, color) = if online.is_none() {
+        let catalog = link.catalog(&key);
+        let remote = catalog.and_then(|catalog| catalog.tab(tab)).cloned();
+        let project = catalog.zip(remote.as_ref()).map(|(catalog, tab)| project_name(catalog, &tab.project));
+        let control = link.control(&key);
+        let (state, color) = if link.state(&key) == State::Offline {
             (SharedString::from("offline"), theme.yellow)
+        } else if link.state(&key) == State::Connecting {
+            ("connecting".into(), theme.faint)
         } else if !link.is_watched(key, tab) {
             ("closed".into(), theme.yellow)
         } else if !control {
@@ -66,11 +69,11 @@ impl Home {
                 },
             ))
         });
-        let scratch = online.is_some_and(|online| {
+        let scratch = catalog.is_some_and(|catalog| {
             let own = |project: &nucli_core::uplink::protocol::RemoteProject| {
                 remote.as_ref().is_some_and(|tab| tab.project == project.path) && project.name.is_empty()
             };
-            online.catalog.projects.iter().any(own)
+            catalog.projects.iter().any(own)
         });
         let title = remote.as_ref().map(|remote| remote.title.clone()).unwrap_or_default();
         let detail = div()
@@ -107,10 +110,10 @@ impl Home {
             (mirror.key, mirror.tab.clone(), mirror.ctrl, mirror.focused(window))
         };
         let header = self.tab_header(key, &tab, theme, cx);
-        let online = self.link.read(cx).online.get(&key);
-        let remote = online.and_then(|online| online.catalog.tab(&tab)).cloned();
-        let control = online.is_some_and(|online| online.catalog.control);
-        let online = online.is_some();
+        let link = self.link.read(cx);
+        let remote = link.catalog(&key).and_then(|catalog| catalog.tab(&tab)).cloned();
+        let control = link.control(&key);
+        let online = link.online.contains_key(&key);
         let mut keys = div().id("keys").flex().flex_1().min_w_0().items_center().overflow_x_scroll();
         let on_mirror = |action: fn(&mut Mirror, &mut Window, &mut Context<Mirror>)| {
             cx.listener(move |home: &mut Home, _, window, cx| {

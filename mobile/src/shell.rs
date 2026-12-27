@@ -12,6 +12,7 @@ use nucli_core::uplink::wire::{self, Key};
 use crate::agents::{Group, agents_in, group};
 use crate::device::age;
 use crate::home::{Home, Screen, Section};
+use crate::link::State;
 use crate::nucleus::nucleus_of;
 use crate::sheet::Sheet;
 use crate::{board, haptic, prefs, ui};
@@ -76,10 +77,7 @@ impl Home {
     pub fn here(&self, cx: &Context<Self>) -> Option<(Key, String)> {
         let link = self.link.read(cx);
         let wanted = self.place.clone().filter(|(key, _)| link.device(key).is_some());
-        let place = |key: Key, name: &str| {
-            let online = link.online.get(&key)?;
-            chosen(&workspaces(&online.catalog), name).map(|name| (key, name))
-        };
+        let place = |key: Key, name: &str| chosen(&workspaces(link.catalog(&key)?), name).map(|name| (key, name));
         match wanted {
             Some((key, name)) => Some(place(key, &name).unwrap_or((key, name))),
             None => {
@@ -99,8 +97,7 @@ impl Home {
 
     fn has_nucleus(&self, cx: &Context<Self>) -> bool {
         self.here(cx).is_some_and(|(key, workspace)| {
-            let online = self.link.read(cx).online.get(&key);
-            online.is_some_and(|online| nucleus_of(&online.catalog, &workspace).is_some())
+            self.link.read(cx).catalog(&key).is_some_and(|catalog| nucleus_of(catalog, &workspace).is_some())
         })
     }
 
@@ -130,7 +127,7 @@ impl Home {
     pub fn bottom_bar(&self, theme: &Theme, bottom: Pixels, cx: &mut Context<Self>) -> Div {
         let shared = self.has_nucleus(cx);
         let needs = self.here(cx).and_then(|(key, workspace)| {
-            self.link.read(cx).online.get(&key).map(|online| Needs::of(&online.catalog, &workspace))
+            self.link.read(cx).catalog(&key).map(|catalog| Needs::of(catalog, &workspace))
         });
         let current = if self.screen == Screen::Main { self.shown_section(cx) } else { Section::Projects };
         let tabs = SECTIONS
@@ -178,11 +175,11 @@ impl Home {
         let device = link.device(&key);
         let name = device.map(|device| device.name.clone()).unwrap_or_default();
         let glyph = icons::os(device.map_or("", |device| device.os.as_str()));
-        let online = link.online.get(&key);
-        let state = match online {
-            None => Some(("offline", theme.orange)),
-            Some(online) if !online.catalog.control => Some(("view only", theme.muted)),
-            Some(_) => None,
+        let state = match link.state(&key) {
+            State::Offline => link.catalog(&key).is_none().then_some(("offline", theme.orange)),
+            State::Connecting => Some(("connecting", theme.muted)),
+            State::Online if !link.control(&key) => Some(("view only", theme.muted)),
+            State::Online => None,
         };
         let elsewhere: usize = link
             .online
@@ -194,7 +191,7 @@ impl Home {
                     .map(|item| Needs::of(&online.catalog, &item.name).all())
             })
             .sum();
-        let control = online.is_some_and(|online| online.catalog.control);
+        let control = link.control(&key);
         let title = if workspace.is_empty() { name.clone() } else { workspace.to_string() };
         ui::bar(theme)
             .pl(px(10.0))
@@ -258,9 +255,10 @@ impl Home {
     pub fn main(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((key, workspace)) = self.here(cx) else { return self.no_computers(theme, cx) };
         let header = self.header(key, &workspace, theme, cx);
-        let online = self.link.read(cx).online.get(&key).map(|online| online.catalog.clone());
+        let catalog = self.link.read(cx).catalog(&key).cloned();
+        let known = catalog.is_some();
         let section = self.shown_section(cx);
-        let body = match online {
+        let body = match catalog {
             None => self.offline(key, theme, cx),
             Some(catalog) => match section {
                 Section::Nucleus => self.nucleus_section(key, &workspace, &catalog, theme, window, cx),
@@ -269,7 +267,12 @@ impl Home {
                 Section::Projects => self.projects_section(key, &workspace, &catalog, theme, cx),
             },
         };
-        div().flex_1().min_h_0().flex().flex_col().child(header).child(body).into_any_element()
+        let body = match known && self.pulls(section) {
+            true => self.pullable(key, body, theme, window, cx).into_any_element(),
+            false => body,
+        };
+        let strip = self.away_strip(key, theme, cx);
+        div().flex_1().min_h_0().flex().flex_col().child(header).children(strip).child(body).into_any_element()
     }
 
     fn offline(&self, key: Key, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -320,16 +323,23 @@ impl Home {
             .iter()
             .filter_map(|device| {
                 let key = device.public()?;
-                let catalog = link.online.get(&key).map(|online| online.catalog.clone());
-                Some((key, device.name.clone(), device.os.clone(), device.seen, catalog))
+                Some((
+                    key,
+                    device.name.clone(),
+                    device.os.clone(),
+                    link.state(&key),
+                    device.seen,
+                    link.catalog(&key).cloned(),
+                ))
             })
             .collect();
         let mut list = div().flex().flex_col();
-        for (key, name, os, seen, catalog) in devices {
+        for (key, name, os, state, seen, catalog) in devices {
             let id = wire::encode_key(&key);
-            let (state, color) = match &catalog {
-                Some(_) => ("online".to_string(), theme.green),
-                None => (format!("seen {}", age(seen)), theme.faint),
+            let (state, color) = match state {
+                State::Online => ("online".to_string(), theme.green),
+                State::Connecting => ("connecting".to_string(), theme.muted),
+                State::Offline => (format!("seen {}", age(seen)), theme.faint),
             };
             list = list.child(
                 div()

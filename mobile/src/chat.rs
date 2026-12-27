@@ -14,6 +14,7 @@ use crate::bubbles::command;
 use crate::runs;
 
 const STUCK: Duration = Duration::from_secs(6);
+const KEPT: usize = 200;
 
 pub struct Shown {
     pub message: ChatMessage,
@@ -216,6 +217,16 @@ impl Chat {
         if first != usize::MAX {
             self.relist(first);
             self.place();
+        }
+    }
+
+    pub fn keep(&self) -> RemoteChat {
+        let first = self.messages.len().saturating_sub(KEPT);
+        RemoteChat {
+            messages: Some(self.messages[first..].iter().map(|shown| shown.message.clone()).collect()),
+            links: Some(self.links.values().cloned().collect()),
+            changed: Some(self.changed.clone()),
+            ..Default::default()
         }
     }
 

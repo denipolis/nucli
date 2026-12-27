@@ -39,7 +39,7 @@ impl Home {
             .iter()
             .filter_map(|device| {
                 let key = device.public()?;
-                Some((key, device.name.clone(), link.online.get(&key)?.catalog.clone()))
+                Some((key, device.name.clone(), link.catalog(&key)?.clone()))
             })
             .collect();
         let several = computers.len() > 1;

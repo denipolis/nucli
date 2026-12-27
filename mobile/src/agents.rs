@@ -126,8 +126,8 @@ impl Home {
         let tab_id = tab.id.clone();
         let link = self.link.read(cx);
         let control = link.control(&key);
-        let scratch = link.online.get(&key).is_some_and(|online| {
-            online.catalog.projects.iter().any(|project| project.path == tab.project && project.name.is_empty())
+        let scratch = link.catalog(&key).is_some_and(|catalog| {
+            catalog.projects.iter().any(|project| project.path == tab.project && project.name.is_empty())
         });
         let held = tab.clone();
         let idle = tab.idle.filter(|_| group(tab) == Group::Idle).and_then(ago);

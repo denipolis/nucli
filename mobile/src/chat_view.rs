@@ -26,6 +26,7 @@ use crate::bubbles::{self, Look};
 use crate::chat::{Shown, turn};
 use crate::draft::Draft;
 use crate::home::{Home, Screen};
+use crate::link::State;
 use crate::mirror::Mirror;
 use crate::question::{self, Question};
 use crate::sheet::{self, Item, Sheet};
@@ -171,12 +172,10 @@ impl Home {
             (mirror.key, mirror.tab.clone())
         };
         let grid = mirror.read(cx).screen();
+        let writes = self.link.read(cx).writes(&key);
         let (remote, control) = {
-            let online = self.link.read(cx).online.get(&key);
-            (
-                online.and_then(|online| online.catalog.tab(&tab)).cloned(),
-                online.is_some_and(|online| online.catalog.control),
-            )
+            let link = self.link.read(cx);
+            (link.catalog(&key).and_then(|catalog| catalog.tab(&tab)).cloned(), link.control(&key))
         };
         let running = remote.as_ref().is_some_and(|remote| remote.running);
         let question = question::read(&grid).filter(|_| running);
@@ -209,7 +208,20 @@ impl Home {
         });
         let active = remote.as_ref().is_some_and(|remote| remote.running && remote.activity != Activity::Idle);
         let thought = doing.thought.clone().filter(|_| active);
-        let messages = self.messages(key, &tab, state, working, thought, control, window, cx);
+        let empty = state.item_count() == 0 && self.link.read(cx).state(&key) == State::Offline;
+        let messages = match empty {
+            true => div()
+                .flex_1()
+                .min_h_0()
+                .child(ui::empty(
+                    icons::DISCONNECT,
+                    "This chat is not on the phone",
+                    "Chats you have opened here can be read offline.",
+                    theme,
+                ))
+                .into_any_element(),
+            false => self.messages(key, &tab, state, working, thought, control, window, cx),
+        };
         let chat = self.link.read(cx).chats.get(&(key, tab.clone()));
         let agent = chat.and_then(|chat| chat.agent.clone());
         let subagents = chat.filter(|chat| chat.agent.is_none()).map(|chat| chat.subagents.clone()).unwrap_or_default();
@@ -313,7 +325,7 @@ impl Home {
             .children(subagent_rows)
             .children(working_line)
             .children(question.map(|question| self.asks(key, &tab, &question, control, theme, cx)))
-            .when(control && remote.is_some(), |this| this.child(self.composer(key, &tab, remote.as_ref(), theme, cx)))
+            .when(writes && remote.is_some(), |this| this.child(self.composer(key, &tab, remote.as_ref(), theme, cx)))
     }
 
     fn messages(
@@ -507,8 +519,7 @@ impl Home {
     }
 
     fn names(&self, key: Key, tab: &str, cx: &Context<Self>) -> (String, acts::Names) {
-        let Some(online) = self.link.read(cx).online.get(&key) else { return Default::default() };
-        let catalog = &online.catalog;
+        let Some(catalog) = self.link.read(cx).catalog(&key) else { return Default::default() };
         let has = |nucleus: &RemoteNucleus| nucleus.tab.as_ref().is_some_and(|main| main.id == tab);
         let own = catalog.workspaces.iter().find(|space| space.nucleus.as_ref().is_some_and(has));
         let space = own.or_else(|| {
@@ -618,7 +629,8 @@ impl Home {
         let typed = self.talk.read(cx).value().trim().to_string();
         let mut draft = self.draft().cloned().unwrap_or_default();
         let link = self.link.read(cx);
-        let state = link.online.get(&key).and_then(|online| online.catalog.tab(&tab));
+        let online = link.online.get(&key).filter(|_| link.state(&key) == State::Online);
+        let state = online.and_then(|online| online.catalog.tab(&tab));
         let running = state.map(|tab| tab.running);
         let working = state.is_some_and(|tab| tab.activity == Activity::Working);
         let agent = state.and_then(|tab| tab.agent.clone()).unwrap_or_default();

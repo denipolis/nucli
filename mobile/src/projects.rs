@@ -182,7 +182,7 @@ impl Home {
 
     pub fn history_of(&self, key: Key, workspace: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let control = self.link.read(cx).control(&key);
-        let catalog = self.link.read(cx).online.get(&key).map(|online| online.catalog.clone()).unwrap_or_default();
+        let catalog = self.link.read(cx).catalog(&key).cloned().unwrap_or_default();
         let conversations = match &self.conversations {
             None => return self.loading(theme),
             Some(Response::Failed { reason }) => return div().child(ui::hint(reason.clone(), theme).py(px(24.0))),

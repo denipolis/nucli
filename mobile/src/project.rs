@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px,
+    Styled, Window, div, px,
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
@@ -11,6 +11,7 @@ use nucli_core::uplink::wire::Key;
 use crate::agents::project_name;
 use crate::device::age;
 use crate::home::{Home, Pane, Panel, Screen};
+use crate::link::State;
 use crate::menus::delete_entry;
 use crate::sheet::Sheet;
 use crate::{haptic, ui};
@@ -32,12 +33,19 @@ fn short(path: &str) -> String {
 }
 
 impl Home {
-    pub fn project(&mut self, key: Key, project: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn project(
+        &mut self,
+        key: Key,
+        project: &str,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let link = self.link.read(cx);
         let control = link.control(&key);
-        let catalog = link.online.get(&key).map(|online| online.catalog.clone());
-        let offline = catalog.is_none();
-        let catalog = catalog.unwrap_or_default();
+        let offline = link.catalog(&key).is_none();
+        let away = link.state(&key) == State::Offline;
+        let catalog = link.catalog(&key).cloned().unwrap_or_default();
         let remote = catalog.projects.iter().find(|item| item.path == project);
         let scratch = remote.is_some_and(|item| item.name.is_empty());
         let name = if scratch { "Without a project".to_string() } else { project_name(&catalog, project) };
@@ -55,7 +63,7 @@ impl Home {
                     .on_click(cx.listener(|home, _, window, cx| home.back(window, cx))),
             )
             .child(ui::headline(title, detail, theme))
-            .when(!scratch && !offline, |this| {
+            .when(!scratch && !away, |this| {
                 let root = root.clone();
                 this.child(
                     ui::button("search", icons::SEARCH, theme).on_click(
@@ -114,6 +122,8 @@ impl Home {
             }
             _ => 0,
         };
+        let strip = self.away_strip(key, theme, cx);
+        let scroll = ui::scroll("project", &self.scroll).child(list).into_any_element();
         let commit = (control && staged > 0).then(|| self.commit_box(staged, theme, cx));
         div()
             .flex_1()
@@ -121,8 +131,9 @@ impl Home {
             .flex()
             .flex_col()
             .child(header)
+            .children(strip)
             .when(!scratch && !deep, |this| this.child(segments))
-            .child(ui::scroll("project", &self.scroll).child(list))
+            .child(self.pullable(key, scroll, theme, window, cx))
             .children(commit)
             .into_any_element()
     }

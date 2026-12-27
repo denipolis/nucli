@@ -26,6 +26,7 @@ use crate::mirror::Mirror;
 use crate::notes::Note;
 use crate::nucleus::nucleus_of;
 use crate::pages::{Page, Travel};
+use crate::refresh::Tug;
 use crate::search::Search;
 use crate::sheet::{Gone, Sheet};
 use crate::{prefs, ui};
@@ -116,6 +117,8 @@ pub struct Home {
     pub sheet: Option<Sheet>,
     pub gone: Option<Gone>,
     pub pulled: f32,
+    pub tug: Tug,
+    pub away: bool,
     pub review_sheet: Option<crate::review::Target>,
     pub review_diff: Option<crate::review::Target>,
     pub code: Option<Code>,
@@ -158,6 +161,7 @@ impl Home {
             }
             home.sync_review(window, cx);
             home.follow(cx);
+            home.came_back(cx);
             for post in posts {
                 home.notify(post, cx);
             }
@@ -181,8 +185,11 @@ impl Home {
         let reader = field("", Autocapitalize::None, TextInputAction::Done, cx);
         reader.update(cx, |field, _| (field.wrap, field.fixed) = (true, true));
         cx.observe_window_activation(window, |home, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                home.link.update(cx, |link, cx| link.check_all(cx));
+            } else {
                 home.keep_draft(cx);
+                home.link.update(cx, |link, cx| link.keep(cx));
             }
         })
         .detach();
@@ -247,6 +254,8 @@ impl Home {
             sheet: None,
             gone: None,
             pulled: 0.0,
+            tug: Tug::default(),
+            away: false,
             review_sheet: None,
             review_diff: None,
             code: None,
@@ -445,8 +454,7 @@ impl Home {
             Screen::Tab { key, tab } => Some((*key, tab.clone())),
             Screen::Main if self.shown_section(cx) == Section::Nucleus => {
                 let (key, workspace) = self.here(cx)?;
-                let online = self.link.read(cx).online.get(&key)?;
-                let tab = nucleus_of(&online.catalog, &workspace)?.tab.as_ref()?;
+                let tab = nucleus_of(self.link.read(cx).catalog(&key)?, &workspace)?.tab.as_ref()?;
                 Some((key, tab.id.clone()))
             }
             _ => None,
@@ -471,7 +479,7 @@ impl Home {
         for (key, tab) in gone {
             self.mirrors.remove(&(key, tab.clone()));
             self.answered.remove(&(key, tab.clone()));
-            self.link.update(cx, |link, _| link.unwatch(key, &tab));
+            self.link.update(cx, |link, cx| link.unwatch(key, &tab, cx));
         }
         for (key, tab) in needed {
             if self.mirrors.contains_key(&(key, tab.clone())) {
@@ -482,7 +490,7 @@ impl Home {
             cx.observe(&mirror, |_, _, cx| cx.notify()).detach();
             self.mirrors.insert((key, tab), mirror);
         }
-        self.link.update(cx, |link, _| link.read_tabs(read));
+        self.link.update(cx, |link, cx| link.read_tabs(read, cx));
     }
 
     pub fn open(&mut self, key: Key, tab: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -687,9 +695,9 @@ impl Home {
         let mirror = self.mirror(cx);
         match command {
             "open" => {
-                let found = self.link.read(cx).online.iter().find_map(|(key, online)| {
-                    let tab = online.catalog.tabs.iter().find(|tab| tab.title.contains(rest))?;
-                    Some((*key, tab.id.clone()))
+                let found = self.link.read(cx).catalogs().find_map(|(key, catalog)| {
+                    let tab = catalog.tabs.iter().find(|tab| tab.title.contains(rest))?;
+                    Some((key, tab.id.clone()))
                 });
                 if let Some((key, tab)) = found {
                     self.open(key, tab, window, cx);
@@ -738,13 +746,9 @@ impl Home {
             }
             "project" => {
                 if let Some((key, _)) = self.here(cx) {
-                    let path = self.link.read(cx).online.get(&key).and_then(|online| {
-                        online
-                            .catalog
-                            .projects
-                            .iter()
-                            .find(|project| project.name == rest)
-                            .map(|project| project.path.clone())
+                    let path = self.link.read(cx).catalog(&key).and_then(|catalog| {
+                        let found = catalog.projects.iter().find(|project| project.name == rest);
+                        found.map(|project| project.path.clone())
                     });
                     if let Some(project) = path {
                         self.go(Screen::Project { key, project }, window, cx);
@@ -942,7 +946,6 @@ impl Render for Home {
         let edges = insets.effective();
         let bottom = insets.safe_area.bottom;
         let (body, bar) = self.stage(&theme, window, cx);
-        let above = if bar { px(ui::BAR) + bottom } else { edges.bottom };
         div()
             .size_full()
             .flex()
@@ -967,7 +970,7 @@ impl Render for Home {
                     .absolute()
                     .left(edges.left + px(12.0))
                     .right(edges.right + px(12.0))
-                    .bottom(above.max(edges.bottom) + px(12.0))
+                    .top(edges.top + px(68.0))
                     .px(px(14.0))
                     .py(px(12.0))
                     .bg(theme.elevated)
@@ -1056,7 +1059,7 @@ impl Home {
         match self.screen.clone() {
             Screen::Welcome => self.welcome(theme, cx),
             Screen::Main => self.main(theme, window, cx),
-            Screen::Project { key, project } => self.project(key, &project, theme, cx),
+            Screen::Project { key, project } => self.project(key, &project, theme, window, cx),
             Screen::Folders { key, workspace } => self.folders_screen(key, &workspace, theme, cx),
             Screen::File { path, .. } => self.file(&path, theme, cx),
             Screen::Diff { path, commit, .. } => self.diff(&path, commit, theme, cx),
