@@ -48,6 +48,7 @@ mod swipe;
 mod terminal;
 mod transfers;
 mod ui;
+mod usage;
 mod viewer;
 mod welcome;
 

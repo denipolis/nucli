@@ -104,7 +104,7 @@ pub fn asking(catalog: &Catalog) -> impl Iterator<Item = &RemoteTab> {
     agents.filter(|tab| catalog.control && group(tab) == Group::Waiting).take(WATCHED)
 }
 
-fn ago(since: SystemTime) -> Option<String> {
+pub fn ago(since: SystemTime) -> Option<String> {
     let seconds = since.elapsed().ok()?.as_secs();
     let known = since > SystemTime::UNIX_EPOCH;
     (known && seconds >= 60).then(|| duration(seconds))

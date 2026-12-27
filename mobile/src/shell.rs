@@ -243,6 +243,7 @@ impl Home {
                     )
                     .on_click(cx.listener(|home, _, _, cx| home.show(Sheet::Places, cx))),
             )
+            .children(self.usage_button(key, workspace, theme, cx))
             .child(
                 ui::button("find", icons::SEARCH, theme)
                     .on_click(cx.listener(|home, _, window, cx| home.open_find(window, cx))),

@@ -45,6 +45,7 @@ pub enum Sheet {
     Emoji { run: React },
     Read,
     Places,
+    Usage,
     Create,
 }
 
@@ -242,6 +243,7 @@ impl Home {
         let (title, body) = match sheet {
             Sheet::Menu { title, items } => (title.clone(), self.items(items, theme, cx)),
             Sheet::Places => ("Workspaces".into(), self.places_view(theme, cx)),
+            Sheet::Usage => ("Usage limits".into(), self.usage_view(theme, cx)),
             Sheet::Create => ("New tab".into(), self.create_view(theme, cx)),
             Sheet::Emoji { run } => ("React".into(), self.emoji_view(run, theme, cx)),
             Sheet::Read => ("Select text".into(), self.read_view(theme)),
