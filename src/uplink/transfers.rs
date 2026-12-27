@@ -15,6 +15,7 @@ use super::wire::Key;
 
 const TREE_LIMIT: usize = 20000;
 pub const OFFLINE: &str = "The computer is offline.";
+pub const LOST: &str = "The computer went offline before it answered.";
 
 #[derive(Default)]
 pub struct Transfers {
@@ -38,7 +39,7 @@ impl Transfers {
         for id in ids {
             if let Some(own) = self.own.remove(&id) {
                 own.stop.store(true, Ordering::Release);
-                let _ = own.answer.send(failed(OFFLINE));
+                let _ = own.answer.send(failed(LOST));
             }
         }
     }
@@ -97,7 +98,7 @@ pub fn serve(outbox: Outbox, id: u64, find: impl FnOnce() -> Option<PathBuf> + S
                 Err(reason) => failed(reason),
             };
             crate::handover::done_with(&file);
-            reply(&outbox, id, response);
+            outbox.after_chunks(&Message::Response { id, response });
         })
         .detach();
 }
@@ -387,7 +388,7 @@ impl Uplink {
                 cx.background_executor()
                     .spawn(async move {
                         if transfer::send(&outbox, id, &file, &stop, &executor).await.is_ok() {
-                            outbox.send(&Message::Sent { id });
+                            outbox.after_chunks(&Message::Sent { id });
                         }
                         let outcome = match answered.await {
                             Ok(Response::Failed { reason }) => Err(reason),

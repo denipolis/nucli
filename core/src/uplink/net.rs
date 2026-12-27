@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -250,10 +250,16 @@ impl Shared {
     }
 }
 
+enum Parcel {
+    Talk(Vec<u8>),
+    File(Vec<u8>),
+}
+
 #[derive(Clone)]
 pub struct Outbox {
-    sender: Sender<Vec<u8>>,
+    sender: Sender<Parcel>,
     queued: Arc<AtomicUsize>,
+    files: Arc<AtomicUsize>,
     session: Arc<SessionState>,
 }
 
@@ -263,11 +269,15 @@ impl Outbox {
     }
 
     pub fn chunk(&self, id: u64, data: &[u8]) -> bool {
-        self.push(protocol::chunk(id, data))
+        self.push_file(protocol::chunk(id, data))
+    }
+
+    pub fn after_chunks(&self, message: &Message) -> bool {
+        self.push_file(protocol::message(message))
     }
 
     pub fn backed_up(&self) -> bool {
-        self.queued.load(Ordering::Acquire) >= BACKLOG
+        self.files.load(Ordering::Acquire) >= BACKLOG
     }
 
     pub fn roomy(&self) -> bool {
@@ -299,7 +309,15 @@ impl Outbox {
             return false;
         }
         self.queued.fetch_add(frame.len(), Ordering::AcqRel);
-        self.sender.send(frame).is_ok()
+        self.sender.send(Parcel::Talk(frame)).is_ok()
+    }
+
+    fn push_file(&self, frame: Vec<u8>) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        self.files.fetch_add(frame.len(), Ordering::AcqRel);
+        self.sender.send(Parcel::File(frame)).is_ok()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -363,8 +381,8 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
         return Err(error);
     }
     session.received();
-    let (sender, frames) = channel::<Vec<u8>>();
-    let outbox = Outbox { sender, queued: Arc::new(AtomicUsize::new(0)), session };
+    let (sender, parcels) = channel::<Parcel>();
+    let outbox = Outbox { sender, queued: Arc::default(), files: Arc::default(), session };
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     shared.post(NetEvent::Connected(Connection {
@@ -380,17 +398,34 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     std::thread::spawn(move || {
         let ping = protocol::message(&Message::Ping);
         let interval = if fast { FAST_PING } else { PING };
+        let (mut talk, mut files) = (VecDeque::new(), VecDeque::new());
         while !writing.is_closed() {
-            let (frame, queued) = match frames.recv_timeout(interval) {
-                Ok(frame) => (frame, true),
-                Err(RecvTimeoutError::Timeout) => (ping.clone(), false),
-                Err(RecvTimeoutError::Disconnected) => break,
+            let parcel = match talk.is_empty() && files.is_empty() {
+                true => parcels.recv_timeout(interval),
+                false => parcels.try_recv().map_err(|_| RecvTimeoutError::Timeout),
             };
+            match parcel {
+                Ok(Parcel::Talk(frame)) => {
+                    talk.push_back(frame);
+                    continue;
+                }
+                Ok(Parcel::File(frame)) => {
+                    files.push_back(frame);
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let next = match talk.pop_front() {
+                Some(frame) => Some((frame, &writing.queued)),
+                None => files.pop_front().map(|frame| (frame, &writing.files)),
+            };
+            let (frame, level) = next.map_or_else(|| (ping.clone(), None), |(frame, level)| (frame, Some(level)));
             if writing.session.expire_if_silent() || writer.write(&frame).is_err() {
                 break;
             }
-            if queued {
-                writing.queued.fetch_sub(frame.len(), Ordering::AcqRel);
+            if let Some(level) = level {
+                level.fetch_sub(frame.len(), Ordering::AcqRel);
             }
         }
         writing.close();
@@ -1049,6 +1084,37 @@ mod tests {
     }
 
     #[test]
+    fn messages_go_ahead_of_files_and_the_end_of_a_file_stays_behind_it() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        dial(host.identity.public, vec![address.to_string()], address.port(), &guest);
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(link) = next(&mut guest_events) else { panic!("guest not connected") };
+        let NetEvent::Connected(_) = next(&mut host_events) else { panic!("host not connected") };
+        let piece = vec![7; PIECE];
+        let count = 2 * BACKLOG / PIECE;
+        assert!((0..count).all(|_| link.outbox.chunk(1, &piece)));
+        assert!(link.outbox.after_chunks(&Message::Sent { id: 1 }));
+        assert!(link.outbox.quiet() && link.outbox.backed_up());
+        assert!(link.outbox.send(&Message::Watch { tab: "x".into() }));
+        let (mut chunks, mut ahead) = (0, None);
+        loop {
+            match next(&mut host_events) {
+                NetEvent::Chunk(_, 1, data) if data == piece => chunks += 1,
+                NetEvent::Message(_, Message::Watch { .. }) => ahead = Some(chunks),
+                NetEvent::Message(_, Message::Sent { id: 1 }) => break,
+                _ => panic!("something else"),
+            }
+        }
+        assert!(chunks == count && ahead.is_some_and(|ahead| ahead < count), "{ahead:?} of {chunks}");
+        link.outbox.close();
+    }
+
+    #[test]
     fn duplicate_connection_keeps_the_original_file_transfer_alive() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
@@ -1088,7 +1154,7 @@ mod tests {
         assert!(guest_events.try_recv().is_err());
 
         assert!(guest_link.outbox.chunk(1, &data[1]));
-        assert!(guest_link.outbox.send(&Message::Sent { id: 1 }));
+        assert!(guest_link.outbox.after_chunks(&Message::Sent { id: 1 }));
         assert!(
             matches!(next(&mut host_events), NetEvent::Chunk(id, 1, bytes) if id == host_link.id && bytes == data[1])
         );

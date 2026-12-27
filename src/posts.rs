@@ -198,7 +198,7 @@ pub fn send(cx: &mut App) {
         cx.spawn(async move |cx| {
             let answer = answered.await;
             let arrived = match &answer {
-                Ok(Response::Failed { reason }) => reason != uplink::OFFLINE,
+                Ok(Response::Failed { reason }) => ![uplink::OFFLINE, uplink::LOST].contains(&reason.as_str()),
                 answer => answer.is_ok(),
             };
             cx.update(|cx| {

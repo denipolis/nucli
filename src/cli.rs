@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -31,6 +31,7 @@ pub(crate) const COMMANDS: [&str; 22] = [
     crate::heartbeat::GUARD,
 ];
 
+pub const MAY_HAVE_RUN: &str = "The command may have run: look before you repeat it.";
 const SLOW: [&str; 5] = ["new", "run", "copy", "move", "land"];
 
 pub enum Launch {
@@ -283,7 +284,12 @@ pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> 
     let json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(stream, "{json}").map_err(|error| error.to_string())?;
     let mut answer = String::new();
-    stream.read_to_string(&mut answer).map_err(|error| error.to_string())?;
+    stream.read_to_string(&mut answer).map_err(|error| match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+            format!("Nucli did not answer in {patience} seconds. {MAY_HAVE_RUN}")
+        }
+        _ => error.to_string(),
+    })?;
     serde_json::from_str(&answer).map_err(|_| "Nucli closed the connection.".to_string())
 }
 

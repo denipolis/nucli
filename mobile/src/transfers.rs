@@ -192,7 +192,7 @@ impl Link {
                 let executor = cx.background_executor().clone();
                 let sending = cx.background_executor().spawn(async move {
                     if transfer::send(&outbox, id, &file, &stop, &executor).await.is_ok() {
-                        outbox.send(&Message::Sent { id });
+                        outbox.after_chunks(&Message::Sent { id });
                     }
                 });
                 cx.spawn(async move |this, cx| {

@@ -20,7 +20,7 @@ mod transfers;
 pub(crate) use host::landing;
 pub use nucli_core::uplink::place::MIRROR;
 pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, roster, transfer, wire};
-pub use transfers::OFFLINE;
+pub use transfers::{LOST, OFFLINE};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};

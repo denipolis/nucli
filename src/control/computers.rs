@@ -5,6 +5,7 @@ use gpui::{App, AsyncApp, Entity};
 
 use super::{Answer, NewTab, done, find, is_nucleus, later, run, short};
 use crate::agents::{self, AgentProfile};
+use crate::cli::MAY_HAVE_RUN;
 use crate::posts::End;
 use crate::session::{Activity, Kind};
 use crate::store;
@@ -159,8 +160,11 @@ fn asked(uplink: Entity<Uplink>, key: Key, request: Request, cx: &mut App) -> An
 fn text_of(answered: Result<Response, Canceled>, device: &str) -> Result<String, String> {
     match answered {
         Ok(Response::Answer { value }) => Ok(value.as_str().unwrap_or_default().to_string()),
+        Ok(Response::Failed { reason }) if reason == uplink::LOST => {
+            Err(format!("{device} went offline before it answered. {MAY_HAVE_RUN}"))
+        }
         Ok(Response::Failed { reason }) => Err(reason),
-        _ => Err(format!("{device} did not answer.")),
+        _ => Err(format!("{device} did not answer. {MAY_HAVE_RUN}")),
     }
 }
 
@@ -572,7 +576,7 @@ pub fn start(caller: Option<&str>, aim: Aim, tab: NewTab, notes: bool, cx: &mut 
     let work = async move |cx: &mut AsyncApp| {
         let text = match answered.await {
             Ok(Response::Answer { value }) => value.as_str().unwrap_or_default().to_string(),
-            Ok(Response::Failed { reason }) if reason == uplink::OFFLINE => {
+            Ok(Response::Failed { reason }) if reason == uplink::LOST => {
                 return Err(format!(
                     "{device} went offline before it answered. Look with `nucli tabs {}` once it is back, before you start the agent again.",
                     slug(&device)

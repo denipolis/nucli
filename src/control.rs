@@ -11,6 +11,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile, CacheTime};
+use crate::cli::MAY_HAVE_RUN;
 use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
@@ -153,7 +154,7 @@ fn serve(stream: TcpStream, credentials: &Credentials, calls: futures::channel::
             let _ = calls.unbounded_send(Call { request, reply });
             match answer.recv_timeout(Duration::from_secs(30)) {
                 Ok(answer) => answer(),
-                Err(_) => Err("Nucli did not answer.".into()),
+                Err(_) => Err(format!("Nucli did not answer in 30 seconds. {MAY_HAVE_RUN}")),
             }
         }
         Ok(_) => Err("Wrong token.".into()),

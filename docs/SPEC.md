@@ -405,6 +405,7 @@ Every tab can run `nucli` to control Nucli from the command line, so an agent ca
   - `nucli copy <from> <to>`: copies a file or a folder between computers, a repository with its git settings and hooks. `<computer>:<path>` is a path there, any other path is on this computer; a relative path starts in the project or the home folder. A file that exists is replaced, a folder that exists is not. The copy has the name that was typed; a path without a name (`studio:`, `studio:~`) copies a folder, which keeps its name.
   - `nucli move <tab> <computer>[/<project>] [<agent>]`: hands the task of an agent over (see Uplink, Moving a task).
   - What takes longer than a minute goes on without the command, and a `[nucli]` line brings the result.
+  - When a computer goes offline or does not answer in time, the error says that the command may have run, so nobody repeats it blindly.
   - A computer that only watches is refused everything that changes something. A computer whose Nucli is older than 2.42 is named as such.
 - An argument that is not a command opens it as a folder, so a folder named like a command opens with `nucli ./tabs`.
 
@@ -702,6 +703,7 @@ Every member has one row in Settings › Uplink, this computer first: its system
 - **New members**: when another device adds one, every computer shows a notification with both names (`laptop added tablet to the network.`), and the phone shows it at the top until it is dismissed.
 - **Block** refuses a device on this computer only, until **Unblock**. It can still reach a project of this computer through another one that has it, so a device nobody trusts is removed from the network. **Disconnect** drops the connection, which comes back by itself.
 - **Also reach it at**, behind the arrow of the row: names or addresses with commas between, for networks without multicast. The members also tell each other the addresses at which they reach the others, so one computer that knows an address is enough.
+- **Copying a big file holds up nothing else**: commands, answers, chats, terminals and lists go ahead of the data of files on the same connection.
 - A member with a live connection keeps that connection and its file transfers. Uplink checks a silent connection for activity before accepting a reconnect. For peers that support fast heartbeats, four seconds without TCP read progress closes the connection, and Uplink reconnects automatically. Older peers use a 45-second timeout. The device goes offline when its connection closes. A chat message whose text was typed when the connection broke gets its enter once the computer is back.
 
 ### Projects of other computers
