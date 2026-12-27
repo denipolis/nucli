@@ -875,27 +875,27 @@ impl Network {
         let own_way: HashSet<usize> = own.into_iter().flat_map(|at| self.way(at).map(|(at, _)| at)).collect();
         let gives = |at: usize| self.role(&limits, at).is_some_and(Role::controls);
         let counts = |at: usize| self.role(&limits, at).is_some() && !own_way.contains(&at);
-        let open = |at: usize, id: &String| match self.places.get(id) {
+        let open = |lets: &[bool], at: usize, id: &String| match self.places.get(id) {
             None => true,
             Some(&kept) if self.held[kept].up == Some(at) => self.held[kept].added().is_some_and(|member| {
                 let false_key = seen(signer, &member.key, met).is_some_and(|sign| *sign != member.sign);
-                (gives(kept) || false_key && counts(kept)) && self.known_role(signer, member, met).is_none()
+                let lets_in = gives(kept) || false_key && counts(kept) || member.role.controls() && lets[kept];
+                lets_in && self.known_role(signer, member, met).is_none()
             }),
             Some(_) => false,
         };
-        let lets = |at: &usize| {
-            let mut cuts: Vec<&Limit> = self.hits(&limits, *at).filter(|limit| limit.cuts()).collect();
-            let least = cuts.pop();
-            least.is_some_and(|least| {
-                let mut kept = least.keeps.iter().filter(|id| cuts.iter().all(|limit| limit.keeps.contains(id)));
-                kept.any(|id| open(*at, id))
-            })
-        };
+        let mut lets = vec![false; self.held.len()];
+        for at in (0..self.held.len()).rev() {
+            let mut cuts: Vec<&Limit> = self.hits(&limits, at).filter(|limit| limit.cuts()).collect();
+            let Some(least) = cuts.pop() else { continue };
+            let mut kept = least.keeps.iter().filter(|id| cuts.iter().all(|limit| limit.keeps.contains(id)));
+            lets[at] = kept.any(|id| open(&lets, at, id));
+        }
         let controlled = |at: &usize| {
             let member = self.held[*at].added().filter(|member| self.holds[*at] && member.role.controls());
             member.is_some_and(|member| !self.member(&member.key).is_some_and(|now| now.role.controls()))
         };
-        let mut loose: Vec<usize> = (0..self.held.len()).filter(controlled).filter(lets).collect();
+        let mut loose: Vec<usize> = (0..self.held.len()).filter(controlled).filter(|at| lets[*at]).collect();
         loose.sort_by_key(|&at| (self.held[at].depth, &self.held[at].id));
         loose
     }
@@ -907,18 +907,14 @@ impl Network {
 
     pub fn close_off(&mut self, signer: &Signer, met: &Met) -> bool {
         for _ in 0..FULL {
-            let loose: HashSet<String> = self.doubts(signer, met).into_keys().collect();
-            let before = self.stamp();
-            for key in &loose {
-                let now = self.clone();
-                self.limit(signer, key, self.member(key).map(|member| member.role), met);
-                if self.author(signer, true).is_none() {
-                    *self = now;
-                }
-            }
-            if loose.is_empty() || self.stamp() == before {
-                return loose.is_empty();
-            }
+            let loose = self.loose(signer, met);
+            let closed = loose.iter().rev().find_map(|&at| {
+                let (mut next, key) = (self.clone(), self.key_at(at));
+                next.limit(signer, key, self.member(key).map(|member| member.role), met);
+                (next.author(signer, true).is_some() && next.stamp() != self.stamp()).then_some(next)
+            });
+            let Some(closed) = closed else { return loose.is_empty() };
+            *self = closed;
         }
         false
     }
@@ -1558,6 +1554,34 @@ mod tests {
         record
     }
 
+    fn departs(dice: &mut Dice, plan: &mut Network, all: &mut [Roster], own: &[Signer], other: &str) {
+        for here in all.iter().filter(|here| here.network.is_some()) {
+            if own.iter().any(|own| list(here).member(&own.key).is_some()) {
+                *plan = plan.gather(&list(here).held);
+            }
+        }
+        let (thief, first) = (&own[0], own_add(plan, &own[0].key));
+        let mut hidden = first.clone();
+        for (key, sign) in [(other, &thief.sign), (&own[1].key, &own[1].sign)] {
+            let (name, os) = ("x".into(), "macos".into());
+            let member = Member { key: key.into(), sign: sign.clone(), name, os, role: Role::Both };
+            let held = Held::read(thief.record(&hidden, Change::Add { member, knows: Vec::new() })).unwrap();
+            hidden = held.id.clone();
+            *plan = plan.gather(&[held]);
+        }
+        let mut records = Vec::new();
+        for key in [other, &thief.key] {
+            let of_key = |up: usize| plan.held[up].added().is_some_and(|member| member.key == key);
+            let below = plan.held.iter().filter(|held| held.up.is_some_and(of_key) && !held.limits());
+            let keeps = below.map(|held| held.id.clone()).filter(|_| dice.chance(95)).take(KEEPS).collect();
+            records.push(thief.record(&first, Change::Limit { key: key.into(), role: None, keeps }));
+        }
+        *plan = plan.gather(&records.iter().cloned().filter_map(Held::read).collect::<Vec<_>>());
+        let shown = plan.held.iter().filter(|held| held.id != hidden && dice.chance(95));
+        records.extend(shown.map(|held| held.record.clone()));
+        all[dice.below(4)].hear(&thief.key, Gossip { id: plan.id.clone(), records, ..Default::default() });
+    }
+
     fn visited(dice: &mut Dice, plan: &mut Network, here: &mut Roster, own: &[Signer], cards: &[(String, String)]) {
         for signer in own.iter().filter(|_| here.network.is_some()) {
             if here.network.as_ref().unwrap().member(&signer.key).is_some() {
@@ -1660,11 +1684,12 @@ mod tests {
         }
         let mut plan = list(&all[4]).clone();
         all.truncate(4);
+        let quiet = dice.chance(25);
         for _ in 0..3 + dice.below(17) {
             let (here, there, what) = (dice.below(4), dice.below(4), dice.below(100));
             let key = cards[there].0.clone();
             match what {
-                0..40 => visited(dice, &mut plan, &mut all[here], &own, &cards),
+                0..40 if !quiet => visited(dice, &mut plan, &mut all[here], &own, &cards),
                 40..65 if here != there => _ = meet(&mut all, here, there),
                 65..75 if here != there => {
                     let heard = dice.below(5);
@@ -1675,9 +1700,16 @@ mod tests {
                 _ => {}
             }
         }
+        if quiet || dice.chance(20) {
+            let other = dice.below(4);
+            for _ in 0..1 + dice.below(2) {
+                departs(dice, &mut plan, &mut all, &own, &cards[other].0);
+                mix(&mut all, dice);
+            }
+        }
         for guest in 0..4 {
             let hosts: Vec<usize> = (0..4).filter(|&at| controls(&all[at])).collect();
-            if all[guest].network.is_none() && !hosts.is_empty() && dice.chance(30) {
+            if all[guest].network.is_none() && !hosts.is_empty() && dice.chance(60) {
                 _ = invite(&mut all, hosts[dice.below(hosts.len())], guest, Role::Both);
             }
         }
@@ -1762,6 +1794,7 @@ mod tests {
         if dice.chance(50) {
             let first = (remover + 1 + dice.below(3)) % all.len();
             if first == remover || !meet(&mut all, remover, first) {
+                done[4] += 1;
                 return;
             }
             assert!(!inside(&all[first]), "one connection hands a removal over");
@@ -2067,6 +2100,37 @@ mod tests {
     }
 
     #[test]
+    fn a_doubt_about_one_device_stays_when_another_is_added_again() {
+        for removes in [false, true] {
+            let mut all = four();
+            let (studio, macbook, laptop) = (0, 1, 2);
+            let thief = copied(&all[laptop].signer);
+            let (key, tablet) = (all[macbook].signer.key.clone(), signer());
+            let mut plan = list(&all[laptop]).clone();
+            let own = own_add(&plan, &thief.key);
+            assert!(plan.add(&thief, Member { key: key.clone(), ..member(&thief, "macbook", Role::Both) }));
+            let second = plan.held.last().unwrap().id.clone();
+            let change = Change::Add { member: member(&tablet, "tablet", Role::Both), knows: Vec::new() };
+            let late = Held::read(thief.record(&second, change)).unwrap();
+            let limit = |key: &str, keeps| Change::Limit { key: key.into(), role: None, keeps };
+            let ends = [limit(&key, vec![late.id.clone()]), limit(&thief.key, vec![second])];
+            let ends = ends.into_iter().filter_map(|change| Held::read(thief.record(&own, change)));
+            let plan = plan.gather(&ends.collect::<Vec<_>>());
+            [studio, macbook].iter().for_each(|&at| _ = all[at].hear(&thief.key, plan.gossip()));
+            assert!(!has(&all, studio, laptop) && all[macbook].network.is_none() && all[studio].doubt().is_some());
+
+            join(&mut all, studio, macbook, Role::Both);
+            assert!(has(&all, studio, macbook) && all[studio].doubt().unwrap().starts_with("2 may still let"));
+            if removes {
+                all[studio].remove_for_good();
+                assert!(has(&all, studio, macbook) && all[studio].doubt().is_none());
+            }
+            all[studio].hear(&tablet.key, plan.gather(&[late]).gossip());
+            assert_eq!(list(&all[studio]).member(&tablet.key).is_none(), removes);
+        }
+    }
+
+    #[test]
     fn the_way_this_device_came_in_is_no_doubt() {
         let [macbook, laptop, phone, other, shed] = [(); 5].map(|_| signer());
         let mut home = Network::found(&macbook, "macbook", "macos");
@@ -2256,6 +2320,7 @@ mod tests {
         all[macbook].devices.push(device);
         all[macbook].former.retain(|former| former.device.key != first);
         assert!(all[phone].remove(&thief).is_ok() && meet(&mut all, phone, macbook));
+        assert!(all[macbook].arrive(&first, &Hello::default(), None).is_empty());
         assert!(has(&all, studio, laptop) && meet(&mut all, macbook, studio) && !has(&all, studio, laptop));
     }
 
@@ -2333,8 +2398,9 @@ mod tests {
         let read = |name: &str, or: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(or);
         let mut done = [0; 6];
         let mut dice = Dice(read("NUCLI_SEED", 1) * 7919 + 1);
-        (0..read("NUCLI_ROUNDS", 150)).for_each(|_| round(&mut dice, &mut done));
-        assert!(done[0] > 0);
-        println!("rounds {done:?}");
+        let rounds = read("NUCLI_ROUNDS", 150);
+        (0..rounds).for_each(|_| round(&mut dice, &mut done));
+        println!("rounds {done:?}, {} of {rounds} without an end", done[4]);
+        assert!(done[0] > 0 && done[4] * 3 <= rounds as usize);
     }
 }

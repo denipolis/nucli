@@ -179,7 +179,7 @@ impl Roster {
         device.os = os;
         address.into_iter().for_each(|address| device.learn(address));
         self.talks.remove(key);
-        let greeting = self.greeting(key);
+        let greeting = self.greeting(key, hello);
         greeting.into_iter().map(|words| self.say(key, words)).collect()
     }
 
@@ -197,13 +197,15 @@ impl Roster {
         words
     }
 
-    fn greeting(&self, key: &str) -> Vec<Gossip> {
+    fn greeting(&self, key: &str, hello: &Hello) -> Vec<Gossip> {
         if self.device(key).is_some_and(|device| device.member) {
             return self.gossip().into_iter().collect();
         }
         let former = self.former.iter().any(|former| former.device.key == key);
-        let known = former || self.network.is_none() && self.device(key).is_some();
-        let Some((list, words)) = self.list().filter(|_| known).zip(self.words(key)) else { return Vec::new() };
+        let listed = self.network.is_none() && self.device(key).is_some();
+        let same = |list: &Network| hello.network == list.id() || hello.left == list.id();
+        let list = self.list().filter(|list| former || listed && same(list));
+        let Some((list, words)) = list.zip(self.words(key)) else { return Vec::new() };
         vec![list.proof(), words]
     }
 
