@@ -68,6 +68,7 @@ pub struct Link {
     reading: HashSet<(Key, String)>,
     pub joining: bool,
     pub note: Option<String>,
+    pub added: Option<String>,
     pub check: Option<(String, String)>,
     pub paired: Option<Key>,
     pub opened: Option<(Key, String)>,
@@ -114,6 +115,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         chatting: HashSet::new(),
         reading: HashSet::new(),
         joining: false,
+        added: None,
         note: None,
         check: None,
         paired: None,
@@ -686,6 +688,7 @@ impl Link {
                 let closed: Vec<Key> =
                     self.online.iter().filter(|(_, online)| online.conn == conn).map(|(key, _)| *key).collect();
                 for key in closed {
+                    self.roster.parted(&wire::encode_key(&key));
                     self.lose(&key, cx);
                 }
             }
@@ -766,7 +769,7 @@ impl Link {
             return;
         };
         device.seen = now();
-        let invited = device.invited.is_some() && !device.member;
+        let invited = device.invited.filter(|_| !device.member);
         let online = Online {
             conn: connection.id,
             address: connection.address.to_string(),
@@ -791,8 +794,10 @@ impl Link {
             self.drop_asks(key);
         }
         self.save();
-        if invited {
-            self.welcome(key, cx);
+        if let Some(role) = invited {
+            let name = self.shared.hello.lock().map(|hello| hello.name.clone()).unwrap_or_default();
+            let turn = self.roster.admit(&encoded, role, &name);
+            self.follow(turn, None, cx);
         }
         self.tell(None);
     }

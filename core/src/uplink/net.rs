@@ -14,6 +14,7 @@ use super::wire::{self, Channel, Identity, Key, Mode};
 use crate::terminal::Feed;
 
 pub const SERVICE: &str = "_nucli-uplink._tcp.local.";
+const LONGEST_VISIT: Duration = Duration::from_secs(120);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(15);
 const FAST_PING: Duration = Duration::from_secs(1);
@@ -307,6 +308,11 @@ impl Outbox {
 
     pub fn close(&self) {
         self.session.close();
+    }
+
+    pub fn lapsed(&self, since: Instant, silence: Duration) -> bool {
+        let heard = *self.session.heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.is_closed() || heard.elapsed() >= silence || since.elapsed() >= LONGEST_VISIT
     }
 }
 

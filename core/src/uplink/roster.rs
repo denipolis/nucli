@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
 use super::devices::{Device, Lost};
@@ -7,12 +10,21 @@ use super::wire::Key;
 
 const FORMER: usize = 256;
 const GUESTS: usize = 64;
+const CHOICE: Duration = Duration::from_secs(120);
+pub(super) const DOUBT: &str = "If that was not you, remove it for good.";
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Former {
     pub device: Device,
     pub told: String,
+}
+
+#[derive(Default)]
+pub struct Talk {
+    greeted: bool,
+    sent: Vec<(String, Vec<String>)>,
+    holds: HashSet<String>,
 }
 
 #[derive(Default, Debug)]
@@ -24,6 +36,7 @@ pub struct Turn {
     pub learned: bool,
     pub joined: bool,
     pub note: Option<String>,
+    pub added: Option<String>,
 }
 
 pub struct Roster {
@@ -40,6 +53,8 @@ pub struct Roster {
     pub met: Met,
     pub guests: Vec<Device>,
     pub joining: Option<String>,
+    pub chosen: HashMap<String, (Role, Instant)>,
+    pub talks: HashMap<String, Talk>,
 }
 
 impl Roster {
@@ -58,6 +73,8 @@ impl Roster {
             met: Met::new(),
             guests: Vec::new(),
             joining: None,
+            chosen: HashMap::new(),
+            talks: HashMap::new(),
         }
     }
 
@@ -133,7 +150,7 @@ impl Roster {
         Some(gossip)
     }
 
-    pub fn arrive(&mut self, key: &str, hello: &Hello, address: Option<String>) -> Option<Gossip> {
+    pub fn arrive(&mut self, key: &str, hello: &Hello, address: Option<String>) -> Vec<Gossip> {
         let (name, os): (String, String) = (hello.name.chars().take(64).collect(), hello.os.clone());
         let known = self.devices.iter_mut().find(|device| device.key == key);
         let device = match known {
@@ -158,14 +175,32 @@ impl Roster {
         }
         device.os = os;
         address.into_iter().for_each(|address| device.learn(address));
-        self.greeting(key)
+        self.talks.remove(key);
+        let greeting = self.greeting(key);
+        greeting.into_iter().map(|words| self.say(key, words)).collect()
     }
 
-    pub fn greeting(&self, key: &str) -> Option<Gossip> {
-        if self.device(key).is_some_and(|device| device.member) {
-            return self.gossip();
+    pub fn parted(&mut self, key: &str) {
+        self.chosen.remove(key);
+        self.talks.remove(key);
+    }
+
+    fn say(&mut self, key: &str, words: Gossip) -> Gossip {
+        if !words.records.is_empty() {
+            let talk = self.talks.entry(key.into()).or_default();
+            talk.greeted = true;
+            talk.sent.push((words.stamp(), words.ids()));
         }
-        self.former.iter().find(|former| former.device.key == key).and_then(|_| self.words(key))
+        words
+    }
+
+    fn greeting(&self, key: &str) -> Vec<Gossip> {
+        if self.device(key).is_some_and(|device| device.member) {
+            return self.gossip().into_iter().collect();
+        }
+        let former = self.former.iter().any(|former| former.device.key == key);
+        let Some((list, words)) = self.list().filter(|_| former).zip(self.words(key)) else { return Vec::new() };
+        vec![list.proof(), words]
     }
 
     fn words(&self, key: &str) -> Option<Gossip> {
@@ -177,6 +212,10 @@ impl Roster {
     }
 
     fn tell(&mut self, key: &str) {
+        let Some((words, talk)) = self.words(key).zip(self.talks.get(key)) else { return };
+        if !words.ids().iter().all(|id| talk.holds.contains(id)) {
+            return;
+        }
         let stamp = self.list().map(Network::stamp).unwrap_or_default();
         if let Some(former) = self.former.iter_mut().find(|former| former.device.key == key) {
             former.told = stamp;
@@ -184,17 +223,32 @@ impl Roster {
     }
 
     pub fn parting(&mut self, key: &str) -> Option<Gossip> {
-        self.tell(key);
-        self.words(key)
+        let words = self.words(key)?;
+        Some(self.say(key, words))
     }
 
     pub fn hear(&mut self, from: &str, gossip: Gossip) -> Turn {
         if self.is_blocked(from) {
             return Turn { close: true, ..Default::default() };
         }
-        let greeted = self.greeting(from).is_some();
+        let talk = self.talks.entry(from.into()).or_default();
+        let took = talk.sent.iter().position(|(stamp, _)| *stamp == gossip.took);
+        took.into_iter().for_each(|at| talk.holds.extend(talk.sent.swap_remove(at).1));
+        talk.holds.extend(gossip.ids());
+        let greeted = talk.greeted || self.device(from).is_some_and(|device| device.member);
+        if gossip.records.is_empty() {
+            self.tell(from);
+            return Turn { close: self.device(from).is_none() && gossip.took.is_empty(), ..Default::default() };
+        }
+        if gossip.more {
+            let list = self.list().filter(|list| list.id() == gossip.id);
+            let proven = list.is_some_and(|list| list.proves(from, gossip.records));
+            return Turn { close: !proven && self.device(from).is_none(), ..Default::default() };
+        }
+        let took = gossip.stamp();
         let turn = self.join(from, &gossip).or_else(|| self.take(from, gossip));
         let Some(mut turn) = turn else {
+            self.talks.remove(from);
             return Turn { close: self.device(from).is_none(), ..Default::default() };
         };
         if let Some(at) = self.guests.iter().position(|guest| guest.key == from) {
@@ -205,10 +259,15 @@ impl Roster {
                 None => self.remember(&[guest]),
             }
         }
-        self.tell(from);
         if !greeted {
             turn.answer = turn.answer.or_else(|| self.words(from));
         }
+        if !self.device(from).is_some_and(|device| device.member) {
+            let id = self.list().map(|list| list.id().to_string()).unwrap_or_default();
+            turn.answer.get_or_insert_with(|| Gossip { id, ..Default::default() }).took = took;
+        }
+        turn.answer = turn.answer.map(|words| self.say(from, words));
+        self.tell(from);
         turn
     }
 
@@ -229,9 +288,10 @@ impl Roster {
         if own.id() != gossip.id {
             return None;
         }
-        let device = self.devices.iter_mut().find(|device| device.key == from);
+        let device = self.devices.iter().find(|device| device.key == from).cloned();
         let known = device.is_some();
-        let asked = device.and_then(|device| Some((device.invited.take()?, device.clone())));
+        let chosen = self.chosen.remove(from).filter(|(_, at)| at.elapsed() < CHOICE);
+        let asked = chosen.and_then(|(role, _)| Some((role, device?)));
         let shown = if asked.is_some() { gossip.records.clone() } else { Vec::new() };
         let old = own.clone();
         let mut visit = own.visit(from, std::mem::take(&mut gossip.records));
@@ -244,7 +304,7 @@ impl Roster {
             again = own.add_again(&self.signer, Member { key, sign, name, os, role }, &shown);
             visit = Visit::Changed;
         }
-        let news = own.news(&old, &self.signer.key, &self.met);
+        let news = own.news(&old, &self.signer.key, None, &self.met);
         let (stays, member) = (own.member(&self.signer.key).is_some(), own.member(from).is_some());
         if !stays {
             return Some(self.fall(news));
@@ -297,12 +357,33 @@ impl Roster {
         let gone = self.settle();
         let known = |device: &&Device| news.again.contains(&device.key);
         let again: Vec<Device> = gone.iter().filter(known).cloned().collect();
+        let loose = self.network.as_ref().map(|network| network.loose(&self.signer)).unwrap_or_default();
+        let doubt = gone.iter().any(|device| loose.contains(&device.key));
         let text = news.lines.join(" ");
-        if !again.is_empty() {
-            self.lost = Some(Lost::after(self.lost.take(), text.clone(), again));
+        if doubt || !again.is_empty() {
+            let text = if doubt { format!("{text} {DOUBT}") } else { text.clone() };
+            self.lost = Some(Lost::after(self.lost.take(), text, again));
         }
         self.remember(&gone);
-        Turn { gone, changed: true, note: (!text.is_empty()).then_some(text), ..Default::default() }
+        let said = |lines: Vec<String>| Some(lines.join(" ")).filter(|text| !text.is_empty());
+        let (added, note) = (said(news.added), Some(text).filter(|text| !text.is_empty()));
+        Turn { gone, changed: true, note, added, ..Default::default() }
+    }
+
+    pub fn doubts(&self) -> bool {
+        self.lost.is_some() && self.network.as_ref().is_some_and(|network| !network.loose(&self.signer).is_empty())
+    }
+
+    pub fn remove_for_good(&mut self) -> Turn {
+        let Some(network) = &mut self.network else { return Turn::default() };
+        let old = network.clone();
+        if !network.close_off(&self.signer, &self.met) {
+            return Turn::default();
+        }
+        let mut news = network.news(&old, &self.signer.key, None, &self.met);
+        news.again.retain(|key| self.met.contains_key(key));
+        self.lost = self.lost.take().filter(|lost| !lost.devices.is_empty());
+        self.follow(asking(news))
     }
 
     fn remember(&mut self, gone: &[Device]) {
@@ -393,8 +474,13 @@ impl Roster {
     }
 
     pub fn invite(&mut self, key: &str, role: Role, name: &str) -> Turn {
+        self.chosen.insert(key.into(), (role, Instant::now()));
+        self.admit(key, role, name)
+    }
+
+    pub fn admit(&mut self, key: &str, role: Role, name: &str) -> Turn {
         let Some(device) = self.devices.iter_mut().find(|device| device.key == key) else { return Turn::default() };
-        device.invited = Some(role);
+        device.invited = device.sign.is_empty().then_some(role);
         if device.sign.is_empty() {
             return Turn { learned: true, ..Default::default() };
         }
@@ -438,7 +524,7 @@ impl Roster {
                 false => "Only a device that controls the network can change this.".into(),
             });
         }
-        let turn = self.done(old, &name)?;
+        let turn = self.done(old, key);
         if own {
             self.open = role.open();
             self.settle();
@@ -446,30 +532,22 @@ impl Roster {
         Ok(turn)
     }
 
-    fn done(&mut self, old: Network, name: &str) -> Result<Turn, String> {
-        let Some(network) = &self.network else { return Ok(Turn::default()) };
-        if network.member(self.me()).is_none() {
-            let this = self.this();
-            self.network = Some(old);
-            return Err(format!(
-                "This would take {this} out too, because it came in through {name}. Do it on another computer or phone."
-            ));
-        }
-        let mut news = network.news(&old, &self.signer.key, &self.met);
-        if !news.lines.is_empty() {
-            news.lines.push("Add them again if they are yours.".into());
-        }
-        Ok(self.follow(news))
+    fn done(&mut self, old: Network, key: &str) -> Turn {
+        let Some(network) = &self.network else { return Turn::default() };
+        let news = network.news(&old, &self.signer.key, Some(key), &self.met);
+        self.follow(asking(news))
     }
 
     pub fn remove(&mut self, key: &str) -> Result<Turn, String> {
         let name = self.device(key).map(|device| device.name.clone()).unwrap_or_default();
         let Some(network) = &mut self.network else { return Ok(Turn::default()) };
         let old = network.clone();
-        if !network.remove(&self.signer, key, &self.met) {
+        if !network.remove(&self.signer, key, &self.met) || network.member(&self.signer.key).is_none() {
+            self.network = Some(old);
             return Err(network::kept(&name));
         }
-        self.done(old, &name)
+        network.close_off(&self.signer, &self.met);
+        Ok(self.done(old, key))
     }
 
     pub fn leave(&mut self) -> Turn {
@@ -484,6 +562,13 @@ impl Roster {
     pub fn dismiss_lost(&mut self) {
         self.lost = None;
     }
+}
+
+fn asking(mut news: News) -> News {
+    if !news.lines.is_empty() {
+        news.lines.push("Add them again if they are yours.".into());
+    }
+    news
 }
 
 fn capital(text: &str) -> String {

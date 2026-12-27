@@ -3,12 +3,16 @@ use gpui::{
 };
 
 use super::{pairing, uplink};
+use crate::settings_view::button as settings_button;
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
 pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let link = uplink(cx)?;
-    let text = link.read(cx).roster.lost.as_ref()?.text.clone();
+    let roster = &link.read(cx).roster;
+    let lost = roster.lost.as_ref()?;
+    let (text, doubts) = (lost.text.clone(), roster.doubts());
+    let offers = roster.network.is_none() || !lost.devices.is_empty();
     let theme = ui::theme_of(Some(&view.workspace), cx);
     let again =
         pairing::primary("uplink-add-again", "Add again", &theme).on_click(cx.listener(|view, _, window, cx| {
@@ -20,6 +24,9 @@ pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
                 }
             });
         }));
+    let ends = link.clone();
+    let remove = settings_button("uplink-remove-for-good", "Remove for good", &theme)
+        .on_click(move |_, _, cx| ends.update(cx, |uplink, cx| uplink.remove_for_good(cx)));
     let close = div()
         .id("uplink-lost-close")
         .px(px(6.0))
@@ -42,7 +49,8 @@ pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
             .bg(theme.surface)
             .child(div().flex_none().text_color(theme.orange).child(icons::WARNING))
             .child(div().flex_1().min_w_0().child(text))
-            .child(again)
+            .children(doubts.then_some(remove))
+            .children(offers.then_some(again))
             .child(close)
             .into_any_element(),
     )

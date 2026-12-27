@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -89,6 +89,13 @@ impl Link {
         Ok(())
     }
 
+    pub fn remove_for_good(&mut self, cx: &mut Context<Self>) {
+        let turn = self.roster.remove_for_good();
+        self.follow(turn, None, cx);
+        self.save();
+        cx.notify();
+    }
+
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         let turn = self.roster.leave();
         self.follow(turn, None, cx);
@@ -97,16 +104,25 @@ impl Link {
 
     pub fn dismiss_lost(&mut self, cx: &mut Context<Self>) {
         self.roster.dismiss_lost();
+        self.added = None;
         self.save();
         cx.notify();
     }
 
-    pub(crate) fn visited(&mut self, connection: Connection, greeting: Option<Gossip>, cx: &gpui::App) {
+    pub(crate) fn visited(&mut self, connection: Connection, greeting: Vec<Gossip>, cx: &gpui::App) {
         let Connection { id, key, outbox, .. } = connection;
-        if let Some(greeting) = greeting {
-            outbox.send(&Message::Network(greeting));
+        for words in greeting {
+            outbox.send(&Message::Network(words));
         }
-        close_after(outbox.clone(), VISIT, cx);
+        let (visit, since, timers) = (outbox.clone(), Instant::now(), cx.background_executor().clone());
+        cx.background_executor()
+            .spawn(async move {
+                while !visit.lapsed(since, VISIT) {
+                    timers.timer(VISIT).await;
+                }
+                visit.close();
+            })
+            .detach();
         self.visitors.insert(id, (key, outbox));
     }
 
@@ -124,7 +140,7 @@ impl Link {
         self.follow(turn, Some(conn), cx);
     }
 
-    fn follow(&mut self, turn: Turn, from: Option<u64>, cx: &gpui::App) {
+    pub(crate) fn follow(&mut self, turn: Turn, from: Option<u64>, cx: &gpui::App) {
         let visitor = from.and_then(|conn| self.visitors.get(&conn)).map(|(_, outbox)| outbox.clone());
         let online = self.online.values().find(|online| Some(online.conn) == from).map(|online| online.outbox.clone());
         let sender = visitor.or(online);
@@ -152,6 +168,9 @@ impl Link {
         }
         if turn.note.is_some() {
             self.note = turn.note;
+        }
+        if let Some(added) = turn.added {
+            self.added = Some(format!("{added} If that was not you, remove it in the settings."));
         }
         if turn.changed || turn.learned {
             self.save();
@@ -210,16 +229,27 @@ impl Home {
     }
 
     pub fn lost_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = self.link.read(cx).roster.lost.as_ref()?.text.clone();
+        let link = self.link.read(cx);
+        let (roster, lost) = (&link.roster, link.roster.lost.as_ref());
+        let text = lost.map(|lost| &lost.text).or(link.added.as_ref())?.clone();
+        let doubts = roster.doubts();
+        let offers = lost.is_some_and(|lost| roster.network.is_none() || !lost.devices.is_empty());
         let buttons = div()
             .flex()
             .gap(px(8.0))
-            .child(ui::secondary("lost-again", icons::UPLINK, "Add again", theme).flex_1().on_click(cx.listener(
-                |home, _, window, cx| {
-                    home.dismiss();
-                    home.go(Screen::Pair, window, cx)
-                },
-            )))
+            .children(doubts.then(|| {
+                ui::secondary("lost-remove", icons::UPLINK, "Remove for good", theme)
+                    .flex_1()
+                    .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.remove_for_good(cx))))
+            }))
+            .children(offers.then(|| {
+                ui::secondary("lost-again", icons::UPLINK, "Add again", theme).flex_1().on_click(cx.listener(
+                    |home, _, window, cx| {
+                        home.dismiss();
+                        home.go(Screen::Pair, window, cx)
+                    },
+                ))
+            }))
             .child(
                 ui::secondary("lost-dismiss", icons::CLOSE, "Dismiss", theme)
                     .flex_1()

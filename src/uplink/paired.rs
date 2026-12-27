@@ -486,8 +486,7 @@ fn a_removed_computer_says_who_did_it_and_is_added_again(cx: &mut TestAppContext
         assert_eq!(kept.lost.as_ref().unwrap().text, "laptop removed this computer from the network.");
         assert!(uplink.roster.lost == kept.lost && kept.left.is_some() && kept.former.len() == 2);
         assert!(uplink.roster.network.is_none() && uplink.roster.devices.is_empty() && !uplink.roster.open);
-        let names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
-        assert_eq!(names, ["studio"]);
+        assert!(uplink.lost_computers().is_empty());
 
         home.add(&studio, entry(&me, &sign, "macbook", Role::Both));
         joins(uplink, &studio, &home, cx);
@@ -590,7 +589,7 @@ impl Peer {
             match event {
                 NetEvent::Connected(connection) => {
                     let key = wire::encode_key(&connection.key);
-                    if let Some(words) = self.roster.arrive(&key, &connection.hello, None) {
+                    for words in self.roster.arrive(&key, &connection.hello, None) {
                         connection.outbox.send(&Message::Network(words));
                     }
                     self.met.push(connection.hello.name.clone());

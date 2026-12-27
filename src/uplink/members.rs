@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context};
 
@@ -9,9 +9,10 @@ use super::protocol::Message;
 use super::roster::Turn;
 use super::wire::{self, Key};
 use super::{Outbox, Uplink, Visitor, invite, pairing};
+use crate::notices::Banner;
 use crate::settings;
 
-const VISIT: Duration = Duration::from_secs(10);
+const VISIT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(10) };
 const FLUSH: Duration = Duration::from_millis(500);
 
 impl Uplink {
@@ -82,6 +83,12 @@ impl Uplink {
         Ok(())
     }
 
+    pub fn remove_for_good(&mut self, cx: &mut Context<Self>) {
+        let turn = self.roster.remove_for_good();
+        self.follow(turn, None, cx);
+        self.save(cx);
+    }
+
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         let turn = self.roster.leave();
         self.follow(turn, None, cx);
@@ -97,19 +104,28 @@ impl Uplink {
         self.roster.addresses = invite::local_addresses(config.port, &config.excluded_networks);
     }
 
-    pub(super) fn visited(&mut self, connection: Connection, greeting: Option<Gossip>, cx: &mut Context<Self>) {
+    pub(super) fn visited(&mut self, connection: Connection, greeting: Vec<Gossip>, cx: &mut Context<Self>) {
         let Connection { id, key, outbox, .. } = connection;
-        if let Some(greeting) = greeting {
-            outbox.send(&Message::Network(greeting));
+        for words in greeting {
+            outbox.send(&Message::Network(words));
         }
         self.visitors.insert(id, Visitor { key, outbox, heard: false });
+        let since = Instant::now();
         cx.spawn(async move |uplink, cx| {
-            cx.background_executor().timer(VISIT).await;
-            let _ = uplink.update(cx, |uplink, _| {
-                if uplink.visitors.get(&id).is_some_and(|visitor| !visitor.heard) {
-                    uplink.end_visit(id);
+            loop {
+                cx.background_executor().timer(VISIT).await;
+                let stays = uplink.update(cx, |uplink, _| {
+                    let waits = uplink.visitors.get(&id).filter(|visitor| !visitor.heard);
+                    let lapsed = waits.map(|visitor| visitor.outbox.lapsed(since, VISIT));
+                    if lapsed == Some(true) {
+                        uplink.end_visit(id);
+                    }
+                    lapsed == Some(false)
+                });
+                if !stays.unwrap_or(false) {
+                    return;
                 }
-            });
+            }
         })
         .detach();
     }
@@ -179,6 +195,7 @@ impl Uplink {
             self.end_visit(id);
         }
         let refused = self.roster.joining.is_none() && self.is_joining();
+        let before = turn.note.clone().filter(|_| !turn.joined && !refused);
         match turn.note {
             _ if turn.joined => {
                 self.note = turn.note;
@@ -187,6 +204,14 @@ impl Uplink {
             Some(note) if refused => self.dialog_refused(note, cx),
             Some(note) => self.note = Some(note),
             None => {}
+        }
+        if let Some(added) = turn.added {
+            let text = format!("{added} If that was not you, remove it in Settings › Uplink.");
+            let banner = Banner { title: "Your network", place: "", text: &text, id: "" };
+            if settings::get(cx).notifications && !cfg!(test) {
+                crate::notify::post(&banner, false);
+            }
+            self.note = Some(before.into_iter().chain([text]).collect::<Vec<_>>().join(" "));
         }
         if turn.changed || turn.learned {
             self.save(cx);
@@ -204,7 +229,9 @@ impl Uplink {
         match (device.member, device.invited) {
             (true, _) => self.tell_network(None),
             (_, Some(role)) if self.links.get(&key).is_some_and(|link| !link.hello.sign.is_empty()) => {
-                self.invite(&key, role, cx);
+                let name = self.shared.hello.lock().map(|hello| hello.name.clone()).unwrap_or_default();
+                let turn = self.roster.admit(&wire::encode_key(&key), role, &name);
+                self.follow(turn, None, cx);
             }
             _ => {}
         }

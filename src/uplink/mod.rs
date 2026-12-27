@@ -596,6 +596,7 @@ impl Uplink {
         self.drop_watchers(conn, cx);
         self.visitors.remove(&conn);
         let Some((key, _)) = self.link_of(conn) else { return };
+        self.roster.parted(&wire::encode_key(&key));
         self.drop_transfers(key);
         self.keep_last(key);
         self.links.remove(&key);
@@ -933,7 +934,7 @@ impl Uplink {
     fn message(&mut self, conn: u64, mut message: Message, cx: &mut Context<Self>) {
         let Some((key, _)) = self.link_of(conn) else {
             if let (Message::Network(gossip), Some(visitor)) = (message, self.visitors.get_mut(&conn)) {
-                visitor.heard = true;
+                visitor.heard = !gossip.more;
                 let key = visitor.key;
                 self.hear_network(conn, key, gossip, cx);
             }
