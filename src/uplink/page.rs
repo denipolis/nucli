@@ -160,7 +160,7 @@ fn state(device: &Device, key: &Key, uplink: &Uplink, theme: &Theme) -> (String,
                 text.push_str(&format!(", shows {watching} of your tabs"));
             }
             match link.hello.mismatch() {
-                Some(mismatch) => (format!("{text}. {mismatch}"), theme.orange),
+                Some(mismatch) => (format!("Online, {mismatch}. {}", link.address), theme.orange),
                 None => (text, theme.green),
             }
         }
@@ -383,7 +383,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     sheet.text(
         match outside.iter().any(|device| device.invited) {
             true => "They join as soon as they are online with this version of Nucli.",
-            false => "They work as before, each only with this computer. The check adds all of them to the network.",
+            false => "They work as before, each only with this computer. The check adds all of them to the network; those that could only view here get no control.",
         },
         theme.muted,
     );

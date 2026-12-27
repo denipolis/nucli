@@ -475,6 +475,14 @@ pub fn hear(network: &mut Option<Network>, me: &str, gossip: Gossip, welcome: bo
     Heard::Other
 }
 
+pub fn first_role(device: &Device) -> Role {
+    match (device.access, phone(&device.os)) {
+        (Access::Control, _) => Role::choices(&device.os)[0],
+        (_, true) => Role::Watcher,
+        (_, false) => Role::Controlled,
+    }
+}
+
 pub fn settle(network: Option<&Network>, me: &str, devices: &mut Vec<Device>) -> Vec<Device> {
     let gone: Vec<Device> = devices
         .iter()
@@ -687,6 +695,13 @@ mod tests {
         network.remove(&macbook, &studio.key);
         assert_eq!(settle(Some(&network), &macbook.key, &mut devices).len(), 1);
         assert_eq!(devices, [paired]);
+    }
+
+    #[test]
+    fn a_device_that_could_only_view_gets_no_control_from_joining() {
+        let role = |os: &str, access| first_role(&Device { os: os.into(), access, ..Default::default() });
+        assert_eq!((role("macos", Access::Control), role("ios", Access::Control)), (Role::Both, Role::Controller));
+        assert_eq!((role("macos", Access::View), role("ios", Access::View)), (Role::Controlled, Role::Watcher));
     }
 
     #[test]

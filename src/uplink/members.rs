@@ -74,7 +74,7 @@ impl Uplink {
             .devices
             .iter()
             .filter(|device| !device.member && !device.blocked)
-            .filter_map(|device| Some((device.public()?, Role::choices(&device.os)[0])))
+            .filter_map(|device| Some((device.public()?, network::first_role(device))))
             .collect();
         for (key, role) in keys {
             self.invite(&key, role, cx);
@@ -191,7 +191,7 @@ impl Uplink {
     pub(super) fn greet_member(&mut self, key: Key, cx: &mut Context<Self>) {
         let Some(device) = self.device(&key) else { return };
         if device.invited && !device.member {
-            let role = Role::choices(&device.os)[0];
+            let role = network::first_role(device);
             if self.links.get(&key).is_some_and(|link| !link.hello.sign.is_empty()) {
                 self.invite(&key, role, cx);
             }

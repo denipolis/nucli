@@ -684,7 +684,7 @@ A device is added once, on any computer that controls the network. The other mem
   - **Only watches**: sees the others and changes nothing, and nobody works on it.
   - A phone is never controlled, so it has only the second and the last role.
 - **Which network**: a device without a network joins that of the other one. When neither has one, the computer that was asked starts it. When both are in different networks, one of them has to leave its network first, and the dialog says so.
-- **Devices paired with Nucli 2.41 or older** keep working as they did, each only with this computer and with view or control, under **Paired before the network**. The check there adds all of them; one that runs an older Nucli joins as soon as it runs this version.
+- **Devices paired with Nucli 2.41 or older** keep working as they did, each only with this computer and with view or control, under **Paired before the network**. The check there adds all of them, those that could only view with a role that controls nothing; one that runs an older Nucli joins as soon as it runs this version.
 
 ### The network
 
