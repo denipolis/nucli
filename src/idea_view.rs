@@ -851,7 +851,7 @@ pub fn described(
     let profile = session.agent_label().map(String::from).or(program);
     let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
     let project = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
-    let computer = session.remote.as_ref().filter(|_| state.host.is_none()).map(|remote| remote.device.clone());
+    let computer = crate::uplink::computers::runs_on(state, session);
     let branch = session.worktree.as_ref().map(|tree| tree.branch.clone()).or_else(|| computer.clone());
     let details = second_line(profile.as_deref(), model.as_deref(), None, branch.as_deref());
     let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), branch.as_deref());

@@ -12,6 +12,10 @@ use nucli_core::uplink::wire::{self, Key};
 use crate::home::Home;
 use crate::ui;
 
+pub fn seen(seconds: u64) -> String {
+    if seconds == 0 { "never connected".into() } else { format!("seen {}", age(seconds)) }
+}
+
 pub fn age(seconds: u64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let elapsed = now.saturating_sub(seconds);
@@ -44,9 +48,7 @@ impl Home {
         let address = link.address(&key);
         let (state, color) = match &address {
             Some(address) => (format!("Online · {address}"), theme.green),
-            None => {
-                (format!("{} · seen {}", link.device_error(&key).unwrap_or("offline"), age(device.seen)), theme.faint)
-            }
+            None => (format!("{} · {}", link.device_error(&key).unwrap_or("offline"), seen(device.seen)), theme.faint),
         };
         let online = address.is_some();
         let tabs = link.online.get(&key).map_or(0, |online| online.catalog.tabs.len());
@@ -192,5 +194,17 @@ impl Home {
                 }))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_never_connected_has_no_age() {
+        assert_eq!(seen(0), "never connected");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(seen(now - 7200), "seen 2 h ago");
     }
 }

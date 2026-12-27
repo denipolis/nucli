@@ -10,7 +10,7 @@ use nucli_core::uplink::protocol::{Catalog, RemoteWorkspace};
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::agents::{Group, agents_in, group};
-use crate::device::age;
+use crate::device::seen;
 use crate::home::{Home, Screen, Section};
 use crate::link::State;
 use crate::nucleus::nucleus_of;
@@ -283,7 +283,7 @@ impl Home {
         let Some(device) = link.device(&key) else { return div().into_any_element() };
         let trying = link.is_dialing(&key);
         let error = link.device_error(&key).map(str::to_string);
-        let detail = format!("{} was last seen {}.", device.name, age(device.seen));
+        let detail = format!("{}, {}.", device.name, seen(device.seen));
         ui::empty(icons::DISCONNECT, "The computer is offline", detail, theme)
             .children(error.map(|error| div().text_size(ui::small()).text_color(theme.faint).child(error)))
             .child(
@@ -341,7 +341,7 @@ impl Home {
             let (state, color) = match state {
                 State::Online => ("online".to_string(), theme.green),
                 State::Connecting => ("connecting".to_string(), theme.muted),
-                State::Offline => (format!("seen {}", age(seen)), theme.faint),
+                State::Offline => (crate::device::seen(seen), theme.faint),
             };
             list = list.child(
                 div()

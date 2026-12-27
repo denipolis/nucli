@@ -243,6 +243,14 @@ pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option
     Some(if project.offline { format!("{name}, offline") } else { name })
 }
 
+pub fn runs_on(state: &store::Workspace, session: &crate::session::Session) -> Option<String> {
+    let remote = session.remote.as_ref()?;
+    match state.host {
+        Some(_) => state.project_of(&session.id)?.computer.clone(),
+        None => Some(remote.device.clone()),
+    }
+}
+
 pub fn reachable(cx: &App) -> bool {
     known(cx).iter().any(|(_, _, catalog)| catalog.as_ref().is_some_and(|catalog| catalog.control))
 }

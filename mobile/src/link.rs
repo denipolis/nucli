@@ -179,10 +179,6 @@ impl Link {
         self.devices.iter_mut().find(|device| device.public().as_ref() == Some(key))
     }
 
-    pub fn me(&self) -> &str {
-        &self.signer.key
-    }
-
     pub fn device_error(&self, key: &Key) -> Option<&str> {
         self.dialing.get(key).and_then(|dialing| dialing.error.as_deref())
     }

@@ -398,16 +398,7 @@ pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<W
     let Some(entity) = super::uplink(cx) else { return };
     let uplink = entity.read(cx);
     let excluded = settings::get(cx).uplink.excluded_networks.clone();
-    let mut networks: Vec<(String, Option<String>)> = uplink
-        .port()
-        .map(invite::networks)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, address)| (name, Some(address)))
-        .collect();
-    let missing: Vec<String> =
-        excluded.iter().filter(|name| !networks.iter().any(|(known, _)| known == *name)).cloned().collect();
-    networks.extend(missing.into_iter().map(|name| (name, None)));
+    let networks = uplink.port().map(invite::networks).unwrap_or_default();
     let fingerprint = wire::fingerprint(uplink.identity());
     let control = div()
         .flex()
@@ -420,7 +411,7 @@ pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<W
     }
     sheet.heading("Networks it can be reached on", Vec::new());
     if networks.is_empty() {
-        sheet.text("No network address found", theme.muted);
+        sheet.text("Not connected to a network", theme.muted);
     }
     for (index, (name, address)) in networks.into_iter().enumerate() {
         let on = !excluded.contains(&name);
@@ -440,7 +431,7 @@ pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<W
         let id = format!("network-{index}");
         let control =
             switch(format!("{id}-switch"), on, !on, sheet.grid, &theme).on_click(move |_, _, cx| click(!on, cx));
-        let row = Row::new(id, address.unwrap_or_else(|| "Not connected".into()), control)
+        let row = Row::new(id, address, control)
             .note(name)
             .help("Off: connections from this network are refused and this computer is not announced there")
             .act(act(move |press, _, _, cx| {

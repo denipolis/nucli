@@ -668,7 +668,7 @@ What the network gives, wherever the user sits:
 - On, Nucli listens on TCP port `uplink.port` (47100, the development build 47101) on every network interface and announces itself with multicast DNS (`_nucli-uplink._tcp`, with its name and public key) so devices on the same network find each other. On macOS the system asks once for Local Network access; on Windows the firewall asks once whether Nucli may accept connections.
 - A line under the toggle then shows the status (`1 of 2 devices online, 3 of 5 open tabs shared`) and the latest event ("laptop added this computer to its network."). Below it are **Network** (this computer and every other member; a plus adds a device), **This computer** (name, Share tabs, Agents from other computers, Keep copies of tasks, port, fingerprint) and the networks it can be reached on.
 - **The name** other devices show is `uplink.name`, at most 64 characters. Empty, it is the computer's own name: the Computer Name of macOS System Settings, `PRETTY_HOSTNAME` of `/etc/machine-info` on Linux, else the host name without its domain (on Windows the Device name). The others take a new name the next time they connect, also in the titles of remote windows.
-- **Networks it can be reached on** lists every network this computer is on, each with a switch. Turning one off (`uplink.excluded_networks`, by interface name such as `en0`) refuses connections that arrive on it before any handshake, stops announcing and looking for devices there, and leaves its address out of the pairing link. Connections that other devices opened are dropped and come back over the remaining networks. Nucli may still reach paired devices through a network that is off. A network that is off stays listed while it is down.
+- **Networks it can be reached on** lists every network this computer is connected to, each with a switch. Turning one off (`uplink.excluded_networks`, by interface name such as `en0`) refuses connections that arrive on it before any handshake, stops announcing and looking for devices there, and leaves its address out of the pairing link. Connections that other devices opened are dropped and come back over the remaining networks. Nucli may still reach paired devices through a network that is off. A network that is down is not listed and keeps its switch for the next time.
 
 ### Adding a device
 
@@ -682,7 +682,7 @@ A device is added once, on any computer that controls the network. The other mem
   - **Only controls**: works on the others, but nobody works on it. The default of a phone.
   - **Only is controlled**: the others work on it, and it sees nothing of them. For a server or a computer that others use too.
   - **Only watches**: sees the others and changes nothing, and nobody works on it.
-  - A phone is never controlled, so it has only the second and the last role.
+  - A phone is never controlled, so it has only the second and the last role. The phone shows its own role and cannot change it: that is done on a computer.
 - **Which network**: a device without a network joins that of the other one. When neither has one, the computer that was asked starts it. When both are in different networks, one of them has to leave its network first, and the dialog says so.
 - **Devices paired with Nucli 2.41 or older** keep working as they did, each only with this computer and with view or control, under **Paired before the network**. The check there adds all of them, those that could only view with a role that controls nothing; one that runs an older Nucli joins as soon as it runs this version.
 

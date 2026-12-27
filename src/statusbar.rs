@@ -481,7 +481,11 @@ fn session_chips(
     let tab = session.downgrade();
     let session = session.read(cx);
     if let Some(remote) = session.remote.clone() {
-        return mirror_chips(session, tab, remote, theme, cx);
+        let state = view.state(cx);
+        let place = state.and_then(|state| crate::uplink::computers::runs_on(state, session));
+        let offline = state.and_then(|state| state.project_of(&session.id)).is_some_and(|project| project.offline)
+            || !remote.online;
+        return mirror_chips(session, tab, remote, place, offline, theme, cx);
     }
     let folder = session.working_dir().to_path_buf();
     let (reveal, copy) = (folder.clone(), folder.clone());
@@ -564,19 +568,23 @@ fn mirror_chips(
     session: &Session,
     tab: WeakEntity<Session>,
     remote: crate::session::Remote,
+    place: Option<String>,
+    offline: bool,
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> Chips {
     let mut chips = Chips::new();
-    if Chip::Uplink.shown(cx) {
+    if Chip::Uplink.shown(cx) && (place.is_some() || offline || !remote.control) {
         let key = remote.key;
         let online = remote.online;
         chips.push((
             Chip::Uplink,
             clickable(chip("status-uplink", icons::UPLINK, theme), Chip::Uplink, theme, cx)
-                .child(div().text_color(if online { theme.accent } else { theme.faint }).child(remote.device.clone()))
-                .when(!online, |this| this.child(div().text_color(theme.red).child("offline")))
-                .when(online && !remote.control, |this| this.child(div().text_color(theme.orange).child("view only")))
+                .children(
+                    place.map(|place| div().text_color(if offline { theme.faint } else { theme.accent }).child(place)),
+                )
+                .when(offline, |this| this.child(div().text_color(theme.red).child("offline")))
+                .when(!offline && !remote.control, |this| this.child(div().text_color(theme.orange).child("view only")))
                 .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                     let mut items = Vec::new();
                     if online {

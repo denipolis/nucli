@@ -18,7 +18,6 @@ impl Home {
         let current = prefs::get(cx).clone();
         let link = self.link.read(cx);
         let fingerprint = link.fingerprint();
-        let (me, phone) = (link.me().to_string(), prefs::get(cx).name.clone());
         let header = ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
@@ -32,7 +31,7 @@ impl Home {
             .child(div().px(px(16.0)).pt(px(12.0)).child(self.name.clone()))
             .child(ui::hint("Computers show this name for the phone.", theme))
             .child(ui::label_value("Fingerprint", div().child(fingerprint), theme))
-            .child(self.role_row(me, "ios".into(), phone, theme, cx))
+            .children(link.role().map(|role| ui::label_value("In the network", div().child(role.label()), theme)))
             .child(ui::section("Network", theme))
             .children(self.network_rows(theme, cx))
             .child(
