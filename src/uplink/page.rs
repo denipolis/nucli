@@ -86,7 +86,7 @@ fn remove(key: Key, name: &str, member: bool, workspace: String, window: &mut Wi
 fn leave(window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let last = super::uplink(cx).is_some_and(|uplink| {
         let uplink = uplink.read(cx);
-        uplink.network.as_ref().is_some_and(|network| network.last_controller(uplink.me()))
+        uplink.roster.network.as_ref().is_some_and(|network| network.last_controller(uplink.me()))
     });
     if last {
         let detail = "Nothing else controls the network. Let another device control it first, or remove the others.";
@@ -345,7 +345,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         (Some(error), _) => sheet.text(error.clone(), theme.red),
         (None, Some(_)) => {
             let (shared, total) = shared_tabs(cx);
-            let online = format!("{} of {} other devices online", uplink.links.len(), uplink.devices.len());
+            let online = format!("{} of {} other devices online", uplink.links.len(), uplink.roster.devices.len());
             sheet.text(format!("{online}, {shared} of {total} open tabs shared"), theme.muted);
         }
         (None, None) => {
@@ -357,8 +357,8 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         sheet.text(note.clone(), theme.orange);
     }
     let (members, outside): (Vec<Device>, Vec<Device>) =
-        uplink.devices.clone().into_iter().partition(|device| device.member);
-    let (own, joined) = (uplink.role(), uplink.network.is_some() && !members.is_empty());
+        uplink.roster.devices.clone().into_iter().partition(|device| device.member);
+    let (own, joined) = (uplink.role(), uplink.roster.network.is_some() && !members.is_empty());
     let me = uplink.me().to_string();
     let connect = icon("uplink-add", icons::ADD, "Add a device to the network", &theme)
         .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx)));
@@ -386,7 +386,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         .on_click(cx.listener(|_, _, _, cx| with_uplink(cx, |uplink, cx| uplink.invite_all(cx))));
     sheet.heading("Paired before the network", vec![all.into_any_element()]);
     sheet.text(
-        match outside.iter().any(|device| device.invited) {
+        match outside.iter().any(|device| device.invited.is_some()) {
             true => "They join as soon as they are online with this version of Nucli.",
             false => "They work as before, each only with this computer. The check adds all of them to the network; those that could only view here get no control.",
         },

@@ -1,13 +1,17 @@
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::devices::{Access, Device, Lost};
-use nucli_core::uplink::network::{self, Gossip, Heard, Member, Reach, Role};
+use nucli_core::uplink::devices::Device;
+use nucli_core::uplink::net::{Connection, Outbox};
+use nucli_core::uplink::network::{self, Gossip, Role};
 use nucli_core::uplink::protocol::{Hello, Message};
-use nucli_core::uplink::wire::Key;
+use nucli_core::uplink::roster::Turn;
+use nucli_core::uplink::wire::{self, Key};
 
 use crate::home::{Home, Screen};
 use crate::link::Link;
@@ -16,17 +20,25 @@ use crate::ui;
 
 pub const OS: &str = if cfg!(target_os = "android") { "android" } else { "ios" };
 
+const VISIT: Duration = Duration::from_secs(10);
+pub(crate) const FLUSH: Duration = Duration::from_millis(500);
+
 fn default_role(os: &str) -> Role {
     Role::choices(os)[0]
 }
 
 impl Link {
     pub fn role(&self) -> Option<Role> {
-        self.network.as_ref()?.member(&self.signer.key).map(|member| member.role)
+        self.roster.role()
     }
 
     pub fn role_of(&self, device: &Device) -> Option<Role> {
-        self.network.as_ref()?.member(&device.key).map(|member| member.role)
+        self.roster.role_of(device)
+    }
+
+    fn listed(&self, key: &str) -> Option<Role> {
+        let device = self.roster.devices.iter().find(|device| device.key == key);
+        if key == self.roster.me() { self.role() } else { self.role_of(device?) }
     }
 
     pub fn is_open(&self, device: &Device) -> bool {
@@ -34,167 +46,134 @@ impl Link {
     }
 
     pub fn computers(&self) -> impl Iterator<Item = &Device> {
-        self.devices.iter().filter(|device| self.is_open(device))
+        self.roster.devices.iter().filter(|device| self.is_open(device))
     }
 
     pub fn role_choices(&self, key: &str, os: &str) -> Vec<Role> {
-        let Some(network) = &self.network else { return Vec::new() };
-        let own = network.member(key).map(|member| member.role);
-        let fits = |role: &Role| own == Some(*role) || network.allows(&self.signer.key, key, *role);
-        Role::choices(os).iter().copied().filter(fits).collect()
+        self.roster.role_choices(key, os)
     }
 
-    pub(crate) fn describe(&self, hello: &mut Hello) {
-        hello.sign = self.signer.sign.clone();
-        hello.network = self.network.as_ref().map(|network| network.id().to_string()).unwrap_or_default();
-        hello.members = self.network.as_ref().map_or(0, |network| network.members().count());
-    }
-
-    pub(crate) fn enter(&mut self, key: Key, hello: &Hello, offered: bool) -> Result<Access, String> {
+    pub(crate) fn enter(&mut self, key: Key, hello: &Hello, offered: bool) -> Result<bool, String> {
         if hello.sign.is_empty() {
-            return Ok(Access::View);
+            return Ok(false);
         }
-        let own = network::invites(self.network.as_ref(), &self.signer.key, OS, hello, offered)?;
-        self.invited = own.then(|| (key, hello.sign.clone()));
-        self.joins = (!own).then_some(key);
-        Ok(Access::None)
+        let own = self.roster.invites(hello, offered)?;
+        let key = wire::encode_key(&key);
+        self.roster.met.entry(key.clone()).or_insert_with(|| hello.sign.clone());
+        self.roster.joining = (!own).then_some(key);
+        Ok(own)
     }
 
     pub(crate) fn welcome(&mut self, key: Key, cx: &gpui::App) {
-        let Some((_, sign)) = self.invited.take_if(|(invited, _)| *invited == key) else { return };
-        let Some(device) = self.device(&key) else { return };
-        let (name, os) = (device.name.clone(), device.os.clone());
-        let member = Member { key: device.key.clone(), sign, name, role: default_role(&os), os };
-        if let Some(network) = &mut self.network
-            && let Err(reason) = network.welcome(&self.signer, member)
-        {
-            self.note = Some(reason);
-        }
-        self.changed(None, cx);
+        let Some(role) = self.device(&key).map(|device| default_role(&device.os)) else { return };
+        let name = self.shared.hello.lock().map(|hello| hello.name.clone()).unwrap_or_default();
+        let turn = self.roster.invite(&wire::encode_key(&key), role, &name);
+        self.follow(turn, None, cx);
     }
 
     pub fn set_role(&mut self, key: &str, role: Role, cx: &mut Context<Self>) -> Result<(), String> {
-        let set = self.network.as_mut().is_some_and(|network| network.set_role(&self.signer, key, role));
-        if set {
-            self.changed(None, cx);
-        }
+        let turn = self.roster.set_role(key, role)?;
+        self.follow(turn, None, cx);
         cx.notify();
-        set.then_some(()).ok_or("The role stays: the network does not take this change.".into())
+        Ok(())
     }
 
     pub fn throw_out(&mut self, key: &Key, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(device) = self.device(key).filter(|device| device.member) else {
+        if !self.device(key).is_some_and(|device| device.member) {
             self.forget(key, cx);
             return Ok(());
-        };
-        let (key, name) = (device.key.clone(), device.name.clone());
-        if !self.network.as_mut().is_some_and(|network| network.remove(&self.signer, &key)) {
-            return Err(network::kept(&name));
         }
-        self.changed(None, cx);
+        let turn = self.roster.remove(&wire::encode_key(key))?;
+        self.follow(turn, None, cx);
         cx.notify();
         Ok(())
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        if let Some(network) = &mut self.network {
-            network.remove(&self.signer, &self.signer.key);
-        }
-        self.tell(None);
-        self.network = None;
-        self.changed(None, cx);
+        let turn = self.roster.leave();
+        self.follow(turn, None, cx);
         cx.notify();
-    }
-
-    pub(crate) fn tell(&self, except: Option<Key>) {
-        let Some(network) = &self.network else { return };
-        let mut gossip = network.gossip();
-        let known = self.devices.iter().filter(|device| device.member && !device.addresses.is_empty());
-        gossip.reach =
-            known.map(|device| Reach { key: device.key.clone(), addresses: device.addresses.clone() }).collect();
-        let parts = gossip.parts();
-        for (key, online) in self.online.iter().filter(|(key, _)| Some(**key) != except) {
-            if self.device(key).is_some_and(|device| device.member) {
-                for part in &parts {
-                    online.outbox.send(&Message::Network(part.clone()));
-                }
-            }
-        }
-    }
-
-    pub(crate) fn changed(&mut self, from: Option<Key>, cx: &gpui::App) -> Vec<Device> {
-        let me = self.signer.key.clone();
-        let gone = network::settle(self.network.as_ref(), &me, false, &mut self.devices);
-        self.tell(from);
-        for device in &gone {
-            let online = device.public().and_then(|key| self.online.get(&key));
-            if let (Some(online), Some(network)) = (online, &self.network) {
-                for part in network.farewell(&device.key).parts() {
-                    online.outbox.send(&Message::Network(part));
-                }
-            }
-        }
-        for key in gone.iter().filter_map(Device::public) {
-            self.drop_computer(&key, cx);
-        }
-        if let Ok(mut hello) = self.shared.hello.lock() {
-            self.describe(&mut hello);
-        }
-        self.lost = self.lost.take().and_then(|lost| lost.without(&self.devices));
-        self.save();
-        self.dial();
-        gone
-    }
-
-    fn note_lost(&mut self, text: String, devices: Vec<Device>) {
-        self.lost = Some(Lost::after(self.lost.take(), text, devices));
-        self.save();
     }
 
     pub fn dismiss_lost(&mut self, cx: &mut Context<Self>) {
-        self.lost = None;
+        self.roster.dismiss_lost();
         self.save();
         cx.notify();
     }
 
-    pub(crate) fn hear(&mut self, key: Key, gossip: Gossip, cx: &gpui::App) {
-        let Some(device) = self.device(&key) else { return };
-        let welcome = self.joins == Some(key) || !device.member && device.access != Access::None;
-        let (me, name) = (self.signer.key.clone(), device.name.clone());
-        let reach = gossip.reach.clone();
-        match network::hear(&mut self.network, &self.signer, &self.devices, gossip, welcome) {
-            Heard::Other => return,
-            Heard::Same => {}
-            Heard::Changed(news) => {
-                let gone = self.changed(Some(key), cx);
-                let lost: Vec<Device> = gone.into_iter().filter(|device| news.lost.contains(&device.key)).collect();
-                if !lost.is_empty() {
-                    self.note_lost(news.lines.join(" "), lost);
-                }
-            }
-            Heard::Joined => {
-                self.joins = None;
-                self.lost = None;
-                self.note = Some(format!("Joined the network of {name}."));
-                self.changed(Some(key), cx);
-            }
-            Heard::Left(by) => {
-                let gone = self.changed(None, cx);
-                self.note_lost(format!("{by} removed this phone from the network."), gone);
-                return;
+    pub(crate) fn visited(&mut self, connection: Connection, greeting: Option<Gossip>, cx: &gpui::App) {
+        let Connection { id, key, outbox, .. } = connection;
+        if let Some(greeting) = greeting {
+            outbox.send(&Message::Network(greeting));
+        }
+        close_after(outbox.clone(), VISIT, cx);
+        self.visitors.insert(id, (key, outbox));
+    }
+
+    pub(crate) fn tell(&self, except: Option<u64>) {
+        let Some(gossip) = self.roster.gossip() else { return };
+        for (key, online) in self.online.iter().filter(|(_, online)| Some(online.conn) != except) {
+            if self.device(key).is_some_and(|device| device.member) {
+                online.outbox.send(&Message::Network(gossip.clone()));
             }
         }
-        if network::learn(&mut self.devices, &me, reach) {
+    }
+
+    pub(crate) fn hear(&mut self, conn: u64, key: Key, gossip: Gossip, cx: &gpui::App) {
+        let turn = self.roster.hear(&wire::encode_key(&key), gossip);
+        self.follow(turn, Some(conn), cx);
+    }
+
+    fn follow(&mut self, turn: Turn, from: Option<u64>, cx: &gpui::App) {
+        let visitor = from.and_then(|conn| self.visitors.get(&conn)).map(|(_, outbox)| outbox.clone());
+        let online = self.online.values().find(|online| Some(online.conn) == from).map(|online| online.outbox.clone());
+        let sender = visitor.or(online);
+        if let (Some(answer), Some(sender)) = (turn.answer, &sender) {
+            sender.send(&Message::Network(answer));
+        }
+        if turn.changed || turn.learned {
+            self.tell(from);
+            if let Ok(mut hello) = self.shared.hello.lock() {
+                self.roster.describe(&mut hello);
+            }
+        }
+        for device in &turn.gone {
+            let Some(key) = device.public() else { continue };
+            if let Some(online) = self.online.get(&key)
+                && let Some(words) = self.roster.parting(&device.key)
+            {
+                online.outbox.send(&Message::Network(words));
+            }
+            self.drop_computer(&key, cx);
+        }
+        if let Some(sender) = sender.filter(|_| turn.close) {
+            from.and_then(|conn| self.visitors.remove(&conn));
+            close_after(sender, FLUSH, cx);
+        }
+        if turn.note.is_some() {
+            self.note = turn.note;
+        }
+        if turn.changed || turn.learned {
             self.save();
             self.dial();
         }
     }
 }
 
+pub(crate) fn close_after(outbox: Outbox, wait: Duration, cx: &gpui::App) {
+    let waiting = cx.background_executor().timer(wait);
+    cx.background_executor()
+        .spawn(async move {
+            waiting.await;
+            outbox.close();
+        })
+        .detach();
+}
+
 impl Home {
     pub fn role_menu(&self, key: String, os: String, name: &str, cx: &Context<Self>) -> Sheet {
         let link = self.link.read(cx);
-        let current = link.network.as_ref().and_then(|network| network.member(&key)).map(|member| member.role);
+        let current = link.listed(&key);
         let items = link
             .role_choices(&key, &os)
             .into_iter()
@@ -213,7 +192,7 @@ impl Home {
 
     pub fn role_row(&self, key: String, os: String, name: String, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let link = self.link.read(cx);
-        let role = link.network.as_ref().and_then(|network| network.member(&key)).map(|member| member.role);
+        let role = link.listed(&key);
         let Some(role) = role else { return div().into_any_element() };
         let several = link.role_choices(&key, &os).len() > 1;
         ui::row("role", theme)
@@ -231,7 +210,7 @@ impl Home {
     }
 
     pub fn lost_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = self.link.read(cx).lost.as_ref()?.text.clone();
+        let text = self.link.read(cx).roster.lost.as_ref()?.text.clone();
         let buttons = div()
             .flex()
             .gap(px(8.0))
@@ -270,6 +249,7 @@ impl Home {
     pub fn network_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let link = self.link.read(cx);
         let devices: Vec<_> = link
+            .roster
             .devices
             .iter()
             .filter_map(|device| {
@@ -278,7 +258,7 @@ impl Home {
                 Some((key, device.name.clone(), device.os.clone(), about, link.online.contains_key(&key)))
             })
             .collect();
-        let joined = link.network.is_some();
+        let joined = link.roster.network.is_some();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (key, name, os, about, online) in devices {
             rows.push(

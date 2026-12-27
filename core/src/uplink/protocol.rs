@@ -28,6 +28,8 @@ pub struct Hello {
     pub network: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub members: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub left: String,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -35,6 +37,11 @@ fn is_zero(count: &usize) -> bool {
 }
 
 impl Hello {
+    pub fn shares_network(&self, other: &Hello) -> bool {
+        let own = [&self.network, &self.left];
+        own.into_iter().any(|id| !id.is_empty() && (*id == other.network || *id == other.left))
+    }
+
     pub fn mismatch(&self) -> Option<String> {
         let app = if self.os == "ios" { "Nucli Uplink" } else { "Nucli" };
         match self.protocol.cmp(&PROTOCOL) {

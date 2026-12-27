@@ -17,7 +17,7 @@ pub mod sidebar;
 mod transfers;
 
 pub use nucli_core::uplink::place::MIRROR;
-pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, transfer, wire};
+pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, roster, transfer, wire};
 pub use transfers::OFFLINE;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -35,10 +35,10 @@ use crate::session::{Activity, Remote, Session};
 use crate::settings::{self, Alert};
 use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
-use devices::{Access, Device, Lost, Saved};
+use devices::{Access, Device};
 use net::{Connection, Discovery, Nearby, NetEvent, Outbox, Pairing, Routes, Server, Shared};
-use network::{Network, Signer};
 use protocol::{Catalog, Hello, Message, RemoteLauncher, RemoteProject, RemoteTab, RemoteWorkspace, Stop};
+use roster::Roster;
 use wire::Key;
 
 const NEARBY: usize = 64;
@@ -120,6 +120,12 @@ struct Watcher {
     size: Option<(usize, usize)>,
 }
 
+struct Visitor {
+    key: Key,
+    outbox: Outbox,
+    heard: bool,
+}
+
 pub struct Target {
     pub key: Key,
     pub tab: String,
@@ -137,12 +143,8 @@ type Opening = (Key, String, Option<(String, crate::splits::Direction)>);
 
 pub struct Uplink {
     pub shared: Arc<Shared>,
-    pub signer: Signer,
-    pub network: Option<Network>,
-    open: bool,
-    pub lost: Option<Lost>,
-    joining: Option<Key>,
-    pub devices: Vec<Device>,
+    pub roster: Roster,
+    visitors: HashMap<u64, Visitor>,
     path: PathBuf,
     server: Option<Server>,
     discovery: Option<Discovery>,
@@ -174,11 +176,10 @@ pub struct Uplink {
 pub fn init(cx: &mut App) {
     cx.background_executor().spawn(async { crate::handover::clean() }).detach();
     let path = crate::paths::data_dir().join("uplink.json");
-    let (identity, state) = devices::load(&path);
+    let (identity, roster) = devices::load(&path, std::env::consts::OS);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
-    let devices::State { devices, network, open, lost } = state;
-    let entity = cx.new(|_| Uplink { open, lost, ..Uplink::new(shared, devices, network, path) });
+    let entity = cx.new(|_| Uplink::new(shared, roster, path));
     cx.set_global(UplinkHandle(entity.clone()));
     let events_entity = entity.clone();
     cx.spawn(async move |cx| {
@@ -210,15 +211,11 @@ pub fn init(cx: &mut App) {
 }
 
 impl Uplink {
-    fn new(shared: Arc<Shared>, devices: Vec<Device>, network: Option<Network>, path: PathBuf) -> Uplink {
+    fn new(shared: Arc<Shared>, roster: Roster, path: PathBuf) -> Uplink {
         let uplink = Uplink {
-            signer: Signer::new(&shared.identity),
-            network,
-            open: false,
-            lost: None,
-            joining: None,
+            roster,
+            visitors: HashMap::new(),
             shared,
-            devices,
             path,
             server: None,
             discovery: None,
@@ -264,27 +261,26 @@ impl Uplink {
 
     fn trust(&self) {
         if let Ok(mut trusted) = self.shared.trusted.lock() {
-            trusted.clear();
-            trusted.extend(self.devices.iter().filter(|device| !device.blocked).filter_map(Device::public));
-            let removed = self.network.iter().flat_map(Network::removed);
-            trusted.extend(removed.filter_map(wire::decode_key));
+            *trusted = self.roster.trusted().into_iter().collect();
+        }
+        if let Ok(mut blocked) = self.shared.blocked.lock() {
+            let devices = self.roster.devices.iter().filter(|device| device.blocked);
+            *blocked = devices.filter_map(Device::public).collect();
         }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let (devices, network) = (&self.devices[..], self.network.as_ref());
-        let saved = Saved { devices, network, open: self.open, lost: self.lost.as_ref() };
-        devices::save(&self.path, &self.shared.identity, saved);
+        devices::save(&self.path, &self.shared.identity, &self.roster);
         self.trust();
         cx.notify();
     }
 
     pub fn device(&self, key: &Key) -> Option<&Device> {
-        self.devices.iter().find(|device| device.public().as_ref() == Some(key))
+        self.roster.devices.iter().find(|device| device.public().as_ref() == Some(key))
     }
 
     fn device_mut(&mut self, key: &Key) -> Option<&mut Device> {
-        self.devices.iter_mut().find(|device| device.public().as_ref() == Some(key))
+        self.roster.devices.iter_mut().find(|device| device.public().as_ref() == Some(key))
     }
 
     pub fn device_name(&self, key: &Key) -> String {
@@ -315,7 +311,7 @@ impl Uplink {
             fast_heartbeat: true,
             ..Default::default()
         };
-        self.describe(&mut hello);
+        self.roster.describe(&mut hello);
         let renamed = self.shared.hello.lock().map(|current| *current != hello).unwrap_or(true);
         if let Ok(mut current) = self.shared.hello.lock() {
             *current = hello.clone();
@@ -381,6 +377,7 @@ impl Uplink {
             link.outbox.close();
             self.drop_transfers(key);
         }
+        self.visitors.drain().for_each(|(_, visitor)| visitor.outbox.close());
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.clear();
         }
@@ -429,12 +426,11 @@ impl Uplink {
         let port = settings::get(cx).uplink.port;
         let now = Instant::now();
         let candidates: Vec<(Key, Vec<String>)> = self
-            .devices
-            .iter()
-            .filter(|device| !device.blocked)
+            .roster
+            .dials()
             .filter_map(|device| {
                 let key = device.public()?;
-                if self.links.contains_key(&key) {
+                if self.links.contains_key(&key) || self.visitors.values().any(|visitor| visitor.key == key) {
                     return None;
                 }
                 if self.shared.is_dialing(&key) || self.dialing.get(&key).is_some_and(|dialing| dialing.next > now) {
@@ -518,28 +514,10 @@ impl Uplink {
 
     fn connected(&mut self, connection: Connection, cx: &mut Context<Self>) {
         let key = connection.key;
-        if !self.device(&key).is_some_and(|device| !device.blocked) {
-            if let Some(network) = self.network.as_ref().filter(|_| self.is_removed(&key)) {
-                for part in network.farewell(&wire::encode_key(&key)).parts() {
-                    connection.outbox.send(&Message::Network(part));
-                }
-            }
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                connection.outbox.close();
-            })
-            .detach();
+        let encoded = wire::encode_key(&key);
+        if connection.outbox.is_closed() || self.roster.is_blocked(&encoded) {
+            connection.outbox.close();
             return;
-        }
-        if connection.outbox.is_closed() {
-            return;
-        }
-        self.keep_last(key);
-        if let Some(existing) = self.links.get(&key) {
-            existing.outbox.close();
-            let conn = existing.conn;
-            self.drop_watchers(conn, cx);
-            self.drop_transfers(key);
         }
         if let Some(dialing) = self.dialing.get_mut(&key) {
             dialing.next = Instant::now();
@@ -552,22 +530,19 @@ impl Uplink {
             std::net::SocketAddr::new(connection.address.ip(), connection.hello.port.max(1))
         };
         let listens = connection.initiator || connection.hello.port > 0;
-        if let Some(device) = self.device_mut(&key) {
-            device.seen = now();
-            if listens {
-                device.learn(address.to_string());
-            }
-            if !connection.hello.name.is_empty() {
-                device.name = connection.hello.name.chars().take(64).collect();
-            }
-            device.os = connection.hello.os.clone();
-            device.meet(&connection.hello.sign);
-        }
-        if self.network.as_mut().is_some_and(|network| network.prove(&wire::encode_key(&key), &connection.hello.sign)) {
-            self.note = self.network.as_ref().and_then(|network| network.doubt(&wire::encode_key(&key)));
-            self.changed_network(None, cx);
-            connection.outbox.close();
+        self.locate(cx);
+        let greeting = self.roster.arrive(&encoded, &connection.hello, listens.then(|| address.to_string()));
+        let Some(device) = self.device_mut(&key) else {
+            self.visited(connection, greeting, cx);
             return;
+        };
+        device.seen = now();
+        self.keep_last(key);
+        if let Some(existing) = self.links.get(&key) {
+            existing.outbox.close();
+            let conn = existing.conn;
+            self.drop_watchers(conn, cx);
+            self.drop_transfers(key);
         }
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.insert(key, connection.outbox.clone());
@@ -619,6 +594,7 @@ impl Uplink {
 
     fn closed(&mut self, conn: u64, cx: &mut Context<Self>) {
         self.drop_watchers(conn, cx);
+        self.visitors.remove(&conn);
         let Some((key, _)) = self.link_of(conn) else { return };
         self.drop_transfers(key);
         self.keep_last(key);
@@ -709,13 +685,17 @@ impl Uplink {
     ) {
         let name: String = hello.name.chars().take(64).collect();
         let old = hello.sign.is_empty();
-        let invites = match network::invites(self.network.as_ref(), self.me(), std::env::consts::OS, &hello, invites) {
+        let invites = match self.roster.invites(&hello, invites) {
             Ok(invites) => invites,
             Err(_) if old => false,
             Err(reason) => return self.dialog_refused(reason, cx),
         };
         let access = if old { access } else { Access::None };
-        self.joining = (!old && !invites).then_some(key);
+        let encoded = wire::encode_key(&key);
+        if !old {
+            self.roster.met.entry(encoded.clone()).or_insert_with(|| hello.sign.clone());
+        }
+        self.roster.joining = (!old && !invites).then(|| encoded.clone());
         match self.device_mut(&key) {
             Some(device) => {
                 device.blocked = false;
@@ -729,7 +709,7 @@ impl Uplink {
             }
             None => {
                 let mut device = Device {
-                    key: wire::encode_key(&key),
+                    key: encoded,
                     sign: hello.sign.clone(),
                     name: name.clone(),
                     os: hello.os.clone(),
@@ -741,7 +721,7 @@ impl Uplink {
                 if let Some(address) = address {
                     device.learn(address);
                 }
-                self.devices.push(device);
+                self.roster.devices.push(device);
             }
         }
         if let Ok(mut pairing) = self.shared.pairing.lock() {
@@ -812,7 +792,7 @@ impl Uplink {
     }
 
     pub fn forget(&mut self, key: &Key, cx: &mut Context<Self>) {
-        self.devices.retain(|device| device.public().as_ref() != Some(key));
+        self.roster.devices.retain(|device| device.public().as_ref() != Some(key));
         self.save(cx);
         self.drop_device(key, Some(Message::Unpair), cx);
     }
@@ -853,7 +833,7 @@ impl Uplink {
 
     pub fn key_of(&self, mirror: &str) -> Option<Key> {
         let (prefix, _) = mirror.strip_prefix(MIRROR)?.split_once(':')?;
-        self.devices.iter().filter(|device| device.key.starts_with(prefix)).find_map(Device::public)
+        self.roster.devices.iter().filter(|device| device.key.starts_with(prefix)).find_map(Device::public)
     }
 
     pub fn protocol(&self, key: &Key) -> u32 {
@@ -927,7 +907,7 @@ impl Uplink {
                 self.schedule_push(cx);
                 continue;
             }
-            let catalog = catalog(&device, &self.devices, cx);
+            let catalog = catalog(&device, &self.roster.devices, cx);
             if let Some(link) = self.links.get_mut(&key)
                 && link.sent.as_deref() != Some(&catalog)
             {
@@ -951,7 +931,14 @@ impl Uplink {
     }
 
     fn message(&mut self, conn: u64, mut message: Message, cx: &mut Context<Self>) {
-        let Some((key, _)) = self.link_of(conn) else { return };
+        let Some((key, _)) = self.link_of(conn) else {
+            if let (Message::Network(gossip), Some(visitor)) = (message, self.visitors.get_mut(&conn)) {
+                visitor.heard = true;
+                let key = visitor.key;
+                self.hear_network(conn, key, gossip, cx);
+            }
+            return;
+        };
         if let Message::Watch { tab }
         | Message::Unwatch { tab }
         | Message::Resize { tab, .. }
@@ -1050,7 +1037,7 @@ impl Uplink {
                 self.note = Some(format!("{} removed this device.", self.device_name(&key)));
                 self.forget(&key, cx);
             }
-            Message::Network(gossip) => self.hear_network(key, gossip, cx),
+            Message::Network(gossip) => self.hear_network(conn, key, gossip, cx),
             Message::Seen { tab } => {
                 if self.watchers.iter().any(|watcher| watcher.conn == conn && watcher.tab == tab)
                     && let Some(session) = store::store(cx).read(cx).session(&tab).cloned()

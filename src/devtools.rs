@@ -40,7 +40,7 @@ fn uplink(line: &str, cx: &mut App) {
         "close" => uplink.close_dialog(cx),
         "access" => {
             let (level, name) = rest.split_once(' ').unwrap_or((rest, ""));
-            let key = uplink.devices.iter().find(|device| device.name == name);
+            let key = uplink.roster.devices.iter().find(|device| device.name == name);
             let access = match level {
                 "control" => crate::uplink::devices::Access::Control,
                 _ => crate::uplink::devices::Access::View,
@@ -55,13 +55,13 @@ fn uplink(line: &str, cx: &mut App) {
             let key = match name {
                 "" => return uplink.choose(role, cx),
                 "me" => uplink.me().to_string(),
-                name => uplink.devices.iter().find(|device| device.name == name).map(|device| device.key.clone()).unwrap_or_default(),
+                name => uplink.roster.devices.iter().find(|device| device.name == name).map(|device| device.key.clone()).unwrap_or_default(),
             };
             let set = uplink.set_role(&key, role, cx);
             eprintln!("ROLE {set:?}");
         }
         "remove" => {
-            if let Some(key) = uplink.devices.iter().find(|device| device.name == rest).and_then(|device| device.public()) {
+            if let Some(key) = uplink.roster.devices.iter().find(|device| device.name == rest).and_then(|device| device.public()) {
                 eprintln!("REMOVE {:?}", uplink.remove_member(&key, cx));
             }
         }
@@ -75,7 +75,7 @@ fn uplink(line: &str, cx: &mut App) {
         "invite" => uplink.invite_all(cx),
         "here" => {
             let (name, path) = rest.split_once(' ').unwrap_or((rest, ""));
-            let Some(key) = uplink.devices.iter().find(|device| device.name == name).and_then(|device| device.public()) else { return };
+            let Some(key) = uplink.roster.devices.iter().find(|device| device.name == name).and_then(|device| device.public()) else { return };
             let path = path.to_string();
             cx.defer(move |cx| {
                 let Some(handle) = target(cx) else { return };
@@ -115,15 +115,15 @@ fn uplink(line: &str, cx: &mut App) {
         }
         _ => {
             let pairing = uplink.pairing().map(|(code, ..)| code).unwrap_or_default();
-            let devices: Vec<String> = uplink.devices.iter().map(|device| format!("{}:{:?}", device.name, device.access)).collect();
+            let devices: Vec<String> = uplink.roster.devices.iter().map(|device| format!("{}:{:?}", device.name, device.access)).collect();
             let links: Vec<String> = uplink
                 .links
                 .values()
                 .map(|link| format!("{}={}tabs", link.hello.name, link.catalog.as_ref().map_or(0, |catalog| catalog.tabs.len())))
                 .collect();
             let network: Vec<String> =
-                uplink.network.iter().flat_map(|network| network.members()).map(|member| format!("{}:{:?}", member.name, member.role)).collect();
-            eprintln!("NETWORK {:?} {network:?}", uplink.network.as_ref().map(|network| network.id()[..8].to_string()));
+                uplink.roster.network.iter().flat_map(|network| network.members()).map(|member| format!("{}:{:?}", member.name, member.role)).collect();
+            eprintln!("NETWORK {:?} {network:?}", uplink.roster.network.as_ref().map(|network| network.id()[..8].to_string()));
             let nearby: Vec<String> = uplink.nearby.iter().map(|nearby| format!("{}{:?}", nearby.name, nearby.addresses)).collect();
             eprintln!(
                 "UPLINK pairing={pairing} dialog={:?} note={:?} error={:?} devices={devices:?} links={links:?} nearby={nearby:?} mirrors={}",

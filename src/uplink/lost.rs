@@ -8,7 +8,7 @@ use crate::{icons, ui};
 
 pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let link = uplink(cx)?;
-    let text = link.read(cx).lost.as_ref()?.text.clone();
+    let text = link.read(cx).roster.lost.as_ref()?.text.clone();
     let theme = ui::theme_of(Some(&view.workspace), cx);
     let again =
         pairing::primary("uplink-add-again", "Add again", &theme).on_click(cx.listener(|view, _, window, cx| {

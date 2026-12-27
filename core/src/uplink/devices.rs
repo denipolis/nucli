@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::network::{self, Gossip, Network};
+use super::network::{self, Gossip, Met, Network, Role, Signer};
+use super::roster::{Former, Roster};
 use super::vault;
 use super::wire::{self, Identity, Key};
 
@@ -30,18 +31,13 @@ pub struct Device {
     pub paired: u64,
     pub seen: u64,
     pub member: bool,
-    pub invited: bool,
+    pub invited: Option<Role>,
+    pub closed: bool,
 }
 
 impl Device {
     pub fn public(&self) -> Option<Key> {
         wire::decode_key(&self.key)
-    }
-
-    pub fn meet(&mut self, sign: &str) {
-        if self.sign.is_empty() {
-            self.sign = sign.into();
-        }
     }
 
     pub fn learn(&mut self, address: String) {
@@ -79,30 +75,9 @@ impl Lost {
     }
 
     pub fn without(mut self, known: &[Device]) -> Option<Lost> {
+        let offers = !self.devices.is_empty();
         self.devices.retain(|device| known.iter().all(|known| known.key != device.key));
-        (!self.devices.is_empty()).then_some(self)
-    }
-}
-
-#[derive(Default)]
-pub struct State {
-    pub devices: Vec<Device>,
-    pub network: Option<Network>,
-    pub open: bool,
-    pub lost: Option<Lost>,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct Saved<'a> {
-    pub devices: &'a [Device],
-    pub network: Option<&'a Network>,
-    pub open: bool,
-    pub lost: Option<&'a Lost>,
-}
-
-impl State {
-    fn saved(&self) -> Saved<'_> {
-        Saved { devices: &self.devices, network: self.network.as_ref(), open: self.open, lost: self.lost.as_ref() }
+        (!offers || !self.devices.is_empty()).then_some(self)
     }
 }
 
@@ -117,10 +92,17 @@ struct DeviceFile {
     lost: Option<Lost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<Gossip>,
-    signs: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<Gossip>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    former: Vec<Former>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outs: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    met: Met,
 }
 
-pub fn load(path: &Path) -> (Identity, State) {
+pub fn load(path: &Path, os: &str) -> (Identity, Roster) {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let stored: Option<DeviceFile> = serde_json::from_str(&text).ok();
@@ -132,15 +114,25 @@ pub fn load(path: &Path) -> (Identity, State) {
                 let mut devices = stored.devices;
                 devices.retain(|device| device.public().is_some_and(|key| key != public));
                 let identity = Identity { secret, public };
-                let network = stored
-                    .network
-                    .map(|network| Network::restore(network, stored.signs))
-                    .filter(|network| network.member(&wire::encode_key(&public)).is_some());
-                let state = State { devices, network, open: stored.open, lost: stored.lost };
+                let signer = Signer::new(&identity);
+                let network = stored.network.map(|network| Network::restore(network, &signer.key));
+                let network = network.filter(|network| network.member(&signer.key).is_some());
+                let left = stored.left.map(|left| Network::restore(left, &signer.key));
+                let roster = Roster {
+                    devices,
+                    left: left.filter(|_| network.is_none()),
+                    former: stored.former,
+                    network,
+                    open: stored.open,
+                    lost: stored.lost,
+                    outs: stored.outs,
+                    met: stored.met,
+                    ..Roster::new(signer, os)
+                };
                 if !stored.secret.is_empty() {
-                    save(path, &identity, state.saved());
+                    save(path, &identity, &roster);
                 }
-                return (identity, state);
+                return (identity, roster);
             }
             set_aside(path);
         }
@@ -148,8 +140,9 @@ pub fn load(path: &Path) -> (Identity, State) {
         Err(_) => {}
     }
     let identity = Identity::generate();
-    save(path, &identity, Saved::default());
-    (identity, State::default())
+    let roster = Roster::new(Signer::new(&identity), os);
+    save(path, &identity, &roster);
+    (identity, roster)
 }
 
 fn set_aside(path: &Path) {
@@ -158,17 +151,20 @@ fn set_aside(path: &Path) {
     let _ = std::fs::rename(path, broken);
 }
 
-pub fn save(path: &Path, identity: &Identity, state: Saved) {
+pub fn save(path: &Path, identity: &Identity, roster: &Roster) {
     let secret = wire::encode_key(&identity.secret);
     let public = wire::encode_key(&identity.public);
     let file = DeviceFile {
         secret: if vault::store(&public, &secret) { String::new() } else { secret },
         public,
-        devices: state.devices.to_vec(),
-        open: state.open,
-        lost: state.lost.cloned(),
-        network: state.network.map(Network::gossip),
-        signs: state.network.map(|network| network.proven().clone()).unwrap_or_default(),
+        devices: roster.devices.clone(),
+        open: roster.open,
+        lost: roster.lost.clone(),
+        network: roster.network.as_ref().map(Network::gossip),
+        left: roster.left.as_ref().map(Network::gossip),
+        former: roster.former.clone(),
+        outs: roster.outs.clone(),
+        met: roster.met.clone(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&file)
         && let Err(error) = write_private(path, format!("{json}\n").as_bytes())
@@ -206,26 +202,30 @@ pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uplink::network::Signer;
 
     #[test]
     fn keeps_the_identity_private_and_stable() {
         let folder = std::env::temp_dir().join(format!("nucli-uplink-{}", uuid::Uuid::new_v4()));
         let path = folder.join("uplink.json");
-        let (identity, state) = load(&path);
-        assert!(state.devices.is_empty() && state.network.is_none() && !state.open && state.lost.is_none());
-        let network = Network::found(&Signer::new(&identity), "here", "macos");
+        let (identity, mut roster) = load(&path, "macos");
+        assert!(roster.devices.is_empty() && roster.network.is_none() && !roster.open && roster.lost.is_none());
         let other = Identity::generate();
         let device = Device { key: wire::encode_key(&other.public), name: "laptop".into(), ..Default::default() };
-        let lost = Lost { text: "studio left".into(), devices: vec![device.clone()] };
-        let devices = std::slice::from_ref(&device);
-        save(&path, &identity, Saved { devices, network: Some(&network), open: true, lost: Some(&lost) });
-        let (again, state) = load(&path);
-        assert!(state.open && state.lost == Some(lost));
-        assert_eq!(state.network.map(|kept| kept.gossip()), Some(network.gossip()));
+        let network = Network::found(&roster.signer, "here", "macos");
+        roster.devices = vec![device.clone()];
+        roster.lost = Some(Lost { text: "studio left".into(), devices: vec![device.clone()] });
+        (roster.network, roster.open, roster.outs) = (Some(network), true, vec!["id".into()]);
+        save(&path, &identity, &roster);
+        let (again, state) = load(&path, "macos");
+        assert!(state.open && state.lost == roster.lost && state.outs == roster.outs && state.left.is_none());
+        assert_eq!(state.network.unwrap().gossip(), roster.network.as_ref().unwrap().gossip());
+        roster.former = vec![Former { device: device.clone(), told: String::new() }];
+        roster.left = roster.network.take();
+        save(&path, &identity, &roster);
+        let (_, state) = load(&path, "macos");
+        assert!(state.network.is_none() && state.left.is_some() && state.former[0].device == device);
         assert_eq!(again.public, identity.public);
         assert_eq!(again.secret, identity.secret);
-        assert_eq!(state.devices, vec![device]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

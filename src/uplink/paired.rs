@@ -8,13 +8,14 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AppContext, BorrowAppContext, Entity, TestAppContext};
 use serde_json::json;
 
-use super::devices::Device;
-use super::net::{self, NetEvent, Shared};
-use super::network::{Member, Network, Role, Signer};
+use super::devices::{self, Device};
+use super::net::{self, NetEvent, Outbox, Server, Shared};
+use super::network::{Member, Met, Network, Role, Signer};
 use super::protocol::{
     self, Action, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus,
     RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step,
 };
+use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
 use crate::session::{Kind, Session};
@@ -149,6 +150,7 @@ impl Pair {
         let heard = other_computer(listener, there, refuses);
         let (tell, mut events) = futures::channel::mpsc::unbounded();
         let shared = Shared::new(Identity::generate(), Hello { protocol: PROTOCOL, ..Default::default() }, tell);
+        let roster = Roster::new(Signer::new(&shared.identity), "macos");
         assert!(net::dial(key, vec![address.to_string()], address.port(), &shared));
         let connection = wait("connection", || match events.try_recv() {
             Ok(NetEvent::Connected(connection)) => Some(connection),
@@ -160,7 +162,7 @@ impl Pair {
             cx.set_global(settings);
             store::init(cx);
             crate::ui::refresh_theme(cx);
-            let uplink = cx.new(|_| Uplink::new(shared, Vec::new(), None, folder.join("uplink.json")));
+            let uplink = cx.new(|_| Uplink::new(shared, roster, folder.join("uplink.json")));
             cx.set_global(UplinkHandle(uplink.clone()));
             uplink
         });
@@ -398,7 +400,7 @@ fn shed(cx: &mut TestAppContext, pair: &Pair) -> String {
             member: true,
             ..Default::default()
         };
-        uplink.devices = vec![device];
+        uplink.roster.devices = vec![device];
         uplink.receive_catalog(pair.key, known, cx);
     });
     away
@@ -426,39 +428,43 @@ fn commands_reach_a_tab_of_another_computer_by_its_id(cx: &mut TestAppContext) {
     assert!(pair.run("tabs", cx).is_none() && pair.run("read zzzz", cx).is_none());
 }
 
+fn entry(key: &str, sign: &str, name: &str, role: Role) -> Member {
+    Member { key: key.into(), sign: sign.into(), name: name.into(), os: "macos".into(), role }
+}
+
+fn joins(uplink: &mut Uplink, host: &Signer, home: &Network, cx: &mut gpui::Context<Uplink>) -> Key {
+    uplink.roster.devices = vec![Device { key: host.key.clone(), name: "studio".into(), ..Default::default() }];
+    uplink.roster.joining = Some(host.key.clone());
+    let key = wire::decode_key(&host.key).unwrap();
+    uplink.hear_network(0, key, home.gossip(), cx);
+    assert!(uplink.roster.network.is_some() && uplink.roster.joining.is_none());
+    key
+}
+
 #[gpui::test]
 fn a_computer_decides_for_itself_whether_others_work_on_it(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     let studio = Signer::new(&Identity::generate());
     let mut home = Network::found(&studio, "studio", "macos");
     pair.uplink.update(cx, |uplink, cx| {
-        let member = |uplink: &Uplink, role| Member {
-            key: uplink.me().into(),
-            sign: uplink.signer.sign.clone(),
-            name: "shed".into(),
-            os: "linux".into(),
-            role,
-        };
-        home.add(&studio, member(uplink, Role::Both));
-        let key = wire::decode_key(&studio.key).unwrap();
-        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
-        uplink.joining = Some(key);
-        uplink.hear_network(key, home.gossip(), cx);
+        let (me, sign) = (uplink.me().to_string(), uplink.roster.signer.sign.clone());
+        home.add(&studio, entry(&me, &sign, "shed", Role::Both));
+        let key = joins(uplink, &studio, &home, cx);
         let state = |uplink: &Uplink| (uplink.role(), uplink.device(&key).unwrap().access);
         assert_eq!(state(uplink), (Role::Both, super::Access::Control));
 
-        let me = uplink.me().to_string();
         uplink.set_role(&me, Role::Controller, cx).unwrap();
+        assert!(uplink.roster.gossip().unwrap().closed);
         assert_eq!(state(uplink), (Role::Controller, super::Access::None));
-        let mut other = Network::found(&studio, "studio", "macos");
-        other.add(&studio, member(uplink, Role::Both));
-        uplink.network = Some(other);
-        uplink.changed_network(None, cx);
+        home.add(&studio, entry(&me, &sign, "shed", Role::Both));
+        uplink.hear_network(0, key, home.gossip(), cx);
         assert_eq!(state(uplink), (Role::Controller, super::Access::None));
-        let open = super::devices::load(&uplink.path).1.open;
-        assert!(!open);
+        assert!(!devices::load(&uplink.path, "macos").1.open);
         uplink.set_role(&me, Role::Both, cx).unwrap();
         assert_eq!(state(uplink), (Role::Both, super::Access::Control));
+        home.set_role(&studio, &me, Role::Controller, &Met::new());
+        uplink.hear_network(0, key, home.gossip(), cx);
+        assert_eq!(state(uplink), (Role::Controller, super::Access::None));
     });
 }
 
@@ -467,105 +473,56 @@ fn a_removed_computer_says_who_did_it_and_is_added_again(cx: &mut TestAppContext
     let pair = Pair::new(Refuses::Nothing, cx);
     let (studio, laptop) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
     pair.uplink.update(cx, |uplink, cx| {
-        let member = |key: &str, sign: &str, name: &str| Member {
-            key: key.into(),
-            sign: sign.into(),
-            name: name.into(),
-            os: "macos".into(),
-            role: Role::Both,
-        };
-        let me = (uplink.me().to_string(), uplink.signer.sign.clone());
+        let (me, sign) = (uplink.me().to_string(), uplink.roster.signer.sign.clone());
         let mut home = Network::found(&studio, "studio", "macos");
-        home.add(&studio, member(&laptop.key, &laptop.sign, "laptop"));
-        home.add(&studio, member(&me.0, &me.1, "macbook"));
-        let key = wire::decode_key(&studio.key).unwrap();
-        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
-        uplink.joining = Some(key);
-        uplink.hear_network(key, home.gossip(), cx);
-        assert!(uplink.lost.is_none() && uplink.devices.len() == 2);
+        home.add(&studio, entry(&laptop.key, &laptop.sign, "laptop", Role::Both));
+        home.add(&studio, entry(&me, &sign, "macbook", Role::Both));
+        let key = joins(uplink, &studio, &home, cx);
+        assert!(uplink.roster.lost.is_none() && uplink.roster.devices.len() == 2);
 
-        home.remove(&laptop, &me.0);
-        uplink.hear_network(key, home.farewell(&me.0), cx);
-        let kept = super::devices::load(&uplink.path).1.lost;
-        assert_eq!(kept.as_ref().unwrap().text, "laptop removed this computer from the network.");
-        assert!(uplink.lost == kept && uplink.network.is_none() && uplink.devices.is_empty());
-        let mut names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
-        names.sort();
-        assert_eq!(names, ["laptop", "studio"]);
+        home.remove(&laptop, &me, &Met::new());
+        uplink.hear_network(0, key, home.farewell(), cx);
+        let kept = devices::load(&uplink.path, "macos").1;
+        assert_eq!(kept.lost.as_ref().unwrap().text, "laptop removed this computer from the network.");
+        assert!(uplink.roster.lost == kept.lost && kept.left.is_some() && kept.former.len() == 2);
+        assert!(uplink.roster.network.is_none() && uplink.roster.devices.is_empty() && !uplink.roster.open);
+        let names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
+        assert_eq!(names, ["studio"]);
 
-        home.add(&studio, member(&me.0, &me.1, "macbook"));
-        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
-        uplink.joining = Some(key);
-        uplink.hear_network(key, home.gossip(), cx);
-        assert!(uplink.lost.is_none() && uplink.role() == Role::Both);
+        home.add(&studio, entry(&me, &sign, "macbook", Role::Both));
+        joins(uplink, &studio, &home, cx);
+        assert!(uplink.roster.lost.is_none() && uplink.role() == Role::Both);
 
-        home.remove(&laptop, &studio.key);
+        home.remove(&laptop, &studio.key, &Met::from([(me.clone(), sign.clone())]));
         let laptop = wire::decode_key(&laptop.key).unwrap();
-        uplink.hear_network(laptop, home.gossip(), cx);
+        uplink.hear_network(0, laptop, home.gossip(), cx);
         assert_eq!(uplink.note.as_deref(), Some("laptop removed studio from the network."));
-        assert!(uplink.lost.is_none());
-        uplink.remove_member(&laptop, cx).unwrap();
-        assert!(uplink.role() == Role::Both && uplink.devices.is_empty());
+        assert!(uplink.roster.lost.is_none());
+        uplink.leave(cx);
+        assert!(uplink.roster.devices.is_empty() && uplink.roster.network.is_none());
     });
 }
 
 #[gpui::test]
-fn a_member_that_someone_put_out_before_going_too_is_named_and_added_again(cx: &mut TestAppContext) {
+fn what_went_out_with_a_removed_device_is_named_and_added_again(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
-    let (studio, laptop) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
+    let (laptop, server) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
     pair.uplink.update(cx, |uplink, cx| {
         let me = Signer::new(&uplink.shared.identity);
         let mut home = Network::found(&me, "macbook", "macos");
-        for (signer, name) in [(&studio, "studio"), (&laptop, "laptop")] {
-            let (key, sign, os) = (signer.key.clone(), signer.sign.clone(), "macos".into());
-            home.add(&me, Member { key, sign, name: name.into(), os, role: Role::Both });
-        }
-        let mut away = home.clone();
-        away.remove(&laptop, &studio.key);
-        (uplink.network, uplink.open) = (Some(home), true);
-        uplink.changed_network(None, cx);
-        uplink.remove_member(&wire::decode_key(&laptop.key).unwrap(), cx).unwrap();
-        assert!(uplink.lost.is_none());
-
-        uplink.hear_network(wire::decode_key(&studio.key).unwrap(), away.gossip(), cx);
-        assert_eq!(uplink.lost.as_ref().unwrap().text, "laptop removed studio from the network.");
+        home.add(&me, entry(&laptop.key, &laptop.sign, "laptop", Role::Both));
+        (uplink.roster.network, uplink.roster.open) = (Some(home.clone()), true);
+        let key = wire::decode_key(&laptop.key).unwrap();
+        home.add(&laptop, entry(&server.key, &server.sign, "server", Role::Both));
+        uplink.hear_network(0, key, home.gossip(), cx);
+        assert_eq!(uplink.roster.devices.len(), 2);
+        uplink.remove_member(&key, cx).unwrap();
+        let text = "server is out with laptop, which had added it. Add them again if they are yours.";
+        assert!(uplink.note.as_deref() == Some(text) && uplink.roster.lost.as_ref().unwrap().text == text);
         let names: Vec<String> = uplink.lost_computers().into_iter().map(|(_, name)| name).collect();
-        assert!(names == ["studio"] && uplink.role() == Role::Both && uplink.devices.is_empty());
+        assert!(names == ["server"] && uplink.role() == Role::Both && uplink.roster.devices.is_empty());
         uplink.dismiss_lost(cx);
-        assert!(super::devices::load(&uplink.path).1.lost.is_none());
-    });
-}
-
-#[gpui::test]
-fn a_member_entered_with_a_wrong_key_is_out_once_it_connects(cx: &mut TestAppContext) {
-    let pair = Pair::new(Refuses::Nothing, cx);
-    let (shed, other) = (Signer::new(&Identity::generate()), Signer::new(&Identity::generate()));
-    pair.uplink.update(cx, |uplink, cx| {
-        let me = Signer::new(&uplink.shared.identity);
-        let link = uplink.links.remove(&pair.key).unwrap();
-        let connection = |sign: &str| net::Connection {
-            id: 7,
-            key: pair.key,
-            initiator: true,
-            address: link.address,
-            hello: Hello { name: "shed".into(), sign: sign.into(), protocol: PROTOCOL, ..Default::default() },
-            outbox: link.outbox.clone(),
-            routes: link.routes.clone(),
-        };
-        let key = wire::encode_key(&pair.key);
-        for (entered, stays) in [(&shed, true), (&other, false)] {
-            let mut network = Network::found(&me, "macbook", "macos");
-            let sign = entered.sign.clone();
-            network
-                .add(&me, Member { key: key.clone(), sign, name: "shed".into(), os: "macos".into(), role: Role::Both });
-            uplink.network = Some(network);
-            uplink.changed_network(None, cx);
-            uplink.links.clear();
-            uplink.connected(connection(&shed.sign), cx);
-            assert_eq!(uplink.network.as_ref().unwrap().member(&key).is_some(), stays);
-            assert_eq!(uplink.links.contains_key(&pair.key), stays);
-        }
-        assert!(uplink.note.as_ref().unwrap().contains("Add shed again"));
+        assert!(devices::load(&uplink.path, "macos").1.lost.is_none());
     });
 }
 
@@ -575,13 +532,229 @@ fn a_removal_that_does_not_count_says_so(cx: &mut TestAppContext) {
     let studio = Signer::new(&Identity::generate());
     pair.uplink.update(cx, |uplink, cx| {
         let mut home = Network::found(&studio, "studio", "macos");
-        let (key, sign) = (uplink.me().to_string(), uplink.signer.sign.clone());
-        home.add(&studio, Member { key, sign, role: Role::Watcher, ..Default::default() });
-        uplink.network = Some(home);
-        let key = wire::decode_key(&studio.key).unwrap();
+        home.add(&studio, entry(uplink.me(), &uplink.roster.signer.sign, "shed", Role::Watcher));
+        let key = joins(uplink, &studio, &home, cx);
         assert!(uplink.remove_member(&key, cx).unwrap_err().contains("controls the network"));
-        assert!(uplink.network.as_ref().unwrap().member(&studio.key).is_some());
+        assert!(uplink.roster.network.as_ref().unwrap().member(&studio.key).is_some());
     });
+}
+
+fn listen(shared: &std::sync::Arc<Shared>) -> Server {
+    let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    (0..20).find_map(|_| net::listen(free(), shared).ok()).unwrap()
+}
+
+struct Peer {
+    name: &'static str,
+    shared: std::sync::Arc<Shared>,
+    roster: Roster,
+    events: UnboundedReceiver<NetEvent>,
+    open: HashMap<u64, (String, Outbox)>,
+    server: Option<Server>,
+    met: Vec<String>,
+}
+
+impl Peer {
+    fn new(name: &'static str, listens: bool) -> Peer {
+        let (tell, events) = futures::channel::mpsc::unbounded();
+        let hello = Hello { name: name.into(), os: "macos".into(), protocol: PROTOCOL, ..Default::default() };
+        let shared = Shared::new(Identity::generate(), hello, tell);
+        let roster = Roster::new(Signer::new(&shared.identity), "macos");
+        let server = listens.then(|| listen(&shared));
+        Peer { name, shared, roster, events, open: HashMap::new(), server, met: Vec::new() }
+    }
+
+    fn card(&self) -> Member {
+        entry(&self.roster.signer.key, &self.roster.signer.sign, self.name, Role::Both)
+    }
+
+    fn holds(&mut self, network: &Network, met: &[Member]) {
+        self.roster.network = Some(Network::restore(network.gossip(), self.roster.me()));
+        self.roster.met = met.iter().map(|member| (member.key.clone(), member.sign.clone())).collect();
+        let me = self.roster.me().to_string();
+        self.roster.set_role(&me, Role::Both).unwrap();
+        self.trust();
+    }
+
+    fn trust(&mut self) {
+        self.roster.describe(&mut self.shared.hello.lock().unwrap());
+        *self.shared.trusted.lock().unwrap() = self.roster.trusted().into_iter().collect();
+    }
+
+    fn dial(&self, key: Key, port: u16) {
+        assert!(net::dial(key, vec![format!("127.0.0.1:{port}")], port, &self.shared));
+    }
+
+    fn pump(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                NetEvent::Connected(connection) => {
+                    let key = wire::encode_key(&connection.key);
+                    if let Some(words) = self.roster.arrive(&key, &connection.hello, None) {
+                        connection.outbox.send(&Message::Network(words));
+                    }
+                    self.met.push(connection.hello.name.clone());
+                    self.open.insert(connection.id, (key, connection.outbox));
+                }
+                NetEvent::Message(id, Message::Network(gossip)) => {
+                    let Some((key, outbox)) = self.open.get(&id) else { continue };
+                    let turn = self.roster.hear(key, gossip);
+                    if let Some(answer) = turn.answer {
+                        outbox.send(&Message::Network(answer));
+                    }
+                    self.trust();
+                }
+                NetEvent::Closed(id) => _ = self.open.remove(&id),
+                _ => {}
+            }
+        }
+    }
+
+    fn has(&self, other: &Member) -> bool {
+        self.roster.network.as_ref().is_some_and(|network| network.member(&other.key).is_some())
+    }
+}
+
+fn in_network(uplink: &Uplink, member: &Member) -> bool {
+    uplink.roster.network.as_ref().is_some_and(|network| network.member(&member.key).is_some())
+}
+
+fn until(
+    what: &str,
+    pair: &mut Pair,
+    peers: &mut [&mut Peer],
+    cx: &mut TestAppContext,
+    ready: impl Fn(&Uplink, &[&mut Peer]) -> bool,
+) {
+    wait(what, || {
+        pair.pump(cx);
+        peers.iter_mut().for_each(|peer| peer.pump());
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        pair.uplink.update(cx, |uplink, _| ready(uplink, peers).then_some(()))
+    });
+}
+
+struct Four {
+    pair: Pair,
+    port: u16,
+    listening: Server,
+    server: Member,
+    macbook: Peer,
+    laptop: Peer,
+    phone: Peer,
+}
+
+fn four(knows: bool, cx: &mut TestAppContext) -> Four {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let (mut macbook, mut laptop, mut phone) =
+        (Peer::new("macbook", true), Peer::new("laptop", false), Peer::new("phone", false));
+    let shared = pair.uplink.update(cx, |uplink, _| uplink.shared.clone());
+    let listening = listen(&shared);
+    shared.hello.lock().unwrap().name = "server".into();
+    let me = Signer::new(&shared.identity);
+    let server = entry(&me.key, &me.sign, "server", Role::Both);
+    let mut home = Network::found(&me, "server", "macos");
+    assert!(home.add(&me, laptop.card()) && home.add(&me, phone.card()));
+    let before = home.clone();
+    assert!(home.add(&me, macbook.card()));
+    let all = [server.clone(), macbook.card(), laptop.card(), phone.card()];
+    macbook.holds(&home, &all);
+    let home = if knows { home } else { before };
+    laptop.holds(&home, &all);
+    phone.holds(&home, &all);
+    pair.uplink.update(cx, |uplink, cx| {
+        uplink.roster.network = Some(home);
+        uplink.roster.met = all.iter().map(|member| (member.key.clone(), member.sign.clone())).collect();
+        uplink.set_role(&me.key, Role::Both, cx).unwrap();
+        uplink.save(cx);
+    });
+    let port = listening.port;
+    laptop.dial(shared.identity.public, port);
+    until("laptop", &mut pair, &mut [&mut laptop], cx, |uplink, peers| {
+        uplink.links.contains_key(&peers[0].shared.identity.public)
+    });
+    Four { pair, port, listening, server, macbook, laptop, phone }
+}
+
+#[gpui::test]
+fn a_computer_that_is_out_hands_over_a_removal_when_it_connects(cx: &mut TestAppContext) {
+    let Four { listening: _listening, mut pair, port, server, mut macbook, mut laptop, mut phone, .. } = four(true, cx);
+    let (key, gone) = (wire::decode_key(&server.key).unwrap(), laptop.card());
+    let out = macbook.card();
+    laptop.roster.remove(&out.key).unwrap();
+    let words = laptop.roster.gossip().unwrap();
+    laptop.open.values().for_each(|(_, outbox)| _ = outbox.send(&Message::Network(words.clone())));
+    until("removal", &mut pair, &mut [&mut laptop], cx, |uplink, _| !in_network(uplink, &out));
+
+    phone.roster.remove(&gone.key).unwrap();
+    macbook.roster.hear(phone.roster.me(), phone.roster.gossip().unwrap());
+    macbook.dial(key, port);
+    until("news", &mut pair, &mut [&mut macbook, &mut laptop], cx, |uplink, peers| {
+        !in_network(uplink, &gone)
+            && !uplink.links.contains_key(&peers[1].shared.identity.public)
+            && peers[0].roster.network.is_none()
+            && peers[1].open.is_empty()
+    });
+    pair.uplink.update(cx, |uplink, _| {
+        assert!(!uplink.shared.trusted.lock().unwrap().contains(&laptop.shared.identity.public));
+        assert!(in_network(uplink, &phone.card()));
+    });
+    assert_eq!(macbook.roster.lost.unwrap().text, "laptop removed this computer from the network.");
+}
+
+#[gpui::test]
+fn a_computer_that_is_out_hands_over_a_removal_when_it_is_called(cx: &mut TestAppContext) {
+    let Four { listening: _listening, mut pair, server, mut macbook, mut laptop, mut phone, .. } = four(true, cx);
+    let (gone, out) = (laptop.card(), macbook.card());
+    laptop.roster.remove(&out.key).unwrap();
+    let words = laptop.roster.gossip().unwrap();
+    laptop.open.values().for_each(|(_, outbox)| _ = outbox.send(&Message::Network(words.clone())));
+    phone.roster.remove(&gone.key).unwrap();
+    macbook.roster.hear(phone.roster.me(), phone.roster.gossip().unwrap());
+    let port = macbook.server.as_ref().unwrap().port;
+    pair.uplink.update(cx, |uplink, _| {
+        let device = uplink.roster.devices.iter_mut().find(|device| device.key == out.key).unwrap();
+        device.addresses = vec![format!("127.0.0.1:{port}")];
+    });
+    until("news", &mut pair, &mut [&mut macbook, &mut laptop], cx, |uplink, peers| {
+        let told = !in_network(uplink, &gone) && !in_network(uplink, &out);
+        told && peers[0].roster.network.is_none() && peers[1].open.is_empty()
+    });
+    assert!(macbook.met == ["server"] && !macbook.has(&server));
+}
+
+#[gpui::test]
+fn a_device_the_computer_never_heard_of_shows_how_it_came_in(cx: &mut TestAppContext) {
+    let Four { listening: _listening, mut pair, port, server, mut macbook, mut laptop, .. } = four(false, cx);
+    let key = wire::decode_key(&server.key).unwrap();
+    let (gone, came) = (laptop.card(), macbook.card());
+    assert!(!pair.uplink.update(cx, |uplink, _| in_network(uplink, &came)));
+    macbook.roster.remove(&gone.key).unwrap();
+    macbook.trust();
+    macbook.dial(key, port);
+    until("the new member", &mut pair, &mut [&mut macbook, &mut laptop], cx, |uplink, peers| {
+        in_network(uplink, &came) && !in_network(uplink, &gone) && peers[0].open.is_empty() && peers[1].open.is_empty()
+    });
+    macbook.dial(key, port);
+    until("the link", &mut pair, &mut [&mut macbook], cx, |uplink, peers| {
+        uplink.links.contains_key(&peers[0].shared.identity.public)
+    });
+
+    let stranger = Peer::new("stranger", false);
+    stranger.dial(key, port);
+    let mut other = Peer::new("other", false);
+    other.shared.hello.lock().unwrap().network =
+        pair.uplink.update(cx, |uplink, _| uplink.roster.network.as_ref().unwrap().id().into());
+    other.dial(key, port);
+    until("the visitor", &mut pair, &mut [&mut other], cx, |uplink, peers| {
+        uplink.visitors.len() == 1 && !peers[0].open.is_empty()
+    });
+    cx.executor().advance_clock(Duration::from_secs(11));
+    until("the end of the visit", &mut pair, &mut [&mut other], cx, |uplink, peers| {
+        uplink.visitors.is_empty() && peers[0].open.is_empty()
+    });
+    assert!(other.roster.network.is_none() && other.roster.left.is_none());
 }
 
 #[gpui::test]

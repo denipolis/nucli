@@ -68,6 +68,7 @@ impl Default for Pairing {
 pub struct Shared {
     pub identity: Identity,
     pub trusted: Mutex<HashSet<Key>>,
+    pub blocked: Mutex<HashSet<Key>>,
     pub pairing: Mutex<Option<Pairing>>,
     pub hello: Mutex<Hello>,
     pub excluded: Mutex<Vec<String>>,
@@ -158,6 +159,7 @@ impl Shared {
         Arc::new(Shared {
             identity,
             trusted: Mutex::new(HashSet::new()),
+            blocked: Mutex::new(HashSet::new()),
             pairing: Mutex::new(None),
             hello: Mutex::new(hello),
             excluded: Mutex::new(Vec::new()),
@@ -181,6 +183,12 @@ impl Shared {
 
     fn trusts(&self, key: &Key) -> bool {
         self.trusted.lock().is_ok_and(|trusted| trusted.contains(key))
+    }
+
+    fn receives(&self, key: &Key) -> bool {
+        let hello = self.hello();
+        let blocked = self.blocked.lock().is_ok_and(|blocked| blocked.contains(key));
+        self.trusts(key) || !blocked && !(hello.network.is_empty() && hello.left.is_empty())
     }
 
     fn hello(&self) -> Hello {
@@ -328,6 +336,9 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     let Some(Frame::Message(Message::Hello(hello))) = protocol::decode(&reader.read()?) else {
         return Err(io::Error::other("unexpected greeting"));
     };
+    if !initiator && !shared.trusts(&key) && !ours.shares_network(&hello) {
+        return Err(io::Error::other("unknown device"));
+    }
     let fast = ours.fast_heartbeat && hello.fast_heartbeat;
     let session = Arc::new(SessionState {
         stream,
@@ -489,7 +500,7 @@ fn incoming(mut stream: TcpStream, address: SocketAddr, shared: &Arc<Shared>) {
         let Ok(watchdog) = prepare(&stream).and_then(|_| watchdog(&stream, HANDSHAKE)) else { return };
         match wire::read_preamble(&mut stream) {
             Ok(Mode::Session) => {
-                if let Ok(link) = wire::accept(stream, &shared.identity, Mode::Session, |key| shared.trusts(key)) {
+                if let Ok(link) = wire::accept(stream, &shared.identity, Mode::Session, |key| shared.receives(key)) {
                     let _ = start(link, address, false, &shared);
                 }
             }

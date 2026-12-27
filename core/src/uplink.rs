@@ -4,6 +4,7 @@ pub mod net;
 pub mod network;
 pub mod place;
 pub mod protocol;
+pub mod roster;
 pub mod transfer;
 mod vault;
 pub mod wire;

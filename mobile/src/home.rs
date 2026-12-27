@@ -687,6 +687,7 @@ impl Home {
     fn computer_named(&self, name: &str, cx: &Context<Self>) -> Option<Key> {
         self.link
             .read(cx)
+            .roster
             .devices
             .iter()
             .find(|device| name.is_empty() || device.name == name)
@@ -990,7 +991,7 @@ impl Render for Home {
 
 impl Home {
     fn barred(&self, cx: &Context<Self>) -> bool {
-        matches!(self.screen, Screen::Main | Screen::Project { .. }) && !self.link.read(cx).devices.is_empty()
+        matches!(self.screen, Screen::Main | Screen::Project { .. }) && !self.link.read(cx).roster.devices.is_empty()
     }
 
     fn stage(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, bool) {

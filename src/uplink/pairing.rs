@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::devices::{Access, Device, Lost};
-use super::network::{self, Role, phone};
+use super::network::{Role, phone};
 use super::protocol::Hello;
 use super::wire::Key;
 use super::{Uplink, invite, net};
@@ -216,12 +216,12 @@ impl Uplink {
     }
 
     pub fn lost_computers(&self) -> Vec<(Key, String)> {
-        let lost = self.lost.iter().flat_map(Lost::computers);
+        let lost = self.roster.lost.iter().flat_map(Lost::computers);
         lost.map(|(key, device)| (key, device.name.clone())).collect()
     }
 
     pub fn add_again(&mut self, key: Key, cx: &mut Context<Self>) {
-        let found = self.lost.iter().flat_map(Lost::computers).find(|(lost, _)| *lost == key);
+        let found = self.roster.lost.iter().flat_map(Lost::computers).find(|(lost, _)| *lost == key);
         let Some((_, device)) = found else { return };
         let (name, known) = (device.name.clone(), device.manual.iter().chain(&device.addresses).cloned());
         let addresses = self.nearby_addresses(&key).into_iter().chain(known).collect();
@@ -319,7 +319,7 @@ impl Uplink {
             return;
         };
         self.open_dialog(&workspace, false, cx);
-        let invites = network::invites(self.network.as_ref(), self.me(), std::env::consts::OS, &hello, invites);
+        let invites = self.roster.invites(&hello, invites);
         let joins = !hello.sign.is_empty() && invites == Ok(false);
         self.set_step(Step::Asked { key, name: short(&hello.name), sas, joins, answer }, cx);
         if let Some(handle) = window_of(&workspace, cx) {
@@ -723,7 +723,7 @@ fn joining(name: &str, theme: &Theme) -> Vec<AnyElement> {
 }
 
 fn joined(name: &str, role: Role, uplink: &Uplink, theme: &Theme) -> Vec<AnyElement> {
-    let count = uplink.network.as_ref().map_or(0, |network| network.members().count());
+    let count = uplink.roster.network.as_ref().map_or(0, |network| network.members().count());
     let mut choices = group(theme);
     for (index, option) in uplink.role_choices(uplink.me(), std::env::consts::OS).into_iter().enumerate() {
         choices = choices.child(

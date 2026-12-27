@@ -81,7 +81,7 @@ impl Home {
         match wanted {
             Some((key, name)) => Some(place(key, &name).unwrap_or((key, name))),
             None => {
-                let keys: Vec<Key> = link.devices.iter().filter_map(|device| device.public()).collect();
+                let keys: Vec<Key> = link.roster.devices.iter().filter_map(|device| device.public()).collect();
                 let open = keys.iter().find_map(|key| place(*key, ""));
                 open.or_else(|| keys.first().map(|key| (*key, String::new())))
             }
