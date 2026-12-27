@@ -321,13 +321,20 @@ pub fn choose_folder(
         crate::uplink::remote_actions::browse(view, String::new(), window, cx);
         return;
     }
+    pick_folder(window, cx, done);
+}
+
+pub fn pick_folder(
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+    done: impl FnOnce(PathBuf, &mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) {
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
         prompt: Some("Open".into()),
     });
-    let _ = view;
     cx.spawn_in(window, async move |this, cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(path) = paths.into_iter().next()
@@ -865,14 +872,22 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
         if crate::uplink::Uplink::enabled(cx) {
             let shared = crate::uplink::workspace_shared(workspace, cx);
             let id = workspace.id.clone();
-            items.push(menu::action(share_label(shared), move |_, _, cx| set_workspace_shared(&id, !shared, cx)));
+            items.push(share_item(shared, None, move |_, _, cx| set_workspace_shared(&id, !shared, cx)));
         }
     }
     items
 }
 
-pub fn share_label(on: bool) -> String {
-    format!("{} Share over Uplink", icons::checkbox(on))
+fn share_item(
+    on: bool,
+    off: Option<&'static str>,
+    run: impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) -> Item {
+    let label = format!("{} Share over Uplink", icons::checkbox(on));
+    match off {
+        Some(reason) => Item::Off { label: label.into(), detail: reason.into() },
+        None => menu::action(label, run),
+    }
 }
 
 pub fn set_workspace_shared(id: &str, on: bool, cx: &mut App) {
@@ -1002,7 +1017,8 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     if crate::uplink::Uplink::enabled(cx) {
         let shared = crate::uplink::project_shared(path, cx);
         let (workspace, share_target) = (view.workspace.clone(), target.clone());
-        items.push(menu::action(share_label(shared), move |_, _, cx| {
+        let off = crate::uplink::private::reason(view.state(cx), Some(path), None, cx);
+        items.push(share_item(shared, off, move |_, _, cx| {
             let (workspace, share_target) = (workspace.clone(), share_target.clone());
             store::store(cx).update(cx, |store, cx| {
                 if let Some(project) =
@@ -1092,7 +1108,11 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
     if crate::uplink::Uplink::enabled(cx) {
         let shared = crate::uplink::shared(id, cx);
         let tab = id.to_string();
-        items.push(menu::action(share_label(shared), move |_, _, cx| set_tab_shared(&tab, !shared, cx)));
+        let state = view.store(cx).workspace_of(id);
+        let project = state.and_then(|state| state.project_of(id));
+        let path = project.map(|project| project.path.as_path());
+        let off = crate::uplink::private::reason(state, path, project.and_then(|project| project.uplink), cx);
+        items.push(share_item(shared, off, move |_, _, cx| set_tab_shared(&tab, !shared, cx)));
     }
     if crate::uplink::computers::hands_over(view, id, cx) {
         let tab = id.to_string();

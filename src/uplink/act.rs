@@ -194,8 +194,8 @@ fn project(root: &Path, action: Action, cx: &mut App) -> Result<(), String> {
             if name.is_empty() {
                 return Err("The workspace needs a name.".into());
             }
-            let found =
-                store::store(cx).read(cx).workspaces.iter().find(|item| item.name == name).map(|item| item.id.clone());
+            let named = |item: &&store::Workspace| item.name == name && super::visible(item, cx);
+            let found = store::store(cx).read(cx).workspaces.iter().find(named).map(|item| item.id.clone());
             let id = found.unwrap_or_else(|| {
                 store::store(cx).update(cx, |store, cx| {
                     let created = store::Workspace::new(&name);

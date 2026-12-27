@@ -398,22 +398,90 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     }
 }
 
+fn fingerprint(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
+    let Some(uplink) = super::uplink(cx) else { return };
+    let control = div()
+        .flex()
+        .gap(px(8.0))
+        .child(div().text_color(sheet.theme.green).child(icons::LOCK))
+        .child(div().text_color(sheet.theme.muted).child(wire::fingerprint(uplink.read(cx).identity())));
+    let row = Row::new("fingerprint", "Fingerprint", control).help("Your other devices show it for this computer");
+    sheet.push(row, cx);
+}
+
+pub fn private_folders(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<WorkspaceView>) {
+    let theme = sheet.theme.clone();
+    let workspaces: Vec<(String, String, bool)> = {
+        let store = crate::store::store(cx).read(cx);
+        let own = store.workspaces.iter();
+        own.map(|state| (state.id.clone(), state.name.clone(), super::workspace_shared(state, cx))).collect()
+    };
+    if !sheet.searching {
+        fingerprint(sheet, cx);
+    }
+    sheet.heading("Workspaces that other devices see", Vec::new());
+    for (id, name, on) in workspaces {
+        let set: Toggle = Rc::new(move |on, cx| crate::actions::set_workspace_shared(&id, on, cx));
+        let (click, keys) = (set.clone(), set);
+        let row = SharedString::from(format!("shown-{name}"));
+        let control =
+            switch(format!("{row}-switch"), on, !on, sheet.grid, &theme).on_click(move |_, _, cx| click(!on, cx));
+        let row = Row::new(row, name, control).act(act(move |press, _, _, cx| {
+            keys(
+                match press {
+                    Press::Less => false,
+                    Press::More => true,
+                    _ => !on,
+                },
+                cx,
+            )
+        }));
+        sheet.push(row, cx);
+    }
+    let folders = settings::get(cx).uplink.private_folders.clone();
+    let save = move |folders: Vec<String>, cx: &mut App| {
+        settings::set(None, &setting.path(), Value::from(folders), cx);
+    };
+    let add = icon("private-add", icons::ADD, "Add a folder", &theme).on_click(cx.listener(move |_, _, window, cx| {
+        crate::actions::pick_folder(window, cx, move |path, _, _, cx| {
+            settings::refresh(cx);
+            let mut folders = settings::get(cx).uplink.private_folders.clone();
+            let folder = crate::paths::display(&path);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+            save(folders, cx);
+        });
+    }));
+    sheet.heading(setting.name, vec![add.into_any_element()]);
+    sheet.text(
+        "Other devices do not see the projects in these folders and cannot open one there. This hides them, it does not protect them: a device that controls this computer still reads the files, for example in a terminal.",
+        theme.muted,
+    );
+    for (index, folder) in folders.iter().enumerate() {
+        let rest: Vec<String> = folders.iter().filter(|other| *other != folder).cloned().collect();
+        let (click, keys) = (rest.clone(), rest);
+        let id = format!("private-{index}");
+        let remove = icon(format!("{id}-remove"), icons::CLOSE, "Take it off the list", &theme)
+            .on_click(move |_, _, cx| save(click.clone(), cx));
+        let mut row = Row::new(id, folder.clone(), remove).act(act(move |press, _, _, cx| {
+            if press == Press::Less {
+                save(keys.clone(), cx);
+            }
+        }));
+        if !crate::paths::expand(folder).is_dir() {
+            row = row.warn("Not found", theme.orange);
+        }
+        sheet.push(row, cx);
+    }
+}
+
 pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<WorkspaceView>) {
     let theme = sheet.theme.clone();
     let Some(entity) = super::uplink(cx) else { return };
     let uplink = entity.read(cx);
     let excluded = settings::get(cx).uplink.excluded_networks.clone();
     let networks = uplink.port().map(invite::networks).unwrap_or_default();
-    let fingerprint = wire::fingerprint(uplink.identity());
-    let control = div()
-        .flex()
-        .gap(px(8.0))
-        .child(div().text_color(theme.green).child(icons::LOCK))
-        .child(div().text_color(theme.muted).child(fingerprint));
-    if !sheet.searching {
-        let row = Row::new("fingerprint", "Fingerprint", control).help("Your other devices show it for this computer");
-        sheet.push(row, cx);
-    }
     sheet.heading("Networks it can be reached on", Vec::new());
     if networks.is_empty() {
         sheet.text("Not connected to a network", theme.muted);

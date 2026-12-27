@@ -996,8 +996,11 @@ pub fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) 
         .and_then(|caller| caller_place(&store.read(cx).workspaces, caller))
         .map(|place| place.workspace)
         .or_else(scope)
-        .or_else(|| store.read(cx).last_workspace.clone().filter(|id| store.read(cx).windows.contains_key(id)))
-        .or_else(|| places.first().map(|place| place.workspace.clone()))
+        .or_else(|| match computers::is_guest(caller) {
+            true => crate::uplink::landing(Path::new(""), None, cx),
+            false => store.read(cx).last_workspace.clone().filter(|id| store.read(cx).windows.contains_key(id)),
+        })
+        .or_else(|| places.first().filter(|_| !computers::is_guest(caller)).map(|place| place.workspace.clone()))
         .ok_or("No open workspace.")?;
     let Some(wanted) = wanted else {
         let own = caller.and_then(|caller| caller_place(&store.read(cx).workspaces, caller));

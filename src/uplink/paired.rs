@@ -19,7 +19,7 @@ use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
 use crate::session::{Kind, Session};
-use crate::settings::Settings;
+use crate::settings::{Settings, SettingsError};
 use crate::store;
 
 #[derive(Debug, PartialEq)]
@@ -28,6 +28,7 @@ enum Heard {
     Prompt(String),
     Typed(String, String),
     Asked(Request),
+    Answered(Response),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,6 +118,9 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                     };
                     write(Message::Response { id, response });
                     let _ = tell.send(Heard::Asked(request));
+                }
+                Some(Frame::Message(Message::Response { response, .. })) => {
+                    let _ = tell.send(Heard::Answered(response));
                 }
                 _ => {}
             }
@@ -921,6 +925,82 @@ fn a_guest_reaches_what_is_shared_and_only_works_where_it_may(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_private_folder_and_a_workspace_that_is_off_are_not_offered_to_others(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let base = pair.folder.clone();
+    let text = |path: &str| base.join(path).to_string_lossy().into_owned();
+    ["work/shop", "garden/beds", "garden/shed"]
+        .iter()
+        .for_each(|path| std::fs::create_dir_all(base.join(path)).unwrap());
+    let project = |path: &str| store::Project::new(base.join(path));
+    let marked = |path: &str| store::Project { uplink: Some(true), ..project(path) };
+    let office = cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            store.workspaces[0].projects = vec![project("garden/beds"), marked("work/shop")];
+            let mut office = store::Workspace::new("Office");
+            (office.uplink, office.projects) = (Some(false), vec![marked("garden/shed")]);
+            store.workspaces.push(office);
+            store.last_workspace = Some(store.workspaces[1].id.clone());
+            store.workspaces[1].id.clone()
+        })
+    });
+    pair.uplink.update(cx, |uplink, _| {
+        uplink.roster.devices.push(Device { key: wire::encode_key(&pair.key), ..Default::default() });
+    });
+    cx.update_global(|settings: &mut Settings, _| settings.uplink.private_folders = vec![text("work")]);
+    let seen = |pair: &Pair, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, cx| {
+            let device = uplink.device(&pair.key).unwrap().clone();
+            let seen = super::catalog(&device, &[], cx);
+            let names = seen.workspaces.iter().map(|state| state.name.clone());
+            let paths = seen.projects.iter().filter(|project| !project.name.is_empty()).map(|item| item.path.clone());
+            (names.collect::<Vec<_>>(), paths.collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(seen(&pair, cx), (vec!["Personal".to_string()], vec![text("garden/beds")]));
+
+    let mut ask = |request: serde_json::Value, cx: &mut TestAppContext| {
+        let request: Request = serde_json::from_value(request).unwrap();
+        pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+        wait("answer", || {
+            pair.pump(cx);
+            match pair.heard.try_recv() {
+                Ok(Heard::Answered(response)) => Some(response),
+                _ => None,
+            }
+        })
+    };
+    let refused = |response: Response| matches!(response, Response::Failed { .. });
+    for path in ["work", "work/shop", "work/later"] {
+        assert!(refused(ask(json!({ "kind": "folders", "path": text(path) }), cx)), "{path}");
+        assert!(refused(ask(json!({ "kind": "add_project", "path": text(path) }), cx)), "{path}");
+        assert!(refused(ask(json!({ "kind": "files", "project": text(path), "folder": "" }), cx)), "{path}");
+        assert!(refused(ask(json!({ "kind": "run", "project": text(path), "command": "ls" }), cx)), "{path}");
+    }
+    let Response::Folders { folders, .. } = ask(json!({ "kind": "folders", "path": text("") }), cx) else { panic!() };
+    assert_eq!(folders, ["garden"]);
+    assert!(refused(ask(json!({ "kind": "open_workspace", "workspace": "Office" }), cx)));
+    assert!(refused(ask(json!({ "kind": "add_project", "path": text("garden/shed") }), cx)));
+    let added = ask(json!({ "kind": "add_project", "path": text("garden"), "workspace": "Office" }), cx);
+    assert!(matches!(added, Response::Answer { .. }), "{added:?}");
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        let projects = |id: &str| store.workspace(id).unwrap().projects.len();
+        assert_eq!((projects(&home), projects(&office)), (3, 1));
+        let words = ["new", "claude", "-p", "shop", "hello"].map(String::from);
+        let guest = crate::control::Guest {
+            home: crate::posts::End { computer: wire::encode_key(&pair.key), id: "garden".into() },
+            led: true,
+        };
+        assert!(crate::control::guest(guest, &words, cx)().is_err());
+        assert_eq!(crate::control::target_project(Some("guest:KEY//garden"), None, cx).unwrap().0, home);
+        cx.set_global(SettingsError { unreadable: Some("broken".into()), faults: Vec::new() });
+    });
+    assert_eq!(seen(&pair, cx), (Vec::new(), Vec::new()));
+}
+
+#[gpui::test]
 fn a_project_of_a_third_computer_comes_and_goes_without_closing_there(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
@@ -945,7 +1025,7 @@ fn a_project_of_a_third_computer_comes_and_goes_without_closing_there(cx: &mut T
     assert_eq!(ask(add(&path), cx), [(path.clone(), 1)]);
     let close = Request::Act { project: path.to_string_lossy().into_owned(), action: Action::CloseProject };
     assert_eq!(ask(close, cx), []);
-    assert!(pair.heard.try_iter().next().is_none());
+    assert!(pair.heard.try_iter().all(|heard| matches!(heard, Heard::Answered(_))));
 }
 
 #[gpui::test]

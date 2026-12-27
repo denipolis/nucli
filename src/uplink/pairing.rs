@@ -618,7 +618,13 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
             }))
             .into_any_element(),
     );
+    body.push(hidden(theme));
     body
+}
+
+fn hidden(theme: &Theme) -> AnyElement {
+    let text = "Keep a workspace or folders of this computer out of it in Settings › Uplink, best before you add the first device.";
+    div().text_color(theme.faint).child(text).into_any_element()
 }
 
 fn asked(name: &str, sas: &str, joins: bool, theme: &Theme) -> Vec<AnyElement> {

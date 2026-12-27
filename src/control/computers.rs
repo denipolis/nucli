@@ -658,6 +658,9 @@ pub fn run_here(project: &str, command: &str, cx: &mut App) -> Answer {
         return done(Err("This project belongs to another computer.".into()));
     }
     let folder = if project.is_empty() { paths::home() } else { PathBuf::from(project) };
+    if !project.is_empty() && !uplink::project_shared(&folder, cx) {
+        return done(Err("This project is not open there.".into()));
+    }
     let env = match store::store(cx).read(cx).workspace_of_project(&folder).map(|state| state.id.clone()) {
         Some(workspace) => settings::of_project(cx, &workspace, &folder).env.clone(),
         None if project.is_empty() => settings::get(cx).env.clone(),

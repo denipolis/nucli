@@ -10,12 +10,14 @@ pub mod page;
 #[cfg(test)]
 mod paired;
 pub mod pairing;
+pub mod private;
 mod relay;
 mod remote;
 pub mod remote_actions;
 pub mod sidebar;
 mod transfers;
 
+pub(crate) use host::landing;
 pub use nucli_core::uplink::place::MIRROR;
 pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, roster, transfer, wire};
 pub use transfers::OFFLINE;
@@ -1158,11 +1160,7 @@ impl Uplink {
         let store = store_entity.read(cx);
         let settings = settings::get(cx);
         if let Some((owner, raw)) = place::split(&path) {
-            let holds = |item: &store::Workspace| {
-                item.project(&path)
-                    .is_some_and(|project| project.uplink.or(item.uplink).unwrap_or(settings.uplink.share))
-            };
-            if store.workspaces.iter().any(|item| !item.closed && visible(item) && holds(item)) {
+            if project_shared(&path, cx) {
                 self.relay_open(owner, raw, launcher, panel);
             }
             return;
@@ -1171,11 +1169,8 @@ impl Uplink {
             .workspaces
             .iter()
             .filter(|item| !item.closed && store.windows.contains_key(&item.id))
-            .filter(|item| visible(item) && (workspace.is_empty() || item.name == workspace))
-            .find(|item| {
-                item.project(&path)
-                    .is_some_and(|project| project.uplink.or(item.uplink).unwrap_or(settings.uplink.share))
-            })
+            .filter(|item| workspace.is_empty() || item.name == workspace)
+            .find(|item| item.project(&path).is_some_and(|project| project_on(item, project, cx)))
             .map(|item| item.id.clone())
         else {
             return;
@@ -1472,27 +1467,38 @@ pub fn shared(tab: &str, cx: &App) -> bool {
         .filter(|workspace| !workspace.closed)
         .find_map(|workspace| Some((workspace, workspace.project_of(tab)?)));
     let Some((workspace, project)) = found else { return false };
-    session.read(cx).uplink.or(project.uplink).or(workspace.uplink).unwrap_or(settings::get(cx).uplink.share)
+    let session = session.read(cx);
+    let marks = [workspace.uplink, project.uplink, session.uplink];
+    available(project, cx)
+        && private::shares(marks, settings::get(cx).uplink.share)
+        && (session.remote.is_some() || !private::is_private(&session.project, cx))
+}
+
+fn available(project: &store::Project, cx: &App) -> bool {
+    !private::unread(cx) && (project.away().is_some() || !private::is_private(&project.path, cx))
+}
+
+fn project_on(workspace: &store::Workspace, project: &store::Project, cx: &App) -> bool {
+    available(project, cx) && private::shares([workspace.uplink, project.uplink], settings::get(cx).uplink.share)
 }
 
 pub fn project_shared(path: &Path, cx: &App) -> bool {
     let store = store::store(cx).read(cx);
-    let found = store
-        .workspaces
-        .iter()
-        .filter(|workspace| !workspace.closed)
-        .find_map(|workspace| Some((workspace, workspace.project(path)?)));
-    found.is_some_and(|(workspace, project)| {
-        project.uplink.or(workspace.uplink).unwrap_or(settings::get(cx).uplink.share)
-    })
+    let mut open = store.workspaces.iter().filter(|workspace| !workspace.closed);
+    let found = open.find_map(|workspace| Some((workspace, workspace.project(path)?)));
+    found.is_some_and(|(workspace, project)| project_on(workspace, project, cx))
 }
 
 pub fn workspace_shared(workspace: &store::Workspace, cx: &App) -> bool {
-    workspace.uplink.unwrap_or(settings::get(cx).uplink.share)
+    !private::unread(cx) && private::shares([workspace.uplink], settings::get(cx).uplink.share)
 }
 
-fn visible(workspace: &store::Workspace) -> bool {
-    workspace.uplink != Some(false) || workspace.all_projects().any(|project| project.uplink == Some(true))
+pub fn visible(workspace: &store::Workspace, cx: &App) -> bool {
+    workspace_shared(workspace, cx)
+        || workspace.all_projects().any(|project| {
+            let mut tabs = project.tabs.iter().chain(&project.terminals);
+            !project.is_scratch() && project_on(workspace, project, cx) || tabs.any(|tab| shared(tab, cx))
+        })
 }
 
 fn project_key(path: &Path) -> String {
@@ -1558,7 +1564,6 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
         return Catalog::default();
     }
     let store = store::store(cx).read(cx);
-    let default = settings::get(cx).uplink.share;
     let mut catalog = Catalog {
         control: device.access == Access::Control,
         keep_awake: Some(crate::awake::is_on(cx)),
@@ -1567,7 +1572,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
     catalog.workspaces = store
         .workspaces
         .iter()
-        .filter(|workspace| visible(workspace))
+        .filter(|workspace| visible(workspace, cx))
         .map(|workspace| RemoteWorkspace {
             id: workspace.id.clone(),
             name: workspace.name.clone(),
@@ -1587,20 +1592,20 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
             .filter(|(_, name, notice)| {
                 store.workspaces.iter().any(|workspace| {
                     let reply = settings::of(cx, &workspace.id).notify.alert(Event::Reply);
-                    &workspace.name == name && visible(workspace) && reaches(device, notice.event, reply)
-                })
+                    &workspace.name == name && visible(workspace, cx) && reaches(device, notice.event, reply)
+                }) && (notice.idea.is_some() || store.session(&notice.tab).is_none() || shared(&notice.tab, cx))
             })
             .map(|(_, _, notice)| notice.clone())
             .collect(),
     );
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
         for project in workspace.all_projects() {
-            let project_on = project.uplink.or(workspace.uplink).unwrap_or(default);
+            let on = project_on(workspace, project, cx);
             let mut any = false;
             for id in project.tabs.iter().chain(&project.terminals) {
                 let Some(entity) = store.session(id) else { continue };
                 let session = entity.read(cx);
-                if session.remote.is_some() != project.away().is_some() || !session.uplink.unwrap_or(project_on) {
+                if session.remote.is_some() != project.away().is_some() || !shared(id, cx) {
                     continue;
                 }
                 any = true;
@@ -1612,7 +1617,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     ..remote_tab(store, session, &workspace.name, cx)
                 });
             }
-            if project_on || any {
+            if on || any {
                 catalog.projects.push(RemoteProject {
                     path: project_key(&project.path),
                     name: if project.is_scratch() { String::new() } else { project.display_name() },

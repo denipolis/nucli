@@ -134,7 +134,8 @@ fn put_down(from: &Path, name: &str, folder: bool, target: &Path, into: bool) ->
 fn projects(cx: &App) -> Vec<PathBuf> {
     let store = store::store(cx).read(cx);
     let open = store.workspaces.iter().filter(|state| !state.closed).flat_map(|state| &state.projects);
-    open.filter(|project| project.away().is_none()).map(|project| project.path.clone()).collect()
+    let own = open.filter(|project| project.away().is_none()).map(|project| project.path.clone());
+    own.filter(|path| uplink::project_shared(path, cx)).collect()
 }
 
 fn holds(project: &Path, root: &str) -> bool {
@@ -316,13 +317,10 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
         Step::Settle { package } => {
             let known = projects(cx);
             let store = store::store(cx);
-            let state = store.read(cx);
-            let workspace = state.last_workspace.clone().filter(|id| state.workspace(id).is_some_and(|it| !it.closed));
-            let workspace =
-                workspace.or_else(|| state.workspaces.iter().find(|state| !state.closed).map(|state| state.id.clone()));
-            let Some(workspace) = workspace else {
-                return Task::ready(Err("No workspace is open on that computer.".into()));
+            let Some(workspace) = uplink::landing(Path::new(""), None, cx) else {
+                return Task::ready(Err("No workspace of that computer is open to other devices.".into()));
             };
+            let private = settings::get(cx).uplink.private_folders.clone();
             cx.spawn(async move |cx| {
                 let settled = cx
                     .background_executor()
@@ -330,7 +328,11 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
                         let package = pack::open(Path::new(&package), fresh())?;
                         let home = paths::home();
                         let beside = known.iter().filter_map(|project| project.parent()).find(|parent| *parent != home);
-                        package.settle(&beside.map_or_else(|| home.join("Projects"), Path::to_path_buf))
+                        let place = beside.map_or_else(|| home.join("Projects"), Path::to_path_buf);
+                        match uplink::private::inside(&place, &private) {
+                            true => Err(uplink::private::HIDDEN.into()),
+                            false => package.settle(&place),
+                        }
                     })
                     .await?;
                 let (_, path) =

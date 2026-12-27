@@ -860,6 +860,7 @@ fn custom(
         "nucleus.prompt" => nucleus::prompt(view, sheet, setting, window, cx),
         "nucleus.agents" => nucleus::agents(view, sheet, cx),
         "uplink.excluded_networks" => crate::uplink::page::networks(sheet, setting, cx),
+        "uplink.private_folders" => crate::uplink::page::private_folders(sheet, setting, cx),
         _ => {}
     }
 }
