@@ -113,6 +113,10 @@ impl Home {
                 self.slide = None;
                 from <= -REPLY
             }
+            (TouchPhase::Cancelled, Some(_)) => {
+                self.slide = None;
+                false
+            }
             _ => return false,
         };
         cx.stop_propagation();
@@ -152,6 +156,7 @@ impl Home {
             TouchPhase::Moved if dragging => {
                 self.slide = Some(Slide { id: id.clone(), offset, dragging: true });
             }
+            TouchPhase::Cancelled if dragging => self.slide = None,
             TouchPhase::Ended if dragging => {
                 self.slide =
                     (offset < -ACTION / 2.0).then(|| Slide { id: id.clone(), offset: -ACTION, dragging: false });

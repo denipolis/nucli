@@ -118,6 +118,8 @@ pub struct Home {
     pub sheet: Option<Sheet>,
     pub gone: Option<Gone>,
     pub pulled: f32,
+    pub pull_speed: f32,
+    pub let_go: Option<(f32, Instant)>,
     pub tug: Tug,
     pub away: bool,
     pub review_sheet: Option<crate::review::Target>,
@@ -256,6 +258,8 @@ impl Home {
             sheet: None,
             gone: None,
             pulled: 0.0,
+            pull_speed: 0.0,
+            let_go: None,
             tug: Tug::default(),
             away: false,
             review_sheet: None,
@@ -962,9 +966,6 @@ impl Render for Home {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .relative()
-            .when(!self.history.is_empty() || self.sheet.is_some() || self.subagent_shown(cx).is_some(), |this| {
-                this.on_back_gesture(cx.listener(Self::swiped))
-            })
             .capture_any_mouse_down(cx.listener(Self::tapped_outside))
             .child(ui::taps())
             .child(div().flex_1().min_h_0().relative().overflow_hidden().child(body))
@@ -986,6 +987,9 @@ impl Render for Home {
                     .with_animation(("toast", self.moves), ui::motion(), |this, delta| this.opacity(delta))
             }))
             .children(self.sheet_layer(&theme, window, cx))
+            .when(!self.history.is_empty() || self.sheet.is_some() || self.subagent_shown(cx).is_some(), |this| {
+                this.child(div().absolute().inset_0().on_back_gesture(cx.listener(Self::swiped)))
+            })
     }
 }
 

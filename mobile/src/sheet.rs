@@ -19,6 +19,8 @@ use crate::{haptic, prefs, ui};
 
 const CLOSING: Duration = Duration::from_millis(200);
 const PULL: f32 = 90.0;
+const FLICKED: f32 = 12.0;
+const FLICK: f32 = 8.0;
 const DIM: f32 = 0.7;
 
 thread_local! {
@@ -111,6 +113,7 @@ impl Home {
         self.review_sheet = None;
         self.gone = None;
         self.pulled = 0.0;
+        self.let_go = None;
         self.moves += 1;
         self.sheet = Some(sheet);
     }
@@ -163,12 +166,19 @@ impl Home {
         if event.source != ScrollSource::Touch {
             return;
         }
-        self.pulled = (self.pulled + f32::from(event.delta.pixel_delta(px(1.0)).y)).max(0.0);
-        if event.touch_phase == TouchPhase::Ended {
-            if self.pulled > PULL {
+        let by = f32::from(event.delta.pixel_delta(px(1.0)).y);
+        self.let_go = None;
+        self.pulled = (self.pulled + by).max(0.0);
+        if event.touch_phase == TouchPhase::Moved {
+            self.pull_speed = by;
+        }
+        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) && self.pulled > 0.0 {
+            ui::end_scroll();
+            let flicked = self.pulled > FLICKED && self.pull_speed > FLICK;
+            if event.touch_phase == TouchPhase::Ended && (self.pulled > PULL || flicked) {
                 return self.close_sheet(window, cx);
             }
-            self.pulled = 0.0;
+            self.let_go = Some((std::mem::take(&mut self.pulled), Instant::now()));
         }
         cx.stop_propagation();
         cx.notify();
@@ -189,7 +199,12 @@ impl Home {
             return Some(layer.bg(dim.opacity(DIM * (1.0 - time))).child(panel).into_any_element());
         }
         let sheet = self.sheet.as_ref()?;
-        let pulled = px(self.pulled);
+        let gliding = self.let_go.filter(|(_, since)| since.elapsed() < CLOSING);
+        let pulled = gliding.map_or(self.pulled, |(from, since)| {
+            window.request_animation_frame();
+            from * (1.0 - gpui::ease_in_out(since.elapsed().as_secs_f32() / CLOSING.as_secs_f32()))
+        });
+        let pulled = px(pulled);
         let far = window.viewport_size().height;
         let panel = self.panel(sheet, bottom, theme, cx).occlude().track_focus(&self.sheet_focus);
         let panel = panel.on_scroll(cx.listener(|home, event, window, cx| home.pull(event, window, cx)));
@@ -205,6 +220,7 @@ impl Home {
                 .flex_col()
                 .occlude()
                 .overflow_hidden()
+                .on_scroll(cx.listener(|home, event, window, cx| home.pull(event, window, cx)))
                 .child(spinner::cover())
                 .child(
                     div()
