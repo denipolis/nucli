@@ -833,11 +833,17 @@ impl Names {
                 let own = |(_, _, tab): &&(String, String, Option<String>)| {
                     !id.is_empty() && tab.as_deref().is_some_and(|tab| tab.starts_with(id.as_str()))
                 };
+                let first = |(known, _, _): &&(String, String, Option<String>)| {
+                    known.len() == 8 && id.starts_with(known.as_str())
+                };
                 match (self.ideas.iter().find(own), live) {
                     (Some((idea, title, _)), _) => (title.to_string(), open.or_else(|| Some(Open::Idea(idea.clone())))),
                     (None, Some((_, title))) => (title.to_string(), open),
                     (None, None) if id.is_empty() => ("a new agent".into(), None),
-                    (None, None) => (id.clone(), None),
+                    (None, None) => match self.ideas.iter().find(first) {
+                        Some((idea, title, _)) => (title.to_string(), Some(Open::Idea(idea.clone()))),
+                        None => (id.clone(), None),
+                    },
                 }
             }
         }

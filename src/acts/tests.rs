@@ -312,6 +312,19 @@ pub(crate) fn read_out(report: &Act) -> String {
 }
 
 #[test]
+fn an_agent_that_moved_keeps_the_title_of_its_idea() {
+    let names = Names {
+        ideas: vec![("5d1a192c".into(), "Faster cart".into(), Some("e6915373-new".into()))],
+        ..Default::default()
+    };
+    let title = |id: &str| names.find(&Subject::Tab(id.into())).0;
+    assert_eq!(
+        (title("5d1a192c"), title("e6915373"), title("ffffffff")),
+        ("Faster cart".into(), "Faster cart".into(), "ffffffff".to_string())
+    );
+}
+
+#[test]
 fn an_error_that_cut_a_turn_is_told_as_one() {
     let line = "[nucli] tab 7d10e5c4 (Pump): an error cut its turn before the end: API Error: the job finished. 529, usage limit. Nucli tells it to continue in 1m, and again after longer pauses. See it with `nucli read 7d10e5c4`.";
     let act = report(line);
