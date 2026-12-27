@@ -64,6 +64,9 @@ pub fn stepped(sizes: &[f32], size: f32, delta: isize) -> f32 {
 }
 
 pub fn dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("nucli-uplink-test-{}", std::process::id()));
+    }
     let folder = if cfg!(debug_assertions) { "Nucli Uplink Dev" } else { "Nucli Uplink" };
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join(folder)
 }

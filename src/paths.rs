@@ -132,6 +132,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tests_never_reach_the_folders_of_the_user() {
+        for folder in [config_dir(), data_dir(), cache_dir()] {
+            assert!(folder.starts_with(std::env::temp_dir()), "{}", folder.display());
+        }
+    }
+
+    #[test]
     fn a_path_of_a_unix_computer_keeps_its_slashes_on_windows() {
         assert_eq!(slashes("/home/sam/web\\src/main.rs"), "/home/sam/web/src/main.rs");
         assert_eq!(slashes("C:\\web\\main.rs"), "C:\\web\\main.rs");
