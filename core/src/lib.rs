@@ -9,6 +9,7 @@ pub mod modes;
 pub mod notes;
 pub mod notice;
 pub mod page;
+pub mod prompt;
 pub mod quoted;
 pub mod react;
 pub mod retry;

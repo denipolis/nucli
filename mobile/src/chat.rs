@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use gpui::{Image, ImageFormat, ListAlignment, ListState, px};
+use nucli_core::prompt;
 use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
+use nucli_core::strip;
 use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatRole, RemoteChat, RemoteSubagent};
 
 use crate::bubbles::command;
@@ -34,6 +36,8 @@ pub struct Chat {
     pub agent: Option<String>,
     pub agent_messages: Vec<Shown>,
     pub sent: Vec<Sent>,
+    taken: Option<String>,
+    rewound: Option<Shown>,
     pub waiting: Vec<String>,
     told: Vec<String>,
     pub placed: Placed,
@@ -99,11 +103,6 @@ fn said(text: &str) -> String {
 pub fn taken(sent: &str, message: &str) -> bool {
     let mine = said(sent);
     !mine.is_empty() && said(message).ends_with(&mine)
-}
-
-pub fn clear_input(text: &str) -> Vec<u8> {
-    let lines = text.lines().count() + 1;
-    std::iter::once(5).chain(std::iter::repeat_n(21, lines * 2 + 2)).collect()
 }
 
 impl Chat {
@@ -174,14 +173,20 @@ impl Chat {
             if self.agent.is_none() {
                 first = first.min(chat.start.min(self.messages.len()));
             }
+            let gone = self.rewound.as_ref().map(|shown| shown.message.clone());
+            self.messages.extend(self.rewound.take());
             replace_messages(&mut self.messages, chat.start, added, &origin);
             let messages = &self.messages;
-            self.sent.retain(|sent| {
-                !messages
-                    .iter()
-                    .skip(sent.after)
-                    .any(|shown| shown.message.role == ChatRole::User && taken(&sent.text, &shown.message.text))
-            });
+            for sent in self.sent.extract_if(.., |sent| {
+                let after = messages.iter().skip(sent.after);
+                let mut users = after.filter(|shown| shown.message.role == ChatRole::User);
+                users.any(|shown| taken(&sent.text, &shown.message.text))
+            }) {
+                self.taken = Some(sent.text);
+            }
+            if gone.is_some_and(|gone| self.messages.last().is_some_and(|last| last.message == gone)) {
+                self.rewound = self.messages.pop();
+            }
         }
         if let Some(waiting) = chat.waiting {
             self.sent.retain(|sent| !waiting.iter().any(|text| said(text) == said(&sent.text)));
@@ -225,6 +230,20 @@ impl Chat {
             self.told.clone_from(&texts);
             texts
         })
+    }
+
+    pub fn stopped(&mut self, idle: bool, lines: &[String]) -> Option<String> {
+        let last = self.messages.last().filter(|shown| shown.message.role == ChatRole::User)?;
+        let text = self.taken.as_ref().filter(|text| command(text).is_none() && taken(text, &last.message.text))?;
+        let (top, bottom) = strip::input_rows(lines).filter(|_| idle && self.agent.is_none())?;
+        let (shown, cut) = prompt::shown(&lines[top + 1..bottom]);
+        if !prompt::holds(&shown, text, cut, text.contains(['/', '\\'])) {
+            return None;
+        }
+        self.rewound = self.messages.pop();
+        self.relist(self.messages.len());
+        self.place();
+        self.taken.take()
     }
 
     pub fn stuck(&mut self, idle: bool) -> Option<String> {
@@ -322,7 +341,37 @@ mod tests {
         chat.apply(RemoteChat { start: 2, messages: Some(vec![user("!ls")]), ..Default::default() }, None);
         assert!(chat.sent.is_empty());
         assert!(!taken("", "anything"));
-        assert_eq!(clear_input("a\nb"), vec![5, 21, 21, 21, 21, 21, 21, 21, 21]);
+    }
+
+    #[test]
+    fn takes_back_a_message_the_agent_put_into_its_input() {
+        let said = |role, text: &str| ChatMessage { role, text: text.into(), at: Some(7), ..Default::default() };
+        let rule = "─".repeat(40);
+        let screen = |text: &str| [rule.clone(), format!("❯ {text}"), rule.clone()];
+        let (plan, answer) = (user("Plan the beds"), said(ChatRole::Assistant, "Planned."));
+        let stopped = said(ChatRole::User, "Water the trees");
+        let update = |start, messages: &[&ChatMessage]| RemoteChat {
+            start,
+            messages: Some(messages.iter().map(|message| (*message).clone()).collect()),
+            ..Default::default()
+        };
+        let mut chat = Chat::default();
+        chat.apply(update(0, &[&plan, &answer]), None);
+        chat.send("Water the trees");
+        chat.apply(update(2, &[&stopped]), None);
+        assert_eq!(chat.stopped(true, &screen("")), None);
+        assert_eq!(chat.stopped(true, &screen("Water the trees and wait")), None);
+        assert_eq!(chat.stopped(false, &screen("Water the trees")), None);
+        assert_eq!(chat.stopped(true, &screen("Water the trees")).as_deref(), Some("Water the trees"));
+        assert_eq!((chat.rows(), chat.stopped(true, &screen("Water the trees"))), (2, None));
+        chat.apply(update(0, &[&plan, &answer, &stopped]), None);
+        assert_eq!(chat.rows(), 2);
+        chat.apply(update(2, &[&said(ChatRole::User, "Water the young trees")]), None);
+        assert_eq!((chat.rows(), chat.messages[2].text.as_str()), (3, "Water the young trees"));
+        chat.apply(update(0, &[&plan, &answer, &stopped]), None);
+        assert_eq!(chat.rows(), 3);
+        chat.apply(update(0, &[&stopped]), None);
+        assert_eq!(chat.stopped(true, &screen("Water the trees")), None);
     }
 
     #[test]

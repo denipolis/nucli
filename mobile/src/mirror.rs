@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -15,6 +14,7 @@ use gpui::{
     Size, StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, div, point, px, size,
 };
 use nucli_core::fonts::FAMILY;
+use nucli_core::prompt;
 use nucli_core::terminal::render::{self, Frame, Look};
 use nucli_core::terminal::{keys, spawn_mirror};
 use nucli_core::uplink::wire::Key;
@@ -138,6 +138,15 @@ impl Mirror {
         }
     }
 
+    pub fn draft(&self, agent: &str) -> Option<String> {
+        prompt::aside(agent).and_then(|_| prompt::draft(&self.term.lock(), agent))
+    }
+
+    pub fn erase(&mut self, text: &str, cx: &mut Context<Self>) {
+        let columns = self.term.lock().columns();
+        self.send(&prompt::erase([text], columns), cx);
+    }
+
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let mode = *self.term.lock().mode();
         self.send(&keys::paste(text, mode), cx);
@@ -154,12 +163,7 @@ impl Mirror {
 
     pub fn screen(&self) -> Grid {
         let term = self.term.lock();
-        let lines = (0..term.screen_lines() as i32)
-            .map(|line| {
-                let row = &term.grid()[Line(line)];
-                (0..term.columns()).map(|column| row[Column(column)].c).collect::<String>().trim_end().to_string()
-            })
-            .collect();
+        let lines = prompt::lines(&term);
         let mode = *term.mode();
         let cursor = mode
             .contains(TermMode::SHOW_CURSOR)

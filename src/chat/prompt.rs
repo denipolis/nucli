@@ -109,8 +109,8 @@ impl Session {
         let Some(last) = self.chat.messages.last().filter(own).cloned() else { return };
         let sent = self.chat.taken.as_ref().filter(|(_, sent)| sent.taken_by(&last));
         let sent = match sent {
-            Some((Some(_), _)) => return,
-            Some((None, sent)) => sent.clone(),
+            Some((Some(by), _)) if crate::uplink::shows(by, &self.id, cx) => return,
+            Some((_, sent)) => sent.clone(),
             None if self.remote.is_some() => return,
             None => Sent::new(untag(&whole(last.written(), self.task.as_deref())).trim()),
         };

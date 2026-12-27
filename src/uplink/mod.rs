@@ -49,6 +49,10 @@ pub fn is_linked(key: &Key, cx: &App) -> bool {
     uplink(cx).is_some_and(|uplink| uplink.read(cx).links.contains_key(key))
 }
 
+pub fn shows(key: &Key, tab: &str, cx: &App) -> bool {
+    uplink(cx).is_some_and(|uplink| uplink.read(cx).watchers_of(tab).contains(key))
+}
+
 pub fn watch(tab: &str, cx: &mut App) {
     if let Some(uplink) = uplink(cx) {
         uplink.update(cx, |uplink, cx| uplink.watch_unseen(tab, cx));

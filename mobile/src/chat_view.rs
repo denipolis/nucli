@@ -8,6 +8,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::modes;
+use nucli_core::prompt::{self, Aside};
 use nucli_core::retry;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
@@ -18,7 +19,7 @@ use nucli_core::uplink::wire::Key;
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::bubbles::{self, Look};
-use crate::chat::{Shown, clear_input};
+use crate::chat::Shown;
 use crate::home::{Home, Screen};
 use crate::mirror::{Grid, Mirror};
 use crate::sheet::{self, Item, Sheet};
@@ -136,16 +137,18 @@ impl Home {
         let idle = remote.as_ref().is_some_and(|remote| remote.activity == Activity::Idle) && card.is_none();
         let (state, unsent) = self.link.update(cx, |link, _| {
             let chat = link.chats.entry((key, tab.clone())).or_default();
-            (chat.list(), chat.stuck(idle))
+            let back = chat.stuck(idle).map(|text| (text, "not delivered"));
+            let back = back.or_else(|| Some((chat.stopped(idle, &grid.lines)?, "stopped unanswered")));
+            (chat.list(), back)
         });
         self.link.update(cx, |link, _| link.tell_waiting(key, &tab));
-        if let Some(text) = unsent {
-            mirror.update(cx, |mirror, cx| mirror.write(&clear_input(&text), cx));
+        if let Some((text, why)) = unsent {
+            mirror.update(cx, |mirror, cx| mirror.erase(&text, cx));
             self.talk.update(cx, |field, cx| {
                 let rest = field.value();
                 field.set(joined(&text, &rest), cx)
             });
-            self.say("not delivered: back in the input");
+            self.say(format!("{why}: back in the input"));
         }
         let working = remote.as_ref().is_some_and(|remote| remote.running && remote.activity == Activity::Working);
         let agent = remote.as_ref().and_then(|remote| remote.agent.as_deref());
@@ -502,8 +505,11 @@ impl Home {
         if text.is_empty() {
             return;
         }
-        let running =
-            self.link.read(cx).online.get(&key).and_then(|online| online.catalog.tab(&tab)).map(|tab| tab.running);
+        let link = self.link.read(cx);
+        let remote = link.online.get(&key).and_then(|online| online.catalog.tab(&tab));
+        let agent = remote.and_then(|remote| remote.agent.clone()).unwrap_or_default();
+        let running = remote.map(|remote| remote.running);
+        let pending = link.chats.get(&(key, tab.clone())).is_some_and(|chat| !chat.sent.is_empty());
         if let (Screen::Nucleus { workspace, .. }, Some(false)) = (self.screen.clone(), running) {
             let action = NucleusAction::Restart { fresh: false, prompt: Some(text) };
             self.nucleus_act(key, &workspace, action, cx);
@@ -515,13 +521,29 @@ impl Home {
             Some(false) => return self.say("The tab has exited."),
             None => return self.say("The computer is offline."),
         }
-        mirror.update(cx, |mirror, cx| mirror.say(&text, cx));
+        let rest = mirror.update(cx, |mirror, cx| {
+            let free = !pending && asked(&mirror.screen()).is_none();
+            let draft = mirror.draft(&agent).filter(|_| free);
+            let rest = match (draft, prompt::aside(&agent)) {
+                (Some(_), Some(Aside::Key(key))) => {
+                    mirror.write(key, cx);
+                    None
+                }
+                (Some(draft), _) => {
+                    mirror.erase(&draft, cx);
+                    Some(draft)
+                }
+                _ => None,
+            };
+            mirror.say(&text, cx);
+            rest
+        });
         self.link.update(cx, |link, cx| {
             link.chats.entry((key, tab.clone())).or_default().send(&text);
             link.tell_waiting(key, &tab);
             cx.notify();
         });
-        self.talk.update(cx, |field, cx| field.set("", cx));
+        self.talk.update(cx, |field, cx| field.set(rest.unwrap_or_default(), cx));
     }
 
     pub fn open_link(&mut self, key: Key, tab: &str, target: ChatLink, window: &mut Window, cx: &mut Context<Self>) {
