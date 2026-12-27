@@ -73,6 +73,9 @@ pub fn scrollback_dir() -> PathBuf {
 }
 
 pub fn display(path: &Path) -> String {
+    if crate::uplink::place::is_away(path) {
+        return crate::uplink::place::plain(path);
+    }
     let home = home();
     match path.strip_prefix(&home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -82,6 +85,9 @@ pub fn display(path: &Path) -> String {
 }
 
 pub fn text(path: &Path) -> String {
+    if crate::uplink::place::is_away(path) {
+        return crate::uplink::place::plain(path);
+    }
     let text = path.to_string_lossy();
     if cfg!(windows) { slashes(&text) } else { text.into_owned() }
 }

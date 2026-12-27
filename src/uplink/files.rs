@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext, Context, Entity, Image, PathPromptOptions, Task, Window};
 
@@ -14,7 +14,7 @@ const ANY_FILE_PROTOCOL: u32 = 8;
 pub const OUTSIDE: &str = "This file is outside the projects that the other computer shares.";
 
 fn absolute(path: &str) -> bool {
-    path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':')
+    path.starts_with(['/', '\\']) || path.starts_with(super::MIRROR) || path.as_bytes().get(1) == Some(&b':')
 }
 
 pub fn outside(path: &str) -> bool {
@@ -25,7 +25,14 @@ pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Op
     if !absolute(path) {
         return None;
     }
-    let owned = |root: &str| Some((root.to_string(), crate::chat::media::relative_media(root, path)?));
+    let owned = |root: &str| {
+        let relative = match (super::place::split(Path::new(root)), super::place::split(Path::new(path))) {
+            (Some((key, root)), Some((owner, path))) if key == owner => crate::chat::media::relative_media(root, path),
+            (None, None) => crate::chat::media::relative_media(root, path),
+            _ => None,
+        };
+        Some((root.to_string(), relative?))
+    };
     roots.into_iter().filter_map(|root| owned(root.as_ref())).max_by_key(|(root, _)| root.len())
 }
 
@@ -48,11 +55,20 @@ fn reached(catalog: &Catalog, protocol: u32, path: &str) -> Result<(String, Stri
     Ok((String::new(), path.to_string()))
 }
 
-pub fn opens(catalog: &Catalog, protocol: u32, projects: &[store::Project], target: &Target) -> bool {
+pub fn within(projects: &[store::Project], path: &Path) -> Option<(PathBuf, String)> {
+    let same = projects.iter().find(|project| !project.is_scratch() && project.path == path);
+    if let Some(project) = same {
+        return Some((project.path.clone(), String::new()));
+    }
+    let roots = projects.iter().filter(|project| !project.is_scratch()).map(|project| project.path.to_string_lossy());
+    place(roots, &path.to_string_lossy()).map(|(root, relative)| (PathBuf::from(root), relative))
+}
+
+pub fn opens(catalog: &Catalog, protocol: u32, projects: &[store::Project], key: &Key, target: &Target) -> bool {
     match target {
         Target::Url(_) => true,
         Target::File(path, _) => reached(catalog, protocol, &path.to_string_lossy()).is_ok(),
-        Target::Folder(path) => projects.iter().any(|project| !project.is_scratch() && path.starts_with(&project.path)),
+        Target::Folder(path) => within(projects, &super::place::path(key, &path.to_string_lossy())).is_some(),
     }
 }
 

@@ -18,12 +18,7 @@ impl Home {
         let current = prefs::get(cx).clone();
         let link = self.link.read(cx);
         let fingerprint = link.fingerprint();
-        let devices: Vec<_> = link
-            .devices
-            .iter()
-            .filter_map(|device| Some((device.public()?, device.name.clone(), device.os.clone())))
-            .map(|(key, name, os)| (key, name, os, link.online.contains_key(&key)))
-            .collect();
+        let (me, phone) = (link.me().to_string(), prefs::get(cx).name.clone());
         let header = ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
@@ -37,6 +32,15 @@ impl Home {
             .child(div().px(px(16.0)).pt(px(12.0)).child(self.name.clone()))
             .child(ui::hint("Computers show this name for the phone.", theme))
             .child(ui::label_value("Fingerprint", div().child(fingerprint), theme))
+            .child(self.role_row(me, "ios".into(), phone, theme, cx))
+            .child(ui::section("Network", theme))
+            .children(self.network_rows(theme, cx))
+            .child(
+                ui::row("settings-add", theme)
+                    .child(ui::mark(icons::ADD, theme.accent))
+                    .child(div().text_color(theme.accent).child("Add a computer"))
+                    .on_click(cx.listener(|home, _, window, cx| home.go(Screen::Pair, window, cx))),
+            )
             .child(ui::section("Appearance", theme));
         let mut modes = div().flex().gap(px(4.0)).px(px(16.0)).py(px(8.0));
         for (appearance, label) in APPEARANCES {
@@ -140,29 +144,6 @@ impl Home {
                 "Used while the keyboard is open in a terminal. Otherwise a terminal keeps the size its computers agree on and fits the screen.",
                 theme,
             ))
-            .child(ui::section("Computers", theme));
-        for (key, name, os, online) in devices {
-            body = body.child(
-                ui::row(SharedString::from(format!("settings-device:{name}:{}", key[0])), theme)
-                    .child(ui::mark(icons::os(&os), theme.accent))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        div()
-                            .text_size(ui::small())
-                            .text_color(if online { theme.green } else { theme.faint })
-                            .child(if online { "online" } else { "offline" }),
-                    )
-                    .child(div().text_color(theme.faint).child(icons::CHEVRON_RIGHT))
-                    .on_click(cx.listener(move |home, _, window, cx| home.go(Screen::Device(key), window, cx))),
-            );
-        }
-        body = body
-            .child(
-                ui::row("settings-add", theme)
-                    .child(ui::mark(icons::ADD, theme.accent))
-                    .child(div().text_color(theme.accent).child("Add a computer"))
-                    .on_click(cx.listener(|home, _, window, cx| home.go(Screen::Pair, window, cx))),
-            )
             .child(ui::section("About", theme))
             .child(ui::label_value(
                 "Version",

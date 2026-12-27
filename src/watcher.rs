@@ -115,7 +115,8 @@ impl Store {
             .workspaces
             .iter()
             .filter(|workspace| self.windows.contains_key(&workspace.id))
-            .flat_map(|workspace| workspace.projects.iter().map(|project| project.path.clone()))
+            .flat_map(|workspace| workspace.projects.iter().filter(|project| project.away().is_none()))
+            .map(|project| project.path.clone())
             .collect();
         self.watchers.active.retain(|path, _| wanted.contains(path));
         let Some(sender) = self.watchers.sender.clone() else { return };

@@ -2,12 +2,13 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, ParentElement, PromptLevel, SharedString,
+    AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, PromptLevel, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
 use serde_json::Value;
 
 use super::devices::{Access, Device};
+use super::network::Role;
 use super::wire::{self, Key};
 use super::{Uplink, invite};
 use crate::icons;
@@ -18,6 +19,8 @@ use crate::settings_view::row::{self, Press, Row, Sheet, act, icon, segments, sw
 use crate::settings_view::{Blank, field};
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
+
+const PICK: f32 = 248.0;
 
 type Toggle = Rc<dyn Fn(bool, &mut App)>;
 
@@ -53,20 +56,97 @@ pub(super) fn qr(text: &str, module: f32, theme: &Theme) -> Option<AnyElement> {
     Some(element.into_any_element())
 }
 
-fn forget(key: Key, name: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &format!("Forget {name}?"),
-        Some("It loses access to this device right away and must be paired again to reconnect."),
-        &["Forget", "Cancel"],
-        cx,
-    );
+fn remove(key: Key, name: &str, member: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let (title, detail, button) = match member {
+        true => (
+            format!("Remove {name} from the network?"),
+            "Every computer of the network drops it at once, those that are off now as soon as they are back. It needs to be added again to come back.",
+            "Remove",
+        ),
+        false => (
+            format!("Forget {name}?"),
+            "It loses access to this device right away and must be added again to reconnect.",
+            "Forget",
+        ),
+    };
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(detail), &[button, "Cancel"], cx);
     cx.spawn(async move |_, cx| {
         if answer.await == Ok(0) {
-            cx.update(|cx| with_uplink(cx, |uplink, cx| uplink.forget(&key, cx)));
+            cx.update(|cx| with_uplink(cx, |uplink, cx| uplink.remove_member(&key, cx)));
         }
     })
     .detach();
+}
+
+fn leave(window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let last = super::uplink(cx).is_some_and(|uplink| {
+        let uplink = uplink.read(cx);
+        uplink.network.as_ref().is_some_and(|network| network.last_controller(uplink.me()))
+    });
+    if last {
+        let detail = "Nothing else controls the network. Let another device control it first, or remove the others.";
+        let answer = window.prompt(PromptLevel::Info, "This computer cannot leave", Some(detail), &["OK"], cx);
+        cx.spawn(async move |_, _| answer.await).detach();
+        return;
+    }
+    let detail = "It loses the other computers and they lose it, until it is added again.";
+    let answer = window.prompt(PromptLevel::Warning, "Leave the network?", Some(detail), &["Leave", "Cancel"], cx);
+    cx.spawn(async move |_, cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| with_uplink(cx, |uplink, cx| uplink.leave(cx)));
+        }
+    })
+    .detach();
+}
+
+fn set_role(workspace: &str, key: &str, role: Role, cx: &mut App) {
+    let Some(uplink) = super::uplink(cx) else { return };
+    if let Err(reason) = uplink.update(cx, |uplink, cx| uplink.set_role(key, role, cx)) {
+        crate::actions::alert(workspace, "The role stays", reason, cx);
+    }
+}
+
+fn role_menu(key: String, os: String, current: Role) -> impl Fn(&App) -> Vec<menu::Item> + 'static {
+    move |cx| {
+        let Some(uplink) = super::uplink(cx) else { return Vec::new() };
+        let choices = uplink.read(cx).role_choices(&key, &os);
+        let item = |&role: &Role| {
+            let (key, label) = (key.clone(), format!("{} {}", icons::checkbox(role == current), role.label()));
+            menu::action(label, move |view: &mut WorkspaceView, _, cx| {
+                let (workspace, key) = (view.workspace.clone(), key.clone());
+                cx.defer(move |cx| set_role(&workspace, &key, role, cx));
+            })
+        };
+        let mut items: Vec<menu::Item> = choices.iter().map(item).collect();
+        if choices.len() < Role::choices(&os).len() {
+            let own = key == uplink.read(cx).me();
+            let hint =
+                if own { "A computer that controls gives more rights" } else { "Only it can open itself to others" };
+            items.push(menu::Item::Header(hint.into()));
+        }
+        items
+    }
+}
+
+fn pick(
+    id: &SharedString,
+    label: &'static str,
+    items: impl Fn(&App) -> Vec<menu::Item> + 'static,
+    theme: &Theme,
+    cx: &Context<WorkspaceView>,
+) -> AnyElement {
+    row::frame(PICK, theme)
+        .id(SharedString::from(format!("{id}-role")))
+        .flex()
+        .gap(px(8.0))
+        .hover(|style| style.border_color(theme.muted))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_none().text_color(theme.muted).child(icons::CHEVRON_DOWN))
+        .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
+            let items = items(cx);
+            view.open_menu(event.position(), items, cx);
+        }))
+        .into_any_element()
 }
 
 fn state(device: &Device, key: &Key, uplink: &Uplink, theme: &Theme) -> (String, gpui::Hsla) {
@@ -77,7 +157,7 @@ fn state(device: &Device, key: &Key, uplink: &Uplink, theme: &Theme) -> (String,
             let mut text = format!("Online, {}", link.address);
             let watching = uplink.watched_count(key);
             if watching > 0 {
-                text.push_str(&format!(", watches {watching} of your tabs"));
+                text.push_str(&format!(", shows {watching} of your tabs"));
             }
             match link.hello.mismatch() {
                 Some(mismatch) => (format!("{text}. {mismatch}"), theme.orange),
@@ -101,10 +181,19 @@ fn unfold(view: &mut WorkspaceView, id: &str, cx: &mut Context<WorkspaceView>) {
     cx.notify();
 }
 
-fn device_menu(device: &Device, key: Key, linked: bool) -> impl Fn(&App) -> Vec<menu::Item> + 'static {
-    let (name, blocked) = (device.name.clone(), device.blocked);
-    move |_| {
-        let mut items = Vec::new();
+fn device_menu(
+    device: &Device,
+    key: Key,
+    linked: bool,
+    role: Option<Role>,
+) -> impl Fn(&App) -> Vec<menu::Item> + 'static {
+    let (name, blocked, member) = (device.name.clone(), device.blocked, device.member);
+    let roles = role.map(|role| role_menu(device.key.clone(), device.os.clone(), role));
+    move |cx| {
+        let mut items = roles.as_ref().map(|roles| roles(cx)).unwrap_or_default();
+        if !items.is_empty() {
+            items.push(menu::Item::Separator);
+        }
         if linked {
             items.push(menu::action(format!("{} Disconnect", icons::CLOSE), move |_, _, cx| {
                 with_uplink(cx, |uplink, cx| uplink.disconnect(&key, cx))
@@ -117,8 +206,9 @@ fn device_menu(device: &Device, key: Key, linked: bool) -> impl Fn(&App) -> Vec<
         items.push(menu::copy(format!("{} Copy fingerprint", icons::COPY), wire::fingerprint(&key)));
         items.push(menu::Item::Separator);
         let name = name.clone();
-        items.push(menu::action(format!("{} Forget…", icons::TRASH), move |_, window, cx| {
-            forget(key, &name, window, cx)
+        let label = if member { "Remove from the network…" } else { "Forget…" };
+        items.push(menu::action(format!("{} {label}", icons::TRASH), move |_, window, cx| {
+            remove(key, &name, member, window, cx)
         }));
         items
     }
@@ -178,15 +268,24 @@ fn device_row(
     let linked = uplink.links.contains_key(&key);
     let open = view.settings.as_ref().is_some_and(|page| page.device.as_deref() == Some(device.key.as_str()));
     let id = SharedString::from(format!("device-{}", device.key));
-    let set = move |access: Access, cx: &mut App| with_uplink(cx, |uplink, cx| uplink.set_access(&key, access, cx));
-    let control = segments(
-        &id,
-        [("Control", Access::Control), ("Watch", Access::View)]
-            .map(|(label, access)| (SharedString::from(label), device.access == access)),
-        false,
-        move |index, _, cx| set(if index == 0 { Access::Control } else { Access::View }, cx),
-        &theme,
-    );
+    let role = uplink.role_of(device);
+    let set = move |access: Access, cx: &mut App| {
+        if role.is_none() {
+            with_uplink(cx, |uplink, cx| uplink.set_access(&key, access, cx))
+        }
+    };
+    let control = match role {
+        Some(role) => pick(&id, role.label(), role_menu(device.key.clone(), device.os.clone(), role), &theme, cx),
+        None => segments(
+            &id,
+            [("Control", Access::Control), ("Watch", Access::View)]
+                .map(|(label, access)| (SharedString::from(label), device.access == access)),
+            false,
+            move |index, _, cx| set(if index == 0 { Access::Control } else { Access::View }, cx),
+            &theme,
+        )
+        .into_any_element(),
+    };
     let (glyph, tip) = if open { (icons::CHEVRON_DOWN, "Less") } else { (icons::CHEVRON_RIGHT, "Details") };
     let toggle = device.key.clone();
     let chevron = icon("details", glyph, tip, &theme).on_click(cx.listener({
@@ -197,7 +296,7 @@ fn device_row(
         .glyph(icons::os(&device.os), if linked { theme.accent } else { theme.faint })
         .warn(note, color)
         .icon(chevron)
-        .menu(device_menu(device, key, linked))
+        .menu(device_menu(device, key, linked, role))
         .act(act(move |press, view, _, cx| match press {
             Press::Less => set(Access::Control, cx),
             Press::More => set(Access::View, cx),
@@ -232,7 +331,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     let config = settings::get(cx).uplink.clone();
     if !config.enabled {
         sheet.text(
-            "Work on this computer from your phone or another computer. Pair two devices once, then they connect directly to each other over your local or private network. Nothing goes through a server, every connection is encrypted, and you choose which tabs are shared and whether a device may type into them.",
+            "Uplink joins your computers and phones into one network. Add a device once, and every computer knows it: open projects of any computer in this window, start agents there, and work on all of it from your phone. The devices talk directly to each other over your local or private network, encrypted and without a server.",
             theme.muted,
         );
         return;
@@ -241,7 +340,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
         (Some(error), _) => sheet.text(error.clone(), theme.red),
         (None, Some(_)) => {
             let (shared, total) = shared_tabs(cx);
-            let online = format!("{} of {} devices online", uplink.links.len(), uplink.devices.len());
+            let online = format!("{} of {} other devices online", uplink.links.len(), uplink.devices.len());
             sheet.text(format!("{online}, {shared} of {total} open tabs shared"), theme.muted);
         }
         (None, None) => {
@@ -252,13 +351,43 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     if let Some(note) = &uplink.note {
         sheet.text(note.clone(), theme.orange);
     }
-    let devices = uplink.devices.clone();
-    let connect = icon("uplink-add", icons::ADD, "Connect a device", &theme)
+    let (members, outside): (Vec<Device>, Vec<Device>) =
+        uplink.devices.clone().into_iter().partition(|device| device.member);
+    let (own, joined) = (uplink.role(), uplink.network.is_some() && !members.is_empty());
+    let me = uplink.me().to_string();
+    let connect = icon("uplink-add", icons::ADD, "Add a device to the network", &theme)
         .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx)));
-    sheet.heading("Devices", vec![connect.into_any_element()]);
-    if devices.is_empty() {
-        sheet.text("None yet. Add a phone or another computer with the plus.", theme.muted);
+    sheet.heading("Network", vec![connect.into_any_element()]);
+    if joined {
+        let id = SharedString::from("network-here");
+        let control = pick(&id, own.label(), role_menu(me, std::env::consts::OS.into(), own), &theme, cx);
+        let row = Row::new(id, config.device_name(), control)
+            .glyph(icons::os(std::env::consts::OS), theme.accent)
+            .warn("This computer", theme.green)
+            .menu(|_| {
+                vec![menu::action(format!("{} Leave the network…", icons::CLOSE), |_, window, cx| leave(window, cx))]
+            });
+        sheet.push(row, cx);
+    } else {
+        sheet.text("This computer is alone. Add a phone or another computer with the plus.", theme.muted);
     }
+    for device in &members {
+        device_row(view, sheet, device, window, cx);
+    }
+    if outside.is_empty() {
+        return;
+    }
+    let all = icon("uplink-invite", icons::CHECK, "Add all of them to the network", &theme)
+        .on_click(cx.listener(|_, _, _, cx| with_uplink(cx, |uplink, cx| uplink.invite_all(cx))));
+    sheet.heading("Paired before the network", vec![all.into_any_element()]);
+    sheet.text(
+        match outside.iter().any(|device| device.invited) {
+            true => "They join as soon as they are online with this version of Nucli.",
+            false => "They work as before, each only with this computer. The check adds all of them to the network.",
+        },
+        theme.muted,
+    );
+    let devices = outside;
     for device in &devices {
         device_row(view, sheet, device, window, cx);
     }

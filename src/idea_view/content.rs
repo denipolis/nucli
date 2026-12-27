@@ -178,7 +178,7 @@ fn targets(
 ) -> Vec<(Range<usize>, Target)> {
     let session = tab.and_then(|tab| view.store(cx).session(tab)).map(|session| session.read(cx));
     let project = session
-        .map(|session| session.project.clone())
+        .map(|session| session.remote.as_ref().map_or_else(|| session.project.clone(), |remote| remote.home()))
         .or_else(|| {
             view.state(cx).and_then(|state| {
                 state

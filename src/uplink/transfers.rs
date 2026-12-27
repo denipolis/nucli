@@ -148,23 +148,38 @@ impl Uplink {
             reply(&outbox, id, failed("This tab is not shared."));
             return;
         }
-        if !transfer::valid_name(&name) {
-            reply(&outbox, id, failed(format!("\"{name}\" is not a valid file name.")));
+        if let Some(owner) = self.tab_owner(tab) {
+            self.relay_attach(key, outbox, id, owner, name, size, cx);
             return;
+        }
+        let received = self.accept_file(key, id, name, size, cx);
+        cx.background_executor()
+            .spawn(async move {
+                let response = match received.await {
+                    Ok(path) => Response::Attached { text: crate::agents::quote(&path.to_string_lossy()) },
+                    Err(reason) => failed(reason),
+                };
+                reply(&outbox, id, response);
+            })
+            .detach();
+    }
+
+    pub(super) fn accept_file(
+        &mut self,
+        key: Key,
+        id: u64,
+        name: String,
+        size: u64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<PathBuf, String>> {
+        if !transfer::valid_name(&name) {
+            return gpui::Task::ready(Err(format!("\"{name}\" is not a valid file name.")));
         }
         let folder = std::env::temp_dir().join("nucli-uplink").join(uuid::Uuid::new_v4().to_string());
         let (sink, finished) = transfer::receive(folder.join(&name), true, size, cx.background_executor());
         self.transfers.uploads.insert((key, id), sink);
         cx.background_executor()
-            .spawn(async move {
-                let response = match finished.await {
-                    Ok(Ok(path)) => Response::Attached { text: crate::agents::quote(&path.to_string_lossy()) },
-                    Ok(Err(reason)) => failed(reason),
-                    Err(_) => failed("The transfer stopped."),
-                };
-                reply(&outbox, id, response);
-            })
-            .detach();
+            .spawn(async move { finished.await.unwrap_or_else(|_| Err("The transfer stopped.".into())) })
     }
 
     pub(super) fn chunk(&mut self, key: Key, id: u64, data: Vec<u8>) {

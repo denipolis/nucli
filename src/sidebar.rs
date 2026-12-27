@@ -261,7 +261,20 @@ fn project_row(
                 })),
         )
         .child(div().text_color(if selected { theme.on_accent } else { tint }).child(icons::FOLDER))
-        .child(renaming.unwrap_or_else(|| div().flex_1().min_w_0().truncate().child(name.clone()).into_any_element()))
+        .child(renaming.unwrap_or_else(|| {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.0))
+                .overflow_hidden()
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .children(
+                    crate::uplink::computers::label(view, project, cx)
+                        .map(|computer| div().flex_1().min_w_0().truncate().text_color(faint).child(computer)),
+                )
+                .into_any_element()
+        }))
         .children(status.map(|status| div().flex_none().child(status)))
         .children(stat.filter(|stat| stat.added + stat.removed > 0).map(|stat| {
             div()
@@ -602,6 +615,7 @@ fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Con
             rows.push((key, tab_row(view, project, info, selected, link, status, cx)));
         }
     }
+    rows.extend(crate::uplink::computers::rows(view, query, cx));
     rows
 }
 
@@ -640,14 +654,17 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
         }
     }
     let shown: Vec<String> = state.ordered_tabs();
-    let remote: Vec<_> = state
-        .host
-        .as_ref()
-        .map(|host| crate::uplink::sidebar::agents(&host.key, &state.name, query, cx))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, key, tab)| !shown.contains(&crate::uplink::mirror_id(key, &tab.id)))
-        .collect();
+    let mut remote: Vec<_> = match &state.host {
+        Some(host) => crate::uplink::sidebar::agents(&host.key, &state.name, query, cx)
+            .into_iter()
+            .map(|(group, key, tab)| (group, key, tab, None))
+            .collect(),
+        None => crate::uplink::computers::agents(query, cx)
+            .into_iter()
+            .map(|(group, key, tab, place)| (group, key, tab, Some(place)))
+            .collect(),
+    };
+    remote.retain(|(_, key, tab, _)| !shown.contains(&crate::uplink::mirror_id(key, &tab.id)));
     let opened: Vec<String> =
         crate::uplink::uplink(cx).map(|uplink| uplink.read(cx).mirrors.keys().cloned().collect()).unwrap_or_default();
     let mut rows = Vec::new();
@@ -677,11 +694,11 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
             let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));
             rows.push((key, tab_row(view, &project, info, selected, None, status, cx)));
         }
-        for (_, key, tab) in others {
+        for (_, key, tab, place) in others {
             let id = crate::uplink::mirror_id(key, &tab.id);
             let selected = state.selected_tab() == Some(id.as_str());
             let opened = opened.contains(&id);
-            let row = crate::uplink::sidebar::tab_row(*key, tab, 38.0, selected, opened, None, cx);
+            let row = crate::uplink::sidebar::tab_row(*key, tab, 38.0, selected, opened, place.clone(), cx);
             rows.push((SharedString::from(format!("tab-{id}")), row));
         }
     }

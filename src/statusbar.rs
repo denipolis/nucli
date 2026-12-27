@@ -625,7 +625,8 @@ fn mirror_chips(
     }
     chips.extend(program_chip(session, theme, cx));
     if let Some(info) = session.agent_info.clone() {
-        let root = Some(PathBuf::from(&remote.root)).filter(|root| !root.as_os_str().is_empty());
+        let root = Some(PathBuf::from(crate::uplink::place::plain(Path::new(&remote.root))))
+            .filter(|root| !root.as_os_str().is_empty());
         chips.extend(outside_chat(session, agent_chips(Rc::new(info), tab, root, theme, cx)));
     }
     chips
@@ -862,7 +863,8 @@ fn entries_palette(
     cx: &mut Context<WorkspaceView>,
 ) {
     let theme = ui::theme(cx);
-    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
+    let session = view.selected_session(cx).and_then(|session| session.read(cx).remote.clone());
+    let remote = session.is_some();
     let (glyph, sections, placeholder) = match chip {
         Chip::Skills => (SKILLS, ("used", "available"), "find a skill"),
         Chip::Mcp => (MCP, ("called", "connected"), "find a server"),
@@ -882,7 +884,7 @@ fn entries_palette(
                 (_, Some(path)) => shown_path(path, root),
                 _ => String::new(),
             };
-            let target = open.clone();
+            let target = open.clone().map(|path| session.as_ref().map_or(path.clone(), |remote| remote.place(&path)));
             let mut item = Item::new(title, move |view, window, cx| {
                 if let Some(path) = &target {
                     view.open_path(path, None, window, cx);

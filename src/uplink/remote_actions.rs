@@ -17,6 +17,36 @@ pub fn host(workspace: &str, cx: &App) -> Option<Key> {
     store.workspace(workspace)?.host.as_ref().and_then(|host| wire::decode_key(&host.key))
 }
 
+pub fn owner(workspace: &str, path: &Path, cx: &App) -> Option<(Key, String)> {
+    match (host(workspace, cx), super::place::split(path)) {
+        (Some(host), Some((key, raw))) if key == host => Some((host, raw.to_string())),
+        (Some(host), _) => Some((host, path.to_string_lossy().into_owned())),
+        (None, away) => away.map(|(key, raw)| (key, raw.to_string())),
+    }
+}
+
+pub fn is_away(view: &WorkspaceView, path: &Path, cx: &App) -> bool {
+    owner(&view.workspace, path, cx).is_some()
+}
+
+pub fn control_of(workspace: &str, path: &Path, cx: &App) -> bool {
+    owner(workspace, path, cx).and_then(|(key, _)| catalog(&key, cx)).is_some_and(|catalog| catalog.control)
+}
+
+fn tab_key(workspace: &str, id: &str, cx: &App) -> Option<Key> {
+    let session = store::store(cx).read(cx).session(id).cloned();
+    session.and_then(|session| Some(session.read(cx).remote.as_ref()?.key)).or_else(|| host(workspace, cx))
+}
+
+fn there(workspace: &str, key: &Key, raw: &str, cx: &App) -> String {
+    let named = store::store(cx).read(cx).workspace(workspace).filter(|state| state.host.is_some());
+    named.map(|state| state.name.clone()).unwrap_or_else(|| {
+        let catalog = catalog(key, cx);
+        let project = catalog.as_ref().and_then(|catalog| catalog.projects.iter().find(|project| project.path == raw));
+        project.map(|project| project.workspace.clone()).unwrap_or_default()
+    })
+}
+
 pub fn catalog(key: &Key, cx: &App) -> Option<Arc<Catalog>> {
     super::uplink(cx)?.read(cx).links.get(key)?.catalog.clone()
 }
@@ -40,7 +70,7 @@ fn tab_of(id: &str) -> String {
 
 fn resume_there(workspace: String, key: Key, conversation: String, cx: &mut App) {
     if let Some(uplink) = super::uplink(cx) {
-        uplink.update(cx, |uplink, _| uplink.opening = Some((key, None)));
+        uplink.update(cx, |uplink, _| uplink.opening = Some((key, workspace.clone(), None)));
     }
     send(workspace, key, Request::Resume { conversation }, cx);
 }
@@ -76,19 +106,18 @@ fn nucleus_accepted(workspace: &str, action: NucleusAction, cx: &mut App) -> Tas
 }
 
 pub fn nucleus_agents(workspace: &str, cx: &App) -> Vec<(String, String)> {
-    let agents = launchers(workspace, cx).into_iter().filter(|launcher| launcher.agent);
+    let agents = launchers(workspace, Path::new(""), cx).into_iter().filter(|launcher| launcher.agent);
     agents.map(|launcher| (launcher.name, launcher.command)).collect()
 }
 
 pub fn tab_action(workspace: &str, id: &str, action: TabAction, cx: &mut App) {
-    if let Some(key) = host(workspace, cx) {
+    if let Some(key) = tab_key(workspace, id, cx) {
         send(workspace.to_string(), key, Request::Tab { tab: tab_of(id), action }, cx);
     }
 }
 
 pub fn project_action(workspace: &str, path: &Path, action: Action, cx: &mut App) {
-    if let Some(key) = host(workspace, cx) {
-        let project = path.to_string_lossy().into_owned();
+    if let Some((key, project)) = owner(workspace, path, cx) {
         send(workspace.to_string(), key, Request::Act { project, action }, cx);
     }
 }
@@ -104,48 +133,77 @@ pub fn launch_first(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let Some(key) = host(&view.workspace, cx) else { return };
-    if !control(&view.workspace, cx) {
+    if !control_of(&view.workspace, project, cx) {
         return;
     }
-    let Some(launcher) = launchers(&view.workspace, cx).into_iter().find(|launcher| launcher.agent == agent) else {
+    let last = view.state(cx).and_then(|state| state.project(project)).and_then(|project| match agent {
+        true => project.last_agent.clone(),
+        false => project.last_launcher.clone(),
+    });
+    let fitting: Vec<_> =
+        launchers(&view.workspace, project, cx).into_iter().filter(|launcher| launcher.agent == agent).collect();
+    let chosen = fitting.iter().find(|launcher| Some(&launcher.name) == last.as_ref()).or(fitting.first());
+    let Some(launcher) = chosen else {
         return launch(view, project, Some(agent), window, cx);
     };
-    open(view, key, project, &launcher.name, false, cx);
+    open(view, project, &launcher.name, false, cx);
 }
 
-pub fn launchers(workspace: &str, cx: &App) -> Vec<super::protocol::RemoteLauncher> {
-    let catalog = host(workspace, cx).and_then(|key| catalog(&key, cx)).filter(|catalog| catalog.control);
-    let state = store::store(cx).read(cx).workspace(workspace);
-    let listed = catalog.zip(state).map(|(catalog, state)| catalog.launchers(&state.name).cloned().collect());
-    listed.unwrap_or_default()
+pub fn launchers(workspace: &str, project: &Path, cx: &App) -> Vec<super::protocol::RemoteLauncher> {
+    let Some((key, raw)) = owner(workspace, project, cx) else { return Vec::new() };
+    let Some(catalog) = catalog(&key, cx).filter(|catalog| catalog.control) else { return Vec::new() };
+    catalog.launchers(&there(workspace, &key, &raw, cx)).cloned().collect()
 }
 
 pub fn open_launcher(view: &mut WorkspaceView, project: &Path, launcher: &str, cx: &mut Context<WorkspaceView>) {
-    if let Some(key) = host(&view.workspace, cx) {
-        open(view, key, project, launcher, false, cx);
-    }
+    open(view, project, launcher, false, cx);
 }
 
-pub fn resume(view: &WorkspaceView, conversation: &str, cx: &mut App) {
-    if let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) {
+pub fn resume(view: &WorkspaceView, project: &Path, conversation: &str, cx: &mut App) {
+    if let Some((key, _)) = owner(&view.workspace, project, cx).filter(|_| control_of(&view.workspace, project, cx)) {
         resume_there(view.workspace.clone(), key, conversation.to_string(), cx);
     }
 }
 
 pub fn new_terminal(view: &mut WorkspaceView, project: &Path, cx: &mut Context<WorkspaceView>) {
-    let Some(key) = host(&view.workspace, cx) else { return };
+    let Some((key, _)) = owner(&view.workspace, project, cx) else { return };
     let Some(catalog) = catalog(&key, cx).filter(|catalog| catalog.control) else { return };
     let shell = catalog.launchers.iter().find(|launcher| !launcher.agent).map(|launcher| launcher.name.clone());
-    open(view, key, project, &shell.unwrap_or_default(), true, cx);
+    open(view, project, &shell.unwrap_or_default(), true, cx);
 }
 
-fn open(view: &WorkspaceView, key: Key, project: &Path, launcher: &str, panel: bool, cx: &mut Context<WorkspaceView>) {
-    let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
-    let path = project.to_string_lossy().into_owned();
-    if let Some(uplink) = super::uplink(cx) {
-        uplink.update(cx, |uplink, cx| uplink.request_open(key, &path, launcher, &name, panel, cx));
-    }
+fn open(view: &WorkspaceView, project: &Path, launcher: &str, panel: bool, cx: &mut Context<WorkspaceView>) {
+    let Some((key, raw)) = owner(&view.workspace, project, cx) else { return };
+    let (workspace, launcher, place) = (view.workspace.clone(), launcher.to_string(), project.to_path_buf());
+    let agent = launchers(&workspace, project, cx).iter().any(|item| item.agent && item.name == launcher);
+    store::store(cx).update(cx, |store, cx| {
+        let own = store.workspace_mut(&workspace).filter(|state| state.host.is_none());
+        if let Some(project) = own.and_then(|state| state.project_mut(&place)).filter(|_| !panel) {
+            match agent {
+                true => project.last_agent = Some(launcher.clone()),
+                false => project.last_launcher = Some(launcher.clone()),
+            }
+            store.changed(cx);
+        }
+    });
+    let known = catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
+    let ready = match known {
+        true => Task::ready(true),
+        false => accepted(workspace.clone(), key, Request::AddProject { path: raw.clone(), workspace: None }, cx),
+    };
+    cx.spawn(async move |_, cx| {
+        if ready.await {
+            cx.update(|cx| {
+                let name = there(&workspace, &key, &raw, cx);
+                if let Some(uplink) = super::uplink(cx) {
+                    uplink.update(cx, |uplink, cx| {
+                        uplink.request_open(key, &raw, &launcher, &name, panel, &workspace, cx)
+                    });
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 pub fn launch(
@@ -155,33 +213,24 @@ pub fn launch(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let Some(key) = host(&view.workspace, cx) else { return };
-    if !control(&view.workspace, cx) {
+    if !control_of(&view.workspace, project, cx) {
         return;
     }
-    let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
     let theme = view.theme(cx);
-    let items: Vec<palette::Item> = launchers(&view.workspace, cx)
+    let items: Vec<palette::Item> = launchers(&view.workspace, project, cx)
         .into_iter()
         .filter(|launcher| agent.is_none_or(|agent| launcher.agent == agent))
         .map(|launcher| {
-            let (path, launcher_name, workspace) =
-                (project.to_string_lossy().into_owned(), launcher.name.clone(), name.clone());
+            let (path, launcher_name) = (project.to_path_buf(), launcher.name.clone());
             let (glyph, color) = if launcher.agent {
                 let (glyph, color) = icons::agent(&launcher.command);
                 (glyph, Some(color.color(theme.dark)))
             } else {
                 (icons::TERMINAL, None)
             };
-            palette::Item::new(launcher.name.clone(), move |_, _, cx| {
-                if let Some(uplink) = super::uplink(cx) {
-                    uplink.update(cx, |uplink, cx| {
-                        uplink.request_open(key, &path, &launcher_name, &workspace, false, cx)
-                    });
-                }
-            })
-            .glyph(glyph, color)
-            .subtitle(launcher.command.clone())
+            palette::Item::new(launcher.name.clone(), move |view, _, cx| open(view, &path, &launcher_name, false, cx))
+                .glyph(glyph, color)
+                .subtitle(launcher.command.clone())
         })
         .collect();
     let title = match agent {
@@ -256,7 +305,9 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
     let title = session.map(|session| session.display_title()).unwrap_or_default();
     let color = session.and_then(|session| session.color);
     let mut items = Vec::new();
-    if control(&view.workspace, cx) {
+    let controlled =
+        tab_key(&view.workspace, id, cx).and_then(|key| catalog(&key, cx)).is_some_and(|catalog| catalog.control);
+    if controlled {
         let rename = id.to_string();
         items.push(menu::action("Rename…", move |view, window, cx| {
             actions::begin_rename(view, crate::window::Rename::Tab(rename.clone()), window, cx)
@@ -285,11 +336,14 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
 
 pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     let workspace = view.workspace.clone();
-    let Some(key) = host(&workspace, cx) else { return Vec::new() };
-    let Some(catalog) = catalog(&key, cx) else { return Vec::new() };
+    let Some((key, remote_path)) = owner(&workspace, path, cx) else { return Vec::new() };
+    let own = view.state(cx).is_some_and(|state| state.host.is_none());
+    let catalog = catalog(&key, cx).unwrap_or_default();
+    if own && !catalog.control {
+        return own_project_items(view, path, cx);
+    }
     let project = view.state(cx).and_then(|state| state.project(path)).cloned();
     let scratch = project.as_ref().is_none_or(|project| project.is_scratch());
-    let remote_path = path.to_string_lossy().into_owned();
     let mut items = Vec::new();
     if catalog.control {
         let (agent, shell) = (path.to_path_buf(), path.to_path_buf());
@@ -308,6 +362,10 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
                 super::files::pick_upload(key, upload.clone(), String::new(), view.workspace.clone(), cx)
             }));
             items.push(Item::Separator);
+            if own {
+                items.extend(own_project_items(view, path, cx));
+                return items;
+            }
             let renamed = path.to_path_buf();
             items.push(menu::action("Rename…", move |view, window, cx| {
                 actions::begin_rename(view, crate::window::Rename::Project(renamed.clone()), window, cx)
@@ -327,6 +385,29 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
         items.push(menu::copy("Copy Path", remote_path));
     }
     items
+}
+
+fn own_project_items(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
+    let color = view.state(cx).and_then(|state| state.project(path)).and_then(|project| project.color);
+    let [renamed, colored, closed] = [(); 3].map(|_| path.to_path_buf());
+    vec![
+        menu::action("Rename…", move |view, window, cx| {
+            actions::begin_rename(view, crate::window::Rename::Project(renamed.clone()), window, cx)
+        }),
+        Item::Colors {
+            current: color,
+            run: Rc::new(move |color, view, _, cx| {
+                actions::color_project(&view.workspace.clone(), &colored, color, cx)
+            }),
+        },
+        Item::Separator,
+        menu::action("Take Out of This Workspace", move |view, window, cx| {
+            actions::remove_project(&view.workspace.clone(), &closed, cx);
+            view.focus_current(window, cx);
+        }),
+        Item::Separator,
+        menu::copy("Copy Path", super::place::plain(path)),
+    ]
 }
 
 fn join(folder: &str, name: &str) -> String {
@@ -350,14 +431,13 @@ fn ask_name(
 }
 
 pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx: &App) -> Vec<Item> {
-    let Some(key) = host(&view.workspace, cx) else { return Vec::new() };
-    let control = control(&view.workspace, cx);
+    let Some((key, project)) = owner(&view.workspace, root, cx) else { return Vec::new() };
+    let control = control_of(&view.workspace, root, cx);
     let folder = if is_dir {
         path.to_string()
     } else {
         path.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default()
     };
-    let project = root.to_string_lossy().into_owned();
     let mut items = Vec::new();
     if control {
         for (label, directory) in [("New File…", false), ("New Folder…", true)] {
@@ -436,7 +516,7 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             }));
             items.push(Item::Separator);
         }
-        items.push(menu::copy("Copy Path", crate::paths::text(&root.join(path))));
+        items.push(menu::copy("Copy Path", format!("{}/{path}", super::place::plain(root))));
         items.push(menu::copy("Copy Relative Path", path.to_string()));
     }
     items
@@ -447,10 +527,50 @@ fn separator(path: &str) -> char {
 }
 
 pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(key) = host(&view.workspace, cx) else { return };
+    if let Some(key) = host(&view.workspace, cx) {
+        browse_on(view, key, path, window, cx);
+    }
+}
+
+pub fn add_here(view: &mut WorkspaceView, key: Key, raw: String, cx: &mut Context<WorkspaceView>) {
+    let workspace = view.workspace.clone();
+    let known = catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
+    let ready = match known {
+        true => Task::ready(true),
+        false => accepted(workspace.clone(), key, Request::AddProject { path: raw.clone(), workspace: None }, cx),
+    };
+    cx.spawn(async move |view, cx| {
+        if !ready.await {
+            return;
+        }
+        let path = super::place::path(&key, &raw);
+        cx.update(|cx| {
+            store::store(cx).update(cx, |store, cx| store.add_away(&workspace, path.clone(), cx));
+            if let Some(uplink) = super::uplink(cx) {
+                uplink.update(cx, |uplink, cx| uplink.sync_remotes(&key, cx));
+            }
+        });
+        let _ = view.update(cx, |view, cx| {
+            store::store(cx).update(cx, |store, cx| {
+                store.select(&view.workspace, Some(crate::persist::Selected::Project(path)), cx)
+            })
+        });
+    })
+    .detach();
+}
+
+pub fn browse_on(
+    view: &mut WorkspaceView,
+    key: Key,
+    path: String,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
     let Some(uplink) = super::uplink(cx) else { return };
-    let control = control(&view.workspace, cx);
+    let own = host(&view.workspace, cx).is_none();
+    let control = catalog(&key, cx).is_some_and(|catalog| catalog.control);
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
+    let device = uplink.read(cx).device_name(&key);
     let asked = uplink.update(cx, |uplink, _| uplink.ask(key, Request::Folders { path }));
     cx.spawn_in(window, async move |this, cx| {
         let Ok(Response::Folders { path, folders }) = asked.await else { return };
@@ -463,6 +583,9 @@ pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &
                 let folder = trimmed.rsplit(slash).next().unwrap_or(&trimmed).to_string();
                 items.push(
                     palette::Item::new(format!("add {folder}"), move |view, _, cx| {
+                        if own {
+                            return add_here(view, key, target.clone(), cx);
+                        }
                         let workspace_id = view.workspace.clone();
                         let request = Request::AddProject { path: target.clone(), workspace: Some(workspace.clone()) };
                         send(workspace_id, key, request, cx);
@@ -477,18 +600,20 @@ pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &
                     parent.to_string()
                 };
                 items.push(
-                    palette::Item::new("..", move |view, window, cx| browse(view, parent.clone(), window, cx))
+                    palette::Item::new("..", move |view, window, cx| browse_on(view, key, parent.clone(), window, cx))
                         .glyph(icons::CHEVRON_UP, None),
                 );
             }
             for folder in folders {
                 let target = format!("{trimmed}{slash}{folder}");
                 items.push(
-                    palette::Item::new(folder, move |view, window, cx| browse(view, target.clone(), window, cx))
-                        .glyph(icons::FOLDER, None),
+                    palette::Item::new(folder, move |view, window, cx| {
+                        browse_on(view, key, target.clone(), window, cx)
+                    })
+                    .glyph(icons::FOLDER, None),
                 );
             }
-            let palette = cx.new(|cx| Palette::new("folders", &path, items, 0, cx));
+            let palette = cx.new(|cx| Palette::new("folders", &format!("{device}: {path}"), items, 0, cx));
             view.show_palette(palette, window, cx);
         });
     })
@@ -580,16 +705,19 @@ fn cached_conversations(view: &WorkspaceView, key: &Key, cx: &App) -> Option<Vec
     let list = super::uplink(cx)?.read(cx).histories.get(key)?.1.clone()?;
     let projects: Vec<String> = view
         .state(cx)
-        .map(|state| state.all_projects().map(|project| project.path.to_string_lossy().into_owned()).collect())
+        .map(|state| {
+            let owned = |project: &store::Project| Some(owner(&state.id, &project.path, cx)?.1);
+            state.all_projects().filter_map(owned).collect()
+        })
         .unwrap_or_default();
     Some(list.into_iter().filter(|item| projects.contains(&item.project)).collect())
 }
 
 pub fn conversations(
     view: &WorkspaceView,
+    key: Key,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<Vec<super::protocol::RemoteConversation>> {
-    let key = host(&view.workspace, cx)?;
     if stale_history(&key, cx) {
         fetch_history(key, cx, |_, _| {});
     }
@@ -601,12 +729,13 @@ pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<Workspac
         InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, div, px,
     };
     let theme = crate::ui::theme(cx);
-    let Some(list) = conversations(view, cx) else {
+    let Some(key) = host(&view.workspace, cx) else { return Vec::new() };
+    let Some(list) = conversations(view, key, cx) else {
         return vec![
             div().p(px(10.0)).child(crate::ui::loading("history-loading", "Loading", &theme)).into_any_element(),
         ];
     };
-    let key = host(&view.workspace, cx);
+    let key = Some(key);
     let control = control(&view.workspace, cx);
     let mut rows = Vec::new();
     for (index, item) in list.into_iter().enumerate() {
@@ -672,7 +801,7 @@ pub fn branches(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<
     let Some(root) = view.current_project_path(cx).filter(|path| !path.as_os_str().is_empty()) else { return };
     let backend = crate::backend::Backend::of(&view.workspace, &root, cx);
     let listed = backend.ask::<(Option<String>, Vec<String>)>(crate::backend::Query::Branches { limit: 30 }, cx);
-    let control = control(&view.workspace, cx);
+    let control = control_of(&view.workspace, &root, cx);
     cx.spawn_in(window, async move |this, cx| {
         let Some((current, list)) = listed.await else { return };
         let _ = this.update_in(cx, |view, window, cx| {
@@ -730,15 +859,16 @@ fn with_folders(files: Vec<String>) -> std::collections::HashSet<String> {
 
 pub fn project_files(key: Key, root: &Path, cx: &mut App) -> Option<super::FileList> {
     let uplink = super::uplink(cx)?;
-    let revision = store::store(cx).read(cx).revision(root);
-    let (stale, files) = match uplink.read(cx).files.get(root) {
+    let (raw, root) = (root.to_path_buf(), super::place::path(&key, &root.to_string_lossy()));
+    let revision = store::store(cx).read(cx).revision(&root);
+    let (stale, files) = match uplink.read(cx).files.get(&root) {
         Some((at, files)) => (*at != revision, files.clone()),
         None => (true, None),
     };
     if stale {
-        let (root, kept) = (root.to_path_buf(), files.clone());
+        let kept = files.clone();
         uplink.update(cx, |uplink, _| uplink.files.insert(root.clone(), (revision, kept)));
-        let backend = crate::backend::Backend::Remote { key, root: root.clone() };
+        let backend = crate::backend::Backend::Remote { key, root: raw };
         let asked = backend.ask::<Vec<String>>(crate::backend::Query::Files, cx);
         cx.spawn(async move |cx| {
             let Some(list) = asked.await else { return };
@@ -763,8 +893,8 @@ pub fn refresh_palette(
     project: std::path::PathBuf,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let Some(key) = host(&view.workspace, cx).filter(|key| control(&view.workspace, cx) && stale_history(key, cx))
-    else {
+    let owned = owner(&view.workspace, &project, cx).map(|(key, _)| key);
+    let Some(key) = owned.filter(|key| control_of(&view.workspace, &project, cx) && stale_history(key, cx)) else {
         return;
     };
     fetch_history(key, cx, move |view, cx| {
@@ -780,10 +910,11 @@ pub fn refresh_palette(
 }
 
 pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<palette::Item> {
-    let Some(key) = host(&view.workspace, cx).filter(|_| control(&view.workspace, cx)) else { return Vec::new() };
+    let owned = owner(&view.workspace, project, cx).filter(|_| control_of(&view.workspace, project, cx));
+    let Some((key, wanted)) = owned else { return Vec::new() };
     let theme = view.theme(cx);
     let mut items = Vec::new();
-    for launcher in launchers(&view.workspace, cx) {
+    for launcher in launchers(&view.workspace, project, cx) {
         let (path, name) = (project.to_path_buf(), launcher.name.clone());
         let pick = super::mirror_id(&key, &launcher.name);
         let item = palette::Item::new(
@@ -805,7 +936,6 @@ pub fn palette_items(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<pale
             .rank(4),
         );
     }
-    let wanted = project.to_string_lossy().into_owned();
     let list = cached_conversations(view, &key, cx).unwrap_or_default();
     for conversation in list.into_iter().filter(|conversation| conversation.project == wanted) {
         let age =

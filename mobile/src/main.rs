@@ -23,6 +23,7 @@ mod menus;
 mod message_menu;
 mod mirror;
 mod nearby;
+mod network;
 mod notes;
 mod nucleus;
 mod page_view;

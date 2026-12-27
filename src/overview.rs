@@ -64,7 +64,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     else {
         return empty(view, cx);
     };
-    let remote = view.state(cx).is_some_and(|state| state.host.is_some());
+    let remote = crate::actions::away(view, path, cx);
     let store = view.store(cx);
     let last_launcher = store.last_launcher.clone();
     let shell = if remote { String::new() } else { store.terminal_shell(&view.workspace, cx) };
@@ -118,7 +118,9 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         content = content.child(section("new", cx));
     }
     if remote {
-        for (index, launcher) in crate::uplink::remote_actions::launchers(&view.workspace, cx).into_iter().enumerate() {
+        for (index, launcher) in
+            crate::uplink::remote_actions::launchers(&view.workspace, &project.path, cx).into_iter().enumerate()
+        {
             let (glyph, color) = if launcher.agent {
                 let (glyph, color) = icons::agent(&launcher.command);
                 (glyph, color.color(theme.dark))
@@ -296,8 +298,8 @@ fn remote_conversations(
     cx: &mut Context<WorkspaceView>,
 ) -> gpui::Div {
     let theme = ui::theme(cx);
-    let project = path.to_string_lossy().into_owned();
-    let Some(list) = crate::uplink::remote_actions::conversations(view, cx) else {
+    let Some((key, project)) = crate::uplink::remote_actions::owner(&view.workspace, path, cx) else { return content };
+    let Some(list) = crate::uplink::remote_actions::conversations(view, key, cx) else {
         return content.child(div().px(px(8.0)).child(ui::loading("conversations-loading", "Loading", &theme)));
     };
     let list: Vec<_> = list.into_iter().filter(|item| item.project == project).take(12).collect();
@@ -308,7 +310,7 @@ fn remote_conversations(
         let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.modified);
         let subtitle = format!("{} · {}", item.profile, relative_age(modified));
         let (glyph, color) = icons::agent(&item.agent);
-        let id = item.id.clone();
+        let (path, id) = (path.to_path_buf(), item.id.clone());
         content = content.child(row(
             format!("conversation-{index}").into(),
             glyph,
@@ -316,7 +318,7 @@ fn remote_conversations(
             item.title,
             subtitle,
             "",
-            std::rc::Rc::new(move |view, _, cx| crate::uplink::remote_actions::resume(view, &id, cx)),
+            std::rc::Rc::new(move |view, _, cx| crate::uplink::remote_actions::resume(view, &path, &id, cx)),
             cx,
         ));
     }

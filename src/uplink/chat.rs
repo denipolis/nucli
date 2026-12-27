@@ -332,7 +332,8 @@ impl Uplink {
                 } else if chat == RemoteChat::default() {
                     break;
                 }
-                link.outbox.send(&Wire::Chat { tab: tab.clone(), chat: std::mem::take(&mut chat) });
+                let id = super::plain_id(tab).to_string();
+                link.outbox.send(&Wire::Chat { tab: id, chat: std::mem::take(&mut chat) });
                 if synced.shown.done() {
                     break;
                 }
@@ -396,9 +397,19 @@ impl Uplink {
         let mut links = chat.links.take().map(links_in).unwrap_or_default();
         let catalog = self.links.get(&key).and_then(|link| link.catalog.as_ref());
         let projects = store::store(cx).read(cx).shower_of(&id).map(|state| state.projects.as_slice());
+        let remote = session.read(cx).remote.clone();
+        let scoped = |path: &PathBuf| match &remote {
+            Some(remote) => PathBuf::from(remote.scoped(&path.to_string_lossy())),
+            None => path.clone(),
+        };
         links.retain(|_, target| {
+            let target = match target {
+                Target::File(path, line) => Target::File(scoped(path), *line),
+                Target::Folder(path) => Target::Folder(scoped(path)),
+                Target::Url(_) => return true,
+            };
             catalog.is_some_and(|catalog| {
-                super::files::opens(catalog, self.protocol(&key), projects.unwrap_or_default(), target)
+                super::files::opens(catalog, self.protocol(&key), projects.unwrap_or_default(), &key, &target)
             })
         });
         session.update(cx, |session, cx| {

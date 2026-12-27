@@ -1,18 +1,22 @@
 mod act;
 pub mod chat;
+pub mod computers;
 pub mod files;
 pub(crate) mod host;
+mod members;
 pub mod nucleus;
 pub mod page;
 #[cfg(test)]
 mod paired;
 pub mod pairing;
+mod relay;
 mod remote;
 pub mod remote_actions;
 pub mod sidebar;
 mod transfers;
 
-pub use nucli_core::uplink::{devices, invite, net, protocol, transfer, wire};
+pub use nucli_core::uplink::place::MIRROR;
+pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, transfer, wire};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -31,10 +35,10 @@ use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
 use devices::{Access, Device};
 use net::{Connection, Discovery, Nearby, NetEvent, Outbox, Pairing, Routes, Server, Shared};
+use network::{Network, Signer};
 use protocol::{Catalog, Hello, Message, RemoteLauncher, RemoteProject, RemoteTab, RemoteWorkspace, Stop};
 use wire::Key;
 
-pub const MIRROR: &str = "uplink:";
 const NEARBY: usize = 64;
 
 pub struct UplinkHandle(pub Entity<Uplink>);
@@ -127,8 +131,14 @@ struct Dialing {
     error: Option<String>,
 }
 
+type Opening = (Key, String, Option<(String, crate::splits::Direction)>);
+
 pub struct Uplink {
     pub shared: Arc<Shared>,
+    pub signer: Signer,
+    pub network: Option<Network>,
+    joining: Option<Key>,
+    signs: HashMap<Key, String>,
     pub devices: Vec<Device>,
     path: PathBuf,
     server: Option<Server>,
@@ -145,7 +155,7 @@ pub struct Uplink {
     pub mirrors: HashMap<String, Target>,
     outboxes: Arc<Mutex<HashMap<Key, Outbox>>>,
     push: Option<Task<()>>,
-    opening: Option<(Key, Option<(String, crate::splits::Direction)>)>,
+    opening: Option<Opening>,
     pub split: Option<(String, crate::splits::Direction)>,
     pub files: HashMap<PathBuf, (u64, Option<FileList>)>,
     transfers: transfers::Transfers,
@@ -158,10 +168,10 @@ pub struct Uplink {
 
 pub fn init(cx: &mut App) {
     let path = crate::paths::data_dir().join("uplink.json");
-    let (identity, list) = devices::load(&path);
+    let (identity, list, network) = devices::load(&path);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
-    let entity = cx.new(|_| Uplink::new(shared, list, path));
+    let entity = cx.new(|_| Uplink::new(shared, list, network, path));
     cx.set_global(UplinkHandle(entity.clone()));
     let events_entity = entity.clone();
     cx.spawn(async move |cx| {
@@ -193,8 +203,12 @@ pub fn init(cx: &mut App) {
 }
 
 impl Uplink {
-    fn new(shared: Arc<Shared>, devices: Vec<Device>, path: PathBuf) -> Uplink {
+    fn new(shared: Arc<Shared>, devices: Vec<Device>, network: Option<Network>, path: PathBuf) -> Uplink {
         let uplink = Uplink {
+            signer: Signer::new(&shared.identity),
+            network,
+            joining: None,
+            signs: HashMap::new(),
             shared,
             devices,
             path,
@@ -242,11 +256,13 @@ impl Uplink {
         if let Ok(mut trusted) = self.shared.trusted.lock() {
             trusted.clear();
             trusted.extend(self.devices.iter().filter(|device| !device.blocked).filter_map(Device::public));
+            let removed = self.network.iter().flat_map(Network::removed);
+            trusted.extend(removed.filter_map(wire::decode_key));
         }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        devices::save(&self.path, &self.shared.identity, &self.devices);
+        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref());
         self.trust();
         cx.notify();
     }
@@ -278,14 +294,16 @@ impl Uplink {
             }
             return;
         }
-        let hello = Hello {
+        let mut hello = Hello {
             name: config.device_name(),
             os: std::env::consts::OS.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             port: config.port,
             protocol: protocol::PROTOCOL,
             fast_heartbeat: true,
+            ..Default::default()
         };
+        self.describe(&mut hello);
         let renamed = self.shared.hello.lock().map(|current| *current != hello).unwrap_or(true);
         if let Ok(mut current) = self.shared.hello.lock() {
             *current = hello.clone();
@@ -458,7 +476,9 @@ impl Uplink {
                 }
                 cx.notify();
             }
-            NetEvent::Paired { key, hello, address, access } => self.paired(key, hello, address, access, cx),
+            NetEvent::Paired { key, hello, address, access, invites } => {
+                self.paired(key, hello, address, access, invites, cx)
+            }
             NetEvent::Approve { key, hello, sas, answer } => self.asked(key, hello, sas, answer, cx),
             NetEvent::Declined { key, name } => self.declined(key, name, cx),
             NetEvent::Confirm { name, sas } => self.confirmed(name, sas, cx),
@@ -487,7 +507,14 @@ impl Uplink {
     fn connected(&mut self, connection: Connection, cx: &mut Context<Self>) {
         let key = connection.key;
         if !self.device(&key).is_some_and(|device| !device.blocked) {
-            connection.outbox.close();
+            if let Some(network) = self.network.as_ref().filter(|_| self.is_removed(&key)) {
+                connection.outbox.send(&Message::Network(network.farewell(&wire::encode_key(&key))));
+            }
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                connection.outbox.close();
+            })
+            .detach();
             return;
         }
         if connection.outbox.is_closed() {
@@ -538,6 +565,7 @@ impl Uplink {
             },
         );
         self.save(cx);
+        self.greet_member(key, cx);
         self.push_catalogs(true, cx);
         let mirrors: Vec<String> = self
             .mirrors
@@ -581,6 +609,7 @@ impl Uplink {
             device.seen = now();
         }
         self.update_mirrors(&key, cx);
+        self.mark_offline(&key, cx);
         cx.notify();
     }
 
@@ -605,9 +634,7 @@ impl Uplink {
             .watchers
             .iter()
             .filter(|watcher| watcher.tab == tab && watcher.alive.load(Ordering::Acquire))
-            .filter(|watcher| {
-                self.device(&watcher.key).is_some_and(|device| !device.blocked && device.access == Access::Control)
-            })
+            .filter(|watcher| self.device(&watcher.key).is_some_and(Device::controls))
             .filter_map(|watcher| Some((watcher.key, watcher.size?)))
             .collect();
         if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
@@ -650,8 +677,25 @@ impl Uplink {
         }
     }
 
-    fn paired(&mut self, key: Key, hello: Hello, address: Option<String>, access: Access, cx: &mut Context<Self>) {
+    fn paired(
+        &mut self,
+        key: Key,
+        hello: Hello,
+        address: Option<String>,
+        access: Access,
+        invites: bool,
+        cx: &mut Context<Self>,
+    ) {
         let name: String = hello.name.chars().take(64).collect();
+        let old = hello.sign.is_empty();
+        let invites = match network::invites(self.network.as_ref(), self.me(), std::env::consts::OS, &hello, invites) {
+            Ok(invites) => invites,
+            Err(_) if old => false,
+            Err(reason) => return self.dialog_refused(reason, cx),
+        };
+        let access = if old { access } else { Access::None };
+        self.signs.insert(key, hello.sign.clone());
+        self.joining = (!old && !invites).then_some(key);
         match self.device_mut(&key) {
             Some(device) => {
                 device.blocked = false;
@@ -683,7 +727,11 @@ impl Uplink {
         }
         self.dialing.remove(&key);
         self.save(cx);
-        self.dialog_paired(key, name, cx);
+        match (old, invites) {
+            (true, _) => self.dialog_paired(key, name, cx),
+            (_, true) => self.dialog_role(key, name, &hello.os, cx),
+            (_, false) => self.dialog_joining(name, cx),
+        }
         self.dial(cx);
     }
 
@@ -744,13 +792,19 @@ impl Uplink {
     pub fn forget(&mut self, key: &Key, cx: &mut Context<Self>) {
         self.devices.retain(|device| device.public().as_ref() != Some(key));
         self.save(cx);
+        self.drop_device(key, Some(Message::Unpair), cx);
+    }
+
+    fn drop_device(&mut self, key: &Key, last: Option<Message>, cx: &mut Context<Self>) {
         self.dialing.remove(key);
         self.last.remove(key);
         let computer = wire::encode_key(key);
         store::store(cx)
             .update(cx, |store, cx| store.forget_connections(|item| item.computer.as_ref() == Some(&computer), cx));
         if let Some(link) = self.links.remove(key) {
-            link.outbox.send(&Message::Unpair);
+            if let Some(last) = last {
+                link.outbox.send(&last);
+            }
             self.drop_transfers(*key);
             if let Ok(mut outboxes) = self.outboxes.lock() {
                 outboxes.remove(key);
@@ -820,7 +874,7 @@ impl Uplink {
             }
             let reason = match store.session(&watcher.tab) {
                 None => Some(Stop::Closed),
-                Some(_) if !self.device(&watcher.key).is_some_and(|device| !device.blocked) => Some(Stop::NotShared),
+                Some(_) if !self.device(&watcher.key).is_some_and(Device::sees) => Some(Stop::NotShared),
                 Some(_) if !shared(&watcher.tab, cx) => Some(Stop::NotShared),
                 Some(_) => None,
             };
@@ -828,7 +882,7 @@ impl Uplink {
                 self.chats.remove(&(watcher.conn, watcher.tab.clone()));
                 watcher.alive.store(false, Ordering::Release);
                 if let Some(link) = self.links.get(&watcher.key) {
-                    link.outbox.send(&Message::Stop { tab: watcher.tab.clone(), reason });
+                    link.outbox.send(&Message::Stop { tab: plain_id(&watcher.tab).to_string(), reason });
                 }
                 stopped.push(watcher.tab.clone());
             }
@@ -851,7 +905,7 @@ impl Uplink {
                 self.schedule_push(cx);
                 continue;
             }
-            let catalog = catalog(&device, &asks, cx);
+            let catalog = catalog(&device, &self.devices, &asks, cx);
             if let Some(link) = self.links.get_mut(&key)
                 && link.sent.as_ref() != Some(&catalog)
             {
@@ -863,8 +917,30 @@ impl Uplink {
         }
     }
 
-    fn message(&mut self, conn: u64, message: Message, cx: &mut Context<Self>) {
+    fn own_tab(&self, tab: String, cx: &App) -> String {
+        let store = store::store(cx).read(cx);
+        if store.session(&tab).is_some() {
+            return tab;
+        }
+        let relayed = self.mirrors.iter().find(|(id, target)| {
+            target.tab == tab && store.workspaces.iter().any(|state| !state.closed && state.project_of(id).is_some())
+        });
+        relayed.map(|(id, _)| id.clone()).unwrap_or(tab)
+    }
+
+    fn message(&mut self, conn: u64, mut message: Message, cx: &mut Context<Self>) {
         let Some((key, _)) = self.link_of(conn) else { return };
+        if let Message::Watch { tab }
+        | Message::Unwatch { tab }
+        | Message::Resize { tab, .. }
+        | Message::Hide { tab }
+        | Message::Clear { tab }
+        | Message::Seen { tab }
+        | Message::ChatWatch { tab, .. }
+        | Message::Waiting { tab, .. } = &mut message
+        {
+            *tab = self.own_tab(std::mem::take(tab), cx);
+        }
         match message {
             Message::Hello(hello) => {
                 let name: String = hello.name.chars().take(64).collect();
@@ -921,10 +997,10 @@ impl Uplink {
                 self.host_open(key, &project, &launcher, &workspace, panel, cx)
             }
             Message::Opened { tab } => {
-                if let Some((opener, split)) = self.opening.take()
+                if let Some((opener, into, split)) = self.opening.take()
                     && opener == key
                 {
-                    self.open_mirror(key, &tab, "", cx);
+                    self.open_mirror(key, &tab, &into, cx);
                     if let Some((target, direction)) = split {
                         let id = mirror_id(&key, &tab);
                         cx.defer(move |cx| {
@@ -947,10 +1023,12 @@ impl Uplink {
                     Stop::NotShared | Stop::Closed => self.close_mirror(&id, cx),
                 }
             }
+            Message::Unpair if self.device(&key).is_some_and(|device| device.member) => {}
             Message::Unpair => {
                 self.note = Some(format!("{} removed this device.", self.device_name(&key)));
                 self.forget(&key, cx);
             }
+            Message::Network(gossip) => self.hear_network(key, gossip, cx),
             Message::Seen { tab } => {
                 if self.watchers.iter().any(|watcher| watcher.conn == conn && watcher.tab == tab)
                     && let Some(session) = store::store(cx).read(cx).session(&tab).cloned()
@@ -978,7 +1056,7 @@ impl Uplink {
 
     fn controlled(&self, conn: u64, key: Key, tab: &str, cx: &App) -> Option<Entity<Session>> {
         let device = self.device(&key)?;
-        if device.blocked || device.access != Access::Control {
+        if !device.controls() {
             return None;
         }
         let watching = self
@@ -1001,9 +1079,9 @@ impl Uplink {
             return;
         }
         let session = store::store(cx).read(cx).session(&tab).cloned();
-        let allowed = self.device(&key).is_some_and(|device| !device.blocked) && shared(&tab, cx);
+        let allowed = self.device(&key).is_some_and(Device::sees) && shared(&tab, cx);
         let Some(session) = session.filter(|_| allowed) else {
-            link.outbox.send(&Message::Stop { tab, reason: Stop::NotShared });
+            link.outbox.send(&Message::Stop { tab: plain_id(&tab).to_string(), reason: Stop::NotShared });
             return;
         };
         self.watchers.retain(|watcher| {
@@ -1014,7 +1092,7 @@ impl Uplink {
             !same
         });
         let alive = Arc::new(AtomicBool::new(true));
-        let (outbox, id, flag) = (link.outbox.clone(), tab.clone(), alive.clone());
+        let (outbox, id, flag) = (link.outbox.clone(), plain_id(&tab).to_string(), alive.clone());
         let tap: crate::terminal::Tap = Box::new(move |feed| {
             if !flag.load(Ordering::Acquire) || outbox.is_closed() {
                 return false;
@@ -1027,14 +1105,16 @@ impl Uplink {
             false
         });
         session.read(cx).terminal.watch(tap);
-        self.watchers.push(Watcher { conn, key, tab, alive, size: None });
+        self.watchers.push(Watcher { conn, key, tab: tab.clone(), alive, size: None });
+        self.watch_again(&tab, cx);
         cx.notify();
         store::store(cx).update(cx, |_, cx| cx.notify());
     }
 
     fn host_input(&mut self, conn: u64, tab: &str, data: &[u8], cx: &mut Context<Self>) {
         let Some((key, _)) = self.link_of(conn) else { return };
-        let Some(session) = self.controlled(conn, key, tab, cx) else { return };
+        let tab = self.own_tab(tab.to_string(), cx);
+        let Some(session) = self.controlled(conn, key, &tab, cx) else { return };
         session.update(cx, |session, cx| {
             if session.exit.is_some() || session.reset_nucleus_from_terminal(data, cx) {
                 return;
@@ -1060,13 +1140,23 @@ impl Uplink {
         cx: &mut Context<Self>,
     ) {
         let Some(device) = self.device(&key) else { return };
-        if device.blocked || device.access != Access::Control {
+        if !device.controls() {
             return;
         }
         let path = PathBuf::from(project);
         let store_entity = store::store(cx);
         let store = store_entity.read(cx);
         let settings = settings::get(cx);
+        if let Some((owner, raw)) = place::split(&path) {
+            let holds = |item: &store::Workspace| {
+                item.project(&path)
+                    .is_some_and(|project| project.uplink.or(item.uplink).unwrap_or(settings.uplink.share))
+            };
+            if store.workspaces.iter().any(|item| !item.closed && visible(item) && holds(item)) {
+                self.relay_open(owner, raw, launcher, panel);
+            }
+            return;
+        }
         let Some(workspace) = store
             .workspaces
             .iter()
@@ -1195,11 +1285,21 @@ impl Uplink {
         store::store(cx).update(cx, |_, cx| cx.notify());
     }
 
-    pub fn open_mirror(&mut self, key: Key, tab: &str, _workspace: &str, cx: &mut Context<Self>) {
+    pub fn open_mirror(&mut self, key: Key, tab: &str, from: &str, cx: &mut Context<Self>) {
         let Some(catalog) = self.links.get(&key).and_then(|link| link.catalog.clone()) else { return };
         let Some(meta) = catalog.tabs.iter().find(|item| item.id == tab) else { return };
-        let workspace = self.open_remote(key, &meta.workspace, cx);
         let id = mirror_id(&key, tab);
+        let path = place::path(&key, &meta.project);
+        let store = store::store(cx).read(cx);
+        let holds = |state: &&store::Workspace| !state.closed && state.project(&path).is_some();
+        let own = store.workspace(from).filter(holds).or_else(|| store.workspaces.iter().find(holds));
+        let workspace = match own.map(|state| state.id.clone()) {
+            Some(workspace) => {
+                self.sync_remotes(&key, cx);
+                workspace
+            }
+            None => self.open_remote(key, &meta.workspace, cx),
+        };
         self.watch(&id, cx);
         if let Some(link) = self.links.get(&key) {
             link.outbox.send(&Message::Seen { tab: tab.to_string() });
@@ -1277,6 +1377,14 @@ impl Uplink {
         }
     }
 
+    fn watch_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.mirrors.get(id) else { return };
+        if let Some(link) = self.links.get(&target.key) {
+            link.outbox.send(&Message::Unwatch { tab: target.tab.clone() });
+        }
+        self.watch(id, cx);
+    }
+
     fn watch(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(target) = self.mirrors.get(id) else { return };
         target.watched.store(true, Ordering::Release);
@@ -1318,6 +1426,7 @@ impl Uplink {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn request_open(
         &mut self,
         key: Key,
@@ -1325,6 +1434,7 @@ impl Uplink {
         launcher: &str,
         workspace: &str,
         panel: bool,
+        into: &str,
         cx: &mut Context<Self>,
     ) {
         let split = self.split.take();
@@ -1335,7 +1445,7 @@ impl Uplink {
             workspace: workspace.to_string(),
             panel,
         });
-        self.opening = Some((key, split));
+        self.opening = Some((key, into.to_string(), split));
         let _ = cx;
     }
 
@@ -1345,9 +1455,6 @@ impl Uplink {
 }
 
 pub fn shared(tab: &str, cx: &App) -> bool {
-    if is_mirror(tab) {
-        return false;
-    }
     let store = store::store(cx).read(cx);
     let Some(session) = store.session(tab) else { return false };
     if let Some(workspace) = store.nucleus_of(tab) {
@@ -1388,7 +1495,7 @@ fn project_key(path: &Path) -> String {
 
 pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: &App) -> RemoteTab {
     RemoteTab {
-        id: session.id.clone(),
+        id: plain_id(&session.id).to_string(),
         title: session.display_title(),
         kind: session.kind,
         agent: session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string())),
@@ -1399,8 +1506,11 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         failed: matches!(session.exit, Some(code) if code != Some(0)),
         color: session.color,
         workspace: workspace.to_string(),
-        cwd: session.cwd.as_deref().map(crate::paths::display),
-        branch: session.branch.clone(),
+        cwd: match &session.remote {
+            Some(remote) => remote.cwd.clone(),
+            None => session.cwd.as_deref().map(crate::paths::display),
+        },
+        branch: session.remote.as_ref().map_or(&session.branch, |remote| &remote.branch).clone(),
         notice: session.notice.as_ref().map(|(text, _)| text.clone()),
         event: session.event,
         muted: !store.notifies(&session.id, cx),
@@ -1412,10 +1522,16 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         profile: session.agent_label().map(String::from),
         nucleus: session.nucleus,
         supervised: session.led(),
-        parent: session.subagent.as_ref().map(|link| link.parent.clone()),
+        parent: session.subagent.as_ref().map(|link| plain_id(&link.parent).to_string()),
         idle: session.rested(),
         ..Default::default()
     }
+}
+
+fn computer_of(project: &store::Project, devices: &[Device]) -> Option<String> {
+    let key = wire::encode_key(&project.away()?);
+    let device = devices.iter().find(|device| device.key == key);
+    Some(device.map(|device| device.name.clone()).unwrap_or_default())
 }
 
 fn agent_launchers(settings: &settings::Settings) -> Vec<RemoteLauncher> {
@@ -1431,8 +1547,8 @@ fn reaches(device: &Device, event: Option<Event>, reply: Alert) -> bool {
     event != Some(Event::Reply) || device.os != "ios" || reply != Alert::Off
 }
 
-fn catalog(device: &Device, asks: &[crate::connections::Ask], cx: &App) -> Catalog {
-    if device.blocked {
+fn catalog(device: &Device, devices: &[Device], asks: &[crate::connections::Ask], cx: &App) -> Catalog {
+    if !device.sees() {
         return Catalog::default();
     }
     let store = store::store(cx).read(cx);
@@ -1484,7 +1600,7 @@ fn catalog(device: &Device, asks: &[crate::connections::Ask], cx: &App) -> Catal
             for id in project.tabs.iter().chain(&project.terminals) {
                 let Some(entity) = store.session(id) else { continue };
                 let session = entity.read(cx);
-                if session.remote.is_some() || !session.uplink.unwrap_or(project_on) {
+                if session.remote.is_some() != project.away().is_some() || !session.uplink.unwrap_or(project_on) {
                     continue;
                 }
                 any = true;
@@ -1492,6 +1608,7 @@ fn catalog(device: &Device, asks: &[crate::connections::Ask], cx: &App) -> Catal
                     project: project_key(&project.path),
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     panel: project.terminals.contains(id),
+                    computer: computer_of(project, devices),
                     ..remote_tab(store, session, &workspace.name, cx)
                 });
             }
@@ -1502,7 +1619,10 @@ fn catalog(device: &Device, asks: &[crate::connections::Ask], cx: &App) -> Catal
                     color: project.color,
                     workspace: workspace.name.clone(),
                     muted: !project.notifications.or(workspace.notifications).unwrap_or(true),
-                    revision: store.revision(&project.path) + store.git_revision(&project.path),
+                    revision: store.revision(&project.path).wrapping_add(store.git_revision(&project.path)),
+                    changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
+                    computer: computer_of(project, devices),
+                    offline: project.offline,
                 });
             }
         }

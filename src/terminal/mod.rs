@@ -214,7 +214,21 @@ enum Backend {
         requests: Requests,
         requested: Option<(usize, usize)>,
         claimed: bool,
+        taps: Taps,
+        votes: Vec<(Key, (usize, usize))>,
     },
+}
+
+fn smallest(votes: &[(Key, (usize, usize))]) -> Option<(usize, usize)> {
+    votes.iter().map(|(_, size)| *size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+}
+
+fn relay(taps: &Taps, feed: &Feed) {
+    let Ok(mut taps) = taps.lock() else { return };
+    if matches!(feed, Feed::Start { .. }) {
+        taps.iter_mut().for_each(|(_, started)| *started = true);
+    }
+    taps.retain_mut(|(tap, started)| !*started || tap(feed));
 }
 
 pub struct Terminal {
@@ -317,11 +331,12 @@ impl Terminal {
         };
         let term = Arc::new(FairMutex::new(Term::new(config(HISTORY, cursor), &size, listener.clone())));
         let activity = Arc::new(Activity { last_output: AtomicU64::new(0), busy_since: AtomicU64::new(0) });
-        let feeds = spawn_mirror(term.clone(), listener.clone(), activity.clone());
+        let taps: Taps = Default::default();
+        let feeds = spawn_mirror(term.clone(), listener.clone(), activity.clone(), taps.clone());
         let terminal = Terminal {
             term,
             listener,
-            backend: Backend::Mirror { requests, requested: None, claimed: false },
+            backend: Backend::Mirror { requests, requested: None, claimed: false, taps, votes: Vec::new() },
             pid: None,
             anchor: Arc::new(AtomicBool::new(false)),
             at_bottom: true,
@@ -372,13 +387,13 @@ impl Terminal {
         self.listener.write_bytes(bytes)
     }
 
-    pub fn write_remote(&self, bytes: &[u8], typing: bool) {
+    pub fn write_remote(&mut self, bytes: &[u8], typing: bool) {
         if typing {
             let mut term = self.term.lock();
             term.scroll_display(Scroll::Bottom);
             term.selection = None;
         }
-        self.listener.write_bytes(bytes);
+        self.dispatch(bytes);
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -390,8 +405,15 @@ impl Terminal {
     }
 
     pub fn watch(&self, tap: Tap) {
-        if let Backend::Pty { work, .. } = &self.backend {
-            let _ = work.send(Work::Watch(tap));
+        match &self.backend {
+            Backend::Pty { work, .. } => {
+                let _ = work.send(Work::Watch(tap));
+            }
+            Backend::Mirror { taps, .. } => {
+                if let Ok(mut taps) = taps.lock() {
+                    taps.push((tap, false));
+                }
+            }
         }
     }
 
@@ -417,7 +439,7 @@ impl Terminal {
 
     pub fn resize(&mut self, size: GridSize, active: bool) {
         match &mut self.backend {
-            Backend::Mirror { requests, requested, claimed } => {
+            Backend::Mirror { requests, requested, claimed, .. } => {
                 self.size = size;
                 let used = active && !*claimed;
                 if (used || *requested != Some((size.cols, size.rows)))
@@ -439,9 +461,19 @@ impl Terminal {
     }
 
     pub fn set_votes(&mut self, sizes: Vec<(Key, (usize, usize))>) {
-        if let Backend::Pty { votes, .. } = &mut self.backend {
-            *votes =
-                sizes.into_iter().map(|(key, (cols, rows))| (key, (cols.clamp(2, 500), rows.clamp(1, 200)))).collect();
+        let sizes: Vec<(Key, (usize, usize))> =
+            sizes.into_iter().map(|(key, (cols, rows))| (key, (cols.clamp(2, 500), rows.clamp(1, 200)))).collect();
+        match &mut self.backend {
+            Backend::Pty { votes, .. } => *votes = sizes,
+            Backend::Mirror { requests, requested, votes, .. } => {
+                let before = std::mem::replace(votes, sizes);
+                if requested.is_none() && *votes != before {
+                    requests(match smallest(votes) {
+                        Some((cols, rows)) => Request::Resize { cols, rows, used: false },
+                        None => Request::Hide,
+                    });
+                }
+            }
         }
         self.agree();
     }
@@ -469,6 +501,12 @@ impl Terminal {
     }
 
     pub fn claim_for(&mut self, key: Key) {
+        if let Backend::Mirror { requests, votes, .. } = &self.backend {
+            if let Some((_, (cols, rows))) = votes.iter().find(|(voter, _)| *voter == key) {
+                requests(Request::Resize { cols: *cols, rows: *rows, used: true });
+            }
+            return;
+        }
         if let Backend::Pty { votes, user, .. } = &mut self.backend
             && *user != Some(key)
             && votes.iter().any(|(voter, _)| *voter == key)
@@ -485,10 +523,13 @@ impl Terminal {
                     self.agree();
                 }
             }
-            Backend::Mirror { requests, requested, claimed } => {
+            Backend::Mirror { requests, requested, claimed, votes, .. } => {
                 *claimed = false;
                 if requested.take().is_some() {
-                    requests(Request::Hide);
+                    requests(match smallest(votes) {
+                        Some((cols, rows)) => Request::Resize { cols, rows, used: false },
+                        None => Request::Hide,
+                    });
                 }
             }
         }
@@ -504,8 +545,7 @@ impl Terminal {
         let Backend::Pty { local, votes, user, .. } = &self.backend else { return };
         let remote = |(cols, rows): (usize, usize)| GridSize { cols, rows, ..self.size };
         let used = votes.iter().find(|(key, _)| Some(*key) == *user).map(|(_, size)| remote(*size));
-        let smallest = || votes.iter().map(|(_, size)| *size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).map(remote);
-        if let Some(size) = used.or(*local).or_else(smallest) {
+        if let Some(size) = used.or(*local).or_else(|| smallest(votes).map(remote)) {
             self.apply_size(size);
         }
     }
@@ -745,15 +785,17 @@ fn spawn_mirror(
     term: Arc<FairMutex<Term<Listener>>>,
     listener: Listener,
     activity: Arc<Activity>,
+    taps: Taps,
 ) -> std::sync::mpsc::Sender<Feed> {
     let sizing = listener.clone();
     nucli_core::terminal::spawn_mirror(
         term,
         move |term, cols, rows| resize_mirror(term, &sizing, cols, rows),
-        move |output| {
-            if output {
+        move |feed| {
+            if matches!(feed, Feed::Bytes { local: false, .. }) {
                 activity.last_output.store(now_ms(), Ordering::Release);
             }
+            relay(&taps, feed);
             listener.wakeup();
         },
     )

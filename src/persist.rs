@@ -68,6 +68,7 @@ pub struct Ui {
     pub find: crate::find::Options,
     pub search: crate::search::Options,
     pub formatted: bool,
+    pub computers: Vec<String>,
 }
 
 impl Default for Ui {
@@ -78,6 +79,7 @@ impl Default for Ui {
             find: crate::find::Options::default(),
             search: crate::search::Options::default(),
             formatted: true,
+            computers: Vec::new(),
         }
     }
 }

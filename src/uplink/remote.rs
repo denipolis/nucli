@@ -1,11 +1,10 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use gpui::Context;
 
 use super::protocol::Catalog;
 use super::wire::{self, Key};
-use super::{Uplink, mirror_id, valid_tab};
+use super::{Uplink, mirror_id, place, valid_tab};
 use crate::persist::Selected;
 use crate::store::{self, Host, Project, Workspace};
 
@@ -13,12 +12,13 @@ fn host_of(workspace: &Workspace, key: &str) -> bool {
     workspace.host.as_ref().is_some_and(|host| host.key == key)
 }
 
-fn arrange(target: &mut Project, catalog: &Catalog, key: &Key, workspace: &str, path: &str) {
+fn arrange(target: &mut Project, catalog: &Catalog, key: &Key, workspace: Option<&str>, path: &str) {
     let ids = |panel: bool| -> Vec<String> {
         catalog
             .tabs
             .iter()
-            .filter(|tab| tab.workspace == workspace && tab.project == path && tab.panel == panel)
+            .filter(|tab| workspace.is_none_or(|workspace| tab.workspace == workspace))
+            .filter(|tab| tab.project == path && tab.panel == panel)
             .map(|tab| mirror_id(key, &tab.id))
             .collect()
     };
@@ -35,47 +35,27 @@ fn arrange(target: &mut Project, catalog: &Catalog, key: &Key, workspace: &str, 
     }
 }
 
-fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
-    let name = remote.name.clone();
-    let shared = catalog.workspaces.iter().find(|workspace| workspace.name == name).and_then(|w| w.nucleus.as_ref());
-    super::nucleus::apply(remote, shared, key);
-    let place = match &remote.selected {
-        Some(Selected::Tab(tab)) => remote.project_of(tab).map(|project| {
+fn keeping(state: &mut Workspace, change: impl FnOnce(&mut Workspace)) {
+    let place = match &state.selected {
+        Some(Selected::Tab(tab)) => state.project_of(tab).map(|project| {
             let index = project.tabs.iter().position(|item| item == tab).unwrap_or(0);
             (project.path.clone(), index)
         }),
         _ => None,
     };
-    let mut previous = std::mem::take(&mut remote.projects);
-    for item in catalog.projects.iter().filter(|project| project.workspace == name) {
-        if item.name.is_empty() {
-            remote.scratch.color = item.color;
-            arrange(&mut remote.scratch, catalog, key, &name, &item.path);
-            continue;
-        }
-        let path = PathBuf::from(&item.path);
-        let mut project = match previous.iter().position(|project| project.path == path) {
-            Some(index) => previous.swap_remove(index),
-            None => Project::new(path),
-        };
-        project.name = Some(item.name.clone());
-        project.color = item.color;
-        arrange(&mut project, catalog, key, &name, &item.path);
-        remote.projects.push(project);
-    }
-    if !catalog.projects.iter().any(|project| project.workspace == name && project.name.is_empty()) {
-        remote.scratch = Project::default();
-    }
+    change(state);
     let tabs: HashSet<String> =
-        remote.all_projects().flat_map(|project| project.tabs.iter().chain(&project.terminals)).cloned().collect();
-    let gone = match &remote.selected {
-        Some(Selected::Tab(tab)) => !tabs.contains(tab),
-        Some(Selected::Project(path)) => !path.as_os_str().is_empty() && remote.project(path).is_none(),
+        state.all_projects().flat_map(|project| project.tabs.iter().chain(&project.terminals)).cloned().collect();
+    let gone = match &state.selected {
+        Some(Selected::Tab(tab)) => {
+            place.is_some() && !tabs.contains(tab) || state.host.is_some() && !tabs.contains(tab)
+        }
+        Some(Selected::Project(path)) => !path.as_os_str().is_empty() && state.project(path).is_none(),
         None => false,
     };
     if gone {
-        remote.selected = place.and_then(|(path, index)| {
-            let project = remote.project(&path)?;
+        state.selected = place.and_then(|(path, index)| {
+            let project = state.project(&path)?;
             let next =
                 project.tabs.get(index).or_else(|| project.tabs.get(index.wrapping_sub(1))).or(project.tabs.last());
             match next {
@@ -84,12 +64,58 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
             }
         });
     }
-    remote.mru.retain(|entry| !matches!(entry, crate::store::Recent::Tab(tab) if !tabs.contains(tab)));
-    let gone: Vec<String> =
-        remote.layouts.iter().flat_map(crate::splits::tabs).filter(|tab| !tabs.contains(tab)).collect();
+    state.mru.retain(
+        |entry| !matches!(entry, crate::store::Recent::Tab(tab) if super::is_mirror(tab) && !tabs.contains(tab)),
+    );
+    let gone: Vec<String> = state
+        .layouts
+        .iter()
+        .flat_map(crate::splits::tabs)
+        .filter(|tab| super::is_mirror(tab) && !tabs.contains(tab))
+        .collect();
     for tab in gone {
-        crate::splits::remove(&mut remote.layouts, &tab);
+        crate::splits::remove(&mut state.layouts, &tab);
     }
+}
+
+fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
+    let name = remote.name.clone();
+    let shared = catalog.workspaces.iter().find(|workspace| workspace.name == name).and_then(|w| w.nucleus.as_ref());
+    super::nucleus::apply(remote, shared, key);
+    keeping(remote, |remote| {
+        let mut previous = std::mem::take(&mut remote.projects);
+        for item in catalog.projects.iter().filter(|project| project.workspace == name) {
+            if item.name.is_empty() {
+                remote.scratch.color = item.color;
+                arrange(&mut remote.scratch, catalog, key, Some(&name), &item.path);
+                continue;
+            }
+            let path = place::path(key, &item.path);
+            let mut project = match previous.iter().position(|project| project.path == path) {
+                Some(index) => previous.swap_remove(index),
+                None => Project::new(path),
+            };
+            project.name = Some(item.name.clone());
+            project.color = item.color;
+            project.offline = item.offline;
+            project.computer = item.computer.clone();
+            arrange(&mut project, catalog, key, Some(&name), &item.path);
+            remote.projects.push(project);
+        }
+        if !catalog.projects.iter().any(|project| project.workspace == name && project.name.is_empty()) {
+            remote.scratch = Project::default();
+        }
+    });
+}
+
+fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) {
+    keeping(state, |state| {
+        for project in state.projects.iter_mut().filter(|project| project.away() == Some(*key)) {
+            let raw = place::raw(&project.path);
+            project.offline = false;
+            arrange(project, catalog, key, None, &raw);
+        }
+    });
 }
 
 impl Uplink {
@@ -130,6 +156,15 @@ impl Uplink {
             .filter(|remote| !remote.closed && host_of(remote, &encoded))
             .map(|remote| remote.name.clone())
             .collect();
+        let own: HashSet<String> = store::store(cx)
+            .read(cx)
+            .workspaces
+            .iter()
+            .filter(|state| !state.closed)
+            .flat_map(|state| &state.projects)
+            .filter(|project| project.away() == Some(*key))
+            .map(|project| place::raw(&project.path))
+            .collect();
         let nuclei = catalog
             .workspaces
             .iter()
@@ -138,7 +173,7 @@ impl Uplink {
         let wanted: Vec<String> = catalog
             .tabs
             .iter()
-            .filter(|tab| names.contains(&tab.workspace))
+            .filter(|tab| names.contains(&tab.workspace) || own.contains(&tab.project))
             .chain(nuclei)
             .filter(|tab| valid_tab(&tab.id))
             .map(|tab| tab.id.clone())
@@ -171,14 +206,34 @@ impl Uplink {
             for remote in store.remotes.iter_mut().filter(|remote| !remote.closed && host_of(remote, &encoded)) {
                 mirror(remote, &catalog, key);
             }
-            for project in catalog.projects.iter().filter(|project| names.contains(&project.workspace)) {
-                let path = PathBuf::from(&project.path);
+            for state in store.workspaces.iter_mut().filter(|state| !state.closed) {
+                if state.projects.iter().any(|project| project.away() == Some(*key)) {
+                    mirror_own(state, &catalog, key);
+                }
+            }
+            let shown = |project: &&super::protocol::RemoteProject| {
+                names.contains(&project.workspace) || own.contains(&project.path)
+            };
+            for project in catalog.projects.iter().filter(shown) {
+                let path = place::path(key, &project.path);
+                match project.changes {
+                    Some(stat) => store.diffstats.insert(path.clone(), stat),
+                    None => store.diffstats.remove(&path),
+                };
                 let revision = project.revision.wrapping_add((conn + 1) << 40);
                 if store.revision(&path) != revision {
                     store.revisions.insert(path.clone(), revision);
                     store.git_revisions.insert(path, revision);
                 }
             }
+            cx.notify();
+        });
+    }
+
+    pub(super) fn mark_offline(&mut self, key: &Key, cx: &mut Context<Self>) {
+        store::store(cx).update(cx, |store, cx| {
+            let projects = store.workspaces.iter_mut().flat_map(|state| &mut state.projects);
+            projects.filter(|project| project.away() == Some(*key)).for_each(|project| project.offline = true);
             cx.notify();
         });
     }
@@ -214,7 +269,32 @@ mod tests {
             ..Default::default()
         };
         mirror(&mut remote, &catalog, &key);
-        assert_eq!(remote.project(std::path::Path::new("/work")).map(|project| project.tabs.clone()), Some(vec![kept]));
+        assert_eq!(remote.project(&place::path(&key, "/work")).map(|project| project.tabs.clone()), Some(vec![kept]));
         assert!(remote.layouts.iter().flat_map(crate::splits::tabs).all(|tab| tab != closed));
+    }
+
+    #[test]
+    fn a_workspace_holds_projects_of_this_and_of_another_computer() {
+        let key = [7; 32];
+        let mut own = Workspace::new("Personal");
+        let mut here = Project::new("/work".into());
+        here.tabs = vec!["local".into()];
+        own.projects = vec![here, Project::new(place::path(&key, "/work"))];
+        own.selected = Some(Selected::Tab("local".into()));
+        own.mru = vec![crate::store::Recent::Tab("local".into())];
+        let tab = |id: &str, project: &str| RemoteTab {
+            id: id.into(),
+            project: project.into(),
+            workspace: "Theirs".into(),
+            ..Default::default()
+        };
+        let catalog = Catalog { tabs: vec![tab("one", "/work"), tab("two", "/other")], ..Default::default() };
+        mirror_own(&mut own, &catalog, &key);
+        assert_eq!(own.projects[0].tabs, ["local"]);
+        assert_eq!(own.projects[1].tabs, [mirror_id(&key, "one")]);
+        assert_eq!((own.selected.clone(), own.mru.len()), (Some(Selected::Tab("local".into())), 1));
+        own.selected = Some(Selected::Tab(mirror_id(&key, "one")));
+        mirror_own(&mut own, &Catalog::default(), &key);
+        assert_eq!(own.selected, Some(Selected::Project(place::path(&key, "/work"))));
     }
 }

@@ -86,12 +86,16 @@ pub fn on_file(session: &WeakEntity<Session>, path: PathBuf, line: Option<usize>
     Rc::new(move |close, cx| {
         let remote = host(&session, cx);
         let (owner, target) = (session.clone(), path.clone());
+        let path = match session.read_with(cx, |session, _| session.remote.clone()) {
+            Ok(Some(remote)) if !local => PathBuf::from(remote.scoped(&path.to_string_lossy())),
+            _ => path.clone(),
+        };
         let open: Act = Rc::new(move |cx| {
             let _ = owner.update(cx, |_, cx| cx.emit(SessionEvent::OpenPath(target.clone(), line)));
             close(cx);
         });
         let open = (!local || remote.is_none()).then_some(open);
-        file(path.clone(), line, remote.filter(|_| !local), open, cx)
+        file(path, line, remote.filter(|_| !local), open, cx)
     })
 }
 

@@ -4,7 +4,6 @@ use std::time::UNIX_EPOCH;
 use gpui::{App, Context};
 
 use super::act;
-use super::devices::Access;
 use super::net::Outbox;
 use super::protocol::{
     Action, LineKind, Message, RemoteChange, RemoteCommit, RemoteConversation, RemoteEntry, RemoteLine, Request,
@@ -48,7 +47,8 @@ fn shared_projects(cx: &App) -> Vec<(PathBuf, String)> {
         .filter(|workspace| !workspace.closed)
         .flat_map(|workspace| {
             let on = workspace.uplink.unwrap_or(default);
-            workspace.all_projects().filter(move |project| !project.is_scratch() && project.uplink.unwrap_or(on))
+            let own = |project: &&store::Project| !project.is_scratch() && project.away().is_none();
+            workspace.all_projects().filter(own).filter(move |project| project.uplink.unwrap_or(on))
         })
         .map(|project| (project.path.clone(), workspace_of(&project.path, cx)))
         .collect()
@@ -313,8 +313,8 @@ fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
 impl Uplink {
     pub(super) fn host_request(&mut self, key: Key, id: u64, request: Request, cx: &mut Context<Self>) {
         let Some(outbox) = self.links.get(&key).map(|link| link.outbox.clone()) else { return };
-        let Some(device) = self.device(&key).filter(|device| !device.blocked) else { return };
-        let control = device.access == Access::Control;
+        let Some(device) = self.device(&key).filter(|device| device.sees()) else { return };
+        let control = device.controls();
         let reply = move |outbox: &Outbox, response: Response| {
             outbox.send(&Message::Response { id, response });
         };
@@ -337,6 +337,17 @@ impl Uplink {
             reply(&outbox, if admitted { Response::Done } else { failed("The workspaces are not connected.") });
             return;
         }
+        let request = match super::relay::aim(request) {
+            super::relay::Aim::Here(request) => request,
+            super::relay::Aim::There(owner, request) => {
+                self.relay(key, outbox, id, owner, request, control, cx);
+                return;
+            }
+            super::relay::Aim::Refused(reason) => {
+                reply(&outbox, failed(reason));
+                return;
+            }
+        };
         let shared = shared_projects(cx);
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
@@ -390,18 +401,39 @@ impl Uplink {
             Request::History => {
                 let sources = history::sources(&settings::get(cx).agents);
                 let settings = settings::get(cx).clone();
+                let elsewhere = self.relayed_history(cx);
                 cx.background_executor()
                     .spawn(async move {
-                        let conversations = history::all(&sources, HISTORY_LIMIT)
+                        let mut conversations: Vec<RemoteConversation> = history::all(&sources, HISTORY_LIMIT)
                             .into_iter()
                             .filter_map(|item| conversation(item, &shared, &settings))
                             .collect();
+                        for (owner, projects, answered) in elsewhere {
+                            if let Ok(response) = answered.await {
+                                conversations.extend(super::relay::conversations(&owner, &projects, response));
+                            }
+                        }
+                        conversations.sort_by_key(|item| std::cmp::Reverse(item.modified));
                         reply(&outbox, Response::History { conversations });
                     })
                     .detach();
             }
             _ if !control => reply(&outbox, view_only()),
-            Request::Tab { tab, action } => act::tab(&outbox, id, tab, action, cx),
+            Request::Tab { tab, action } => {
+                let tab = self.own_tab(tab, cx);
+                match self.tab_owner(&tab).filter(|_| super::shared(&tab, cx)) {
+                    Some((owner, tab)) => {
+                        let answered = self.ask(owner, Request::Tab { tab, action });
+                        cx.background_executor()
+                            .spawn(async move {
+                                let silent = |_| failed("The other computer did not answer.");
+                                reply(&outbox, answered.await.unwrap_or_else(silent))
+                            })
+                            .detach();
+                    }
+                    None => act::tab(&outbox, id, tab, action, cx),
+                }
+            }
             Request::Nucleus { workspace, action } => match super::nucleus::act(&workspace, action, cx) {
                 Ok(()) => reply(&outbox, Response::Done),
                 Err(reason) => reply(&outbox, failed(reason)),
@@ -447,7 +479,10 @@ impl Uplink {
                 })
                 .detach();
             }
-            Request::Attach { tab, name, size } => self.accept_attach(key, outbox, id, &tab, name, size, cx),
+            Request::Attach { tab, name, size } => {
+                let tab = self.own_tab(tab, cx);
+                self.accept_attach(key, outbox, id, &tab, name, size, cx)
+            }
             Request::Folders { path } => {
                 let home = dirs::home_dir().unwrap_or_default();
                 let folder = if path.is_empty() { home } else { PathBuf::from(path) };
@@ -466,10 +501,8 @@ impl Uplink {
                 }
                 let workspace =
                     workspace.and_then(|name| open_workspace(&name, cx)).unwrap_or_else(|| workspace_of(&path, cx));
-                actions::in_window(&workspace, cx, move |view, window, cx| {
-                    actions::open_folder(view, path, window, cx);
-                    reply(&outbox, Response::Done);
-                });
+                store::store(cx).update(cx, |store, cx| store.add_project(&workspace, path, cx));
+                reply(&outbox, Response::Done);
             }
             Request::OpenWorkspace { workspace } => {
                 let store = store::store(cx).read(cx);

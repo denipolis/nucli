@@ -9,7 +9,8 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
+pub const NETWORK_PROTOCOL: u32 = 10;
 pub const SAME_PROTOCOL: u32 = 9;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -21,6 +22,16 @@ pub struct Hello {
     pub port: u16,
     pub protocol: u32,
     pub fast_heartbeat: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sign: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub network: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub members: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl Hello {
@@ -71,6 +82,8 @@ pub struct RemoteTab {
     pub parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<SystemTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 impl RemoteTab {
@@ -162,6 +175,7 @@ impl Default for RemoteTab {
             supervised: false,
             parent: None,
             idle: None,
+            computer: None,
         }
     }
 }
@@ -291,6 +305,12 @@ pub struct RemoteProject {
     pub workspace: String,
     pub muted: bool,
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<DiffStat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -643,6 +663,7 @@ pub enum Message {
         tab: String,
         texts: Vec<String>,
     },
+    Network(super::network::Gossip),
     #[serde(other)]
     Unknown,
 }
@@ -1307,6 +1328,7 @@ mod tests {
             port: 7,
             protocol: PROTOCOL,
             fast_heartbeat: true,
+            ..Default::default()
         });
         assert!(matches!(decode(&message(&hello)), Some(Frame::Message(decoded)) if decoded == hello));
         let catalog = Message::Catalog(Catalog { tabs: vec![RemoteTab::default()], ..Default::default() });

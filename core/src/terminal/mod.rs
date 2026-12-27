@@ -21,29 +21,28 @@ pub enum Feed {
 pub fn spawn_mirror<T: EventListener + Send + 'static>(
     term: Arc<FairMutex<Term<T>>>,
     mut resize: impl FnMut(&mut Term<T>, usize, usize) + Send + 'static,
-    mut fed: impl FnMut(bool) + Send + 'static,
+    mut fed: impl FnMut(&Feed) + Send + 'static,
 ) -> Sender<Feed> {
     let (feeds, received) = channel::<Feed>();
     std::thread::spawn(move || {
         let mut reader: Processor = Processor::new();
         let mut local: Processor = Processor::new();
         while let Ok(feed) = received.recv() {
-            let output = matches!(feed, Feed::Bytes { local: false, .. });
             let mut term = term.lock();
-            match feed {
+            match &feed {
                 Feed::Start { cols, rows } => {
-                    resize(&mut term, cols, rows);
+                    resize(&mut term, *cols, *rows);
                     reader = Processor::new();
                     local = Processor::new();
                     reader.advance(&mut *term, b"\x1bc");
                 }
-                Feed::Bytes { local: true, data } => local.advance(&mut *term, &data),
-                Feed::Bytes { local: false, data } => reader.advance(&mut *term, &data),
-                Feed::Size { cols, rows } => resize(&mut term, cols, rows),
+                Feed::Bytes { local: true, data } => local.advance(&mut *term, data),
+                Feed::Bytes { local: false, data } => reader.advance(&mut *term, data),
+                Feed::Size { cols, rows } => resize(&mut term, *cols, *rows),
                 Feed::Flush => reader.stop_sync(&mut *term),
             }
             drop(term);
-            fed(output);
+            fed(&feed);
         }
     });
     feeds
@@ -65,7 +64,7 @@ mod tests {
         let feeds = spawn_mirror(
             term.clone(),
             |term, cols, rows| term.resize(TermSize::new(cols, rows)),
-            move |output| done.send(output).unwrap(),
+            move |feed| done.send(matches!(feed, Feed::Bytes { local: false, .. })).unwrap(),
         );
         feeds.send(Feed::Bytes { local: false, data: b"stale".to_vec() }).unwrap();
         feeds.send(Feed::Start { cols: 20, rows: 4 }).unwrap();

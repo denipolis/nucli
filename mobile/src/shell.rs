@@ -334,8 +334,7 @@ impl Home {
         let here = self.here(cx);
         let link = self.link.read(cx);
         let devices: Vec<_> = link
-            .devices
-            .iter()
+            .computers()
             .filter_map(|device| {
                 let key = device.public()?;
                 Some((

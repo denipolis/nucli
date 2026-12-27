@@ -115,20 +115,23 @@ async fn ask(
     cx: &mut AsyncApp,
 ) -> Option<Vec<Found>> {
     let (cwd, project) = (place.cwd.clone(), place.project.clone());
-    let host = view.read_with(cx, |view, cx| uplink::remote_actions::host(&view.workspace, cx)).ok()?;
-    let Some(key) = host else {
+    let owner = view.read_with(cx, |view, cx| uplink::remote_actions::owner(&view.workspace, &project, cx)).ok()?;
+    let Some((key, project)) = owner.map(|(key, raw)| (key, PathBuf::from(raw))) else {
         return Some(cx.background_executor().spawn(async move { on_disk(&texts, &cwd, &project, &|_| true) }).await);
     };
+    let relayed = uplink::place::split(&project).map(|(key, _)| key);
+    let anywhere = relayed.map_or_else(PathBuf::new, |key| uplink::place::path(&key, ""));
     let roots = match project.as_os_str().is_empty() {
-        true => vec![PathBuf::new()],
-        false => vec![project, PathBuf::new()],
+        true => vec![anywhere],
+        false => vec![project, anywhere],
     };
     let mut all: Option<Vec<Found>> = None;
     for root in roots {
         let query = Query::Paths { texts: texts.clone(), cwd: cwd.to_string_lossy().into_owned() };
         let asked = cx.update(|cx| {
             let backend = Backend::Remote { key, root: root.clone() };
-            (!root.as_os_str().is_empty() || backend.controls(cx)).then(|| backend.ask::<Vec<Found>>(query, cx))
+            (!uplink::place::raw(&root).is_empty() || backend.controls(cx))
+                .then(|| backend.ask::<Vec<Found>>(query, cx))
         });
         let Some(asked) = asked else { continue };
         let Some(mut answered) = asked.await else { continue };
@@ -137,7 +140,19 @@ async fn ask(
             let protocol = uplink::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(&key));
             let Some(catalog) = uplink::remote_actions::catalog(&key, cx) else { return };
             for found in &mut answered {
-                found.retain(|(_, target)| uplink::files::opens(&catalog, protocol, projects, target));
+                if let Some(owner) = relayed {
+                    for (_, target) in found.iter_mut() {
+                        if let Target::File(path, _) | Target::Folder(path) = target {
+                            *path = uplink::place::path(&owner, &path.to_string_lossy());
+                        }
+                    }
+                }
+                found.retain(|(_, target)| uplink::files::opens(&catalog, protocol, projects, &key, target));
+                for (_, target) in found.iter_mut() {
+                    if let Target::File(path, _) | Target::Folder(path) = target {
+                        *path = uplink::place::path(&key, &path.to_string_lossy());
+                    }
+                }
             }
         });
         shown.ok()?;

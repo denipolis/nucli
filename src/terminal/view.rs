@@ -446,7 +446,8 @@ impl Session {
 
     pub fn file_target(&self, token: &str, files: Option<&std::collections::HashSet<String>>) -> Option<Target> {
         let Some(remote) = &self.remote else { return links::classify(token, self.working_dir(), &self.project) };
-        let root = std::path::Path::new(&remote.root);
+        let root = crate::uplink::place::plain(std::path::Path::new(&remote.root));
+        let root = std::path::Path::new(&root);
         let cwd = remote.cwd.as_deref().map(std::path::Path::new).unwrap_or(root);
         links::find(token, cwd, root, &|path| links::listed(root, files?, path))
     }

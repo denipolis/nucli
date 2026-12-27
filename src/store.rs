@@ -65,6 +65,8 @@ pub struct Project {
     pub languages: BTreeMap<String, String>,
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
+    pub offline: bool,
+    pub computer: Option<String>,
 }
 
 fn rename_in<'a>(names: impl IntoIterator<Item = &'a mut Option<String>>, from: &str, to: &str) {
@@ -79,6 +81,10 @@ impl Project {
 
     pub fn new(path: PathBuf) -> Project {
         Project { path, ..Default::default() }
+    }
+
+    pub fn away(&self) -> Option<crate::uplink::wire::Key> {
+        crate::uplink::place::split(&self.path).map(|(key, _)| key)
     }
 
     pub fn is_scratch(&self) -> bool {
@@ -98,6 +104,9 @@ impl Project {
             return paths::display(&paths::home());
         }
         self.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| {
+            if crate::uplink::place::is_away(&self.path) {
+                return crate::uplink::place::name(&self.path);
+            }
             self.path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -313,6 +322,7 @@ impl Project {
             notifications: file.notifications,
             ..Default::default()
         };
+        project.offline = project.away().is_some();
         project.repair_files();
         project
     }
@@ -721,6 +731,16 @@ impl Store {
         (workspace.to_string(), path)
     }
 
+    pub fn add_away(&mut self, workspace: &str, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return false };
+        if target.project(&path).is_some() {
+            return false;
+        }
+        target.projects.push(Project::new(path));
+        self.changed(cx);
+        true
+    }
+
     pub fn launcher_name(launcher: &Launcher) -> Option<String> {
         match launcher {
             Launcher::Agent(profile) | Launcher::Task { profile, .. } => Some(profile.id.clone()),
@@ -750,7 +770,8 @@ impl Store {
         after: Option<String>,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let cwd = self.workspace(workspace).filter(|state| state.host.is_none())?.project(project)?.cwd();
+        let cwd = self.workspace(workspace).filter(|state| state.host.is_none())?.project(project)?;
+        let cwd = Some(cwd).filter(|project| project.away().is_none())?.cwd();
         let profiles = settings::get(cx).agents.clone();
         let worktree = match &launcher {
             Launcher::Resume(conversation) => {
@@ -913,7 +934,7 @@ impl Store {
             SessionEvent::Attention(event, text) => self.mark_attention(&id, Some(*event), text.clone(), cx),
             SessionEvent::OpenPath(path, line) => {
                 if let Some(window) = self.window_of(&id) {
-                    let (path, line) = (path.clone(), *line);
+                    let (path, line) = (entity.read(cx).placed(path), *line);
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |view, window, cx| view.open_path(&path, line, window, cx));
                     });
@@ -921,7 +942,7 @@ impl Store {
             }
             SessionEvent::OpenFolder(path) => {
                 if let Some(window) = self.window_of(&id) {
-                    let path = path.clone();
+                    let path = entity.read(cx).placed(path);
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |view, window, cx| crate::files::open(view, &path, window, cx));
                     });

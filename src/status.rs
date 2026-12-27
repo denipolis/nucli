@@ -250,11 +250,13 @@ impl Store {
         self.workspaces
             .iter()
             .filter(|workspace| self.windows.contains_key(&workspace.id))
-            .flat_map(|workspace| workspace.projects.iter().map(|project| project.path.clone()))
+            .flat_map(|workspace| workspace.projects.iter().filter(|project| project.away().is_none()))
+            .map(|project| project.path.clone())
             .collect()
     }
 
-    pub fn refresh_diffstats(&mut self, projects: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn refresh_diffstats(&mut self, mut projects: Vec<PathBuf>, cx: &mut Context<Self>) {
+        projects.retain(|path| !crate::uplink::place::is_away(path));
         cx.spawn(async move |this, cx| {
             type Found = (PathBuf, Option<crate::git::DiffStat>, Option<std::collections::HashSet<PathBuf>>);
             let stats: Vec<Found> = cx
@@ -409,7 +411,14 @@ impl Store {
                     }
                     let roots: Vec<std::path::PathBuf> = store
                         .nucleus_of(&id)
-                        .map(|workspace| workspace.projects.iter().map(|project| project.path.clone()).collect())
+                        .map(|workspace| {
+                            workspace
+                                .projects
+                                .iter()
+                                .filter(|project| project.away().is_none())
+                                .map(|project| project.path.clone())
+                                .collect()
+                        })
                         .unwrap_or_default();
                     let event = entity.update(cx, |session, cx| {
                         session.chat.roots = roots;

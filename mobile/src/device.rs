@@ -51,6 +51,18 @@ impl Home {
         let online = address.is_some();
         let tabs = link.online.get(&key).map_or(0, |online| online.catalog.tabs.len());
         let mismatch = link.online.get(&key).and_then(|online| online.hello.mismatch());
+        let (member, open, controls) =
+            (device.member, link.is_open(&device), link.role().is_some_and(|role| role.controls()));
+        let (label, about) = match member {
+            true => (
+                "Remove from the network",
+                "Every computer drops it at once. Use this when a device is lost or stolen, it works while the device is off too.",
+            ),
+            false => (
+                "Forget this computer",
+                "Forgetting removes the pairing on both sides when the computer is online. Pair again to reconnect.",
+            ),
+        };
         let forgetting = self.forgetting == Some(key);
         let header = ui::bar(theme)
             .child(
@@ -70,8 +82,19 @@ impl Home {
             .child(ui::label_value("Shared tabs", div().child(format!("{tabs}")), theme))
             .child(ui::label_value("System", div().child(system(&device.os).to_string()), theme))
             .child(ui::label_value("Fingerprint", div().child(wire::fingerprint(&key)), theme))
-            .child(ui::label_value("Paired", div().child(age(device.paired)), theme))
-            .child(self.keep_awake(key, theme, cx))
+            .when(device.paired > 0, |this| {
+                this.child(ui::label_value("Paired", div().child(age(device.paired)), theme))
+            })
+            .when(open, |this| this.child(self.keep_awake(key, theme, cx)))
+            .when(member, |this| {
+                this.child(ui::section("In the network", theme)).child(self.role_row(
+                    device.key.clone(),
+                    device.os.clone(),
+                    device.name.clone(),
+                    theme,
+                    cx,
+                ))
+            })
             .child(ui::section("Also reach it at", theme))
             .child(div().px(px(16.0)).pt(px(12.0)).child(self.reach.clone()))
             .child(ui::hint(
@@ -81,7 +104,7 @@ impl Home {
             .when(!device.addresses.is_empty(), |this| {
                 this.child(ui::hint(format!("Worked before: {}", device.addresses.join(", ")), theme))
             })
-            .child(ui::section("This computer", theme))
+            .when(!member || controls, |this| this.child(ui::section(if member { "Lost or not needed" } else { "This computer" }, theme)))
             .child(
                 div()
                     .flex()
@@ -95,7 +118,7 @@ impl Home {
                             move |home, _, _, cx| home.link.update(cx, |link, cx| link.disconnect(&key, cx)),
                         )))
                     })
-                    .child(
+                    .when(!member || controls, |this| this.child(
                         div()
                             .id("forget")
                             .flex()
@@ -106,10 +129,10 @@ impl Home {
                             .border_color(theme.red)
                             .text_color(if forgetting { theme.background } else { theme.red })
                             .when(forgetting, |this| this.bg(theme.red))
-                            .child(format!("{} {}", icons::TRASH, if forgetting { "Tap again to forget" } else { "Forget this computer" }))
+                            .child(format!("{} {}", icons::TRASH, if forgetting { "Tap again to do it" } else { label }))
                             .on_click(cx.listener(move |home, _, window, cx| {
                                 if home.forgetting == Some(key) {
-                                    home.link.update(cx, |link, cx| link.forget(&key, cx));
+                                    home.link.update(cx, |link, cx| link.throw_out(&key, cx));
                                     home.back(window, cx);
                                 } else {
                                     home.forgetting = Some(key);
@@ -117,9 +140,7 @@ impl Home {
                                 }
                             })),
                     )
-                    .child(div().text_size(ui::small()).text_color(theme.faint).child(
-                        "Forgetting removes the pairing on both sides when the computer is online. Pair again to reconnect.",
-                    )),
+                    .child(div().text_size(ui::small()).text_color(theme.faint).child(about))),
             );
         div()
             .flex_1()

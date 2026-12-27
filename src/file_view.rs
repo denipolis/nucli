@@ -730,17 +730,21 @@ pub fn open_path(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    if view.state(cx).is_some_and(|state| state.host.is_some())
-        && let Some((project, relative)) = view.state(cx).and_then(|state| {
-            let roots = state.projects.iter().map(|project| project.path.to_string_lossy());
-            crate::uplink::files::place(roots, &path.to_string_lossy())
-        })
-    {
-        open_file(view, Path::new(&project), &relative, line, window, cx);
+    if let Some((key, raw)) = crate::uplink::remote_actions::owner(&view.workspace, path, cx) {
+        let Some(state) = view.state(cx) else { return };
+        let placed = crate::uplink::place::path(&key, &raw);
+        if let Some((project, relative)) = crate::uplink::files::within(&state.projects, &placed) {
+            open_file(view, &project, &relative, line, window, cx);
+            return;
+        }
+        let theirs = |project: &&crate::store::Project| project.away() == Some(key);
+        let project = state.current_project().filter(theirs).or_else(|| state.projects.iter().find(theirs));
+        let project = project.map(|project| project.path.clone()).unwrap_or_default();
+        open_file(view, &project, &raw, line, window, cx);
         return;
     }
     let nucleus = crate::nucleus::shown(view, cx);
-    let owner = view.state(cx).filter(|state| nucleus || state.host.is_some()).and_then(|state| {
+    let owner = view.state(cx).filter(|_| nucleus).and_then(|state| {
         state
             .projects
             .iter()
@@ -1128,7 +1132,7 @@ pub fn path_menu(full: &Path, relative: &str) -> Vec<Item> {
 }
 
 pub fn file_menu(view: &WorkspaceView, full: &Path, relative: &str, cx: &App) -> Vec<Item> {
-    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+    if crate::uplink::remote_actions::is_away(view, full, cx) {
         return copy_paths(full, relative);
     }
     let mut items = open_with_menu(view, full.to_path_buf(), cx);

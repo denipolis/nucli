@@ -148,6 +148,25 @@ pub struct Remote {
     pub control: bool,
 }
 
+impl Remote {
+    pub fn scoped(&self, path: &str) -> String {
+        match crate::uplink::place::split(Path::new(&self.root)) {
+            Some((key, _)) if !crate::uplink::place::is_away(Path::new(path)) => {
+                crate::uplink::place::path(&key, path).to_string_lossy().into_owned()
+            }
+            _ => path.to_string(),
+        }
+    }
+
+    pub fn place(&self, path: &Path) -> PathBuf {
+        crate::uplink::place::path(&self.key, &self.scoped(&path.to_string_lossy()))
+    }
+
+    pub fn home(&self) -> PathBuf {
+        if self.root.is_empty() { PathBuf::new() } else { crate::uplink::place::path(&self.key, &self.root) }
+    }
+}
+
 impl EventEmitter<SessionEvent> for Session {}
 
 fn agent_title(title: &str) -> &str {
@@ -451,7 +470,7 @@ impl Session {
         self.retry = tab.retrying.clone();
         self.failure =
             tab.error.as_ref().map(|text| crate::failure::Failure { text: text.clone(), passes: false, at: None });
-        self.project = PathBuf::from(&tab.project);
+        self.project = PathBuf::from(crate::uplink::place::plain(Path::new(&tab.project)));
         self.profile = tab.profile.clone();
         self.nucleus = tab.nucleus;
         self.subagent = tab.parent.as_ref().map(|parent| Link {
@@ -551,6 +570,13 @@ impl Session {
         match self.kind {
             Kind::Agent => self.agent_label().unwrap_or("agent").into(),
             _ => self.shell.as_deref().map(agents::command_name).unwrap_or_else(|| "shell".into()),
+        }
+    }
+
+    pub fn placed(&self, path: &Path) -> PathBuf {
+        match &self.remote {
+            Some(remote) => remote.place(path),
+            None => path.to_path_buf(),
         }
     }
 

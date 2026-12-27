@@ -37,8 +37,7 @@ impl Home {
             self.find.read(cx).value().to_lowercase().split_whitespace().map(String::from).collect();
         let link = self.link.read(cx);
         let computers: Vec<(Key, String, Arc<Catalog>)> = link
-            .devices
-            .iter()
+            .computers()
             .filter_map(|device| {
                 let key = device.public()?;
                 Some((key, device.name.clone(), link.catalog(&key)?.clone()))
@@ -49,13 +48,15 @@ impl Home {
         for (key, name, catalog) in &computers {
             let id = wire::encode_key(key);
             let on = if several { format!(" · {name}") } else { String::new() };
-            for tab in tabs(catalog) {
+            for tab in tabs(catalog).filter(|tab| tab.computer.is_none()) {
                 let project = project_name(catalog, &tab.project);
                 if found(&format!("{} {project} {name}", tab.title), &words) {
                     agents.push(self.tab_row(*key, tab, format!("{project}{on}"), theme, cx));
                 }
             }
-            for project in catalog.projects.iter().filter(|project| !project.name.is_empty()) {
+            for project in
+                catalog.projects.iter().filter(|project| !project.name.is_empty() && project.computer.is_none())
+            {
                 if !found(&format!("{} {} {name}", project.name, project.workspace), &words) {
                     continue;
                 }

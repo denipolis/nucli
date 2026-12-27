@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::devices::{Access, Device};
+use super::network::{Role, phone};
 use super::protocol::Hello;
 use super::wire::Key;
 use super::{Uplink, invite, net};
@@ -37,6 +38,9 @@ pub enum Step {
     Asked { key: Key, name: String, sas: String, answer: Sender<Option<Access>> },
     Waiting { key: Option<Key>, name: String, sas: Option<String> },
     Permissions { key: Key, name: String },
+    Role { key: Key, name: String, os: String, role: Role },
+    Joining { name: String },
+    Joined { name: String, role: Role },
 }
 
 impl Step {
@@ -44,7 +48,7 @@ impl Step {
         match self {
             Step::Connect => 0,
             Step::Asked { .. } | Step::Waiting { .. } => 1,
-            Step::Permissions { .. } => 2,
+            _ => 2,
         }
     }
 
@@ -55,11 +59,14 @@ impl Step {
             Step::Asked { .. } => "asked",
             Step::Waiting { .. } => "waiting",
             Step::Permissions { .. } => "permissions",
+            Step::Role { .. } => "role",
+            Step::Joining { .. } => "joining",
+            Step::Joined { .. } => "joined",
         }
     }
 }
 
-const STEPS: [&str; 3] = ["connect", "confirm", "permissions"];
+const STEPS: [&str; 3] = ["connect", "confirm", "role"];
 
 fn short(name: &str) -> String {
     name.chars().take(64).collect()
@@ -106,13 +113,13 @@ impl Uplink {
             Some(dialog) => {
                 dialog.workspace = workspace.to_string();
                 dialog.opened |= opened;
-                if matches!(dialog.step, Step::Permissions { .. }) {
+                if matches!(dialog.step, Step::Permissions { .. } | Step::Joined { .. }) {
                     dialog.step = Step::Connect;
                     dialog.error = None;
                 }
             }
             None => {
-                let input = cx.new(|cx| TextInput::new("name, address or pairing link", cx));
+                let input = cx.new(|cx| TextInput::new("name, address or link", cx));
                 let subscription = cx.subscribe(&input, |uplink, input, event, cx| match event {
                     InputEvent::Submit => {
                         let text = input.read(cx).text.clone();
@@ -140,6 +147,10 @@ impl Uplink {
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(Step::Role { key, role, .. }) = self.dialog.as_ref().map(|dialog| &dialog.step) {
+            let (key, role) = (*key, *role);
+            self.invite(&key, role, cx);
+        }
         let Some(mut dialog) = self.dialog.take() else { return };
         dialog.code = self.pairing().map(|(code, ..)| code);
         match &dialog.step {
@@ -198,7 +209,7 @@ impl Uplink {
         let text = text.trim();
         if let Some(invite) = invite::parse(text) {
             if invite.key.as_ref() == Some(self.identity()) {
-                self.fail("That is the pairing link of this computer. Open it on the other device.".into(), cx);
+                self.fail("That is the link of this computer. Open it on the other device.".into(), cx);
                 return;
             }
             let found = invite.key.and_then(|key| self.nearby.iter().find(|nearby| nearby.key == key));
@@ -219,7 +230,7 @@ impl Uplink {
             return;
         }
         if text.is_empty() {
-            self.fail("Type a name, an address or a pairing link.".into(), cx);
+            self.fail("Type a name, an address or a link.".into(), cx);
             return;
         }
         let found = self
@@ -335,6 +346,56 @@ impl Uplink {
         }
     }
 
+    pub(super) fn dialog_role(&mut self, key: Key, name: String, os: &str, cx: &mut Context<Self>) {
+        let role = Role::choices(os)[0];
+        match self.dialog.is_some() {
+            true => self.set_step(Step::Role { key, name, os: os.into(), role }, cx),
+            false => self.invite(&key, role, cx),
+        }
+    }
+
+    pub(super) fn dialog_joining(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            self.set_step(Step::Joining { name }, cx);
+        }
+    }
+
+    pub(super) fn dialog_joined(&mut self, cx: &mut Context<Self>) {
+        if let Some(Step::Joining { name }) = self.dialog.as_ref().map(|dialog| &dialog.step) {
+            let (name, role) = (name.clone(), self.role());
+            self.set_step(Step::Joined { name, role }, cx);
+        }
+    }
+
+    pub(super) fn dialog_refused(&mut self, reason: String, cx: &mut Context<Self>) {
+        match self.dialog.is_some() {
+            true => self.fail(reason, cx),
+            false => self.note = Some(reason),
+        }
+    }
+
+    pub fn choose(&mut self, chosen: Role, cx: &mut Context<Self>) {
+        let own = match self.dialog.as_mut().map(|dialog| &mut dialog.step) {
+            Some(Step::Role { role, .. }) => {
+                *role = chosen;
+                false
+            }
+            Some(Step::Joined { .. }) => true,
+            _ => return,
+        };
+        if own {
+            let me = self.me().to_string();
+            let set = self.set_role(&me, chosen, cx);
+            if let Some(dialog) = self.dialog.as_mut() {
+                dialog.error = set.err();
+                if let (None, Step::Joined { role, .. }) = (&dialog.error, &mut dialog.step) {
+                    *role = chosen;
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn keep_code(&mut self, cx: &mut Context<Self>) {
         if matches!(self.dialog.as_ref().map(|dialog| &dialog.step), Some(Step::Connect)) && self.pairing().is_none() {
             self.start_pairing(cx);
@@ -345,7 +406,9 @@ impl Uplink {
         let Some(dialog) = &self.dialog else { return };
         match (event.keystroke.key.as_str(), &dialog.step) {
             ("escape", Step::Asked { .. }) => self.deny(cx),
-            ("escape", _) | ("enter", Step::Permissions { .. }) => self.close_dialog(cx),
+            ("escape", _) | ("enter", Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. }) => {
+                self.close_dialog(cx)
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -396,8 +459,8 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
     let mut body = vec![
         heading(
             0,
-            "Connect a device".into(),
-            "Pair a phone or another computer with this one. Once paired they connect by themselves.".into(),
+            "Add to your network".into(),
+            "Add a phone or a computer once. From then on every computer of the network knows it and connects to it by itself.".into(),
             theme,
         )
         .into_any_element(),
@@ -422,13 +485,13 @@ fn connect(dialog: &Dialog, uplink: &Uplink, cx: &App, theme: &Theme) -> Vec<Any
                         .child(
                             div()
                                 .text_color(theme.muted)
-                                .child("Open Nucli Uplink, tap add computer and scan this code."),
+                                .child("Open Nucli Uplink, tap add computer and scan this code. The phone then reaches every computer of your network."),
                         )
-                        .child(div().flex().child(button("pairing-copy", "copy pairing link", theme).on_click(
+                        .child(div().flex().child(button("pairing-copy", "copy link", theme).on_click(
                             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())),
                         )))
                         .child(div().text_color(theme.faint).child(
-                            "The link pairs from anywhere this computer can be reached. Code and link change every 5 minutes.",
+                            "The link works from anywhere this computer can be reached. Code and link change every 5 minutes.",
                         )),
                 )
                 .into_any_element(),
@@ -541,7 +604,13 @@ fn waiting(name: &str, sas: Option<&str>, theme: &Theme) -> Vec<AnyElement> {
     ]
 }
 
-fn choice(id: &'static str, label: &'static str, hint: &'static str, on: bool, theme: &Theme) -> Stateful<Div> {
+fn choice(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    hint: &'static str,
+    on: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -553,8 +622,66 @@ fn choice(id: &'static str, label: &'static str, hint: &'static str, on: bool, t
         .border_color(theme.border)
         .hover(|style| style.bg(theme.hover))
         .child(div().flex_none().text_color(if on { theme.accent } else { theme.muted }).child(icons::checkbox(on)))
-        .child(div().flex_none().w(px(72.0)).when(!on, |this| this.text_color(theme.muted)).child(label))
+        .child(div().flex_none().w(px(216.0)).when(!on, |this| this.text_color(theme.muted)).child(label))
         .child(div().flex_1().min_w_0().text_color(theme.faint).child(hint))
+}
+
+fn role_steps(name: &str, os: &str, role: Role, theme: &Theme) -> Vec<AnyElement> {
+    let mut choices = group(theme);
+    for (index, &option) in Role::choices(os).iter().enumerate() {
+        choices = choices.child(
+            choice(("network-role", index), option.label(), option.hint(), option == role, theme)
+                .on_click(move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.choose(option, cx))),
+        );
+    }
+    let title = format!("What does {name} do in the network?");
+    let about = match phone(os) {
+        true => "A phone works on your computers. Nothing works on a phone.",
+        false => "This counts for every computer of the network, not only for this one.",
+    };
+    let later = "Change it any time in Settings › Uplink, where you also throw out a lost device.";
+    vec![
+        heading(2, title, about.into(), theme).into_any_element(),
+        choices.into_any_element(),
+        div().text_color(theme.faint).child(later).into_any_element(),
+    ]
+}
+
+fn joining(name: &str, theme: &Theme) -> Vec<AnyElement> {
+    vec![
+        heading(
+            2,
+            format!("Joining the network of {name}"),
+            format!("Choose on {name} what this computer does in the network."),
+            theme,
+        )
+        .into_any_element(),
+        div()
+            .flex()
+            .gap(px(8.0))
+            .text_color(theme.muted)
+            .child(spinner(theme))
+            .child(format!("waiting for {name}"))
+            .into_any_element(),
+    ]
+}
+
+fn joined(name: &str, role: Role, uplink: &Uplink, theme: &Theme) -> Vec<AnyElement> {
+    let count = uplink.network.as_ref().map_or(0, |network| network.members().count());
+    let mut choices = group(theme);
+    for (index, option) in uplink.role_choices(uplink.me(), std::env::consts::OS).into_iter().enumerate() {
+        choices = choices.child(
+            choice(("network-role", index), option.label(), option.hint(), option == role, theme)
+                .on_click(move |_, _, cx| with_uplink(cx, |uplink, cx| uplink.choose(option, cx))),
+        );
+    }
+    let about = format!(
+        "{name} let this computer in. The network has {count} devices, and this computer connects to all of them by itself."
+    );
+    vec![
+        heading(2, "This computer is in the network".into(), about, theme).into_any_element(),
+        choices.into_any_element(),
+    ]
 }
 
 fn permissions(key: Key, name: &str, device: Option<&Device>, theme: &Theme) -> Vec<AnyElement> {
@@ -628,7 +755,8 @@ fn actions(step: &Step, theme: &Theme) -> Div {
                 primary("pairing-allow", format!("{} allow", icons::CHECK), theme)
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, _| uplink.allow())),
             ),
-        Step::Permissions { .. } => row.child(
+        Step::Joining { .. } => row.child(close(format!("{} close", icons::CLOSE))),
+        Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. } => row.child(
             primary("pairing-done", format!("{} done", icons::CHECK), theme)
                 .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.close_dialog(cx))),
         ),
@@ -654,6 +782,9 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<Any
         Step::Asked { name, sas, .. } => asked(name, sas, &theme),
         Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme),
         Step::Permissions { key, name } => permissions(*key, name, uplink.device(key), &theme),
+        Step::Role { name, os, role, .. } => role_steps(name, os, *role, &theme),
+        Step::Joining { name } => joining(name, &theme),
+        Step::Joined { name, role } => joined(name, *role, uplink, &theme),
     };
     if let Some(error) = &dialog.error {
         body.push(div().text_color(theme.red).child(error.clone()).into_any_element());

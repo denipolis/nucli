@@ -43,7 +43,7 @@ pub fn launch(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    if remote(view, cx) {
+    if away(view, project, cx) {
         let agent = match &launcher {
             Launcher::Agent(_) | Launcher::Task { .. } | Launcher::Resume(_) => Some(true),
             Launcher::Shell(_) | Launcher::Terminal => Some(false),
@@ -132,6 +132,10 @@ fn remote(view: &WorkspaceView, cx: &App) -> bool {
     view.state(cx).is_some_and(|state| state.host.is_some())
 }
 
+pub fn away(view: &WorkspaceView, project: &Path, cx: &App) -> bool {
+    crate::uplink::remote_actions::is_away(view, project, cx)
+}
+
 pub fn toggle_keep_awake(view: &WorkspaceView, cx: &mut App) {
     if remote(view, cx) {
         crate::uplink::remote_actions::toggle_keep_awake(&view.workspace, cx);
@@ -142,7 +146,7 @@ pub fn toggle_keep_awake(view: &WorkspaceView, cx: &mut App) {
 
 pub fn open_launch(view: &mut WorkspaceView, kind: Launch, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let target = current_target(view, cx);
-    if remote(view, cx) {
+    if away(view, &target, cx) {
         crate::uplink::remote_actions::launch_first(view, &target, kind == Launch::Agent, window, cx);
         return;
     }
@@ -158,7 +162,7 @@ pub fn open_launch(view: &mut WorkspaceView, kind: Launch, window: &mut Window, 
 
 pub fn choose_launch(view: &mut WorkspaceView, kind: Launch, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let target = current_target(view, cx);
-    if remote(view, cx) {
+    if away(view, &target, cx) {
         crate::uplink::remote_actions::launch(view, &target, Some(kind == Launch::Agent), window, cx);
         return;
     }
@@ -166,7 +170,7 @@ pub fn choose_launch(view: &mut WorkspaceView, kind: Launch, window: &mut Window
 }
 
 pub fn picker(view: &mut WorkspaceView, project: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if remote(view, cx) {
+    if away(view, project, cx) {
         crate::uplink::remote_actions::launch(view, project, None, window, cx);
         return;
     }
@@ -387,7 +391,7 @@ pub fn show_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, 
 }
 
 pub fn new_terminal_in(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if remote(view, cx) {
+    if away(view, path, cx) {
         crate::uplink::remote_actions::new_terminal(view, path, cx);
         return;
     }
@@ -529,6 +533,11 @@ pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window,
     if project.is_scratch() {
         return;
     }
+    if project.away().is_some() {
+        remove_project(&view.workspace.clone(), path, cx);
+        view.focus_current(window, cx);
+        return;
+    }
     let agents = project.tabs.iter().any(|id| running_agent(view, id, cx));
     let tabs = || project.tabs.iter().chain(&project.terminals);
     let running = tabs().any(|id| stopped_by_closing(view, id, cx).is_some());
@@ -624,7 +633,9 @@ fn finish_rename(view: &mut WorkspaceView, apply: bool, window: &mut Window, cx:
 }
 
 pub fn rename(workspace: &str, target: &Rename, text: &str, cx: &mut App) {
-    if store::store(cx).read(cx).workspace(workspace).is_some_and(|state| state.host.is_some()) {
+    let mirrored = matches!(target, Rename::Tab(id) if crate::uplink::is_mirror(id));
+    let remote = store::store(cx).read(cx).workspace(workspace).is_some_and(|state| state.host.is_some());
+    if remote || mirrored {
         crate::uplink::remote_actions::rename(workspace, target, text, cx);
         return;
     }
@@ -634,8 +645,8 @@ pub fn rename(workspace: &str, target: &Rename, text: &str, cx: &mut App) {
         match target {
             Rename::Project(path) => {
                 if let Some(project) = store.workspace_mut(workspace).and_then(|state| state.project_mut(path)) {
-                    let folder = project.path.file_name().map(|name| name.to_string_lossy().into_owned());
-                    project.name = name.filter(|name| Some(name) != folder.as_ref());
+                    let folder = store::Project::new(project.path.clone()).display_name();
+                    project.name = name.filter(|name| *name != folder);
                 }
             }
             Rename::Tab(id) => {
@@ -662,6 +673,11 @@ pub fn move_tab(
     cx: &mut Context<WorkspaceView>,
 ) {
     if remote(view, cx) {
+        return;
+    }
+    let from = view.state(cx).and_then(|state| state.project_of(id)).map(|project| project.path.clone());
+    let own = from.as_deref() == Some(project);
+    if !own && (crate::uplink::is_mirror(id) || crate::uplink::place::is_away(project)) {
         return;
     }
     let workspace = view.workspace.clone();
@@ -834,6 +850,9 @@ pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
         return items;
     }
     items.push(menu::command("Open Project…", "open_project", cx));
+    if crate::uplink::computers::reachable(cx) {
+        items.push(menu::command("Open Project on Another Computer…", "open_project_elsewhere", cx));
+    }
     items.push(menu::command("Nucleus", "toggle_nucleus", cx));
     items.push(menu::command("New Workspace…", "new_workspace", cx));
     items.push(menu::command("Rename Workspace…", "rename_workspace", cx));
@@ -901,18 +920,31 @@ pub fn set_tab_notifications(id: &str, on: impl Into<Option<bool>>, cx: &mut App
 }
 
 pub fn add_menu(cx: &App) -> Vec<Item> {
-    vec![
+    let mut items = vec![
         menu::command("New Shell", "new_shell", cx),
         menu::command("New Agent", "new_agent", cx),
         menu::command("New Tab…", "new_tab_picker", cx),
         menu::command("New Tab Without Project…", "new_tab_without_project", cx),
         menu::command("New Terminal", "new_terminal", cx),
         menu::command("Open Project…", "open_project", cx),
-    ]
+    ];
+    if crate::uplink::computers::reachable(cx) {
+        items.push(menu::command("Open Project on Another Computer…", "open_project_elsewhere", cx));
+    }
+    items
+}
+
+pub fn color_project(workspace: &str, path: &Path, color: Option<crate::theme::ItemColor>, cx: &mut App) {
+    store::store(cx).update(cx, |store, cx| {
+        if let Some(project) = store.workspace_mut(workspace).and_then(|state| state.project_mut(path)) {
+            project.color = color;
+        }
+        store.changed(cx);
+    });
 }
 
 pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
-    if remote(view, cx) {
+    if away(view, path, cx) {
         return crate::uplink::remote_actions::project_menu(view, path, cx);
     }
     let project = view.state(cx).and_then(|state| state.project(path)).cloned().unwrap_or_default();
@@ -937,17 +969,7 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
         let target = target.clone();
         items.push(Item::Colors {
             current: project.color,
-            run: Rc::new(move |color, view, _, cx| {
-                let workspace = view.workspace.clone();
-                let target = target.clone();
-                store::store(cx).update(cx, |store, cx| {
-                    if let Some(project) = store.workspace_mut(&workspace).and_then(|state| state.project_mut(&target))
-                    {
-                        project.color = color;
-                    }
-                    store.changed(cx);
-                });
-            }),
+            run: Rc::new(move |color, view, _, cx| color_project(&view.workspace.clone(), &target, color, cx)),
         });
     }
     items.push(Item::Header("move to workspace".into()));
@@ -1088,7 +1110,7 @@ pub fn terminal_menu(view: &WorkspaceView, id: &str, target: Option<Target>, cx:
         Some(Target::File(path, line)) => {
             items.push(menu::copy("Copy Path", path.to_string_lossy()));
             let reveal = path.clone();
-            if !remote(view, cx) {
+            if !view.selected_session(cx).is_some_and(|session| session.read(cx).remote.is_some()) {
                 items.push(menu::action(reveal_label(), move |_, _, cx| cx.reveal_path(&reveal)));
             }
             items.push(menu::action("Open File", move |view, window, cx| view.open_path(&path, line, window, cx)));
@@ -1632,6 +1654,11 @@ fn workspace_tools(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -
                 open_folder(view, path, window, cx);
             })
         }))
+        .on_action(cx.listener(|view, _: &crate::commands::OpenProjectElsewhere, window, cx| {
+            if !remote(view, cx) {
+                crate::uplink::computers::choose(view, window, cx);
+            }
+        }))
         .on_action(cx.listener(|view, _: &SelectLanguage, window, cx| crate::palettes::languages(view, window, cx)))
         .on_action(cx.listener(|view, _: &crate::commands::GoBack, window, cx| {
             crate::file_view::go_back(view, false, window, cx)
@@ -1692,7 +1719,7 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
         }
     }))
     .on_action(cx.listener(|view, _: &ProjectSettings, window, cx| {
-        if let Some(path) = view.current_project_path(cx).filter(|_| !remote(view, cx)) {
+        if let Some(path) = view.current_project_path(cx).filter(|path| !away(view, path, cx)) {
             crate::settings_view::git::show_project(view, &path, window, cx);
         }
     }))

@@ -51,7 +51,7 @@ impl Home {
                     .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.cancel(cx)))),
             );
         } else if let Some(note) = link.note.clone() {
-            let color = if note.starts_with("Paired") { theme.green } else { theme.red };
+            let color = if note.starts_with("Paired") || note.starts_with("Joined") { theme.green } else { theme.red };
             status = status.child(div().text_color(color).child(note));
         }
         status.into_any_element()

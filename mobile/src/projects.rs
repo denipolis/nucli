@@ -124,6 +124,11 @@ impl Home {
     ) -> AnyElement {
         let tabs: Vec<&RemoteTab> = catalog.tabs.iter().filter(|tab| tab.project == project.path).collect();
         let (detail, state) = self.summary(&tabs, theme);
+        let detail = match (&project.computer, project.offline) {
+            (Some(computer), true) => format!("{computer}, offline"),
+            (Some(computer), false) => format!("{computer} · {detail}"),
+            (None, _) => detail.to_string(),
+        };
         let (path, held) = (project.path.clone(), project.path.clone());
         let color = project.color.map_or(theme.accent, |color| color.color(theme.dark));
         let id = SharedString::from(format!("project:{}", project.path));

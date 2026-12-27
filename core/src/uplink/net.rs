@@ -34,7 +34,7 @@ pub enum NetEvent {
     Chunk(u64, u64, Vec<u8>),
     Closed(u64),
     DialFailed(Key, String),
-    Paired { key: Key, hello: Hello, address: Option<String>, access: Access },
+    Paired { key: Key, hello: Hello, address: Option<String>, access: Access, invites: bool },
     PairingFailed { attempts: u32, ended: bool },
     Approve { key: Key, hello: Hello, sas: String, answer: std::sync::mpsc::Sender<Option<Access>> },
     Declined { key: Key, name: String },
@@ -582,7 +582,7 @@ fn host_pairing(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
     }
     *pairing = None;
     drop(pairing);
-    settle(verdict, key, hello, writer, address, shared);
+    settle(verdict, key, hello, writer, address, true, shared);
 }
 
 fn host_request(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, shared: &Arc<Shared>) {
@@ -594,7 +594,7 @@ fn host_request(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
     let Ok((key, hello, reader, writer)) = exchange_hello(channel, &shared.hello()) else { return };
     drop(watchdog);
     if let Some(verdict) = ask(key, &hello, sas, reader, shared) {
-        settle(verdict, key, hello, writer, address, shared);
+        settle(verdict, key, hello, writer, address, false, shared);
     }
 }
 
@@ -620,12 +620,13 @@ fn settle(
     hello: Hello,
     mut writer: wire::Writer,
     address: SocketAddr,
+    invites: bool,
     shared: &Shared,
 ) {
     match verdict {
         Some(access) if writer.write(&protocol::message(&Message::Approved)).is_ok() => {
             let address = (hello.port > 0).then(|| SocketAddr::new(address.ip(), hello.port).to_string());
-            shared.post(NetEvent::Paired { key, hello, address, access });
+            shared.post(NetEvent::Paired { key, hello, address, access, invites });
         }
         _ => shared.post(NetEvent::Declined { key, name: hello.name }),
     }
@@ -752,7 +753,7 @@ pub fn join(
         match result {
             Ok((key, hello, socket)) => {
                 let address = Some(SocketAddr::new(socket.ip(), hello.port.max(1)).to_string());
-                shared.post(NetEvent::Paired { key, hello, address, access });
+                shared.post(NetEvent::Paired { key, hello, address, access, invites: code.is_none() });
             }
             Err(error) => shared.post(NetEvent::JoinFailed(error.to_string())),
         }

@@ -47,6 +47,8 @@ fn resolve(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
 }
 
 pub(crate) fn relative_media(project: &str, path: &str) -> Option<String> {
+    let (project, path) =
+        (&crate::uplink::place::plain(Path::new(project)), &crate::uplink::place::plain(Path::new(path)));
     if project.is_empty() || path.contains("://") || path.starts_with("//") || path.starts_with('\\') {
         return None;
     }
@@ -171,7 +173,10 @@ pub(crate) fn there(session: &crate::session::Session, index: usize, path: &str,
         return Ok(path.clone());
     }
     match &session.remote {
-        Some(remote) if files::outside(path) => files::source(&remote.key, path, cx).map(|_| PathBuf::from(path)),
+        Some(remote) if files::outside(path) => {
+            let path = remote.scoped(path);
+            files::source(&remote.key, &path, cx).map(|_| PathBuf::from(path))
+        }
         _ => Err("Media unavailable in the paired project.".into()),
     }
 }

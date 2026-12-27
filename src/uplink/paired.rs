@@ -155,7 +155,7 @@ impl Pair {
             cx.set_global(settings);
             store::init(cx);
             crate::ui::refresh_theme(cx);
-            let uplink = cx.new(|_| Uplink::new(shared, Vec::new(), folder.join("uplink.json")));
+            let uplink = cx.new(|_| Uplink::new(shared, Vec::new(), None, folder.join("uplink.json")));
             cx.set_global(UplinkHandle(uplink.clone()));
             uplink
         });

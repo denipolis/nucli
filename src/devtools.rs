@@ -49,6 +49,33 @@ fn uplink(line: &str, cx: &mut App) {
                 uplink.set_access(&key, access, cx);
             }
         }
+        "role" => {
+            let (role, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            let Ok(role) = serde_json::from_value::<crate::uplink::network::Role>(role.into()) else { return eprintln!("ROLE unknown") };
+            let key = match name {
+                "" => return uplink.choose(role, cx),
+                "me" => uplink.me().to_string(),
+                name => uplink.devices.iter().find(|device| device.name == name).map(|device| device.key.clone()).unwrap_or_default(),
+            };
+            let set = uplink.set_role(&key, role, cx);
+            eprintln!("ROLE {set:?}");
+        }
+        "remove" => {
+            if let Some(key) = uplink.devices.iter().find(|device| device.name == rest).and_then(|device| device.public()) {
+                uplink.remove_member(&key, cx);
+            }
+        }
+        "leave" => uplink.leave(cx),
+        "invite" => uplink.invite_all(cx),
+        "here" => {
+            let (name, path) = rest.split_once(' ').unwrap_or((rest, ""));
+            let Some(key) = uplink.devices.iter().find(|device| device.name == name).and_then(|device| device.public()) else { return };
+            let path = path.to_string();
+            cx.defer(move |cx| {
+                let Some(handle) = target(cx) else { return };
+                let _ = handle.update(cx, |view, _, cx| crate::uplink::remote_actions::add_here(view, key, path, cx));
+            });
+        }
         "workspace" => {
             let hosts = |link: &crate::uplink::Link| {
                 link.catalog.as_ref().is_some_and(|catalog| catalog.workspaces.iter().any(|item| item.name == rest))
@@ -88,6 +115,9 @@ fn uplink(line: &str, cx: &mut App) {
                 .values()
                 .map(|link| format!("{}={}tabs", link.hello.name, link.catalog.as_ref().map_or(0, |catalog| catalog.tabs.len())))
                 .collect();
+            let network: Vec<String> =
+                uplink.network.iter().flat_map(|network| network.members()).map(|member| format!("{}:{:?}", member.name, member.role)).collect();
+            eprintln!("NETWORK {:?} {network:?}", uplink.network.as_ref().map(|network| network.id()[..8].to_string()));
             let nearby: Vec<String> = uplink.nearby.iter().map(|nearby| format!("{}{:?}", nearby.name, nearby.addresses)).collect();
             eprintln!(
                 "UPLINK pairing={pairing} dialog={:?} note={:?} error={:?} devices={devices:?} links={links:?} nearby={nearby:?} mirrors={}",

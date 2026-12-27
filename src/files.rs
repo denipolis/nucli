@@ -284,8 +284,7 @@ impl FilesPanel {
     fn drop(&mut self, sources: Vec<PathBuf>, folder: String, cut: bool, cx: &mut Context<Self>) {
         let root = self.root.clone();
         if self.remote {
-            if let Some(key) = crate::uplink::remote_actions::host(&self.workspace, cx) {
-                let project = root.to_string_lossy().into_owned();
+            if let Some((key, project)) = crate::uplink::remote_actions::owner(&self.workspace, &root, cx) {
                 crate::uplink::files::upload(key, &project, &folder, sources, &self.workspace, cx);
             }
             return;
@@ -328,7 +327,7 @@ impl FilesPanel {
 }
 
 fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx: &App) -> Vec<crate::menu::Item> {
-    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+    if crate::uplink::remote_actions::is_away(view, root, cx) {
         crate::uplink::remote_actions::file_menu(view, root, path, is_dir, cx)
     } else {
         crate::file_ops::menu(root, path, is_dir, view, cx)
@@ -480,20 +479,25 @@ fn open_outside(folder: &Path, cx: &App) {
 
 pub fn open(view: &mut WorkspaceView, folder: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
-    let local = state.host.is_none();
-    let owner = state
-        .projects
-        .iter()
-        .filter(|project| !project.is_scratch() && folder.starts_with(&project.path))
-        .max_by_key(|project| project.path.as_os_str().len())
-        .map(|project| project.path.clone());
-    let Some(root) = owner else {
-        if local {
+    let away = crate::uplink::remote_actions::owner(&view.workspace, folder, cx);
+    let owner = match &away {
+        Some((key, raw)) => crate::uplink::files::within(&state.projects, &crate::uplink::place::path(key, raw)),
+        None => state
+            .projects
+            .iter()
+            .filter(|project| !project.is_scratch() && folder.starts_with(&project.path))
+            .max_by_key(|project| project.path.as_os_str().len())
+            .map(|project| {
+                let relative = folder.strip_prefix(&project.path).unwrap_or(folder);
+                (project.path.clone(), relative.to_string_lossy().replace('\\', "/"))
+            }),
+    };
+    let Some((root, relative)) = owner else {
+        if away.is_none() {
             open_outside(folder, cx);
         }
         return;
     };
-    let relative = folder.strip_prefix(&root).unwrap_or(folder).to_string_lossy().replace('\\', "/");
     if crate::nucleus::shown(view, cx) {
         let tab = crate::nucleus_tabs::Tab::View(crate::persist::View::Files, root.clone());
         crate::nucleus::select_tab(view, tab, window, cx);

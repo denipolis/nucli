@@ -12,6 +12,7 @@ use nucli_core::terminal::Feed;
 use nucli_core::uplink::devices::{self, Access, Device};
 use nucli_core::uplink::invite;
 use nucli_core::uplink::net::{self, Connection, Nearby, NetEvent, Outbox, Routes, Shared};
+use nucli_core::uplink::network::{Network, Signer};
 use nucli_core::uplink::protocol::{Catalog, Hello, Message, Request, Response, Stop};
 use nucli_core::uplink::transfer::Piece;
 use nucli_core::uplink::wire::{self, Key};
@@ -52,7 +53,11 @@ struct Dialing {
 
 pub struct Link {
     pub posts: Vec<Post>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) signer: Signer,
+    pub network: Option<Network>,
+    pub(crate) joins: Option<Key>,
+    pub(crate) invited: Option<(Key, String)>,
     path: PathBuf,
     pub devices: Vec<Device>,
     pub online: HashMap<Key, Online>,
@@ -81,15 +86,17 @@ pub struct Link {
 
 pub fn start(name: String, cx: &mut App) -> Entity<Link> {
     let path = crate::prefs::dir().join("uplink.json");
-    let (identity, devices) = devices::load(&path);
+    let (identity, devices, network) = devices::load(&path);
+    let signer = Signer::new(&identity);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let hello = Hello {
         name,
-        os: std::env::consts::OS.into(),
+        os: crate::network::OS.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         port: 0,
         protocol: nucli_core::uplink::protocol::PROTOCOL,
         fast_heartbeat: true,
+        ..Default::default()
     };
     let shared = Shared::new(identity, hello, events);
     let kept = devices.iter().filter_map(|device| device.public()).filter_map(|key| Some((key, Kept::load(&key)?)));
@@ -97,6 +104,10 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
     let browser = crate::nearby::start(&shared);
     let link = cx.new(|_| Link {
         shared,
+        signer,
+        network,
+        joins: None,
+        invited: None,
         path,
         devices,
         online: HashMap::new(),
@@ -122,6 +133,11 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         sinks: HashMap::new(),
         stops: HashMap::new(),
         posts: Vec::new(),
+    });
+    link.update(cx, |link, _| {
+        if let Ok(mut hello) = link.shared.hello.lock() {
+            link.describe(&mut hello);
+        }
     });
     let handling = link.clone();
     cx.spawn(async move |cx| {
@@ -161,6 +177,10 @@ impl Link {
 
     fn device_mut(&mut self, key: &Key) -> Option<&mut Device> {
         self.devices.iter_mut().find(|device| device.public().as_ref() == Some(key))
+    }
+
+    pub fn me(&self) -> &str {
+        &self.signer.key
     }
 
     pub fn device_error(&self, key: &Key) -> Option<&str> {
@@ -230,7 +250,7 @@ impl Link {
     }
 
     pub fn catalogs(&self) -> impl Iterator<Item = (Key, &Arc<Catalog>)> {
-        let keys = self.devices.iter().filter_map(|device| device.public());
+        let keys = self.computers().filter_map(|device| device.public());
         keys.filter_map(|key| Some((key, self.catalog(&key)?)))
     }
 
@@ -431,13 +451,32 @@ impl Link {
             self.drop_asks(*key);
         }
         self.devices.retain(|device| device.public().as_ref() != Some(key));
+        self.drop_state(key);
+        self.save();
+        cx.notify();
+    }
+
+    pub(crate) fn drop_computer(&mut self, key: &Key, cx: &App) {
+        if let Some(online) = self.online.remove(key) {
+            self.drop_asks(*key);
+            let outbox = online.outbox;
+            let closing = cx.background_executor().timer(Duration::from_millis(500));
+            cx.background_executor()
+                .spawn(async move {
+                    closing.await;
+                    outbox.close();
+                })
+                .detach();
+        }
+        self.drop_state(key);
+    }
+
+    fn drop_state(&mut self, key: &Key) {
         self.dialing.remove(key);
         self.watched.retain(|(watched, _), _| watched != key);
         self.chats.retain(|(watched, _), _| watched != key);
         self.chatting.retain(|(watched, _)| watched != key);
         self.drop_kept(key);
-        self.save();
-        cx.notify();
     }
 
     pub fn set_manual(&mut self, key: &Key, text: &str, cx: &mut Context<Self>) {
@@ -613,7 +652,7 @@ impl Link {
         }
     }
 
-    fn dial(&mut self) {
+    pub(crate) fn dial(&mut self) {
         let now = Instant::now();
         for device in self.devices.iter().filter(|device| !device.blocked) {
             let Some(key) = device.public() else { continue };
@@ -629,7 +668,7 @@ impl Link {
             addresses.extend(device.addresses.iter().cloned());
             let mut seen = std::collections::HashSet::new();
             addresses.retain(|address| seen.insert(address.clone()));
-            if addresses.is_empty() {
+            if addresses.is_empty() && !nucli_core::uplink::network::phone(&device.os) {
                 dialing.error.get_or_insert_with(|| "No address of this computer is known.".into());
             }
             if self.shared.is_dialing(&key) || dialing.next > now || addresses.is_empty() {
@@ -641,7 +680,7 @@ impl Link {
 
     fn handle(&mut self, event: NetEvent, cx: &mut Context<Self>) {
         match event {
-            NetEvent::Connected(connection) => self.connected(connection),
+            NetEvent::Connected(connection) => self.connected(connection, cx),
             NetEvent::Message(conn, message) => self.message(conn, message, cx),
             NetEvent::Closed(conn) => {
                 let closed: Vec<Key> =
@@ -660,7 +699,9 @@ impl Link {
                     dialing.error = Some(error);
                 }
             }
-            NetEvent::Paired { key, hello, address, access } => self.paired(key, hello, address, access),
+            NetEvent::Paired { key, hello, address, access, invites } => {
+                self.paired(key, hello, address, access, invites, cx)
+            }
             NetEvent::JoinFailed(reason) => {
                 if !self.joining {
                     return;
@@ -704,7 +745,7 @@ impl Link {
         cx.notify();
     }
 
-    fn connected(&mut self, connection: Connection) {
+    fn connected(&mut self, connection: Connection, cx: &App) {
         if connection.outbox.is_closed() {
             return;
         }
@@ -750,6 +791,8 @@ impl Link {
             self.drop_asks(key);
         }
         self.save();
+        self.welcome(key, cx);
+        self.tell(None);
     }
 
     fn message(&mut self, conn: u64, message: Message, cx: &App) {
@@ -801,6 +844,7 @@ impl Link {
                     self.opened = Some((key, tab));
                 }
             }
+            Message::Network(gossip) => self.hear(key, gossip, cx),
             Message::Hello(hello) => {
                 if let Some(device) = self.devices.iter_mut().find(|device| device.public().as_ref() == Some(&key)) {
                     device.name = hello.name.chars().take(64).collect();
@@ -840,8 +884,18 @@ impl Link {
         }
     }
 
-    fn paired(&mut self, key: Key, hello: Hello, address: Option<String>, access: Access) {
+    fn paired(&mut self, key: Key, hello: Hello, address: Option<String>, access: Access, invites: bool, cx: &App) {
         let name: String = hello.name.chars().take(64).collect();
+        let access = match self.enter(key, &hello, invites) {
+            Ok(Access::None) => Access::None,
+            Ok(_) => access,
+            Err(reason) => {
+                self.joining = false;
+                self.check = None;
+                self.note = Some(reason);
+                return;
+            }
+        };
         self.devices.retain(|device| device.public().as_ref() != Some(&key));
         let mut device = Device {
             key: wire::encode_key(&key),
@@ -862,11 +916,14 @@ impl Link {
         self.paired = Some(key);
         self.dialing.remove(&key);
         self.save();
+        if self.online.contains_key(&key) {
+            self.welcome(key, cx);
+        }
         self.dial();
     }
 
-    fn save(&self) {
-        devices::save(&self.path, &self.shared.identity, &self.devices);
+    pub(crate) fn save(&self) {
+        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref());
     }
 }
 

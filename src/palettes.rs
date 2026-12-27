@@ -106,7 +106,7 @@ fn load_files(
             if cache.read(cx).files.get(&key).is_some_and(|known| **known == files) {
                 return;
             }
-            let local = cache.read(cx).workspace(&key.0).is_some_and(|workspace| workspace.host.is_none());
+            let local = crate::uplink::remote_actions::owner(&key.0, &key.1, cx).is_none();
             let files = std::rc::Rc::new(files);
             cache.update(cx, |store, _| store.files.insert(key, files.clone()));
             palette.update(cx, |palette, cx| {
@@ -128,7 +128,8 @@ pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Wi
         .filter(|project| !project.is_scratch())
         .cloned();
     let workspace = view.workspace.clone();
-    let local = view.state(cx).is_some_and(|state| state.host.is_none());
+    let target = view.current_project_path(cx).unwrap_or_default();
+    let local = !crate::actions::away(view, &target, cx);
     if let Some(project) = &project {
         let cached = view.store(cx).files.get(&(workspace.clone(), project.path.clone())).cloned();
         let files = cached.as_deref().map_or(&[][..], Vec::as_slice);
@@ -137,7 +138,6 @@ pub fn command_palette(view: &mut WorkspaceView, commands: bool, window: &mut Wi
     let placeholder = "search files, tabs, projects, commands…  > commands only";
     let palette = cx.new(|cx| Palette::new("palette", placeholder, items, 0, cx).everything(commands, cx));
     if !local {
-        let target = view.current_project_path(cx).unwrap_or_default();
         crate::uplink::remote_actions::refresh_palette(view, palette.clone(), target, cx);
     }
     if let Some(project) = project {
@@ -209,7 +209,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
         );
     }
     let target = view.current_project_path(cx).unwrap_or_default();
-    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+    if crate::actions::away(view, &target, cx) {
         items.extend(crate::uplink::remote_actions::palette_items(view, &target, cx));
         items.extend(commands(&theme, cx));
         items.extend(setting_items(view, &theme, cx));
@@ -409,7 +409,7 @@ pub fn languages(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context
 }
 
 pub fn branches(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+    if crate::actions::away(view, &view.current_project_path(cx).unwrap_or_default(), cx) {
         crate::uplink::remote_actions::branches(view, window, cx);
         return;
     }
