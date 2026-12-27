@@ -276,23 +276,27 @@ fn without_git(folder: &Path) -> Result<(), String> {
     if !folder.symlink_metadata().map_err(failed)?.is_dir() {
         return Err("The folder of this work is damaged.".into());
     }
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(folder).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if of_git(&name) {
-            match entry.file_type().map_err(failed)?.is_dir() {
-                true => std::fs::remove_dir_all(entry.path()).map_err(failed)?,
-                false => std::fs::remove_file(entry.path()).map_err(failed)?,
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&folder).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            match (of_git(&name), entry.file_type().map_err(failed)?.is_dir()) {
+                (true, true) => std::fs::remove_dir_all(entry.path()).map_err(failed)?,
+                (true, false) => std::fs::remove_file(entry.path()).map_err(failed)?,
+                (false, true) => folders.push(entry.path()),
+                (false, false) => {}
             }
+            names.push(name);
         }
-        names.push(name);
+        let has = |name: &str| names.iter().any(|known| known == name);
+        if has("head") && (has("commondir") || has("objects") && has("refs")) {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return Err(format!("{name} is the inside of a git repository, so this folder does not move."));
+        }
     }
-    let has = |name: &str| names.iter().any(|known| known == name);
-    match has("head") && (has("commondir") || has("objects") && has("refs")) {
-        true => Err("This folder is the inside of a git repository, so it does not move.".into()),
-        false => Ok(()),
-    }
+    Ok(())
 }
 
 fn commit(text: &str) -> bool {
@@ -659,13 +663,24 @@ mod tests {
             let manifest = Manifest { name: "notes".into(), ..Default::default() };
             Package { folder: stage, manifest }.settle(&place.at("here"))
         };
-        for files in [&[".git"][..], &[".git/config"], &[".GIT/config"], &[".git", "other/HEAD", "other/config"]] {
+        for files in [
+            &[".git"][..],
+            &[".git/config"],
+            &[".GIT/config"],
+            &[".git", "other/HEAD", "other/config"],
+            &["sub/.git/config", "sub/deep/.git", "sub/deep/.Git /config"],
+        ] {
             let there = brought(files).unwrap();
             assert_eq!(read(&there, "plan.md").as_deref(), Some("gitdir: ./other\n"));
-            let left = std::fs::read_dir(&there).unwrap().flatten().map(|entry| entry.file_name());
-            assert!(!left.into_iter().any(|name| name.eq_ignore_ascii_case(".git")), "{files:?}");
+            for file in files.iter().filter(|file| file.to_ascii_lowercase().contains(".git")) {
+                assert!(!there.join(file).exists(), "{file}");
+            }
         }
-        for files in [&["HEAD", "objects/a", "refs/a", "config"][..], &["HEAD", "commondir", "config"]] {
+        for files in [
+            &["HEAD", "objects/a", "refs/a", "config"][..],
+            &["HEAD", "commondir", "config"],
+            &["sub/deep/HEAD", "sub/deep/objects/a", "sub/deep/refs/a", "sub/deep/config"],
+        ] {
             assert!(brought(files).is_err(), "{files:?}");
         }
         assert!(brought(&["HEAD", "refs.md"]).is_ok());
