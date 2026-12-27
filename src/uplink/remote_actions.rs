@@ -326,6 +326,12 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
                 tab_action(&view.workspace.clone(), &moved, TabAction::MoveOut, cx)
             }));
         }
+        if super::computers::hands_over(view, id, cx) {
+            let moved = id.to_string();
+            items.push(menu::action("Hand Over to Another Computer…", move |view, window, cx| {
+                super::computers::hand_over(view, &moved, window, cx)
+            }));
+        }
         let closed = id.to_string();
         items.push(menu::action("Close Tab", move |view, window, cx| close_tab(view, &closed, window, cx)));
         items.push(Item::Separator);

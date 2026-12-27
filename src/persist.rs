@@ -122,8 +122,8 @@ pub struct SavedTab {
     pub notifications: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub guest: Option<crate::connections::End>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::posts::readable")]
+    pub guest: Option<crate::posts::End>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,8 +292,6 @@ pub struct Note {
     pub tab: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
     pub side: Side,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
@@ -366,11 +364,9 @@ pub struct StateFile {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_awake: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub connections: Vec<crate::connections::Connection>,
+    pub posts: Vec<crate::posts::Waiting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub letters: Vec<crate::connections::letters::Letter>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub talks: Vec<crate::connections::talks::Talk>,
+    pub led: Vec<crate::posts::Led>,
 }
 
 impl SavedTab {

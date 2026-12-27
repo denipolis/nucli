@@ -102,7 +102,7 @@ pub struct Session {
     pub nucleus: bool,
     pub idea_fork: bool,
     pub supervised: bool,
-    pub guest: Option<crate::connections::End>,
+    pub guest: Option<crate::posts::End>,
     pub launched_by: Option<String>,
     pub trusted: bool,
     pub task: Option<String>,

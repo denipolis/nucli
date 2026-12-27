@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::devices::Device;
-use super::protocol::{Catalog, RemoteTab};
+use super::protocol::{Catalog, RemoteTab, TabAction};
 use super::sidebar::{open_workspace, seen, status_glyph};
 use super::wire::Key;
 use super::{Uplink, place, remote_actions};
@@ -245,6 +245,56 @@ pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option
 
 pub fn reachable(cx: &App) -> bool {
     known(cx).iter().any(|(_, _, catalog)| catalog.as_ref().is_some_and(|catalog| catalog.control))
+}
+
+pub fn hands_over(view: &WorkspaceView, tab: &str, cx: &App) -> bool {
+    let session = view.store(cx).session(tab).map(|session| session.read(cx));
+    let project = view.state(cx).and_then(|state| state.project_of(tab));
+    session.is_some_and(|session| session.kind == Kind::Agent && session.subagent.is_none())
+        && project.is_some_and(|project| !project.is_scratch())
+        && reachable(cx)
+}
+
+pub fn hand_over(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let theme = ui::theme(cx);
+    let owner = view.store(cx).session(tab).and_then(|session| Some(session.read(cx).remote.as_ref()?.key));
+    let own = crate::settings::get(cx).uplink.device_name();
+    let here = owner.map(|_| (own, std::env::consts::OS.to_string(), "this computer".to_string(), true));
+    let there = known(cx).into_iter().filter(|(key, ..)| Some(*key) != owner).map(|(_, device, catalog)| {
+        let ready = catalog.is_some_and(|catalog| catalog.control);
+        let about = if ready { "online".to_string() } else { format!("offline, {}", seen(&device)) };
+        (device.name, device.os, about, ready)
+    });
+    let items = here
+        .into_iter()
+        .chain(there)
+        .map(|(name, os, about, ready)| {
+            let (tab, computer) = (tab.to_string(), crate::control::slug(&name));
+            palette::Item::new(name, move |view, _, cx| {
+                if ready {
+                    send_over(view, &tab, computer.clone(), cx);
+                }
+            })
+            .subtitle(about)
+            .glyph(icons::os(&os), ready.then_some(theme.accent))
+        })
+        .collect();
+    let palette = cx.new(|cx| Palette::new("hand over", "the task goes on at", items, 0, cx));
+    view.show_palette(palette, window, cx);
+}
+
+fn send_over(view: &WorkspaceView, tab: &str, computer: String, cx: &mut Context<WorkspaceView>) {
+    let workspace = view.workspace.clone();
+    if view.state(cx).is_some_and(|state| state.host.is_some()) {
+        return remote_actions::tab_action(&workspace, tab, TabAction::HandOver { computer }, cx);
+    }
+    let moved = crate::handover::by_user(tab, &computer, cx);
+    cx.spawn(async move |_, cx| {
+        if let Err(reason) = moved.await {
+            cx.update(|cx| crate::actions::alert(&workspace, "The task did not move", reason, cx));
+        }
+    })
+    .detach();
 }
 
 pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {

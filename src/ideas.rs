@@ -47,8 +47,6 @@ pub struct Idea {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub talk: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fork: Option<crate::idea_fork::Fork>,
     #[serde(skip)]
     pub check: Option<Check>,
@@ -662,7 +660,7 @@ pub fn log_message(
     text: &str,
     cx: &mut gpui::Context<store::Store>,
 ) {
-    let Some(workspace) = store.workspace_of(recipient).map(|state| state.id.clone()) else { return };
+    let Some(workspace) = store.home_workspace(recipient).map(|state| state.id.clone()) else { return };
     let to = match store.nucleus_of(recipient).is_some() {
         true => Actor::Nucleus,
         false => Actor::Tab(recipient.into()),
@@ -719,10 +717,8 @@ fn agent_message(idea: &str, entry: &Entry) -> Option<String> {
 
 fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mut App) {
     let store = store::store(cx);
-    if let Some(line) = agent_message(idea, entry)
-        && let Some(session) = tab.and_then(|tab| store.read(cx).session(tab)).cloned()
-    {
-        session.update(cx, |session, _| session.inbox.push(line));
+    if let Some((line, tab)) = agent_message(idea, entry).zip(tab) {
+        store.update(cx, |store, cx| store.push_line(tab, line, cx));
     }
     match &entry.event {
         Event::Question { id, text, options, about, .. } if matches!(entry.by, Actor::Tab(_)) => {

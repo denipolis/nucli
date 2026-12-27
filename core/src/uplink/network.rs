@@ -8,8 +8,9 @@ use super::devices::{Access, Device};
 use super::protocol::Hello;
 use super::wire::{self, Identity};
 
-const RECORDS: usize = 1024;
-const BODY: usize = 65536;
+const RECORDS: usize = 512;
+const BODY: usize = 8192;
+const KEEPS: usize = 48;
 const KNOWN_ADDRESSES: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
@@ -307,15 +308,19 @@ impl Network {
 
     fn by(&self, key: &str) -> Vec<String> {
         let authored = |record: &&Record| serde_json::from_str::<Body>(&record.body).is_ok_and(|body| body.by == key);
-        self.records.iter().filter(authored).map(|record| record.sign.clone()).collect()
+        self.records.iter().filter(authored).take(KEEPS).map(|record| record.sign.clone()).collect()
     }
 
     fn take(&mut self, record: Record) -> bool {
-        if self.seen.contains(&record.sign) || self.records.len() >= RECORDS || record.body.len() > BODY {
+        if self.seen.contains(&record.sign) || record.body.len() > BODY {
             return false;
         }
         let Ok(body) = serde_json::from_str::<Body>(&record.body) else { return false };
         if body.network != self.id || body.at > self.clock + RECORDS as u64 {
+            return false;
+        }
+        let throws_out = matches!(&body.change, Change::Remove { key, .. } if self.member(key).is_some());
+        if self.records.len() >= RECORDS && !throws_out {
             return false;
         }
         let founding = body.at == 0
@@ -621,6 +626,26 @@ mod tests {
         assert_eq!(hear(&mut again, &studio.key, thief.gossip(), true), Heard::Same);
         assert!(home.add(&macbook, member(&lost, "lost", Role::Watcher)));
         assert_eq!(names(&home), ["lost", "macbook", "studio"]);
+    }
+
+    #[test]
+    fn a_lost_controller_cannot_fill_the_list_to_stay_in() {
+        let (macbook, lost, studio) = (signer(), signer(), signer());
+        let mut home = Network::found(&macbook, "macbook", "macos");
+        home.add(&macbook, member(&lost, "lost", Role::Both));
+        home.add(&lost, member(&studio, "studio", Role::Both));
+        let mut thief = copy(&home);
+        while thief.add(&lost, member(&signer(), &"x".repeat(4000), Role::Both)) {}
+        home.merge(thief.gossip().records);
+        assert_eq!(home.records.len(), RECORDS);
+        assert!(!home.set_role(&macbook, &studio.key, Role::Watcher));
+        assert!(serde_json::to_string(&home.gossip()).unwrap().len() < 2 * RECORDS * BODY);
+        assert!(home.remove(&macbook, &lost.key));
+        assert!(home.member(&lost.key).is_none() && home.member(&studio.key).is_some());
+        assert!(home.records.len() <= KEEPS + 3);
+        assert!(!home.merge(thief.gossip().records));
+        assert!(thief.merge(home.gossip().records));
+        assert!(thief.member(&lost.key).is_none());
     }
 
     #[test]

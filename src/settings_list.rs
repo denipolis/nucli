@@ -565,6 +565,14 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new(Page::Uplink, "This computer", "uplink.share", "Share tabs", Control::Switch)
         .words("default remote")
         .scope(Scope::Beside),
+    Setting::new(Page::Uplink, "This computer", "uplink.agents", "Agents from other computers", Control::Switch)
+        .note("They start agents and run commands here")
+        .help("Off: agents of your other computers cannot work here. You still can.")
+        .words("remote nucleus run network"),
+    Setting::new(Page::Uplink, "This computer", "uplink.standby", "Keep copies of tasks", Control::Switch)
+        .note("Of agents on your other computers")
+        .help("A task goes on from its copy when its computer is off. At most 30 copies of 100 MB each.")
+        .words("backup standby move hand over offline network"),
     Setting::new(
         Page::Uplink,
         "This computer",

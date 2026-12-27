@@ -37,7 +37,7 @@ pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Op
 }
 
 pub fn source(key: &Key, path: &str, cx: &App) -> Result<(String, String), String> {
-    let catalog = super::remote_actions::catalog(key, cx).ok_or("The computer is offline.")?;
+    let catalog = super::remote_actions::catalog(key, cx).ok_or(super::OFFLINE)?;
     let protocol = super::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(key));
     reached(&catalog, protocol, path)
 }

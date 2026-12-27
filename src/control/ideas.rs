@@ -104,6 +104,7 @@ fn content(words: &str, rest: &[&str]) -> Result<(String, String), String> {
 
 fn full_idea(mut idea: Idea) -> Idea {
     idea.fork = None;
+    idea.tab = idea.tab.map(|tab| crate::uplink::plain_id(&tab).to_string());
     idea.fill_summaries();
     idea
 }
@@ -501,9 +502,6 @@ fn add(
         }
         ideas::assign(&mut nucleus.ideas, fresh, by)
     })?;
-    if let Some(talk) = super::talk::held(caller, cx).filter(|talk| talk.open) {
-        crate::connections::talks::attach(&workspace, &id, &talk, cx)?;
-    }
     if let Some(tab) = tab {
         tell_assigned(&id, &tab, cx);
     }
@@ -515,9 +513,16 @@ fn reserved(id: &str) -> String {
 }
 
 pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
-    if let Some(session) = store::store(cx).read(cx).session(tab).cloned() {
-        session.update(cx, |session, _| session.inbox.push(assigned_line(idea, session.chat.capable)));
-    }
+    let store = store::store(cx);
+    let capable = |session: &gpui::Entity<crate::session::Session>| session.read(cx).chat.capable;
+    let line = assigned_line(idea, store.read(cx).session(tab).is_none_or(capable));
+    store.update(cx, |store, cx| {
+        if let Some(home) = store.workspace_of(tab).filter(|_| crate::uplink::is_mirror(tab)) {
+            let home = home.id.clone();
+            store.lead(tab, &home, cx);
+        }
+        store.push_line(tab, line, cx);
+    });
 }
 
 pub(super) fn assigned_line(idea: &str, read: bool) -> String {
@@ -651,8 +656,8 @@ fn assign(
         Some(_) => started_by(caller, tab, cx)?,
     };
     let session = session.read(cx);
-    if session.kind != Kind::Agent || session.remote.is_some() {
-        return Err(format!("Tab {tab} is not an agent on this computer."));
+    if session.kind != Kind::Agent {
+        return Err(format!("Tab {tab} is not an agent."));
     }
     let tab = session.id.clone();
     let store = store::store(cx);

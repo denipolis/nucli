@@ -321,48 +321,23 @@ fn an_error_that_cut_a_turn_is_told_as_one() {
 }
 
 #[test]
-fn names_the_workspace_of_work_done_elsewhere() {
-    assert_eq!(
-        say("nucli new -w shed --direct --title 'Water the beds' go; nucli send 1a2b3c4d hi -w shed"),
-        "Started Water the beds in shed, Sent to Soil test in shed"
-    );
-    assert_eq!(say("nucli workspaces"), "Looked at the connected workspaces");
-    let row = |line: &str| told(&[report(line)]);
-    let act = report(
-        "[nucli] tab 5e6f in mill/shed (Fix the roof): Claude finished. See it with `nucli read 5e6f -w mill/shed`.",
-    );
-    assert_eq!((act.done.as_ref(), act.title.as_deref()), ("{} in mill/shed finished", Some("Fix the roof")));
-    assert_eq!(
-        row("[nucli] the user connected this workspace with Shed on mill: `nucli workspaces` lists them."),
-        "Connected with Shed on mill"
-    );
-    assert_eq!(
-        row("[nucli] the user disconnected Shed on mill: it is out of reach."),
-        "Disconnected from Shed on mill"
-    );
-    assert_eq!(row("[nucli] mill is online again. What was refused did not happen."), "mill is online again");
-}
-
-#[test]
-fn a_talk_names_the_other_workspace() {
+fn names_the_computer_of_work_done_elsewhere() {
     let said = |command: &str, output: &str| told(&read(command, output));
-    assert_eq!(said("nucli talk shed 'Is it dry?'", ""), "Asked shed");
     assert_eq!(
-        said("nucli talk shed --on a1 'Is it dry?'", "Asked Shed on mill in talk a1. The"),
-        "Asked Shed on mill"
+        said(
+            "nucli new -p mill/shed --title 'Water the beds' go",
+            "Started 5e6f7a8b (claude) in shed. It works on the idea 5e6f7a8b. It runs on mill."
+        ),
+        "Started 5e6f7a8b"
     );
-    assert_eq!(said("nucli reply a1 'Dry.'", "Answered Shed on mill in talk a1. Nothing"), "Answered Shed on mill");
-    let later =
-        said("nucli reply a1 --later 'An agent looks.'", "Told Shed on mill in talk a1 that it takes a while. Nucli");
-    assert_eq!(later, "Told Shed on mill that it takes a while");
-    let text = |command: &str| read(command, "").remove(0).text;
-    assert_eq!(text("nucli talk shed --on a1 'Is it dry?'").as_deref(), Some("Is it dry?"));
-    assert_eq!(text("nucli reply a1 --idea beds 'Dry.'").as_deref(), Some("Dry."));
-    assert_eq!(
-        told(&[report("[nucli] talk a1 from Shed on mill still waits for your answer: `nucli reply a1`.")]),
-        "Shed on mill still waits for an answer"
-    );
-    let refused = "Not done: landing a branch waits for your user, because the Nucleus of Shed on mill started this turn. Ask them.";
-    let why = names().why(&reason(refused).unwrap(), None);
-    assert_eq!(why, "landing a branch waits for your user, because the Nucleus of Shed on mill started this turn");
+    assert_eq!(say("nucli computers"), "Looked at the other computers");
+    assert_eq!(say("nucli tabs mill"), "Looked at running agents on mill");
+    assert_eq!(say("nucli run mill/shed 'ls -la'"), "Ran a command on mill/shed");
+    assert_eq!(read("nucli run mill 'ls -la'", "").remove(0).text.as_deref(), Some("ls -la"));
+    assert_eq!(say("nucli copy mill:/work/plan.md notes/"), "Copied plan.md");
+    assert_eq!(say("nucli move 1a2b3c4d mill"), "Moved Soil test to mill");
+    let act = report("[nucli] tab 5e6f on mill (Fix the roof): Claude finished. See it with `nucli read 5e6f`.");
+    assert_eq!((act.done.as_ref(), act.title.as_deref()), ("{} on mill finished", Some("Fix the roof")));
+    let back = told(&[report("[nucli] mill is online again. What was refused did not happen.")]);
+    assert_eq!(back, "mill is online again");
 }

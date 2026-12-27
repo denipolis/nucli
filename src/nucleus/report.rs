@@ -6,6 +6,7 @@ use crate::ideas::{Actor, Entry, Event, Idea, Recorded};
 use crate::messages::{Message, Role};
 use crate::session::Activity;
 use crate::store::Store;
+use crate::uplink::protocol::Turn;
 
 pub use crate::acts::{MARK, headlines};
 const QUOTE: &str = "> ";
@@ -28,11 +29,12 @@ pub struct Owed {
     earlier: Vec<String>,
     latest: Option<String>,
     pub kept: Option<String>,
+    pub turn: Option<Turn>,
 }
 
 impl Owed {
     pub fn new(text: String, now: Instant) -> Self {
-        Owed { text, since: now, background: false, earlier: Vec::new(), latest: None, kept: None }
+        Owed { text, since: now, background: false, earlier: Vec::new(), latest: None, kept: None, turn: None }
     }
 
     pub fn renew(&mut self, text: String, now: Instant) {
@@ -89,13 +91,6 @@ fn final_report(messages: &[Message]) -> Option<String> {
         .collect();
     texts.reverse();
     Some(texts.join("\n\n")).filter(|text| !text.is_empty())
-}
-
-struct Turn {
-    text: String,
-    summary: String,
-    start: u64,
-    tools: Vec<u64>,
 }
 
 fn seconds(message: &Message) -> u64 {
@@ -200,31 +195,40 @@ impl Store {
             return;
         }
         for (id, text, turn) in due {
-            if let Some(turn) = turn {
-                self.keep_result(&id, turn, cx);
+            let session = self.sessions.get(&id).cloned();
+            if let Some(session) = session.as_ref().filter(|session| session.read(cx).guest.is_some()) {
+                session.update(cx, |session, _| {
+                    if let Some(owed) = &mut session.owed {
+                        owed.turn = turn;
+                    }
+                });
+            } else if let Some((workspace, turn)) = self.workspace_of(&id).map(|state| state.id.clone()).zip(turn) {
+                let kept = self.keep_turn(&workspace, &id, turn, cx);
+                if let Some(session) = session {
+                    session.update(cx, |session, _| {
+                        if let Some(owed) = &mut session.owed {
+                            owed.kept = kept;
+                        }
+                    });
+                }
             }
             self.report(&id, &text, cx);
         }
     }
 
-    fn keep_result(&mut self, tab: &str, turn: Turn, cx: &mut Context<Self>) -> Option<()> {
-        let session = self.sessions.get(tab)?.clone();
-        let workspace = self.workspace_of(tab)?.id.clone();
-        let nucleus = &mut self.workspace_mut(&workspace)?.nucleus;
-        let idea = takes_result(&nucleus.ideas, tab, &turn, session.read(cx).kept)?;
+    pub fn keep_turn(&mut self, workspace: &str, tab: &str, turn: Turn, cx: &mut Context<Self>) -> Option<String> {
+        let session = self.sessions.get(tab).cloned();
+        let nucleus = &mut self.workspace_mut(workspace)?.nucleus;
+        let kept = session.as_ref().and_then(|session| session.read(cx).kept);
+        let idea = takes_result(&nucleus.ideas, tab, &turn, kept)?;
         let event = Event::Result { text: turn.text, summary: turn.summary };
         let recorded = crate::ideas::record(&mut nucleus.ideas, &idea, Actor::Tab(tab.into()), event).ok()?;
         crate::ideas::sync_notes(&mut nucleus.notes, &mut nucleus.ideas);
-        session.update(cx, |session, _| {
-            if let Recorded::New(entry) = recorded {
-                session.kept = Some(entry.at);
-            }
-            if let Some(owed) = &mut session.owed {
-                owed.kept = Some(idea);
-            }
-        });
+        if let (Some(session), Recorded::New(entry)) = (session, recorded) {
+            session.update(cx, |session, _| session.kept = Some(entry.at));
+        }
         self.changed(cx);
-        Some(())
+        Some(idea)
     }
 }
 

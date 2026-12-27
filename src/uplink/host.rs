@@ -7,13 +7,13 @@ use super::act;
 use super::net::Outbox;
 use super::protocol::{
     Action, LineKind, Message, RemoteChange, RemoteCommit, RemoteConversation, RemoteEntry, RemoteLine, Request,
-    Response,
+    Response, Step,
 };
 use super::wire::Key;
-use super::{Uplink, project_key};
+use super::{Uplink, mirror_id, project_key};
 use crate::backend::Query;
 use crate::git::{self, GitRef};
-use crate::{actions, history, settings, store};
+use crate::{actions, history, paths, settings, store};
 
 const FILE_LIMIT: usize = 1048576;
 const HISTORY_LIMIT: usize = 150;
@@ -311,30 +311,56 @@ fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
 }
 
 impl Uplink {
+    fn answer_later(
+        &mut self,
+        outbox: Outbox,
+        id: u64,
+        run: impl FnOnce(&mut App) -> crate::control::Answer + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let answer = cx.update(run);
+            let (tell, told) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || tell.send(answer()));
+            let answer = told.await.unwrap_or_else(|_| Err("Nucli did not answer.".into()));
+            let _ = this.update(cx, |uplink, cx| uplink.push_catalogs(true, cx));
+            let response = match answer {
+                Ok(text) => Response::Answer { value: text.into() },
+                Err(reason) => failed(reason),
+            };
+            outbox.send(&Message::Response { id, response });
+        })
+        .detach();
+    }
+
     pub(super) fn host_request(&mut self, key: Key, id: u64, request: Request, cx: &mut Context<Self>) {
         let Some(outbox) = self.links.get(&key).map(|link| link.outbox.clone()) else { return };
-        let Some(device) = self.device(&key).filter(|device| device.sees()) else { return };
-        let control = device.controls();
         let reply = move |outbox: &Outbox, response: Response| {
             outbox.send(&Message::Response { id, response });
         };
+        let request = match request {
+            Request::Post { id, post } => {
+                reply(&outbox, self.hear_post(key, id, post, cx));
+                return;
+            }
+            Request::Idea { tab, args } => {
+                self.answer_later(
+                    outbox,
+                    id,
+                    move |cx| crate::control::from_guest(&mirror_id(&key, &tab), &args, cx),
+                    cx,
+                );
+                return;
+            }
+            request => request,
+        };
+        let Some(device) = self.device(&key).filter(|device| device.sees()) else {
+            reply(&outbox, failed("This computer is not open to yours: its role in the network says so."));
+            return;
+        };
+        let control = device.controls();
         if let Request::SetKeepAwake { enabled } = request {
             reply(&outbox, set_keep_awake(control, enabled, |enabled| crate::awake::set(enabled, cx)));
-            return;
-        }
-        if let Request::Refused { workspace, by } = request {
-            let (computer, name) = (device.key.clone(), device.name.clone());
-            cx.defer(move |cx| crate::connections::refused(&workspace, &computer, &by, &name, cx));
-            reply(&outbox, Response::Done);
-            return;
-        }
-        if let Request::News { id: letter, workspace, from, news } = request {
-            let admitted = crate::connections::admits(&workspace, &device.key, &from, cx);
-            if admitted {
-                let from = crate::connections::End { computer: Some(device.key.clone()), id: from };
-                self.hear(letter, workspace, from, news, cx);
-            }
-            reply(&outbox, if admitted { Response::Done } else { failed("The workspaces are not connected.") });
             return;
         }
         let request = match super::relay::aim(request) {
@@ -418,6 +444,15 @@ impl Uplink {
                     })
                     .detach();
             }
+            Request::Command { from, led, args } => {
+                if !control && !crate::control::guest_reads(&args) {
+                    reply(&outbox, view_only());
+                    return;
+                }
+                let home = crate::posts::End { computer: device.key.clone(), id: from };
+                let guest = crate::control::Guest { home, led };
+                self.answer_later(outbox, id, move |cx| crate::control::guest(guest, &args, cx), cx);
+            }
             _ if !control => reply(&outbox, view_only()),
             Request::Tab { tab, action } => {
                 let tab = self.own_tab(tab, cx);
@@ -438,46 +473,35 @@ impl Uplink {
                 Ok(()) => reply(&outbox, Response::Done),
                 Err(reason) => reply(&outbox, failed(reason)),
             },
-            Request::Connect { workspace, ask, allow } => {
-                let name = device.name.clone();
-                cx.defer(move |cx| {
-                    let Some(ask) = crate::connections::answer(&workspace, &ask, allow, cx) else {
-                        reply(&outbox, failed("This question is answered already."));
-                        return;
-                    };
-                    reply(&outbox, Response::Done);
-                    if allow {
-                        let detail = format!("The yes came from {name}. Settings › Nucleus shows the connection.");
-                        let title = format!("Connected with {} on {}", ask.name, ask.device);
-                        actions::alert(&workspace, &title, detail, cx);
-                    }
-                });
+            Request::Step { .. } | Request::Fetch { .. } | Request::Put { .. } if !settings::get(cx).uplink.agents => {
+                reply(&outbox, failed(crate::control::OFF));
             }
-            Request::Command { workspace, from, args } => {
-                if !crate::connections::admits(&workspace, &device.key, &from, cx) {
-                    reply(&outbox, failed("The workspaces are not connected."));
-                    return;
-                }
-                if !control && !crate::control::guest_reads(&args) {
-                    reply(&outbox, view_only());
-                    return;
-                }
-                let computer = device.key.clone();
+            Request::Step { step } => {
+                let step = match step {
+                    Step::Task { tab } | Step::Pack { tab, .. } if !super::shared(&tab, cx) => {
+                        return reply(&outbox, failed("This tab is not shared."));
+                    }
+                    step => step,
+                };
                 cx.spawn(async move |_, cx| {
-                    let answer = cx.update(|cx| crate::control::guest(&workspace, Some(&computer), &from, &args, cx));
-                    cx.background_executor()
-                        .spawn(async move {
-                            reply(
-                                &outbox,
-                                match answer() {
-                                    Ok(text) => Response::Answer { value: text.into() },
-                                    Err(reason) => failed(reason),
-                                },
-                            )
-                        })
-                        .await;
+                    let answer = cx.update(|cx| crate::handover::step(step, cx)).await;
+                    reply(&outbox, answer.map_or_else(failed, |value| Response::Answer { value }));
                 })
                 .detach();
+            }
+            Request::Fetch { path } => super::transfers::serve(outbox, id, move || Some(PathBuf::from(path)), cx),
+            Request::Put { name, size } => {
+                let received = self.accept_at(key, id, crate::handover::passing(&name), name, size, cx);
+                cx.background_executor()
+                    .spawn(async move {
+                        let value =
+                            |path: PathBuf| Response::Answer { value: path.to_string_lossy().into_owned().into() };
+                        reply(&outbox, received.await.map_or_else(failed, value));
+                    })
+                    .detach();
+            }
+            Request::Run { project, command } => {
+                self.answer_later(outbox, id, move |cx| crate::control::run_here(&project, &command, cx), cx);
             }
             Request::Attach { tab, name, size } => {
                 let tab = self.own_tab(tab, cx);
@@ -494,15 +518,15 @@ impl Uplink {
                     .detach();
             }
             Request::AddProject { path, workspace } => {
-                let path = PathBuf::from(path);
+                let path = paths::home().join(paths::expand(&path));
                 if !path.is_dir() {
                     reply(&outbox, failed("This folder does not exist."));
                     return;
                 }
                 let workspace =
                     workspace.and_then(|name| open_workspace(&name, cx)).unwrap_or_else(|| workspace_of(&path, cx));
-                store::store(cx).update(cx, |store, cx| store.add_project(&workspace, path, cx));
-                reply(&outbox, Response::Done);
+                let (_, path) = store::store(cx).update(cx, |store, cx| store.add_project(&workspace, path, cx));
+                reply(&outbox, Response::Answer { value: project_key(&path).into() });
             }
             Request::OpenWorkspace { workspace } => {
                 let store = store::store(cx).read(cx);

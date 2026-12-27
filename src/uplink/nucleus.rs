@@ -350,7 +350,6 @@ fn note_in(note: &RemoteNote, key: &Key) -> Note {
         text: note.text.clone(),
         tab: note.tab.as_ref().map(|tab| mirror_id(key, tab)),
         changes: note.changes.as_ref().map(PathBuf::from),
-        workspace: None,
         side: side(note.left),
         pinned: note.pinned,
         color: note.color,

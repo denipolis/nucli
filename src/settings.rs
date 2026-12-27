@@ -480,6 +480,8 @@ pub struct UplinkSettings {
     pub name: String,
     pub port: u16,
     pub share: bool,
+    pub agents: bool,
+    pub standby: bool,
     pub excluded_networks: Vec<String>,
 }
 
@@ -492,6 +494,8 @@ impl Default for UplinkSettings {
             name: String::new(),
             port: UPLINK_PORT,
             share: true,
+            agents: true,
+            standby: true,
             excluded_networks: Vec::new(),
         }
     }

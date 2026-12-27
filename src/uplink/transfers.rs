@@ -14,6 +14,7 @@ use super::transfer::{self, Piece};
 use super::wire::Key;
 
 const TREE_LIMIT: usize = 20000;
+pub const OFFLINE: &str = "The computer is offline.";
 
 #[derive(Default)]
 pub struct Transfers {
@@ -37,7 +38,7 @@ impl Transfers {
         for id in ids {
             if let Some(own) = self.own.remove(&id) {
                 own.stop.store(true, Ordering::Release);
-                let _ = own.answer.send(failed("The computer went offline."));
+                let _ = own.answer.send(failed(OFFLINE));
             }
         }
     }
@@ -95,6 +96,7 @@ pub fn serve(outbox: Outbox, id: u64, find: impl FnOnce() -> Option<PathBuf> + S
                 Ok(()) => Response::Done,
                 Err(reason) => failed(reason),
             };
+            crate::handover::done_with(&file);
             reply(&outbox, id, response);
         })
         .detach();
@@ -172,11 +174,23 @@ impl Uplink {
         size: u64,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<PathBuf, String>> {
+        let folder = std::env::temp_dir().join("nucli-uplink").join(uuid::Uuid::new_v4().to_string());
+        self.accept_at(key, id, folder.join(&name), name, size, cx)
+    }
+
+    pub(super) fn accept_at(
+        &mut self,
+        key: Key,
+        id: u64,
+        target: PathBuf,
+        name: String,
+        size: u64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<PathBuf, String>> {
         if !transfer::valid_name(&name) {
             return gpui::Task::ready(Err(format!("\"{name}\" is not a valid file name.")));
         }
-        let folder = std::env::temp_dir().join("nucli-uplink").join(uuid::Uuid::new_v4().to_string());
-        let (sink, finished) = transfer::receive(folder.join(&name), true, size, cx.background_executor());
+        let (sink, finished) = transfer::receive(target, true, size, cx.background_executor());
         self.transfers.uploads.insert((key, id), sink);
         cx.background_executor()
             .spawn(async move { finished.await.unwrap_or_else(|_| Err("The transfer stopped.".into())) })
@@ -234,7 +248,7 @@ impl Uplink {
         request: Request,
         sink: Option<mpsc::UnboundedSender<Piece>>,
     ) -> Result<(u64, Outbox, Arc<AtomicBool>, oneshot::Receiver<Response>), String> {
-        let outbox = self.links.get(&key).map(|link| link.outbox.clone()).ok_or("The computer is offline.")?;
+        let outbox = self.links.get(&key).map(|link| link.outbox.clone()).ok_or(OFFLINE)?;
         self.transfers.next += 1;
         let id = self.transfers.next;
         let (answer, answered) = oneshot::channel();
@@ -274,9 +288,18 @@ impl Uplink {
         target: (PathBuf, u64),
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<PathBuf, String>> {
+        self.fetch(key, Request::Download { project: project.to_string(), path: path.to_string() }, target, cx)
+    }
+
+    pub fn fetch(
+        &mut self,
+        key: Key,
+        request: Request,
+        target: (PathBuf, u64),
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<PathBuf, String>> {
         let (result, received) = oneshot::channel();
         let (sink, finished) = transfer::receive(target.0, true, target.1, cx.background_executor());
-        let request = Request::Download { project: project.to_string(), path: path.to_string() };
         match self.request(key, request, Some(sink)) {
             Ok((id, _, _, answered)) => {
                 if let Some(own) = self.transfers.own.get_mut(&id) {
@@ -327,6 +350,15 @@ impl Uplink {
     ) -> oneshot::Receiver<Result<Response, String>> {
         let tab = tab.to_string();
         self.send_file(key, file, move |name, size| Request::Attach { tab, name, size }, cx)
+    }
+
+    pub fn put(
+        &mut self,
+        key: Key,
+        file: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<Response, String>> {
+        self.send_file(key, file, |name, size| Request::Put { name, size }, cx)
     }
 
     fn send_file(

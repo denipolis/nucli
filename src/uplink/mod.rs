@@ -17,6 +17,7 @@ mod transfers;
 
 pub use nucli_core::uplink::place::MIRROR;
 pub use nucli_core::uplink::{devices, invite, net, network, place, protocol, transfer, wire};
+pub use transfers::OFFLINE;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -164,9 +165,12 @@ pub struct Uplink {
     last: HashMap<Key, (u64, Arc<Catalog>)>,
     pub heard: VecDeque<String>,
     pub missed: HashSet<(String, Key)>,
+    pub copied: HashMap<String, Instant>,
+    pub copying: HashSet<String>,
 }
 
 pub fn init(cx: &mut App) {
+    cx.background_executor().spawn(async { crate::handover::clean() }).detach();
     let path = crate::paths::data_dir().join("uplink.json");
     let (identity, list, network) = devices::load(&path);
     let (events, mut received) = futures::channel::mpsc::unbounded();
@@ -235,6 +239,8 @@ impl Uplink {
             last: HashMap::new(),
             heard: VecDeque::new(),
             missed: HashSet::new(),
+            copied: HashMap::new(),
+            copying: HashSet::new(),
         };
         uplink.trust();
         uplink
@@ -799,8 +805,7 @@ impl Uplink {
         self.dialing.remove(key);
         self.last.remove(key);
         let computer = wire::encode_key(key);
-        store::store(cx)
-            .update(cx, |store, cx| store.forget_connections(|item| item.computer.as_ref() == Some(&computer), cx));
+        store::store(cx).update(cx, |store, cx| store.forget_computer(&computer, cx));
         if let Some(link) = self.links.remove(key) {
             if let Some(last) = last {
                 link.outbox.send(&last);
@@ -825,12 +830,14 @@ impl Uplink {
     }
 
     pub fn open_by_id(&mut self, id: &str, workspace: &str, cx: &mut Context<Self>) {
-        let Some(rest) = id.strip_prefix(MIRROR) else { return };
-        let Some((prefix, tab)) = rest.split_once(':') else { return };
-        let key = self.devices.iter().filter(|device| device.key.starts_with(prefix)).find_map(Device::public);
-        if let Some(key) = key {
-            self.open_mirror(key, tab, workspace, cx);
+        if let Some(key) = self.key_of(id) {
+            self.open_mirror(key, plain_id(id), workspace, cx);
         }
+    }
+
+    pub fn key_of(&self, mirror: &str) -> Option<Key> {
+        let (prefix, _) = mirror.strip_prefix(MIRROR)?.split_once(':')?;
+        self.devices.iter().filter(|device| device.key.starts_with(prefix)).find_map(Device::public)
     }
 
     pub fn protocol(&self, key: &Key) -> u32 {
@@ -896,16 +903,15 @@ impl Uplink {
         self.push_catalogs(false, cx);
     }
 
-    fn push_catalogs(&mut self, now: bool, cx: &mut Context<Self>) {
+    pub(crate) fn push_catalogs(&mut self, now: bool, cx: &mut Context<Self>) {
         let keys: Vec<Key> = self.links.keys().copied().collect();
-        let asks = self.asks(cx);
         for key in keys {
             let Some(device) = self.device(&key).cloned() else { continue };
             if !now && self.links.get(&key).is_some_and(|link| !link.outbox.quiet()) {
                 self.schedule_push(cx);
                 continue;
             }
-            let catalog = catalog(&device, &self.devices, &asks, cx);
+            let catalog = catalog(&device, &self.devices, cx);
             if let Some(link) = self.links.get_mut(&key)
                 && link.sent.as_ref() != Some(&catalog)
             {
@@ -1194,21 +1200,12 @@ impl Uplink {
         }
         let catalog = Arc::new(catalog);
         let previous = self.links.get_mut(&key).and_then(|link| link.catalog.replace(catalog.clone()));
-        let wishes = |catalog: &Catalog| -> Vec<Vec<protocol::RemoteConnection>> {
-            catalog.workspaces.iter().map(|workspace| workspace.connections.clone()).collect()
-        };
-        if previous.as_deref().map(wishes) != Some(wishes(&catalog)) {
-            self.schedule_push(cx);
-        }
+        self.keep_copies(key, previous.as_ref().map(|previous| previous.tabs.as_slice()), cx);
         if let Some(previous) = previous {
             self.notify_changes(key, &previous, &catalog, cx);
         }
-        let device = self.device_name(&key);
-        store::store(cx).update(cx, |store, cx| {
-            store.settle_connections(&wire::encode_key(&key), &device, &catalog, cx);
-        });
-        self.back_online(&key, cx);
         self.sync_remotes(&key, cx);
+        self.back_online(&key, cx);
         self.update_mirrors(&key, cx);
         cx.notify();
     }
@@ -1547,7 +1544,7 @@ fn reaches(device: &Device, event: Option<Event>, reply: Alert) -> bool {
     event != Some(Event::Reply) || device.os != "ios" || reply != Alert::Off
 }
 
-fn catalog(device: &Device, devices: &[Device], asks: &[crate::connections::Ask], cx: &App) -> Catalog {
+fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
     if !device.sees() {
         return Catalog::default();
     }
@@ -1571,12 +1568,6 @@ fn catalog(device: &Device, devices: &[Device], asks: &[crate::connections::Ask]
                 .then(|| nucleus::share(workspace, store, cx)),
             agents: Some(agent_launchers(settings::of(cx, &workspace.id)))
                 .filter(|agents| catalog.control && *agents != agent_launchers(settings::get(cx))),
-            connections: crate::connections::marks(store, &workspace.id, &device.key),
-            asks: asks
-                .iter()
-                .filter(|ask| catalog.control && ask.workspace == workspace.id)
-                .map(crate::connections::Ask::remote)
-                .collect(),
         })
         .collect();
     catalog.notices = Some(

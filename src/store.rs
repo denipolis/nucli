@@ -588,9 +588,8 @@ pub struct Store {
     pub watchers: crate::watcher::Watchers,
     pub notices: crate::notices::Notices,
     pub subagent_closed: std::collections::HashSet<String>,
-    pub connections: Vec<crate::connections::Connection>,
-    pub letters: Vec<crate::connections::letters::Letter>,
-    pub talks: Vec<crate::connections::talks::Talk>,
+    pub posts: Vec<crate::posts::Waiting>,
+    pub led: Vec<crate::posts::Led>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -652,9 +651,8 @@ impl Store {
             watchers: Default::default(),
             notices: Default::default(),
             subagent_closed: Default::default(),
-            connections: state.connections,
-            letters: state.letters,
-            talks: state.talks,
+            posts: state.posts,
+            led: state.led,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -873,7 +871,8 @@ impl Store {
     pub fn add_mirror(&mut self, entity: Entity<Session>, cx: &mut Context<Self>) {
         let id = entity.read(cx).id.clone();
         cx.subscribe(&entity, |store, entity, event, cx| store.on_session_event(entity, event, cx)).detach();
-        self.sessions.insert(id, entity);
+        self.sessions.insert(id.clone(), entity);
+        self.mark_led(&id, cx);
         cx.notify();
     }
 
@@ -1286,9 +1285,8 @@ impl Store {
             skip_close_confirm_until: self.skip_close_confirm_until,
             picks: self.picks.clone(),
             keep_awake: crate::awake::is_on(cx),
-            connections: self.connections.clone(),
-            letters: self.letters.clone(),
-            talks: self.talks.clone(),
+            posts: self.posts.clone(),
+            led: self.led.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);

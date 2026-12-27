@@ -14,10 +14,10 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{App, AppContext, Context, Entity, Window};
 
 use crate::agents::{self, AgentProfile};
-use crate::connections::letters::line;
 use crate::nucleus_tabs::{Tab, Tabs};
 use crate::palette::{self, Palette};
 use crate::persist::{Note, NucleusFile, SavedTab, Selected, Side, Waiting};
+use crate::posts::line;
 use crate::session::{Activity, Kind, Session};
 use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Store, Workspace};
@@ -200,11 +200,10 @@ fn waited(wait: Duration) -> String {
     }
 }
 
-pub fn brief(workspace: &Workspace, settings: &settings::Settings, connected: bool) -> String {
+pub fn brief(workspace: &Workspace, settings: &settings::Settings, computers: &str) -> String {
     let prompt = settings.nucleus.prompt.trim();
     let own = if prompt.is_empty() { String::new() } else { format!("\n## The user's instructions\n\n{prompt}\n") };
-    let shared = if connected { crate::connections::brief() } else { "" };
-    format!("{}{shared}{own}", generated(workspace, &settings.nucleus))
+    format!("{}{computers}{own}", generated(workspace, &settings.nucleus))
 }
 
 fn generated(workspace: &Workspace, nucleus: &NucleusSettings) -> String {
@@ -251,7 +250,7 @@ impl Store {
     ) {
         crate::models::ensure(crate::models::HOUR, cx);
         let profiles = &settings::get(cx).agents;
-        let connected = !self.ends(workspace).is_empty();
+        let computers = crate::control::computers_brief(cx);
         let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
         if target.nucleus.tab.is_some() {
             return;
@@ -269,7 +268,7 @@ impl Store {
         let remembered = Agents::of(target, settings::of(cx, workspace)).remembered(&profile);
         let mut continuity = target.nucleus.continuity.clone();
         let dir = folder(workspace);
-        let text = brief(target, settings::of(cx, workspace), connected);
+        let text = brief(target, settings::of(cx, workspace), computers);
         let kind = profile.kind();
         let nucleus = settings::of(cx, workspace).nucleus.clone();
         let model =
@@ -403,9 +402,6 @@ impl Store {
     }
 
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
-        if prompt.is_some() {
-            self.user_wrote(workspace, cx);
-        }
         let profile = self.nucleus_profile(workspace, cx);
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
@@ -561,41 +557,36 @@ impl Store {
         let (workspace, title) = (workspace.id.clone(), workspace.nucleus.report_title(session));
         let waiting = session.activity == Activity::Waiting;
         let asks = waiting || session.ping.is_some_and(|ping| ping.held);
-        let short = crate::control::short(id).to_string();
-        let mut news = News {
-            subject: format!("tab {short}"),
+        let news = News {
+            subject: format!("tab {}", crate::control::short(id)),
             title,
             text: text.into(),
-            tab: Some(short),
+            tab: Some(id.into()),
             kept: owed.as_ref().and_then(|owed| owed.kept.clone()),
+            turn: owed.as_ref().and_then(|owed| owed.turn.clone()),
             report: owed.map(report::Owed::report),
             asks,
-            ..Default::default()
+            decides: waiting && !session.asks_trust(),
         };
         let (supervised, guest) = (session.supervised, session.guest.clone());
-        if waiting && !session.asks_trust() {
-            entity.update(cx, |session, _| session.asked = Some(Instant::now()));
+        if let Some(home) = guest {
+            self.tell_home(&home, news.clone(), cx);
         }
-        if let Some(guest) = guest {
-            let handled = asks && self.runs_nucleus(&workspace, cx);
-            self.tell_guest(&workspace, &guest, News { handled, ..news.clone() }, cx);
-            if !supervised && !asks {
-                return;
-            }
-            if !supervised {
-                news.title = format!("{}, led by the Nucleus of {}", news.title, self.guest_name(&guest));
-            }
+        if !supervised {
+            return;
+        }
+        if news.decides {
+            entity.update(cx, |session, _| session.asked = Some(Instant::now()));
         }
         self.tell_nucleus(&workspace, line(news, None), cx);
     }
 
-    pub fn runs_nucleus(&self, workspace: &str, cx: &gpui::App) -> bool {
-        let tab = self.workspace(workspace).and_then(|state| state.nucleus.tab.as_ref());
-        tab.and_then(|tab| self.sessions.get(tab)).is_some_and(|session| session.read(cx).is_running())
+    pub fn home_workspace(&self, id: &str) -> Option<&Workspace> {
+        self.home_of(id).and_then(|home| self.workspace(home)).or_else(|| self.workspace_of(id))
     }
 
     fn nucleus_for(&self, id: &str) -> Option<gpui::Entity<Session>> {
-        let nucleus = self.workspace_of(id)?.nucleus.tab.as_ref()?;
+        let nucleus = self.home_workspace(id)?.nucleus.tab.as_ref()?;
         self.sessions.get(nucleus).cloned()
     }
 
@@ -607,11 +598,8 @@ impl Store {
             let session = entity.read(cx);
             let Some(asked) = session.asked else { continue };
             let short = crate::control::short(&session.id).to_string();
-            let Some(workspace) = self.workspace_of(&session.id) else { continue };
-            let Some(nucleus) = self.nucleus_for(&session.id) else {
-                self.remind_guest(&entity, asked, now, cx);
-                continue;
-            };
+            let Some(workspace) = self.home_workspace(&session.id) else { continue };
+            let Some(nucleus) = self.nucleus_for(&session.id) else { continue };
             let own = &settings::of(cx, &workspace.id).nucleus;
             let title = workspace.nucleus.report_title(session);
             let wait = own.decide_after();
@@ -651,37 +639,6 @@ impl Store {
         }
     }
 
-    fn remind_guest(&mut self, entity: &gpui::Entity<Session>, asked: Instant, now: Instant, cx: &mut Context<Self>) {
-        let session = entity.read(cx);
-        let (Some(guest), Some(workspace)) = (session.guest.clone(), self.workspace_of(&session.id)) else { return };
-        let own = &settings::of(cx, &workspace.id).nucleus;
-        let wait = own.decide_after();
-        let waits = session.activity == Activity::Waiting && session.exit.is_none() && !session.asks_trust();
-        let next = match own.on(Feature::DecideUnanswered) {
-            true => timer(asked, now, wait, waits, false, true, session.typed),
-            false => Timer::Off,
-        };
-        if let Timer::Due = next {
-            let short = crate::control::short(&session.id).to_string();
-            let news = News {
-                subject: format!("tab {short}"),
-                title: workspace.nucleus.report_title(session),
-                text: format!("the user did not answer in {}, decide now", waited(wait)),
-                tab: Some(short),
-                asks: true,
-                ..Default::default()
-            };
-            let workspace = workspace.id.clone();
-            self.tell_guest(&workspace, &guest, news, cx);
-        }
-        entity.update(cx, |session, _| {
-            session.asked = match next {
-                Timer::From(at) => Some(at),
-                _ => None,
-            }
-        });
-    }
-
     fn save_waiting(&mut self, cx: &mut Context<Self>) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let waiting = self.sessions.iter().fold(0u64, |sum, (id, session)| {
@@ -717,11 +674,15 @@ impl Store {
         let sessions: Vec<_> = self.sessions.values().cloned().collect();
         for session in sessions {
             let id = session.read(cx).id.clone();
+            if session.read(cx).remote.is_some() {
+                let lines = session.update(cx, |session, _| std::mem::take(&mut session.inbox));
+                self.tell_there(&id, lines, cx);
+                continue;
+            }
             if session.read(cx).exit.is_some() {
                 self.forward_replies(&id, cx);
             }
             let Some(typed) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
-            self.talks_typed(&id, &typed, cx);
             self.snapshot(false, cx).write();
             self.handoffs_sent(&id, &typed.join("\n"), cx);
             for line in
@@ -1368,10 +1329,10 @@ mod tests {
             ..Default::default()
         };
         let agents = Agents::of(&work, &settings);
-        assert!(!brief(&work, &settings, false).contains("## The user's instructions"));
+        assert!(!brief(&work, &settings, "").contains("## The user's instructions"));
         let mut own = settings.clone();
         own.nucleus.prompt = "  Answer in German.\n".into();
-        assert!(brief(&work, &own, false).ends_with("\n## The user's instructions\n\nAnswer in German.\n"));
+        assert!(brief(&work, &own, "").ends_with("\n## The user's instructions\n\nAnswer in German.\n"));
         assert_eq!(agents.default.as_deref(), Some("claude-work"));
         assert_eq!(agents.allowed.len(), 2);
         assert_eq!(agents.tags("claude-work"), ["default", "runs the Nucleus"]);
@@ -1388,7 +1349,7 @@ mod tests {
         let mut chosen = settings.clone();
         chosen.nucleus.default_agent = Some("claude-personal".into());
         assert_eq!(Agents::of(&work, &chosen).default.as_deref(), Some("claude-personal"));
-        let text = brief(&work, &settings, false);
+        let text = brief(&work, &settings, "");
         assert!(text.contains("\"Work\"") && text.contains("nucli new") && text.contains("nucli-agent-events"));
         assert!(!text.contains("- [ ]"));
     }
@@ -1418,8 +1379,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nucleus-remembers-{}", uuid::Uuid::new_v4()));
         let dir = root.join("nucleus");
         let old = |name: &str| memory::folder(&crate::history::claude_project_dir(&root.join(name), &dir));
-        let mut settings = settings::Settings::default();
-        settings.agents = ["running", "allowed", "barred"]
+        let agents = ["running", "allowed", "barred"]
             .map(|name| {
                 std::fs::create_dir_all(old(name)).unwrap();
                 std::fs::write(old(name).join(format!("{name}.md")), name).unwrap();
@@ -1432,6 +1392,7 @@ mod tests {
                 }
             })
             .to_vec();
+        let mut settings = settings::Settings { agents, ..Default::default() };
         settings.nucleus.agents = Some(vec!["allowed".into()]);
         #[cfg(unix)]
         let lock = |mode| {

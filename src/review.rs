@@ -8,13 +8,14 @@ use gpui::{
 
 use nucli_core::notice::Event;
 
-use crate::git::Change;
+use crate::backend::{Backend, Query};
+use crate::git::{Change, Status};
 use crate::menu::{self, Item};
 use crate::motion::{Pose, Trail};
 use crate::nucleus_menu::NucleusMenu;
 use crate::palette::{self, Palette};
 use crate::store::{self, Store};
-use crate::uplink::protocol::{News, NucleusAction};
+use crate::uplink::protocol::{Action, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
@@ -31,8 +32,12 @@ pub struct Review {
 }
 
 pub fn changes(dir: &Path, wanted: &[String]) -> Vec<Change> {
+    merge(crate::git::status(dir), wanted)
+}
+
+fn merge(status: Option<Status>, wanted: &[String]) -> Vec<Change> {
     let mut merged: Vec<Change> = Vec::new();
-    for change in crate::git::status(dir).map(|status| status.changes).unwrap_or_default() {
+    for change in status.map(|status| status.changes).unwrap_or_default() {
         if !wanted.is_empty()
             && !wanted.iter().any(|path| change.path == *path || change.path.starts_with(&format!("{path}/")))
         {
@@ -91,8 +96,13 @@ impl Store {
             let (id, dir, wanted) = (review.id, review.project.clone(), review.wanted.clone());
             let revision = self.revision(&dir);
             let root = dir.clone();
+            let away = Backend::of(&review.workspace, &dir, cx);
+            let away = away.is_remote().then(|| away.ask::<Option<Status>>(Query::Status, cx));
             cx.spawn(async move |this, cx| {
-                let files = cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await;
+                let files = match away {
+                    Some(status) => merge(status.await.flatten(), &wanted),
+                    None => cx.background_executor().spawn(async move { changes(&dir, &wanted) }).await,
+                };
                 let _ = this.update(cx, |store, cx| {
                     if store.revision(&root) == revision && set_files(&mut store.reviews, id, files) {
                         cx.notify();
@@ -107,33 +117,22 @@ impl Store {
         let id = review.id;
         let line = format!("[nucli] review {id} {text}");
         let workspace = self.workspace(&review.workspace);
-        let nucleus = workspace.and_then(|workspace| workspace.nucleus.tab.as_ref());
+        let nucleus = workspace.and_then(|workspace| workspace.nucleus.tab.clone());
+        let nucleus = nucleus.as_ref();
+        let project = workspace.and_then(|workspace| workspace.project(&review.project));
+        let project = project.map(|project| project.display_name()).unwrap_or_default();
         let for_nucleus = format!("{line}{}", crate::nucleus::skills::hint(crate::nucleus::skills::REVIEW));
         let sent = if nucleus == review.requester.as_ref() { for_nucleus.clone() } else { line.clone() };
-        if let Some(session) = review.requester.as_ref().and_then(|tab| self.sessions.get(tab)).cloned() {
-            session.update(cx, |session, _| session.inbox.push(sent));
+        if let Some(tab) = &review.requester {
+            self.push_line(tab, sent, cx);
         }
         if nucleus != review.requester.as_ref() {
-            let project = workspace.and_then(|workspace| workspace.project(&review.project));
-            let project = project.map(|project| project.display_name()).unwrap_or_default();
-            let requester = match review.requester.as_deref().and_then(crate::control::guest_of) {
-                Some(_) => requester(&review, self, cx),
-                None => review.requester.as_deref().map(crate::control::short).unwrap_or("user").to_string(),
-            };
+            let requester = review.requester.as_deref().map(crate::control::short).unwrap_or("user");
             self.tell_nucleus(
                 &review.workspace,
                 format!("{for_nucleus}\nProject: {project} · Requested by: {requester}\nReview note: {}", review.note),
                 cx,
             );
-        }
-        if let Some(guest) = review.requester.as_deref().and_then(crate::control::guest_of) {
-            let news = News {
-                subject: format!("review {id}"),
-                title: review.note.clone(),
-                text: text.trim_end_matches('.').into(),
-                ..Default::default()
-            };
-            self.tell_guest(&review.workspace, &guest, news, cx);
         }
         cx.notify();
     }
@@ -141,9 +140,6 @@ impl Store {
 
 pub fn requester(review: &Review, store: &Store, cx: &App) -> String {
     let Some(tab) = review.requester.as_deref() else { return String::new() };
-    if let Some(guest) = crate::control::guest_of(tab) {
-        return format!("the nucleus of {}", store.guest_name(&guest));
-    }
     let session = store.session(tab).map(|session| match session.read(cx).nucleus {
         true => "the nucleus".to_string(),
         false => session.read(cx).display_title(),
@@ -283,9 +279,7 @@ pub(crate) fn for_agent(view: &WorkspaceView, state: &crate::store::Workspace, t
         .find(|review| {
             review.workspace == state.id
                 && (review.requester.as_deref() == Some(tab)
-                    || ((review.requester.is_none()
-                        || review.requester == state.nucleus.tab
-                        || review.requester.as_deref().and_then(crate::control::guest_of).is_some())
+                    || ((review.requester.is_none() || review.requester == state.nucleus.tab)
                         && project.is_some_and(|project| project.path == review.project)))
         })
         .map(|review| review.id)
@@ -391,6 +385,18 @@ pub fn approve(workspace: &str, id: u64, said: String, stage: bool, cx: &mut App
     if !stage {
         let text = approval(&review, false, &said);
         store.update(cx, |store, cx| store.answer_review(review, text, cx));
+        return Ok(());
+    }
+    let away = Backend::of(workspace, &review.project, cx);
+    if away.is_remote() {
+        let paths: Vec<String> = review.files.iter().flatten().map(|change| change.path.clone()).collect();
+        let count = paths.len();
+        let staged = away.act(Action::Stage { paths }, cx);
+        cx.spawn(async move |cx| {
+            let text = approved(Some((count, staged.await)), &said);
+            store.update(cx, |store, cx| store.answer_review(review, text, cx));
+        })
+        .detach();
         return Ok(());
     }
     cx.spawn(async move |cx| {

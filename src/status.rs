@@ -451,7 +451,6 @@ impl Store {
                 store.nudge_failed(cx);
                 store.heartbeat(cx);
                 store.remind(cx);
-                cx.defer(|cx| crate::connections::talks::settle(crate::connections::talks::QUIET, cx));
                 store.deliver(cx);
                 cx.notify();
             });

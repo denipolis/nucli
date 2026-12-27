@@ -324,25 +324,6 @@ pub struct RemoteWorkspace {
     pub nucleus: Option<RemoteNucleus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<RemoteLauncher>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub connections: Vec<RemoteConnection>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub asks: Vec<RemoteAsk>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[serde(default)]
-pub struct RemoteConnection {
-    pub workspace: String,
-    pub agreed: bool,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[serde(default)]
-pub struct RemoteAsk {
-    pub id: String,
-    pub workspace: String,
-    pub device: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -756,25 +737,97 @@ pub enum Request {
         workspace: String,
         action: NucleusAction,
     },
-    Connect {
-        workspace: String,
-        ask: String,
-        allow: bool,
-    },
-    Refused {
-        workspace: String,
-        by: String,
-    },
     Command {
-        workspace: String,
         from: String,
+        #[serde(default)]
+        led: bool,
         args: Vec<String>,
     },
-    News {
+    Run {
+        project: String,
+        command: String,
+    },
+    Idea {
+        tab: String,
+        args: Vec<String>,
+    },
+    Post {
         id: String,
-        workspace: String,
+        post: Post,
+    },
+    Step {
+        step: Step,
+    },
+    Fetch {
+        path: String,
+    },
+    Put {
+        name: String,
+        size: u64,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Step {
+    Look {
+        path: String,
+        base: String,
+    },
+    Box {
+        path: String,
+    },
+    Put {
         from: String,
-        news: News,
+        name: String,
+        folder: bool,
+        path: String,
+        base: String,
+    },
+    Task {
+        tab: String,
+    },
+    Repository {
+        project: Option<String>,
+        root: String,
+    },
+    Pack {
+        tab: String,
+        known: Vec<String>,
+        whole: bool,
+        unlike: Option<String>,
+        limit: Option<u64>,
+        halts: bool,
+    },
+    Settle {
+        package: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Post {
+    News {
+        workspace: String,
+        news: Box<News>,
+    },
+    Tell {
+        tab: String,
+        line: String,
+        #[serde(default)]
+        home: Option<String>,
+    },
+    Idea {
+        tab: String,
+        args: Vec<String>,
+    },
+    Stop {
+        tab: String,
+        line: String,
     },
     #[serde(other)]
     Unknown,
@@ -793,11 +846,18 @@ pub struct News {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
     pub asks: bool,
-    pub handled: bool,
+    pub decides: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub talk: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub later: bool,
+    pub turn: Option<Turn>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Turn {
+    pub text: String,
+    pub summary: String,
+    pub start: u64,
+    pub tools: Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1012,6 +1072,9 @@ pub enum TabAction {
         color: Option<ItemColor>,
     },
     MoveOut,
+    HandOver {
+        computer: String,
+    },
     Mute {
         muted: bool,
     },

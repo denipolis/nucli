@@ -7,7 +7,6 @@ mod chat_view;
 mod chips;
 mod code;
 mod compose;
-mod connect;
 mod device;
 mod devtools;
 mod draft;

@@ -114,6 +114,14 @@ pub fn save(path: &Path, identity: &Identity, devices: &[Device], network: Optio
     }
 }
 
+pub fn slug(name: &str) -> String {
+    name.to_lowercase()
+        .split(|letter: char| letter.is_whitespace() || matches!(letter, '/' | ':'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {

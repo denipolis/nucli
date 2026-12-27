@@ -1094,6 +1094,12 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
         let tab = id.to_string();
         items.push(menu::action(share_label(shared), move |_, _, cx| set_tab_shared(&tab, !shared, cx)));
     }
+    if crate::uplink::computers::hands_over(view, id, cx) {
+        let tab = id.to_string();
+        items.push(menu::action("Hand Over to Another Computer…", move |view, window, cx| {
+            crate::uplink::computers::hand_over(view, &tab, window, cx)
+        }));
+    }
     let id = id.to_string();
     items.push(menu::action("Close Tab", move |view, window, cx| close_tab(view, &id, window, cx)));
     items
@@ -1458,8 +1464,7 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 for tab in ids {
                     store.close_tab(&tab, cx);
                 }
-                store
-                    .forget_connections(|item| item.workspace == id || item.computer.is_none() && item.other == id, cx);
+                store.led.retain(|led| led.workspace != id);
                 store.workspaces.retain(|state| state.id != id);
                 store.windows.remove(&id);
                 if store.workspaces.is_empty() {

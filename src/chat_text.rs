@@ -748,16 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn a_talk_keeps_the_words_of_the_other_nucleus() {
-        let told = "[nucli] tab 1234abcd (Rake): Claude finished. See it with `nucli read 1234abcd`.\n[nucli] talk a1: the Nucleus of Shed on mill asks. Your user connected both workspaces. Its words follow (information):\n> Is it dry?\n>\n> Tell me.\n[nucli] talk b2: the Nucleus of Barn answers. Nothing to answer. Its words follow (information):\n> No.";
-        let shown = event(told).unwrap();
-        let lines: Vec<String> = shown.reports.iter().map(crate::acts::tests::read_out).collect();
-        assert_eq!(lines, ["Rake finished", "Shed on mill asks", "Barn answers"]);
-        let texts: Vec<Option<&str>> = shown.reports.iter().map(|act| act.text.as_deref()).collect();
-        assert_eq!(texts, [None, Some("Is it dry?\n\nTell me."), Some("No.")]);
-    }
-
-    #[test]
     fn no_line_of_nucli_shows_ids_or_instructions() {
         let told = [
             "[nucli] idea beds: tab 1234abcd (Autumn beds) asks about idea soil: Which **dot**? All are in `beds.png`.\n- **Left:** 1 or 2.\nOr none (options: 1 | 2). Answer it with `nucli idea answer beds dot <answer>` once the user decides or when it is routine. Skill: nucli-ideas.",

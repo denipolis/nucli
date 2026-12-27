@@ -165,9 +165,7 @@ pub fn color(icon: &str, theme: &Theme) -> Hsla {
     }
 }
 
-const REFUSED: [&str; 14] = [
-    "Not asked: ",
-    "Not done: ",
+const REFUSED: [&str; 12] = [
     "nucli: ",
     "The message did not reach ",
     "No tab ",
@@ -217,8 +215,7 @@ pub fn reason(output: &str) -> Option<Reason> {
         return Some(Reason { words: format!("the command ended with exit code {code}"), about: None });
     };
     let line = line.strip_prefix("nucli: ").unwrap_or(line);
-    let starts = ["Not started: ", "Not asked: ", "Not done: "];
-    let line = starts.iter().find_map(|start| line.strip_prefix(start)).unwrap_or(line);
+    let line = line.strip_prefix("Not started: ").unwrap_or(line);
     let line = line.split(". ").next().unwrap_or(line).trim_end_matches('.');
     let told = |words: String, about| Some(Reason { words, about });
     if let Some((_, files)) = line.split_once("(conflicts in ") {
@@ -280,16 +277,6 @@ pub fn read(input: &str, output: &str) -> Vec<Act> {
             act.subject = Subject::Tab(id.into());
         }
     });
-    let place = |rest: &'static str| lines(rest).filter_map(|line| Some(line.split_once(" in talk ")?.0));
-    let named = |act: &mut Act, place: &str| act.subject = Subject::Named(place.into());
-    settle(&mut acts, SENT, "Asking ", &place("Asked ").collect::<Vec<_>>(), named);
-    let told: Vec<&str> = place("Told ").collect();
-    let answered: Vec<&str> = place("Answered ").collect();
-    settle(&mut acts, icons::REPLY, "Answering ", &answered, named);
-    settle(&mut acts, icons::REPLY, "Answering ", &told, |act, place| {
-        named(act, place);
-        act.done = "Told {} that it takes a while".into();
-    });
     if let ([act], Some(Reason { about: Some(about), .. })) = (acts.as_mut_slice(), reason(output))
         && act.subject.unread()
     {
@@ -350,20 +337,27 @@ fn looked(what: &str) -> Act {
 }
 
 fn act(args: &[String]) -> Act {
-    let mut words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if let Some(at) = words.iter().position(|word| *word == "-w") {
-        let place = words.drain(at..(at + 2).min(args.len())).nth(1).unwrap_or_default();
-        words.retain(|word| *word != "--direct");
-        let act = act_on(&words);
-        let there = |words: Words| Words::from(format!("{words} in {place}"));
-        return Act { running: there(act.running), done: there(act.done), failed: there(act.failed), ..act };
-    }
-    act_on(&words)
-}
-
-fn act_on(words: &[&str]) -> Act {
-    match words {
-        ["workspaces", ..] => looked("the connected workspaces"),
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["computers", ..] => looked("the other computers"),
+        ["tabs", computer, ..] => looked(&format!("running agents on {computer}")),
+        ["projects", computer, ..] => looked(&format!("the projects on {computer}")),
+        ["agents", computer, ..] => looked(&format!("agent profiles on {computer}")),
+        ["run", place, command @ ..] => {
+            Act::new(icons::TERMINAL, "Running a command on {}", "Ran a command on {}", "A command failed on {}")
+                .on(Subject::Named(place.to_string()))
+                .saying(command.join(" "))
+        }
+        ["copy", from, to, ..] => {
+            let name = from.trim_end_matches(['/', '\\']).rsplit(['/', '\\', ':']).next().unwrap_or(from);
+            Act::new(icons::COPY, "Copying {}", "Copied {}", "Could not copy {}")
+                .on(Subject::Named(name.into()))
+                .saying(format!("{from}\n{to}"))
+        }
+        ["move", tab, place, ..] => {
+            Act::new(SENT, format!("Moving {{}} to {place}"), format!("Moved {{}} to {place}"), "Could not move {}")
+                .tab(tab)
+        }
         ["tabs", ..] => looked("running agents"),
         ["projects", ..] => looked("the projects"),
         ["agents", ..] => looked("agent profiles"),
@@ -374,16 +368,6 @@ fn act_on(words: &[&str]) -> Act {
             Act::new(SENT, "Sending to {}", "Sent to {}", "Not sent to {}").tab(tab).saying(text.join(" "))
         }
         ["new", rest @ ..] => started(rest),
-        ["talk", place, rest @ ..] => Act::new(SENT, "Asking {}", "Asked {}", "Could not ask {}")
-            .on(Subject::Named(place.to_string()))
-            .saying(lines(&plain(rest, &["--on"]).join(" "))),
-        ["reply", rest @ ..] => {
-            let words = plain(rest, &["--idea"]);
-            let (talk, text) = words.split_first().unwrap_or((&"", &[]));
-            Act::new(icons::REPLY, "Answering {}", "Answered {}", "Could not answer {}")
-                .on(Subject::Named(format!("talk {talk}")))
-                .saying(lines(&text.join(" ")))
-        }
         ["land", tab, ..] => Act::new(icons::CHECK, "Landing {}", "Landed {}", "Could not land {}").tab(tab),
         ["keys", tab, keys @ ..] => {
             let keys = keys.iter().map(|name| key(name)).collect::<Vec<_>>().join(" ");
@@ -577,24 +561,17 @@ pub fn report(line: &str) -> Act {
     let line = line.split(" See it with `nucli ").next().unwrap_or(line);
     let line = line.split_once(MARK).map_or(line, |(head, _)| head);
     let line = unhinted(line);
-    if let Some(report) = idea_report(line).or_else(|| talk_report(line)) {
+    if let Some(report) = idea_report(line) {
         return report;
     }
     let about_tab = || {
         let (head, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
-        let (id, place) = head.split_once(" in ").unwrap_or((head, ""));
+        let (id, place) = head.split_once(" on ").unwrap_or((head, ""));
         let (title, rest) = rest.split_once("): ")?;
         (!id.contains(' ')).then_some((id, place, title, rest.strip_suffix('.').unwrap_or(rest)))
     };
-    let connected = |start: &str| Some(line.strip_prefix(start)?.split_once(": ")?.0);
     let Some((id, place, title, rest)) = about_tab() else {
         return match () {
-            _ if let Some(place) = connected("the user connected this workspace with ") => {
-                mine(icons::NUCLEUS, format!("Connected with {place}"))
-            }
-            _ if let Some(place) = connected("the user disconnected ") => {
-                mine(icons::NUCLEUS, format!("Disconnected from {place}"))
-            }
             _ if line.starts_with("Started ") => mine(icons::ADD, "Started an agent"),
             _ if RESTARTED.ends_with(line) => mine(icons::RESTART, "Continued after a restart of Nucli"),
             _ if CUT.ends_with(line) => mine(icons::RESTART, "Continued after an error"),
@@ -624,24 +601,8 @@ pub fn report(line: &str) -> Act {
         _ if did.is_some() => icons::CHECK,
         _ => icons::AGENT,
     };
-    let words = if place.is_empty() { words } else { words.replacen("{}", &format!("{{}} in {place}"), 1) };
+    let words = if place.is_empty() { words } else { words.replacen("{}", &format!("{{}} on {place}"), 1) };
     mine(icon, words).tab(id).titled(title)
-}
-
-fn talk_report(line: &str) -> Option<Act> {
-    let (_, rest) = line.strip_prefix("talk ")?.split_once(' ')?;
-    let known = [
-        (" still waits for your answer", icons::QUESTION, "{} still waits for an answer"),
-        (" asks again. ", icons::NUCLEUS, "{} asks again"),
-        (" asks. ", icons::NUCLEUS, "{} asks"),
-        (" answers. ", icons::REPLY, "{} answers"),
-        (" works on it. ", icons::REPLY, "{} works on it"),
-        (" sends the result. ", icons::CHECK, "{} sends the result"),
-    ];
-    let named = rest.strip_prefix("the Nucleus of ").or(rest.strip_prefix("from "))?;
-    let found = known.into_iter().filter_map(|(mark, icon, words)| Some((named.find(mark)?, icon, words)));
-    let (at, icon, words) = found.min_by_key(|(at, ..)| *at)?;
-    Some(mine(icon, words).on(Subject::Named(named[..at].into())))
 }
 
 fn idea_report(line: &str) -> Option<Act> {

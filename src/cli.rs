@@ -6,12 +6,13 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-pub(crate) const COMMANDS: [&str; 21] = [
+pub(crate) const COMMANDS: [&str; 22] = [
     "help",
+    "computers",
     "tabs",
-    "workspaces",
-    "talk",
-    "reply",
+    "run",
+    "copy",
+    "move",
     "projects",
     "agents",
     "new",
@@ -29,6 +30,8 @@ pub(crate) const COMMANDS: [&str; 21] = [
     crate::nucleus::visualization::STDIO_COMMAND,
     crate::heartbeat::GUARD,
 ];
+
+const SLOW: [&str; 5] = ["new", "run", "copy", "move", "land"];
 
 pub enum Launch {
     App,
@@ -101,8 +104,6 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         _ => {}
     }
-    let there = args.iter().position(|arg| arg == "-w");
-    let aim: Vec<String> = there.map(|at| args.drain(at..(at + 2).min(args.len())).collect()).unwrap_or_default();
     let stdin_at =
         if args.first().is_some_and(|arg| arg == "idea") && args.len() >= 3 && args[args.len() - 2] == "--summary" {
             reads_stdin(&args[..args.len() - 2]).then(|| args.len() - 3)
@@ -117,14 +118,19 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         args[at] = text;
     }
-    if aim.is_empty()
-        && args.first().map(String::as_str) == Some("open")
+    if args.first().is_some_and(|command| command == "open")
         && let Some(path) = args.get(1).and_then(|path| std::fs::canonicalize(path).ok())
     {
         args[1] = path.to_string_lossy().into_owned();
     }
+    if args.first().is_some_and(|command| command == "copy") {
+        for path in args.iter_mut().skip(1).filter(|path| crate::handover::elsewhere(path).is_none()) {
+            if let Ok(full) = std::path::absolute(&path) {
+                *path = full.to_string_lossy().into_owned();
+            }
+        }
+    }
     let hint = summary_hint(&args);
-    args.splice(there.unwrap_or(0)..there.unwrap_or(0), aim);
     match call(args) {
         Ok(reply) if reply.ok => {
             println!("{}", reply.text);
@@ -178,7 +184,7 @@ fn reads_stdin(args: &[String]) -> bool {
     }
     let words: Vec<_> = before.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["send" | "talk" | "reply", _, ..] => true,
+        ["send" | "run", _, ..] => true,
         ["idea", "add", _] => true,
         ["idea", "add", _, _, flags @ ..] => {
             matches!(flags.chunks(2).last(), Some(["--text"]))
@@ -197,7 +203,7 @@ fn reads_stdin(args: &[String]) -> bool {
         ["note", name, args @ ..] if !matches!(*name, "rm" | "remove") => {
             let (flag, _) = last_value(
                 args,
-                &["--title", "--color", "--changes", "--workspace", "--done", "--add", "--move", "--remove", "--group"],
+                &["--title", "--color", "--changes", "--done", "--add", "--move", "--remove", "--group"],
                 &["--left", "--right"],
             );
             flag.is_none_or(|flag| matches!(flag, "--title" | "--add"))
@@ -271,7 +277,8 @@ pub fn hand_off(folders: &[std::path::PathBuf]) -> crate::instance::Handoff {
 pub(crate) fn request(address: &str, request: Request) -> Result<Reply, String> {
     let address = address.parse().map_err(|_| NOT_RUNNING)?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| NOT_RUNNING)?;
-    let patience = if request.args.first().is_some_and(|command| command == "new") { 2400 } else { 60 };
+    let patience = request.args.first().is_some_and(|command| SLOW.contains(&command.as_str()));
+    let patience = if patience { 2400 } else { 60 };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(patience)));
     let json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     writeln!(stream, "{json}").map_err(|error| error.to_string())?;

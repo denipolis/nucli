@@ -68,6 +68,10 @@ pub fn good_prefix(prefix: &str) -> bool {
             && !prefix.split('/').any(|part| part.starts_with('.') || part.ends_with(".lock"))
 }
 
+pub fn good_name(name: &str) -> bool {
+    !name.is_empty() && good_prefix(name) && !name.ends_with(['/', '.'])
+}
+
 pub fn leads_out(entry: &str) -> bool {
     entry.starts_with('~')
         || Path::new(entry).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
@@ -96,7 +100,13 @@ pub struct Made {
     pub skipped: Vec<String>,
 }
 
-pub fn add(project: &Path, name: &str, fallback: &str, options: &WorktreeSettings) -> Result<Made, String> {
+pub fn add(
+    project: &Path,
+    name: &str,
+    fallback: &str,
+    options: &WorktreeSettings,
+    start: Option<&str>,
+) -> Result<Made, String> {
     suits(project)?;
     let prefix = options.branch_prefix.trim();
     if !good_prefix(prefix) {
@@ -113,7 +123,9 @@ pub fn add(project: &Path, name: &str, fallback: &str, options: &WorktreeSetting
     let taken = |name: &str| has_branch(project, &format!("{prefix}{name}")) || folder(project, name).exists();
     let name = if taken(name) { format!("{name}-{fallback}") } else { name.to_string() };
     let (path, branch) = (folder(project, &name), format!("{prefix}{name}"));
-    git::run_checked(project, &["worktree", "add", "-b", &branch, &path.to_string_lossy()])
+    let at = path.to_string_lossy();
+    let args: Vec<&str> = ["worktree", "add", "-b", &branch, &at].into_iter().chain(start).collect();
+    git::run_checked(project, &args)
         .map_err(|error| format!("Could not make the worktree {}: {error}", path.display()))?;
     let worktree = Worktree { path, branch };
     let filled = remember(&worktree, &[]).and_then(|_| copy(project, &worktree.path, &options.copy));
@@ -168,7 +180,7 @@ pub fn remember(worktree: &Worktree, copy: &[String]) -> Result<(), String> {
     std::fs::write(&file, text).map_err(|error| format!("Could not write {}: {error}", file.display()))
 }
 
-fn ignored(dir: &Path, entries: &[String]) -> Result<Vec<String>, String> {
+pub fn ignored(dir: &Path, entries: &[String]) -> Result<Vec<String>, String> {
     let specs: Vec<String> = entries
         .iter()
         .map(|entry| entry.trim().trim_end_matches('/'))
@@ -262,11 +274,34 @@ pub fn wait_for_cleanup() {
 }
 
 const SETUP_LIMIT: Duration = Duration::from_secs(1800);
+const OUTPUT_LIMIT: usize = 200000;
 const SETUP_LINES: usize = 30;
 
 pub fn setup(folder: &Path, launch: &Launch, limit: Option<Duration>) -> Result<(), String> {
     let log = private(folder).ok_or("The worktree is gone")?.join("nucli-setup.log");
-    let output = std::fs::File::create(&log).map_err(|error| format!("Could not write {}: {error}", log.display()))?;
+    attempt(launch, &log, limit).map_err(|why| {
+        let text = std::fs::read(&log).map(|bytes| tail(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
+        if text.is_empty() { format!("{why}, without any output") } else { format!("{why}:\n{text}") }
+    })
+}
+
+pub fn output(launch: &Launch) -> Result<String, String> {
+    let log = std::env::temp_dir().join(format!("nucli-run-{}.log", uuid::Uuid::new_v4()));
+    nucli_core::uplink::devices::write_private(&log, b"").map_err(|error| error.to_string())?;
+    let ran = attempt(launch, &log, None);
+    let bytes = std::fs::read(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    let from = bytes.len().saturating_sub(OUTPUT_LIMIT);
+    let cut = if from > 0 { "[the start is cut]\n" } else { "" };
+    let text = format!("{cut}{}", String::from_utf8_lossy(&bytes[from..]).trim_end());
+    match ran {
+        Ok(()) => Ok(text),
+        Err(why) => Err(format!("The command {why}.\n{text}").trim_end().to_string()),
+    }
+}
+
+fn attempt(launch: &Launch, log: &Path, limit: Option<Duration>) -> Result<(), String> {
+    let output = std::fs::File::create(log).map_err(|error| format!("Could not write {}: {error}", log.display()))?;
     let errors = output.try_clone().map_err(|error| error.to_string())?;
     let mut command = Command::new(&launch.program);
     if launch.clear_env {
@@ -314,8 +349,7 @@ pub fn setup(folder: &Path, launch: &Launch, limit: Option<Duration>) -> Result<
             Err(error) => break format!("got lost: {error}"),
         }
     };
-    let text = std::fs::read(&log).map(|bytes| tail(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
-    Err(if text.is_empty() { format!("{why}, without any output") } else { format!("{why}:\n{text}") })
+    Err(why)
 }
 
 fn stop(child: &mut std::process::Child) {
@@ -588,7 +622,7 @@ mod tests {
     }
 
     fn made(project: &Path, name: &str, fallback: &str) -> Worktree {
-        add(project, name, fallback, &Default::default()).unwrap().worktree
+        add(project, name, fallback, &Default::default(), None).unwrap().worktree
     }
 
     fn with(copy: &[&str]) -> WorktreeSettings {
@@ -613,10 +647,10 @@ mod tests {
         }
         let dir = repo();
         let options = WorktreeSettings { branch_prefix: "me/".into(), ..Default::default() };
-        let worktree = add(&dir, "theme", "id", &options).unwrap().worktree;
+        let worktree = add(&dir, "theme", "id", &options, None).unwrap().worktree;
         assert_eq!(worktree, Worktree { path: dir.join(".worktrees/theme"), branch: "me/theme".into() });
         assert_eq!(of(&dir, &worktree.path), Some(worktree.clone()));
-        assert_eq!(add(&dir, "theme", "id", &options).unwrap().worktree.branch, "me/theme-id");
+        assert_eq!(add(&dir, "theme", "id", &options, None).unwrap().worktree.branch, "me/theme-id");
         std::fs::remove_file(private(&worktree.path).unwrap().join("nucli.json")).unwrap();
         assert_eq!(of(&dir, &worktree.path).unwrap().branch, "me/theme");
         git::run_checked(&dir, &["branch", "theme"]).unwrap();
@@ -629,7 +663,7 @@ mod tests {
         remove(&dir, &worktree, &landed, false).unwrap();
         assert!(!has_branch(&dir, "me/theme") && has_branch(&dir, "theme"));
         let bad = WorktreeSettings { branch_prefix: "a b".into(), ..Default::default() };
-        assert!(add(&dir, "other", "id", &bad).unwrap_err().contains("nothing was made"));
+        assert!(add(&dir, "other", "id", &bad, None).unwrap_err().contains("nothing was made"));
         assert!(!dir.join(".worktrees/other").exists() && !has_branch(&dir, "other"));
         done(&dir);
     }
@@ -726,16 +760,16 @@ mod tests {
         std::fs::write(dir.parent().unwrap().join("secret"), "s").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("../../secret", dir.join("certs/out")).unwrap();
-        let made = add(&dir, "one", "id", &with(&["**/.env", "certs/", "a.txt", "notes.txt", "gone"])).unwrap();
+        let made = add(&dir, "one", "id", &with(&["**/.env", "certs/", "a.txt", "notes.txt", "gone"]), None).unwrap();
         let folder = &made.worktree.path;
         assert_eq!(made.copied, 3);
         assert_eq!(std::fs::read_to_string(folder.join("web/.env")).unwrap(), "B=2");
         assert!(folder.join("certs/key").is_file() && !folder.join("certs/out").exists());
         assert!(!folder.join("notes.txt").exists() && dirty(folder, true).unwrap().is_empty());
         assert_eq!(made.skipped.len(), 1 + cfg!(unix) as usize, "{:?}", made.skipped);
-        assert_eq!(add(&dir, "two", "id", &with(&[".env"])).unwrap().copied, 1);
+        assert_eq!(add(&dir, "two", "id", &with(&[".env"]), None).unwrap().copied, 1);
         for out in ["../secret", "/etc/hosts", "~/.ssh", "certs/../../secret"] {
-            assert!(add(&dir, "bad", "id", &with(&[out])).unwrap_err().contains("leads out"), "{out}");
+            assert!(add(&dir, "bad", "id", &with(&[out]), None).unwrap_err().contains("leads out"), "{out}");
         }
         assert!(!has_branch(&dir, "bad"));
         done(&dir);
@@ -749,7 +783,7 @@ mod tests {
         std::fs::write(dir.join(".env"), "A=1").unwrap();
         std::fs::write(dir.join("certs/key"), "k").unwrap();
         let options = with(&[".env", "certs"]);
-        let worktree = add(&dir, "one", "id", &options).unwrap().worktree;
+        let worktree = add(&dir, "one", "id", &options, None).unwrap().worktree;
         remember(&worktree, &options.copy).unwrap();
         commit(&worktree.path, "b.txt", "b\n");
         let landed = land(&dir, &worktree, LandWith::Rebase).unwrap();
@@ -818,10 +852,12 @@ mod tests {
         let nested = made(&worktree.path, "tests", "x");
         assert_eq!(nested.path, worktree.path.join(".worktrees/tests"));
         assert!(std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap().contains("/.worktrees/"));
-        assert!(add(&dir.join("sub"), "x", "y", &Default::default()).is_err());
+        assert!(add(&dir.join("sub"), "x", "y", &Default::default(), None).is_err());
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         assert!(
-            add(&dir.join("sub"), "x", "y", &Default::default()).unwrap_err().contains("top of its git repository")
+            add(&dir.join("sub"), "x", "y", &Default::default(), None)
+                .unwrap_err()
+                .contains("top of its git repository")
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }

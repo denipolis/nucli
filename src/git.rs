@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -83,7 +84,7 @@ fn clear_git_env(command: &mut Command) {
     }
 }
 
-fn output(dir: &Path, args: &[&str]) -> Option<Output> {
+fn output(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Option<Output> {
     let mut command = Command::new("git");
     #[cfg(test)]
     clear_git_env(&mut command);
@@ -92,6 +93,7 @@ fn output(dir: &Path, args: &[&str]) -> Option<Output> {
         .args(args)
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -104,12 +106,16 @@ fn output(dir: &Path, args: &[&str]) -> Option<Output> {
 }
 
 pub fn run(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = output(dir, args)?;
+    let output = output(dir, args, &[])?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn run_checked(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = output(dir, args).ok_or("git failed")?;
+    run_with(dir, args, &[])
+}
+
+pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<String, String> {
+    let output = output(dir, args, env).ok_or("git failed")?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

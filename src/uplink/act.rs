@@ -287,6 +287,12 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
                 actions::move_tab(view, &tab, Path::new(""), None, window, cx)
             });
         }
+        TabAction::HandOver { computer } => {
+            let done = crate::handover::by_user(&tab, &computer, cx);
+            let outbox = outbox.clone();
+            cx.background_executor().spawn(async move { reply(&outbox, id, done.await.map(drop)) }).detach();
+            return;
+        }
         TabAction::Mute { muted } => actions::set_tab_notifications(&tab, !muted, cx),
         TabAction::Mode { mode } => {
             let Some(session) = store::store(cx).read(cx).session(&tab).cloned() else {

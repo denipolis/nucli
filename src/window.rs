@@ -663,7 +663,6 @@ impl Render for WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .children(crate::connections::window::card(self, cx))
                     .children(settings)
                     .children(memory)
                     .children(markup),

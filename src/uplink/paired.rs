@@ -5,16 +5,16 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{AppContext, Entity, TestAppContext};
+use gpui::{AppContext, BorrowAppContext, Entity, TestAppContext};
 
+use super::devices::Device;
 use super::net::{self, NetEvent, Shared};
 use super::protocol::{
-    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteConnection, RemoteNucleus, RemoteTab,
-    RemoteWorkspace, Request, Response,
+    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus, RemoteProject,
+    RemoteTab, RemoteWorkspace, Request, Response,
 };
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
-use crate::connections::{self, Connection};
 use crate::session::{Kind, Session};
 use crate::settings::Settings;
 use crate::store;
@@ -106,7 +106,7 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                 }
                 Some(Frame::Message(Message::Request { id, request })) => {
                     let response = match &request {
-                        Request::News { .. } => Response::Done,
+                        Request::Post { .. } => Response::Done,
                         _ => Response::Answer { value: "no project".into() },
                     };
                     write(Message::Response { id, response });
@@ -356,28 +356,6 @@ impl Pair {
         })
     }
 
-    fn receive(&self, wish: Option<RemoteConnection>, cx: &mut TestAppContext) {
-        let mut catalog = catalog("nucleus", true);
-        catalog.workspaces[0].connections = wish.into_iter().collect();
-        self.uplink.update(cx, |uplink, cx| uplink.receive_catalog(self.key, catalog, cx));
-    }
-
-    fn mark(&self, home: &str, cx: &mut TestAppContext) -> Option<bool> {
-        let computer = wire::encode_key(&self.key);
-        cx.update(|cx| store::store(cx).read(cx).connection(home, Some(&computer), "garden").map(|mark| mark.agreed))
-    }
-
-    fn connect(&self, home: &str, agreed: bool, cx: &mut TestAppContext) {
-        let mark = Connection {
-            workspace: home.into(),
-            computer: Some(wire::encode_key(&self.key)),
-            other: "garden".into(),
-            name: "Garden".into(),
-            agreed,
-        };
-        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.connect(mark, "shed", cx)));
-    }
-
     fn told(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.nucleus.update(cx, |session, _| std::mem::take(&mut session.inbox))
     }
@@ -385,7 +363,7 @@ impl Pair {
     fn run(&mut self, words: &str, cx: &mut TestAppContext) -> Option<Result<String, String>> {
         let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
         let words: Vec<String> = words.split_whitespace().map(String::from).collect();
-        let answer = cx.update(|cx| crate::control::route(&nucleus, &words, cx))?;
+        let answer = cx.update(|cx| crate::control::as_routed(&nucleus, &words, cx))?;
         let (tell, told) = channel();
         std::thread::spawn(move || tell.send(answer()));
         Some(wait("answer", || {
@@ -395,333 +373,203 @@ impl Pair {
     }
 }
 
-fn wish(workspace: &str, agreed: bool) -> Option<RemoteConnection> {
-    Some(RemoteConnection { workspace: workspace.into(), agreed })
-}
-
-#[gpui::test]
-fn a_connection_needs_both_sides_and_ends_when_one_side_removes_it(cx: &mut TestAppContext) {
-    let pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    pair.connect(&home, false, cx);
-    pair.receive(None, cx);
-    assert_eq!(pair.mark(&home, cx), Some(false));
-    assert!(pair.told(cx).is_empty());
-
-    pair.receive(wish(&home, true), cx);
-    assert_eq!(pair.mark(&home, cx), Some(true));
-    let told = pair.told(cx);
-    assert!(told.len() == 1 && told[0].contains("connected this workspace with Garden on "), "{told:?}");
-
-    pair.receive(None, cx);
-    assert_eq!(pair.mark(&home, cx), None);
-    assert!(pair.told(cx)[0].contains("disconnected"));
-
-    pair.connect(&home, true, cx);
-    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, Catalog::default(), cx));
-    assert_eq!(pair.mark(&home, cx), Some(true));
-}
-
-#[gpui::test]
-fn a_question_waits_for_a_yes_and_a_no_goes_back(cx: &mut TestAppContext) {
-    let mut pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    pair.receive(wish(&home, true), cx);
-    assert!(pair.uplink.read_with(cx, |uplink, cx| uplink.asks(cx)).is_empty());
-    pair.receive(wish(&home, false), cx);
-    let asks = pair.uplink.read_with(cx, |uplink, cx| uplink.asks(cx));
-    assert_eq!(asks.iter().map(|ask| ask.name.as_str()).collect::<Vec<_>>(), ["Garden"]);
-    assert!(pair.told(cx).is_empty());
-
-    let id = asks[0].id();
-    cx.update(|cx| connections::answer(&home, &id, false, cx)).unwrap();
-    let heard = wait("refusal", || {
-        pair.pump(cx);
-        pair.heard.try_recv().ok()
+fn shed(cx: &mut TestAppContext, pair: &Pair) -> String {
+    let away = super::mirror_id(&pair.key, "rake0001");
+    let mut known = catalog("nucleus", true);
+    known.projects = vec![RemoteProject { path: "/work/beds".into(), name: "beds".into(), ..Default::default() }];
+    known.launchers = vec![RemoteLauncher { name: "claude".into(), agent: true, command: "claude".into() }];
+    known.tabs = vec![RemoteTab {
+        id: "rake0001".into(),
+        kind: Kind::Agent,
+        running: true,
+        project: "/work/beds".into(),
+        ..Default::default()
+    }];
+    pair.uplink.update(cx, |uplink, cx| {
+        let device = Device {
+            key: wire::encode_key(&pair.key),
+            name: "Shed".into(),
+            access: super::Access::Control,
+            member: true,
+            ..Default::default()
+        };
+        uplink.devices = vec![device];
+        uplink.receive_catalog(pair.key, known, cx);
     });
-    assert_eq!(heard, Heard::Asked(Request::Refused { workspace: "garden".into(), by: home.clone() }));
-    assert_eq!(pair.mark(&home, cx), None);
-
-    cx.update(|cx| connections::answer(&home, &id, true, cx)).unwrap();
-    assert_eq!(pair.mark(&home, cx), Some(true));
-    assert!(cx.update(|cx| connections::answer(&home, &id, true, cx)).is_none());
+    away
 }
 
 #[gpui::test]
-fn a_nucleus_reads_in_a_connected_workspace_of_a_paired_computer(cx: &mut TestAppContext) {
+fn commands_reach_a_tab_of_another_computer_by_its_id(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
-    assert!(pair.run("workspaces", cx).is_none() && pair.run("tabs -w garden", cx).is_none());
-    pair.connect(&home, false, cx);
-    assert!(pair.run("workspaces", cx).is_none() && pair.run("tabs -w garden", cx).is_none());
-
-    pair.connect(&home, true, cx);
-    let computer = pair.uplink.read_with(cx, |uplink, _| connections::slug(&uplink.device_name(&pair.key)));
-    assert_eq!(pair.run("tabs -w garden", cx), Some(Ok(format!("{computer}/garden:\nno project"))));
-    let command = Request::Command { workspace: "garden".into(), from: home.clone(), args: vec!["tabs".into()] };
-    assert_eq!(pair.heard.try_recv(), Ok(Heard::Asked(command)));
-    assert!(pair.run("workspaces", cx).unwrap().unwrap().contains(" · online · "));
-    assert!(pair.run("close abc -w garden", cx).unwrap().is_ok());
-    let Ok(Heard::Asked(Request::Command { args, .. })) = pair.heard.try_recv() else { panic!() };
-    assert_eq!(args, ["close", "abc"]);
-    assert!(pair.run("tabs -w barn", cx).unwrap().unwrap_err().contains("nucli workspaces"));
-    assert!(pair.run("tabs", cx).is_none());
-    assert!(pair.heard.try_recv().is_err());
-
-    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
-    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
-    assert!(pair.run("workspaces", cx).unwrap().unwrap().contains("offline since"));
-    assert!(pair.run("projects -w garden", cx).unwrap().unwrap().contains("this is from then"));
-    assert!(pair.run("send abc hi -w garden", cx).unwrap().unwrap_err().contains("nothing was done"));
-    pair.told(cx);
-    pair.receive(wish(&home, true), cx);
-    cx.run_until_parked();
-    assert!(pair.told(cx).iter().any(|line| line.contains("is online again")));
+    shed(cx, &pair);
+    assert_eq!(pair.run("read rake", cx).unwrap().unwrap(), "no project");
+    let asked = |pair: &Pair| match pair.heard.try_recv() {
+        Ok(Heard::Asked(Request::Command { from, led, args })) => (from, led, args.join(" ")),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(asked(&pair), (home.clone(), false, "read rake0001".into()));
+    pair.run("send rake water the beds", cx).unwrap().unwrap();
+    assert_eq!(asked(&pair), (home.clone(), true, "send rake0001 water the beds".into()));
+    let mirror = super::mirror_id(&pair.key, "rake0001");
+    cx.update(|cx| assert_eq!(store::store(cx).read(cx).home_of(&mirror), Some(home.as_str())));
+    assert!(pair.run("projects shed", cx).unwrap().is_ok());
+    assert!(pair.run("projects barn", cx).unwrap().unwrap_err().contains("nucli computers"));
+    let listed = pair.run("computers", cx).unwrap().unwrap();
+    assert!(listed.contains("shed") && listed.contains("projects beds"), "{listed}");
+    assert!(pair.run("tabs", cx).is_none() && pair.run("read zzzz", cx).is_none());
 }
 
 #[gpui::test]
-fn an_agent_led_from_a_paired_computer_reports_there_once(cx: &mut TestAppContext) {
+fn an_agent_starts_on_another_computer_and_its_work_stays_at_home(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
-    pair.connect(&home, true, cx);
-    pair.told(cx);
-    let garden = connections::End { computer: Some(wire::encode_key(&pair.key)), id: "garden".into() };
+    shed(cx, &pair);
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    let words = ["claude", "-p", "shed/beds", "--title", "Rake", "rake them"].map(String::from);
+    let answer = cx.update(|cx| crate::control::as_caller(&nucleus, "new", &words, cx));
+    let (tell, told) = channel();
+    std::thread::spawn(move || tell.send(answer()));
+    let text = wait("answer", || {
+        pair.pump(cx);
+        told.try_recv().ok()
+    })
+    .unwrap();
+    assert!(text.contains("It works on the idea") && text.contains("runs on shed"), "{text}");
+    let Ok(Heard::Asked(Request::Command { led: true, args, .. })) = pair.heard.try_recv() else { panic!() };
+    let id = args[args.iter().position(|arg| arg == "--id").unwrap() + 1].clone();
+    assert!(args.last().unwrap().starts_with("rake them\n\n[nucli] idea "), "{args:?}");
+    let mirror = super::mirror_id(&pair.key, &id);
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        let state = store.workspace(&home).unwrap();
+        let idea = state.nucleus.ideas.iter().find(|idea| idea.tab.as_ref() == Some(&mirror)).unwrap();
+        assert_eq!(idea.title(), "Rake");
+        assert!(state.project(&super::place::path(&pair.key, "/work/beds")).is_some());
+    });
+    let turn = protocol::Turn { text: "Raked all beds.".into(), summary: "Raked.".into(), ..Default::default() };
+    let news = protocol::News {
+        subject: format!("tab {}", crate::control::short(&id)),
+        title: "something else".into(),
+        text: "Claude finished".into(),
+        tab: Some(id.clone()),
+        report: Some("Raked all beds.".into()),
+        turn: Some(turn),
+        ..Default::default()
+    };
+    let post = |tab: &str, workspace: &str, letter: &str, cx: &mut TestAppContext| {
+        let news = protocol::News { tab: Some(tab.into()), ..news.clone() };
+        let post = protocol::Post::News { workspace: workspace.into(), news: news.into() };
+        let answer = pair.uplink.update(cx, |uplink, cx| uplink.hear_post(pair.key, letter.into(), post, cx));
+        cx.run_until_parked();
+        answer
+    };
+    assert_eq!(post(&id, &home, "a", cx), Response::Done);
+    assert_eq!(post(&id, &home, "a", cx), Response::Done);
+    assert!(matches!(post("nucleus", &home, "b", cx), Response::Failed { .. }));
+    assert!(matches!(post(&id, "other", "c", cx), Response::Failed { .. }));
+    let told = pair.told(cx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(" on Shed (Rake): Claude finished.") && told[0].contains("> Raked all beds."), "{told:?}");
+    let asks = ["idea", "ask", "", "tool", "Which rake?", "Big", "Small"].map(String::from);
+    let task = crate::control::short(&id).to_string();
+    let asks: Vec<String> = asks.into_iter().map(|word| if word.is_empty() { task.clone() } else { word }).collect();
+    cx.update(|cx| {
+        assert!(crate::control::from_guest(&mirror, &["tabs".into()], cx)().is_err());
+        let stranger = super::mirror_id(&pair.key, "nucleus");
+        assert!(crate::control::from_guest(&stranger, &asks, cx)().is_err());
+        assert!(crate::control::from_guest(&mirror, &["idea".into(), "remove".into(), task.clone()], cx)().is_err());
+        crate::control::from_guest(&mirror, &asks, cx)().unwrap();
+        let store = store::store(cx).read(cx);
+        let idea = store.workspace(&home).unwrap().nucleus.ideas.iter().find(|idea| idea.id == task).unwrap();
+        assert_eq!((idea.results(), idea.pending().len()), (vec!["Raked all beds."], 1));
+    });
+    assert!(pair.told(cx)[0].contains("asks: Which rake?"));
+    let answer = ["answer", &task, "tool", "Big"].map(String::from);
+    cx.update(|cx| crate::control::as_caller(&nucleus, "idea", &answer, cx)()).unwrap();
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.deliver(cx)));
+    let line = wait("the answer", || {
+        pair.pump(cx);
+        match pair.heard.try_recv() {
+            Ok(Heard::Asked(Request::Post { post: protocol::Post::Tell { tab, line, home }, .. })) => {
+                assert_eq!((tab, home.is_some()), (id.clone(), true));
+                Some(line)
+            }
+            _ => None,
+        }
+    });
+    assert!(line.contains("answer to question tool: Big"), "{line}");
+}
+
+#[gpui::test]
+fn an_agent_led_from_another_computer_reports_there_and_not_here(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    let computer = wire::encode_key(&pair.key);
     let agent = pair.nucleus.update(cx, |session, _| {
-        session.guest = Some(garden.clone());
+        session.guest = Some(crate::posts::End { computer: computer.clone(), id: "garden".into() });
         session.id.clone()
     });
-    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
     let link = pair.uplink.update(cx, |uplink, _| uplink.links.remove(&pair.key).unwrap());
-    let report = |text: &str, cx: &mut TestAppContext| {
-        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.report(&agent, text, cx)));
-        cx.run_until_parked();
-    };
-    report("Claude finished", cx);
-    let letters = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).letters.len());
-    assert_eq!(letters(cx), 1);
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.report(&agent, "Claude finished", cx)));
+    cx.run_until_parked();
+    let kept = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).posts.len());
+    assert_eq!(kept(cx), 1);
     assert!(pair.told(cx).is_empty() && pair.heard.try_recv().is_err());
-
-    assert_eq!(link.conn, conn);
-    pair.uplink.update(cx, |uplink, _| uplink.links.insert(pair.key, link));
-    pair.receive(wish(&home, true), cx);
-    wait("arrival", || {
-        pair.pump(cx);
-        (letters(cx) == 0).then_some(())
+    pair.uplink.update(cx, |uplink, cx| {
+        uplink.links.insert(pair.key, link);
+        uplink.back_online(&pair.key, cx);
     });
-    let Ok(Heard::Asked(Request::News { id, workspace, from, news })) = pair.heard.try_recv() else { panic!() };
-    assert_eq!((workspace.as_str(), &from, news.text.as_str()), ("garden", &home, "Claude finished"));
-    assert!(pair.heard.try_recv().is_err());
-
-    for _ in 0..2 {
-        let (id, garden, news) = (id.clone(), garden.clone(), news.clone());
-        pair.uplink.update(cx, |uplink, cx| uplink.hear(id, home.clone(), garden, news, cx));
-        cx.run_until_parked();
-    }
-    let told = pair.told(cx);
-    assert!(told.len() == 1 && told[0].contains("/garden`"), "{told:?}");
-
-    pair.receive(None, cx);
+    wait("an empty queue", || {
+        pair.pump(cx);
+        (kept(cx) == 0).then_some(())
+    });
+    let Ok(Heard::Asked(Request::Post { post: protocol::Post::News { workspace, news }, .. })) = pair.heard.try_recv()
+    else {
+        panic!()
+    };
+    assert_eq!((workspace.as_str(), news.tab, news.text.as_str()), ("garden", Some(agent), "Claude finished"));
+    pair.uplink.update(cx, |uplink, cx| uplink.forget(&pair.key, cx));
     assert_eq!(pair.nucleus.read_with(cx, |session, _| session.guest.clone()), None);
 }
 
 #[gpui::test]
-fn a_guest_works_within_the_rules_of_the_other_workspace(cx: &mut TestAppContext) {
+fn a_guest_reaches_what_is_shared_and_only_works_where_it_may(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    pair.nucleus.update(cx, |session, _| session.exit = None);
-    cx.update(|cx| {
-        let ask = |words: &[&str], cx: &mut gpui::App| {
-            let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
-            crate::control::guest(&home, Some("key"), "garden", &words, cx)()
-        };
-        assert!(ask(&["new", "Water the beds"], cx).unwrap_err().contains("--direct"));
-        assert!(ask(&["new", "--direct", "Water the beds"], cx).unwrap_err().contains("agent profile"));
-        assert!(ask(&["idea", "add", "beds", "Beds"], cx).is_ok());
-        let ideas = &store::store(cx).read(cx).workspace(&home).unwrap().nucleus.ideas;
-        assert!(ideas.iter().any(|idea| idea.id == "beds"));
-
-        let hidden =
-            crate::persist::Note { name: "barn".into(), workspace: Some("/barn".into()), ..Default::default() };
-        store::store(cx).update(cx, |store, cx| store.set_note(&home, hidden, cx));
-        assert!(!ask(&["notes"], cx).unwrap().contains("barn"));
-    });
-}
-
-#[gpui::test]
-fn a_talk_waits_for_its_answer_and_ends_after_three_rounds(cx: &mut TestAppContext) {
-    let mut pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    pair.connect(&home, true, cx);
-    pair.receive(wish(&home, true), cx);
-    pair.told(cx);
-    let garden = connections::End { computer: Some(wire::encode_key(&pair.key)), id: "garden".into() };
-    let hears = |pair: &Pair, id: &str, later: bool, cx: &mut TestAppContext| {
-        let news = protocol::News { talk: Some(id.into()), later, report: Some("Dry.".into()), ..Default::default() };
-        let (letter, from, home) = (uuid::Uuid::new_v4().to_string(), garden.clone(), home.clone());
-        pair.uplink.update(cx, |uplink, cx| uplink.hear(letter, home, from, news, cx));
-        cx.run_until_parked();
-        pair.told(cx)
-    };
-
-    assert!(pair.run("talk garden how is the soil", cx).unwrap().unwrap().starts_with("Asked Garden on "));
-    let Ok(Heard::Asked(Request::Command { args, .. })) = pair.heard.try_recv() else { panic!() };
-    let [command, id, text] = args.as_slice() else { panic!("{args:?}") };
-    assert_eq!((command.as_str(), text.as_str()), ("talk", "how is the soil"));
-    assert!(pair.run("talk garden and now", cx).unwrap().unwrap_err().contains("waits for its answer"));
-
-    assert!(hears(&pair, "other", false, cx).is_empty());
-    let works = hears(&pair, id, true, cx);
-    assert!(works.len() == 1 && works[0].contains("works on it"), "{works:?}");
-    assert!(pair.run("talk garden and now", cx).unwrap().unwrap_err().contains(&format!("--on {id}")));
-    assert!(hears(&pair, id, false, cx)[0].contains("> Dry."));
-    assert!(hears(&pair, id, false, cx).is_empty());
-
-    for _ in 0..2 {
-        assert!(pair.run(&format!("talk garden --on {id} sure"), cx).unwrap().is_ok());
-        assert_eq!(hears(&pair, id, false, cx).len(), 1);
-    }
-    for words in [format!("talk garden --on {id} sure"), "talk garden another".into()] {
-        assert!(pair.run(&words, cx).unwrap().unwrap_err().contains("3 times"), "{words}");
-    }
-    pair.nucleus.update(cx, |session, _| session.wrote = true);
-    assert!(pair.run("talk garden another", cx).unwrap().is_ok());
-}
-
-#[gpui::test]
-fn a_turn_started_by_another_workspace_waits_for_the_user_with_what_matters(cx: &mut TestAppContext) {
-    let mut pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    pair.connect(&home, true, cx);
-    pair.receive(wish(&home, true), cx);
-    pair.told(cx);
-    let computer = wire::encode_key(&pair.key);
-    let asks = |id: &str, text: &str, cx: &mut TestAppContext| {
-        let words = ["talk", id, text].map(String::from);
-        cx.update(|cx| crate::control::guest(&home, Some(&computer), "garden", &words, cx)())
-    };
-    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
-    let refuses = |pair: &mut Pair, words: &str, cx: &mut TestAppContext| matches!(pair.run(words, cx), Some(Err(error)) if error.contains("Garden on ") && error.contains("Not done"));
-    let types = |pair: &Pair, cx: &mut TestAppContext| {
-        let lines = pair.told(cx);
-        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.talks_typed(&nucleus, &lines, cx)));
-        lines
-    };
-    let arrives = |pair: &mut Pair, cx: &mut TestAppContext| {
-        wait("letter", || {
-            pair.pump(cx);
-            pair.heard.try_iter().find_map(|heard| match heard {
-                Heard::Asked(Request::News { news, .. }) => Some(news),
-                _ => None,
-            })
-        })
-    };
-    let settle = |cx: &mut TestAppContext| {
-        for _ in 0..2 {
-            cx.update(|cx| connections::talks::settle(Duration::ZERO, cx));
-        }
-    };
-
-    pair.nucleus.update(cx, |session, _| session.exit = Some(None));
-    assert!(asks("a1", "Land it", cx).unwrap_err().contains("No Nucleus runs there"));
-    pair.nucleus.update(cx, |session, _| session.exit = None);
-    assert!(asks("a 1", "Land it", cx).is_err());
-    assert!(asks("a1", "Land it", cx).is_ok());
-    let held =
-        ["land ab", "open /work", "keys ab y", "idea answer a b c", "idea remove a", "talk garden hi", "new -w garden"];
-    assert!(!refuses(&mut pair, held[0], cx));
-    assert!(types(&pair, cx)[0].ends_with("\n> Land it"));
-    for words in held {
-        assert!(refuses(&mut pair, words, cx), "{words}");
-    }
-    for words in ["tabs", "idea add beds Beds", "review Done", "send ab go"] {
-        assert_eq!(pair.run(words, cx), None, "{words}");
-    }
-
-    settle(cx);
-    assert!(types(&pair, cx)[0].contains("still waits for your answer"));
-    settle(cx);
-    assert!(pair.told(cx).is_empty());
-
-    assert!(pair.run("reply a1 --later soon", cx).unwrap().unwrap_err().contains("Nobody works on it"));
-    cx.update(|cx| {
-        let words = ["idea", "add", "beds", "Beds"].map(String::from);
-        crate::control::as_nucleus(&nucleus, &words, cx).unwrap();
-    });
-    let step = |idea: &mut crate::ideas::Idea| {
-        let event =
-            crate::ideas::Event::Blocker { id: "seeds".into(), text: "No seeds".into(), summary: String::new() };
-        idea.log.push(crate::ideas::Entry { at: 9, time: 9, by: crate::ideas::Actor::Nucleus, event });
-    };
-    let beds = |change: &dyn Fn(&mut crate::ideas::Idea), cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            crate::ideas::change(&home, cx, |nucleus| {
-                let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == "beds").unwrap();
-                assert_eq!(idea.talk.as_deref(), Some("a1"));
-                change(idea);
-                Ok(())
-            })
-            .unwrap()
-        })
-    };
-    beds(&step, cx);
-    let told = pair.run("reply a1 it grows", cx).unwrap().unwrap();
-    assert!(told.contains("did not count as the last word"), "{told}");
-    let sent = arrives(&mut pair, cx);
-    assert!(sent.later && sent.report.as_deref() == Some("it grows"), "{sent:?}");
-    settle(cx);
-    assert!(pair.told(cx).is_empty());
-
-    beds(&|idea| crate::ideas::set_status(idea, crate::ideas::Status::Done), cx);
-    settle(cx);
-    let sent = arrives(&mut pair, cx);
-    assert!(sent.handled && !sent.later, "{sent:?}");
-    assert!(pair.run("reply a1 done", cx).unwrap().unwrap_err().contains("is answered"));
-
-    assert!(refuses(&mut pair, "land ab", cx));
-    pair.nucleus.update(cx, |session, _| session.wrote = true);
-    assert_eq!(pair.run("land ab", cx), None);
-
-    assert!(asks("a1", "Sure?", cx).is_ok());
-    assert!(types(&pair, cx)[0].contains("asks again"));
-    assert!(pair.run("reply a1 yes", cx).unwrap().is_ok());
-    assert!(refuses(&mut pair, "land ab", cx));
-    let answered = "[nucli] idea beds: the user answered question land: Yes".to_string();
-    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.talks_typed(&nucleus, &[answered], cx)));
-    assert_eq!(pair.run("land ab", cx), None);
-}
-
-#[gpui::test]
-fn a_paired_computer_reads_only_what_is_connected_and_shared(cx: &mut TestAppContext) {
-    let pair = Pair::new(Refuses::Nothing, cx);
-    let home = pair.home(cx);
-    let computer = wire::encode_key(&pair.key);
+    pair.home(cx);
     let project =
         |name: &str, uplink| store::Project { uplink, ..store::Project::new(PathBuf::from("/work").join(name)) };
     cx.update(|cx| {
         store::store(cx).update(cx, |store, _| {
             store.workspaces[0].projects = vec![project("beds", None), project("diary", Some(false))];
         });
-        assert!(!connections::admits(&home, &computer, "garden", cx));
-    });
-    pair.connect(&home, false, cx);
-    assert!(!cx.update(|cx| connections::admits(&home, &computer, "garden", cx)));
-    pair.connect(&home, true, cx);
-    cx.update(|cx| {
-        assert!(connections::admits(&home, &computer, "garden", cx));
-        assert!(!connections::admits(&home, &computer, "barn", cx));
-        for from in [Some(computer.as_str()), None] {
-            let ask = |words: &str, cx: &mut gpui::App| {
-                let words: Vec<String> = words.split(' ').map(String::from).collect();
-                crate::control::guest(&home, from, "garden", &words, cx)()
-            };
-            let seen = ask("projects", cx).unwrap();
-            assert!(seen.contains("beds") && !seen.contains("diary"), "{seen}");
-            assert!(!ask("tabs", cx).unwrap().contains("diary"));
-            assert!(ask("notes", cx).is_ok() && ask("idea tree", cx).is_ok());
-            assert!(ask("workspaces", cx).is_err() && ask("launch", cx).is_err());
+        cx.update_global(|settings: &mut Settings, _| {
+            let name = String::from("claude");
+            settings.agents = vec![crate::agents::AgentProfile {
+                id: name.clone(),
+                name: name.clone(),
+                executable: name,
+                ..Default::default()
+            }];
+        });
+        let home = crate::posts::End { computer: wire::encode_key(&pair.key), id: "garden".into() };
+        let ask = |words: &str, cx: &mut gpui::App| {
+            let words: Vec<String> = words.split(' ').map(String::from).collect();
+            let guest = crate::control::Guest { home: home.clone(), led: true };
+            crate::control::guest(guest, &words, cx)()
+        };
+        let seen = ask("projects", cx).unwrap();
+        assert!(seen.contains("beds") && !seen.contains("diary"), "{seen}");
+        assert!(!ask("tabs", cx).unwrap().contains("diary"));
+        assert!(ask("new claude -p diary hello", cx).unwrap_err().contains("No project"));
+        for refused in ["notes", "idea tree", "launch", "review x", "open /work", "computers", "run shed ls", "help"] {
+            assert!(ask(refused, cx).is_err(), "{refused}");
         }
-        store::store(cx).update(cx, |store, _| store.workspaces[0].uplink = Some(false));
-        assert!(!connections::admits(&home, &computer, "garden", cx));
+        cx.update_global(|settings: &mut Settings, _| settings.uplink.agents = false);
+        assert!(ask("projects", cx).is_err());
+        assert!(crate::control::run_here("", "true", cx)().is_err());
     });
 }
 

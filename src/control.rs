@@ -11,7 +11,6 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile, CacheTime};
-use crate::connections::talks;
 use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
@@ -22,11 +21,13 @@ use crate::terminal::keys;
 use crate::worktree::Made;
 use crate::{paths, settings};
 
-mod guest;
+mod computers;
 mod ideas;
-mod talk;
 
-pub use guest::{answer as guest, guest_of, reads as guest_reads, route};
+pub use computers::{
+    Aim, Guest, OFF, aim, answer as guest, brief as computers_brief, from_guest, holder_of, link, locate,
+    reads as guest_reads, run_here, slug,
+};
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -49,7 +50,7 @@ pub struct Control {
 
 impl Global for Control {}
 
-type Answer = Box<dyn FnOnce() -> Result<String, String> + Send>;
+pub type Answer = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
 thread_local! {
     static SCOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -168,8 +169,13 @@ fn serve(stream: TcpStream, credentials: &Credentials, calls: futures::channel::
 }
 
 #[cfg(test)]
-pub fn as_nucleus(caller: &str, args: &[String], cx: &mut App) -> Result<String, String> {
-    run(Some(caller), &args[0], &args[1..], cx)()
+pub fn as_caller(caller: &str, command: &str, args: &[String], cx: &mut App) -> Answer {
+    run(Some(caller), command, args, cx)
+}
+
+#[cfg(test)]
+pub fn as_routed(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
+    computers::route(Some(caller), &args[0], &args[1..], cx)
 }
 
 fn seen(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) {
@@ -212,6 +218,12 @@ fn later(run: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'stati
     Box::new(move || futures::executor::block_on(receiver).unwrap_or_else(|_| Err("Nucli did not answer.".into())))
 }
 
+pub async fn settled(answer: Answer) -> Result<String, String> {
+    let (tell, told) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || tell.send(answer()));
+    told.await.unwrap_or_else(|_| Err("Nucli did not answer.".into()))
+}
+
 fn handle(request: Request, cx: &mut App) -> Answer {
     let launching = request.tab.is_none() && request.args.first().is_some_and(|command| command == "launch");
     if launching && crate::instance::is_leaving() {
@@ -242,14 +254,11 @@ fn handle(request: Request, cx: &mut App) -> Answer {
             _ => Err("Idea chat can only use scoped idea commands.".into()),
         });
     }
-    if let Some(tab) = caller {
-        let words: Vec<String> = std::iter::once(command.clone()).chain(args.iter().cloned()).collect();
-        if let Some(answer) = route(tab, &words, cx) {
-            return answer;
-        }
+    if let Some(answer) = caller.and_then(|tab| computers::homeward(tab, &command, &args, cx)) {
+        return answer;
     }
     seen(caller, &command, &args, cx);
-    run(caller, &command, &args, cx)
+    computers::route(caller, &command, &args, cx).unwrap_or_else(|| run(caller, &command, &args, cx))
 }
 
 fn run(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) -> Answer {
@@ -292,8 +301,8 @@ fn help(caller: Option<&str>, args: &[String], cx: &App) -> Result<String, Strin
     }
     let Some(topic) = args.first() else {
         let mut text = reference(nucleus.as_ref());
-        if caller.is_some_and(|caller| connected(caller, cx)) {
-            text.push_str(guest::HELP);
+        if computers::any(cx) {
+            text.push_str(computers::HELP);
         }
         if let Some(nucleus) = &nucleus {
             text.push_str(&crate::nucleus::skills::index(nucleus));
@@ -305,20 +314,8 @@ fn help(caller: Option<&str>, args: &[String], cx: &App) -> Result<String, Strin
         .ok_or_else(|| format!("No help topic \"{topic}\". Run `nucli help`."))
 }
 
-fn home<'a>(store: &'a Store, caller: &str) -> Option<&'a store::Workspace> {
-    match guest::parse(caller) {
-        Some(guest) => store.workspaces.iter().find(|state| state.id == guest.workspace),
-        None => store.nucleus_of(caller),
-    }
-}
-
-fn connected(caller: &str, cx: &App) -> bool {
-    let store = store::store(cx).read(cx);
-    store.nucleus_of(caller).is_some_and(|state| !store.ends(&state.id).is_empty())
-}
-
 fn nucleus_settings(caller: Option<&str>, cx: &App) -> Option<NucleusSettings> {
-    let workspace = home(store::store(cx).read(cx), caller?)?.id.clone();
+    let workspace = store::store(cx).read(cx).nucleus_of(caller?)?.id.clone();
     Some(settings::of(cx, &workspace).nucleus.clone())
 }
 
@@ -436,6 +433,7 @@ still run; it reported finished, and reports again if one wakes it), idle, done 
 ";
 
 pub fn short(id: &str) -> &str {
+    let id = crate::uplink::plain_id(id);
     &id[..id.len().min(8)]
 }
 
@@ -460,10 +458,6 @@ struct Place {
 }
 
 fn caller_place(workspaces: &[crate::store::Workspace], caller: &str) -> Option<Place> {
-    if let Some(guest) = guest::parse(caller) {
-        let workspace = workspaces.iter().find(|state| state.id == guest.workspace)?.id.clone();
-        return Some(Place { workspace, project: PathBuf::new(), nucleus: true });
-    }
     workspaces.iter().find_map(|workspace| {
         let place = |project: PathBuf, nucleus: bool| Place { workspace: workspace.id.clone(), project, nucleus };
         if workspace.nucleus.tab.as_deref() == Some(caller) {
@@ -474,7 +468,7 @@ fn caller_place(workspaces: &[crate::store::Workspace], caller: &str) -> Option<
 }
 
 fn is_nucleus(caller: Option<&str>, cx: &App) -> bool {
-    caller.is_some_and(|caller| home(store::store(cx).read(cx), caller).is_some())
+    caller.is_some_and(|caller| store::store(cx).read(cx).nucleus_of(caller).is_some())
 }
 
 fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
@@ -488,6 +482,7 @@ fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
     match own {
         Some(place) if place.nucleus => store.workspace(&place.workspace).map(whole).unwrap_or_default(),
         Some(place) => vec![place],
+        None if caller.is_some() && !computers::is_guest(caller) => Vec::new(),
         None => {
             let scope = scope();
             let open = |workspace: &&crate::store::Workspace| {
@@ -499,10 +494,12 @@ fn reachable(store: &Store, caller: Option<&str>) -> Vec<Place> {
 }
 
 fn reachable_tabs(store: &Store, caller: Option<&str>) -> Vec<String> {
+    let nuclei = store.workspaces.iter().filter(|_| computers::is_guest(caller)).filter(|state| !state.closed);
     reachable(store, caller)
         .iter()
         .filter_map(|place| store.workspace(&place.workspace)?.project(&place.project))
         .flat_map(|project| project.tabs.iter().cloned())
+        .chain(nuclei.filter_map(|state| state.nucleus.tab.clone()))
         .collect()
 }
 
@@ -510,13 +507,14 @@ fn find(caller: Option<&str>, query: Option<&String>, cx: &App) -> Result<gpui::
     let query = query.ok_or("Name a tab: run `nucli tabs` for the ids.")?;
     let store = store::store(cx).read(cx);
     let mut tabs = reachable_tabs(store, caller);
-    tabs.retain(|tab| guest::sees_tab(caller, tab, cx));
+    tabs.retain(|tab| computers::sees_tab(caller, tab, cx));
     let id = find_tab_id(&tabs, query)?;
     store.session(id).cloned().ok_or_else(|| format!("Tab {query} is gone."))
 }
 
 fn find_tab_id<'a>(tabs: impl IntoIterator<Item = &'a String>, query: &str) -> Result<&'a str, String> {
-    let hits: Vec<&String> = tabs.into_iter().filter(|id| id.starts_with(query)).collect();
+    let plain = crate::uplink::plain_id;
+    let hits: Vec<&String> = tabs.into_iter().filter(|id| plain(id).starts_with(plain(query))).collect();
     match hits.as_slice() {
         [id] => Ok(id),
         [] => Err(format!("No tab {query} here. Run `nucli tabs`.")),
@@ -542,6 +540,23 @@ fn program(session: &Session) -> String {
         .unwrap_or_default()
 }
 
+fn tab_row(caller: Option<&str>, session: &Session) -> String {
+    let you = if caller == Some(session.id.as_str()) { " (you)" } else { "" };
+    let nucleus = if session.supervised { " (nucleus)" } else { "" };
+    let sub =
+        session.subagent.as_ref().map(|link| format!(" (subagent of {})", short(&link.parent))).unwrap_or_default();
+    let branch = session.worktree.as_ref().map(|worktree| format!(" (branch {})", worktree.branch)).unwrap_or_default();
+    format!(
+        "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{sub}{you}",
+        short(&session.id),
+        kind_label(session),
+        program(session),
+        session.agent_label().unwrap_or("-"),
+        status(session),
+        session.display_title()
+    )
+}
+
 fn tabs(caller: Option<&str>, cx: &App) -> String {
     let store = store::store(cx).read(cx);
     let mut lines = Vec::new();
@@ -550,53 +565,37 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
         else {
             continue;
         };
-        if !guest::sees_project(caller, project, cx) {
+        if !computers::sees_project(caller, project, cx) {
             continue;
         }
         let rows: Vec<String> = project
             .tabs
             .iter()
-            .filter(|tab| guest::sees_tab(caller, tab, cx))
+            .filter(|tab| computers::sees_tab(caller, tab, cx))
             .filter_map(|id| store.session(id))
-            .map(|entity| {
-                let session = entity.read(cx);
-                let you = if caller == Some(session.id.as_str()) { " (you)" } else { "" };
-                let nucleus = if session.supervised { " (nucleus)" } else { "" };
-                let sub = session
-                    .subagent
-                    .as_ref()
-                    .map(|link| format!(" (subagent of {})", short(&link.parent)))
-                    .unwrap_or_default();
-                let branch = session
-                    .worktree
-                    .as_ref()
-                    .map(|worktree| format!(" (branch {})", worktree.branch))
-                    .unwrap_or_default();
-                format!(
-                    "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{sub}{you}",
-                    short(&session.id),
-                    kind_label(session),
-                    program(session),
-                    session.agent_label().unwrap_or("-"),
-                    status(session),
-                    session.display_title()
-                )
-            })
+            .map(|session| tab_row(caller, session.read(cx)))
             .collect();
         if rows.is_empty() && project.is_scratch() {
             continue;
         }
-        lines.push(if project.is_scratch() {
-            "no project".to_string()
-        } else {
-            format!("{} · {}", project.display_name(), paths::display(&project.path))
-        });
+        lines.push(if project.is_scratch() { "no project".to_string() } else { computers::place(project, cx) });
         if rows.is_empty() {
             lines.push("  no tabs".into());
         }
         lines.extend(rows);
     }
-    if lines.is_empty() { "No tabs.".into() } else { lines.join("\n") }
+    for state in store.workspaces.iter().filter(|state| computers::is_guest(caller) && !state.closed) {
+        let tab = state.nucleus.tab.as_ref().filter(|tab| computers::sees_tab(caller, tab, cx));
+        if let Some(session) = tab.and_then(|tab| store.session(tab)) {
+            lines.push(format!("the Nucleus of {}", state.name));
+            lines.push(tab_row(caller, session.read(cx)));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("No tabs.".into());
+    }
+    lines.extend(computers::others(caller, cx));
+    lines.join("\n")
 }
 
 fn projects(caller: Option<&str>, cx: &App) -> String {
@@ -606,21 +605,24 @@ fn projects(caller: Option<&str>, cx: &App) -> String {
         .filter(|place| !place.project.as_os_str().is_empty())
         .filter_map(|place| {
             let project = store.workspace(&place.workspace)?.project(&place.project)?;
-            let project = Some(project).filter(|project| guest::sees_project(caller, project, cx))?;
+            let project = Some(project).filter(|project| computers::sees_project(caller, project, cx))?;
             let changes = store
                 .diffstats
                 .get(&project.path)
                 .filter(|stat| stat.added + stat.removed > 0)
                 .map(|stat| format!(" · {} files +{} -{}", stat.files, stat.added, stat.removed))
                 .unwrap_or_default();
-            Some(format!("{} · {}{changes}", project.display_name(), project.path.display()))
+            Some(match project.away() {
+                Some(_) => format!("{}{changes}", computers::place(project, cx)),
+                None => format!("{} · {}{changes}", project.display_name(), project.path.display()),
+            })
         })
         .collect();
     if lines.is_empty() { "No projects.".into() } else { lines.join("\n") }
 }
 
 fn nucleus_agents(caller: Option<&str>, cx: &App) -> Option<crate::nucleus::Agents> {
-    let workspace = home(store::store(cx).read(cx), caller?)?.id.clone();
+    let workspace = store::store(cx).read(cx).nucleus_of(caller?)?.id.clone();
     crate::nucleus::agents_of(&workspace, cx)
 }
 
@@ -667,7 +669,7 @@ fn effort_note(usual: &[String], levels: &[String]) -> Option<String> {
 
 fn settings_for<'a>(caller: Option<&str>, cx: &'a App) -> &'a settings::Settings {
     let store = store::store(cx).read(cx);
-    match caller.and_then(|caller| home(store, caller).or_else(|| store.workspace_of(caller))) {
+    match caller.and_then(|caller| store.nucleus_of(caller).or_else(|| store.workspace_of(caller))) {
         Some(workspace) => settings::of(cx, &workspace.id),
         None => settings::get(cx),
     }
@@ -732,7 +734,7 @@ fn profiles(caller: Option<&str>, cx: &App) -> String {
         lines.push(format!("Default when no profile is specified: {default}."));
     }
     let most = nucleus_settings(caller, cx).map_or(0, |nucleus| nucleus.max_agents);
-    if let Some(workspace) = caller.filter(|_| most > 0).and_then(|caller| home(store, caller)) {
+    if let Some(workspace) = caller.filter(|_| most > 0).and_then(|caller| store.nucleus_of(caller)) {
         let running = reporting(&workspace.id, cx).len();
         lines.push(format!("Agents at the same time: {running} of at most {most}."));
     }
@@ -744,6 +746,14 @@ fn clip(text: &str, limit: usize) -> String {
         Some((end, _)) => format!("{}… ({} more characters)", &text[..end], text[end..].chars().count()),
         None => text.to_string(),
     }
+}
+
+pub fn told(messages: &[Message]) -> String {
+    render(messages)
+}
+
+pub fn tab_here(caller: Option<&str>, tab: &str, cx: &App) -> Result<String, String> {
+    find(caller, Some(&tab.to_string()), cx).map(|session| session.read(cx).id.clone())
 }
 
 fn render(messages: &[Message]) -> String {
@@ -874,13 +884,8 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
         (*format == crate::transcript::Format::Codex)
             .then(|| (user_count(&session.chat.messages), crate::terminal::now_ms()))
     });
-    let guest = caller.and_then(guest::parse).map(|guest| guest.from);
-    let supervised = is_nucleus(caller, cx) && guest.is_none();
-    let own = text;
-    let text = match talk::held(caller, cx).filter(|_| checks_delivery(&own)) {
-        Some(_) => format!("{own}\n\n[nucli]{}", talks::GUARD),
-        None => own.clone(),
-    };
+    let guest = computers::led_by(caller);
+    let supervised = is_nucleus(caller, cx);
     let noted = transcript.is_some() && checks_delivery(&text);
     entity.update(cx, |session, cx| {
         session.supervised |= supervised;
@@ -892,7 +897,7 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     });
     let typing = entity.read(cx).typing.watch();
     let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));
-    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &own, cx));
+    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &text, cx));
     Ok(Box::new(move || {
         if !checks_delivery(&text) {
             return Ok(format!(
@@ -984,7 +989,7 @@ fn profiles_list(cx: &App) -> String {
     if text.is_empty() { "(none)".into() } else { text }
 }
 
-fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> Result<(String, PathBuf), String> {
+pub fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> Result<(String, PathBuf), String> {
     let store = store::store(cx);
     let places = reachable(store.read(cx), caller);
     let workspace = caller
@@ -1002,7 +1007,10 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
         store.read(cx).workspace(&place.workspace).and_then(|workspace| workspace.project(&place.project)).is_some_and(
             |project| {
                 !project.is_scratch()
-                    && (project.display_name().eq_ignore_ascii_case(wanted) || project.path == Path::new(wanted))
+                    && computers::sees_project(caller, project, cx)
+                    && (project.display_name().eq_ignore_ascii_case(wanted)
+                        || project.path == Path::new(wanted)
+                        || computers::named_there(project, wanted, cx))
             },
         )
     });
@@ -1012,17 +1020,20 @@ fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) -> R
     Err(format!("No project \"{wanted}\" here. Run `nucli projects`."))
 }
 
-#[derive(Debug, PartialEq)]
-struct NewTab {
-    profile: Option<String>,
-    project: Option<String>,
-    title: Option<String>,
-    prompt: Option<String>,
-    worktree: bool,
-    model: Option<String>,
-    effort: Option<String>,
-    idea: Option<String>,
-    cache: Option<CacheTime>,
+#[derive(Debug, Default, PartialEq)]
+pub struct NewTab {
+    pub profile: Option<String>,
+    pub project: Option<String>,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub worktree: bool,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub idea: Option<String>,
+    pub cache: Option<CacheTime>,
+    pub id: Option<String>,
+    pub package: Option<String>,
+    pub like: Option<(String, String)>,
 }
 
 fn new_tab(args: &[String]) -> Result<NewTab, String> {
@@ -1032,6 +1043,8 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
     let mut idea = None;
     let mut cache = None;
     let mut effort = None;
+    let mut id = None;
+    let mut package = None;
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-p" | "--project" if project.is_none() && words.is_empty() => project = rest.next().cloned(),
@@ -1054,11 +1067,15 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
             "--effort" if effort.is_none() && words.is_empty() => {
                 effort = Some(rest.next().cloned().ok_or("--effort needs a value.")?)
             }
+            "--id" if id.is_none() && words.is_empty() => id = Some(rest.next().cloned().ok_or("--id needs a value.")?),
+            "--package" if package.is_none() && words.is_empty() => {
+                package = Some(rest.next().cloned().ok_or("--package needs a value.")?)
+            }
             _ => words.push(arg.clone()),
         }
     }
     let prompt = Some(words.join(" ")).filter(|text| !text.trim().is_empty());
-    Ok(NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache })
+    Ok(NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache, id, package, like: None })
 }
 
 fn pick_model(
@@ -1110,7 +1127,10 @@ fn check_effort(
 fn reporting(workspace: &str, cx: &App) -> Vec<String> {
     let store = store::store(cx).read(cx);
     let tabs = store.workspace(workspace).into_iter().flat_map(|workspace| workspace.all_projects());
-    tabs.flat_map(|project| &project.tabs)
+    let mut tabs: Vec<&String> = tabs.flat_map(|project| &project.tabs).collect();
+    let away = store.led.iter().filter(|led| led.workspace == workspace).map(|led| &led.tab);
+    tabs.extend(away.filter(|tab| !tabs.contains(tab)).collect::<Vec<_>>());
+    tabs.into_iter()
         .filter_map(|id| Some(store.session(id)?.read(cx)))
         .filter(|session| session.led() && !session.nucleus && !session.idea_fork && session.is_running())
         .map(|session| format!("{} ({}): {}", short(&session.id), session.display_title(), status(session)))
@@ -1137,21 +1157,62 @@ fn check_room(nucleus: &NucleusSettings, running: &[String], starting: usize) ->
 }
 
 fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache: asked } = new_tab(args)?;
+    let wanted = new_tab(args)?;
+    if (wanted.id.is_some() || wanted.package.is_some()) && !computers::is_guest(caller) {
+        return Err("Unknown option. Run `nucli help`.".into());
+    }
+    start_new(caller, wanted, cx)
+}
+
+pub fn take_over(
+    caller: Option<&str>,
+    mut wanted: NewTab,
+    key: Option<crate::uplink::wire::Key>,
+    cx: &mut App,
+) -> Result<Answer, String> {
+    if let Some(key) = key {
+        let raw = wanted.project.as_deref().map(|path| crate::uplink::place::raw(Path::new(path))).unwrap_or_default();
+        return computers::start(caller, Aim { key, raw }, wanted, false, cx);
+    }
+    let profile = match (&wanted.profile, &wanted.like) {
+        (Some(name), _) => profile_named(name, cx)?,
+        (None, like) => {
+            let offered: Vec<&AgentProfile> = settings::get(cx).offered().collect();
+            let (name, command) = like.clone().unwrap_or_default();
+            let same = |profile: &&&AgentProfile| agents::command_name(&profile.executable) == command;
+            let found = offered.iter().find(|profile| profile.name == name).or_else(|| offered.iter().find(same));
+            (*found.or(offered.first()).ok_or("There is no agent profile to start (Settings › Agents).")?).clone()
+        }
+    };
+    if wanted.like.as_ref().is_some_and(|(_, command)| *command != agents::command_name(&profile.executable)) {
+        (wanted.model, wanted.effort) = (None, None);
+    }
+    wanted.profile = Some(profile.name);
+    start_new(caller, wanted, cx)
+}
+
+fn start_new(caller: Option<&str>, wanted: NewTab, cx: &mut App) -> Result<Answer, String> {
     let supervised = is_nucleus(caller, cx);
-    if title.is_some() && !supervised {
+    let away = computers::is_guest(caller);
+    let moved = wanted.package.is_some();
+    if wanted.title.is_some() && !supervised && !away && !moved {
         return Err("--title titles the task idea, which only the Nucleus gets.".into());
     }
-    if caller.is_some() && !supervised && idea.is_some() {
+    if caller.is_some() && !supervised && !moved && wanted.idea.is_some() {
         return Err("Only the user and the Nucleus start an agent on an idea.".into());
     }
     let switches = nucleus_settings(caller, cx);
-    if worktree && switches.as_ref().is_some_and(|nucleus| !nucleus.on(Feature::Worktrees)) {
+    if wanted.worktree && !moved && switches.as_ref().is_some_and(|nucleus| !nucleus.on(Feature::Worktrees)) {
         return Err(
             "Worktrees are off for the Nucleus (Settings › Nucleus): start the agent without --worktree.".into()
         );
     }
     let notes = supervised && switches.as_ref().is_none_or(|nucleus| nucleus.on(Feature::TaskNotes));
+    if let Some(aim) = computers::target(caller, wanted.project.as_deref(), cx)? {
+        return computers::start(caller, aim, wanted, notes, cx);
+    }
+    let NewTab { profile, project, title, prompt, worktree, model, effort, idea, cache: asked, id, package, .. } =
+        wanted;
     let nucleus = nucleus_agents(caller, cx);
     let profile = match (profile, &nucleus) {
         (Some(name), _) => profile_named(&name, cx)?,
@@ -1164,7 +1225,7 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     if settings_for(caller, cx).hides(&profile.id) {
         return Err(turned_off(&profile.name));
     }
-    if let Some(agents) = nucleus.as_ref().filter(|agents| !agents.allows(&profile.id)) {
+    if let Some(agents) = nucleus.as_ref().filter(|agents| !moved && !agents.allows(&profile.id)) {
         return Err(format!(
             "{} is not an agent the Nucleus may start (Settings › Nucleus). Allowed: {}; the default is {}.",
             profile.name,
@@ -1172,7 +1233,11 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             agents.default.as_deref().map_or("none", |id| settings::get(cx).agent_name(id))
         ));
     }
-    let model = pick_model(&profile, model, nucleus.as_ref().and_then(|agents| agents.models_of(&profile.id)))?;
+    let model = pick_model(
+        &profile,
+        model,
+        nucleus.as_ref().filter(|_| !moved).and_then(|agents| agents.models_of(&profile.id)),
+    )?;
     if let Some(effort) = &effort {
         check_effort(&profile, model.as_deref(), effort, crate::models::of(&profile, cx))?;
     }
@@ -1192,9 +1257,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let every = !worktree
         && options.isolate == Isolate::Every
         && !path.as_os_str().is_empty()
-        && limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Worktrees));
-    let chosen =
-        limits.as_ref().map(|nucleus| profile.cache_choice(nucleus.features.get(&Feature::ShortCache).copied()));
+        && limits.as_ref().map_or(away, |nucleus| nucleus.on(Feature::Worktrees));
+    let kept = limits.as_ref().and_then(|nucleus| nucleus.features.get(&Feature::ShortCache).copied());
+    let chosen = (limits.is_some() || away).then(|| profile.cache_choice(kept));
     let (cache, kept_choice) = match chosen.zip(asked) {
         Some(_) if !profile.has_cache_choice() => (chosen, " It has no cache time to choose.".to_string()),
         Some((chosen, asked)) if chosen != CacheTime::ShortKept && chosen != asked => {
@@ -1203,17 +1268,19 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         Some((_, asked)) => (Some(asked), String::new()),
         None => (chosen, String::new()),
     };
-    let lands = limits.as_ref().is_some_and(|nucleus| nucleus.on(Feature::Land));
-    if let Some(nucleus) = &limits {
+    let lands = limits.as_ref().map_or(away, |nucleus| nucleus.on(Feature::Land));
+    if let Some(nucleus) = limits.as_ref().filter(|_| !moved) {
         let starting = store::store(cx).read(cx).starting_agents.get(&workspace).copied().unwrap_or_default();
         check_room(nucleus, &reporting(&workspace, cx), starting)?;
     }
-    let launched_by = caller.map(String::from);
-    let guest = caller.and_then(guest::parse).map(|guest| guest.from);
-    let rules = guest.as_ref().and_then(|_| guest::rules(&settings::of(cx, &workspace).nucleus.prompt));
-    let held = talk::held(caller, cx);
-    let rules = rules.unwrap_or_else(|| if held.is_some() { talks::GUARD.into() } else { String::new() });
-    let id = uuid::Uuid::new_v4().to_string();
+    let launched_by = caller.filter(|_| !away).map(String::from);
+    let guest = computers::led_by(caller);
+    let id = match id {
+        Some(id) if uuid::Uuid::parse_str(&id).is_err() || store::store(cx).read(cx).session(&id).is_some() => {
+            return Err("--id takes a fresh UUID.".into());
+        }
+        id => id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+    };
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
     let tracked = match &idea {
         Some(idea) => store::store(cx)
@@ -1223,14 +1290,23 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .then(|| idea.clone()),
         None => notes.then(|| short(&id).to_string()),
     };
+    let ideas_at = idea.as_ref().filter(|_| moved).and_then(|idea| {
+        let holds = |state: &&store::Workspace| state.nucleus.ideas.iter().any(|known| known.id == *idea);
+        store::store(cx).read(cx).workspaces.iter().find(holds).map(|state| state.id.clone())
+    });
+    let tracked = tracked.or_else(|| idea.clone().filter(|_| ideas_at.is_some()));
+    let notes_file = crate::handover::shelf().join(format!("{id}.md"));
+    let prompt = match moved {
+        true => prompt.map(|prompt| prompt.replacen(crate::handover::NOTES, &notes_file.display().to_string(), 1)),
+        false => prompt,
+    };
     let prompt = match tracked {
         Some(tracked) => {
             let read = crate::agent_info::format(&crate::agents::command_name(&profile.executable)).is_some();
-            let note = ideas::assigned_line(&tracked, read) + &rules;
+            let note = ideas::assigned_line(&tracked, read);
             Some(prompt.map(|prompt| format!("{prompt}\n\n{note}")).unwrap_or(note))
         }
-        None if rules.is_empty() => prompt,
-        None => Some(format!("{}\n\n[nucli]{rules}", prompt.unwrap_or_default()).trim_start().to_string()),
+        None => prompt,
     };
     let (fallback, project, holds) = (short(&id).to_string(), path.clone(), workspace.clone());
     let start = move |worktree: Option<Worktree>, cx: &mut App| {
@@ -1261,48 +1337,16 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             .unwrap_or_default();
         if let Some(session) = store.read(cx).session(&id).cloned() {
             session.update(cx, |session, _| {
-                session.supervised = supervised && guest.is_none();
+                session.supervised = supervised;
                 session.guest = guest.clone();
                 session.launched_by = launched_by;
                 session.worktree = worktree;
+                if away || moved {
+                    session.name = title.clone();
+                }
             });
         }
-        let task = match idea {
-            Some(idea) => crate::ideas::change(&workspace, cx, |nucleus| {
-                let known =
-                    nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or(format!("No idea {idea}."))?;
-                known.tab = Some(id.clone());
-                match known.checking() {
-                    true => known.parked = false,
-                    false => crate::ideas::set_status(known, crate::ideas::Status::Working),
-                }
-                Ok(Some(idea.clone()))
-            })
-            .unwrap_or(None),
-            None if notes => crate::ideas::change(&workspace, cx, |nucleus| {
-                let task = short(&id).to_string();
-                let title = title.unwrap_or_else(|| task.clone());
-                crate::ideas::ensure_plan(&mut nucleus.notes, &mut nucleus.ideas);
-                let fresh = crate::ideas::Idea {
-                    id: task.clone(),
-                    title,
-                    tab: Some(id.clone()),
-                    status: crate::ideas::Status::Working,
-                    parent: Some(crate::ideas::PLAN.into()),
-                    ..Default::default()
-                };
-                crate::ideas::assign(&mut nucleus.ideas, fresh, crate::ideas::Actor::Nucleus)?;
-                Ok(Some(task))
-            })
-            .unwrap_or(None),
-            None => None,
-        };
-        if let Some((guest, task)) = guest.zip(task.as_ref()) {
-            guest::sign(&workspace, &guest, task, cx);
-        }
-        if let Some((talk, task)) = held.filter(|talk| talk.open).zip(task.as_ref()) {
-            let _ = talks::attach(&workspace, task, &talk, cx);
-        }
+        let task = put_on_idea(ideas_at.as_ref().unwrap_or(&workspace), idea, notes, &id, title, cx);
         let place = store
             .read(cx)
             .workspace(&workspace)
@@ -1320,7 +1364,18 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         ))
     };
     if !worktree && !every {
-        return Ok(done(start(None, cx)));
+        let Some(package) = package else { return Ok(done(start(None, cx))) };
+        return Ok(later(
+            async move |cx| {
+                let opened = move || {
+                    let package = open_package(&package)?;
+                    std::fs::copy(package.notes(), notes_file).map_err(|error| error.to_string())
+                };
+                cx.background_executor().spawn(async move { opened() }).await?;
+                cx.update(|cx| start(None, cx))
+            },
+            cx,
+        ));
     }
     if project.as_os_str().is_empty() {
         return Err("--worktree needs a project: name it with -p <project>.".into());
@@ -1340,7 +1395,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         };
         let made = match &unsuited {
             Some(_) => Ok(None),
-            None => prepare(project, name, fallback, options, env).await.map(Some),
+            None => prepare(project, name, fallback, options, env, package.map(|package| (package, notes_file)))
+                .await
+                .map(Some),
         };
         cx.update(|cx| {
             if let Some(place) = &place {
@@ -1363,8 +1420,19 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
             })
         })
     };
+    Ok(patient(caller.filter(|_| !away && !moved), SETTING_UP, work, cx))
+}
+
+const SETTING_UP: &str = "The new worktree is still being set up. The agent starts after that and a [nucli] line tells you. Do not start it again.";
+
+pub fn patient(
+    caller: Option<&str>,
+    waits: &'static str,
+    work: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'static,
+    cx: &mut App,
+) -> Answer {
     let caller = caller.map(String::from);
-    Ok(later(
+    later(
         async move |cx| {
             let work = cx.spawn(async move |cx| work(cx).await);
             let Some(caller) = caller else { return work.await };
@@ -1375,21 +1443,57 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
                     cx.spawn(async move |cx| {
                         let text = work.await.unwrap_or_else(|error| error);
                         cx.update(|cx| {
-                            if guest::tell(&caller, "new agent", "", &text, cx) {
-                                return;
-                            }
                             if let Some(session) = store::store(cx).read(cx).session(&caller).cloned() {
                                 session.update(cx, |session, _| session.inbox.push(format!("[nucli] {text}")));
                             }
                         });
                     })
                     .detach();
-                    Ok("The new worktree is still being set up. The agent starts after that and a [nucli] line tells you. Do not start it again.".into())
+                    Ok(waits.into())
                 }
             }
         },
         cx,
-    ))
+    )
+}
+
+fn put_on_idea(
+    workspace: &str,
+    idea: Option<String>,
+    notes: bool,
+    tab: &str,
+    title: Option<String>,
+    cx: &mut App,
+) -> Option<String> {
+    let tab = tab.to_string();
+    match idea {
+        Some(idea) => crate::ideas::change(workspace, cx, |nucleus| {
+            let known = nucleus.ideas.iter_mut().find(|known| known.id == idea).ok_or(format!("No idea {idea}."))?;
+            known.tab = Some(tab);
+            match known.checking() {
+                true => known.parked = false,
+                false => crate::ideas::set_status(known, crate::ideas::Status::Working),
+            }
+            Ok(idea.clone())
+        })
+        .ok(),
+        None if notes => crate::ideas::change(workspace, cx, |nucleus| {
+            let task = short(&tab).to_string();
+            crate::ideas::ensure_plan(&mut nucleus.notes, &mut nucleus.ideas);
+            let fresh = crate::ideas::Idea {
+                id: task.clone(),
+                title: title.unwrap_or_else(|| task.clone()),
+                tab: Some(tab),
+                status: crate::ideas::Status::Working,
+                parent: Some(crate::ideas::PLAN.into()),
+                ..Default::default()
+            };
+            crate::ideas::assign(&mut nucleus.ideas, fresh, crate::ideas::Actor::Nucleus)?;
+            Ok(task)
+        })
+        .ok(),
+        None => None,
+    }
 }
 
 const SETUP_PATIENCE: Duration = Duration::from_secs(45);
@@ -1400,12 +1504,13 @@ async fn prepare(
     fallback: String,
     options: WorktreeSettings,
     env: std::collections::BTreeMap<String, String>,
+    package: Option<(String, PathBuf)>,
 ) -> Result<Made, String> {
     let (sender, receiver) = futures::channel::oneshot::channel();
     let making = crate::worktree::Making::start();
     std::thread::spawn(move || {
         let _making = making;
-        let _ = sender.send(set_up(&project, &name, &fallback, &options, &env));
+        let _ = sender.send(set_up(&project, &name, &fallback, &options, &env, package));
     });
     receiver.await.unwrap_or_else(|_| Err("Nucli could not make the worktree.".into()))
 }
@@ -1416,8 +1521,16 @@ fn set_up(
     fallback: &str,
     options: &WorktreeSettings,
     env: &std::collections::BTreeMap<String, String>,
+    package: Option<(String, PathBuf)>,
 ) -> Result<Made, String> {
-    let made = crate::worktree::add(project, name, fallback, options)?;
+    let package = package.map(|(package, notes)| Ok::<_, String>((open_package(&package)?, notes))).transpose()?;
+    let start = package.as_ref().map(|(package, _)| package.bring(project)).transpose()?;
+    let made = crate::worktree::add(project, name, fallback, options, start.as_deref())?;
+    if let Some((package, notes)) = package {
+        let unfolded = package.unfold(&made.worktree.path);
+        let noted = unfolded.and_then(|_| std::fs::copy(package.notes(), notes).map_err(|error| error.to_string()));
+        noted.map_err(|error| format!("{error}. {}", crate::worktree::undo(project, &made.worktree)))?;
+    }
     let folder = &made.worktree.path;
     let command = options.setup.trim();
     let ran = if command.is_empty() {
@@ -1434,6 +1547,13 @@ fn set_up(
             Err(format!("{error}The agent did not start. {}", crate::worktree::undo(project, &made.worktree)))
         }
     }
+}
+
+fn open_package(path: &str) -> Result<crate::pack::Package, String> {
+    let path = Path::new(path);
+    let package = crate::pack::open(path, crate::handover::fresh());
+    crate::handover::done_with(path);
+    package
 }
 
 fn made_notes(made: &Made) -> String {
@@ -1630,13 +1750,6 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
             },
             "--title" => note.title = value()?,
             "--changes" => note.changes = Some(target_project(caller, Some(&value()?), cx)?.1),
-            "--workspace" if caller.is_some_and(|caller| connected(caller, cx)) => {
-                let reach = crate::connections::pick(crate::connections::reach(&workspace, cx), &value()?)?;
-                note.workspace = Some(reach.end.encode());
-                if note.title.is_empty() {
-                    note.title = reach.place();
-                }
-            }
             "--color" => note.color = Some(color_named(&value()?)?),
             "--left" => side = Some(Side::Left),
             "--right" => side = Some(Side::Right),
@@ -1661,7 +1774,7 @@ fn note(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<String, S
         note.pinned = true;
     }
     note.side = side.unwrap_or(match fresh {
-        true if note.tab.is_none() && note.changes.is_none() && note.workspace.is_none() => Side::Left,
+        true if note.tab.is_none() && note.changes.is_none() => Side::Left,
         true => Side::Right,
         false => note.side,
     });
@@ -1677,7 +1790,6 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
         .nucleus
         .notes
         .iter()
-        .filter(|note| note.workspace.is_none() || caller.and_then(guest::parse).is_none())
         .map(|note| {
             let mut head = vec![note.name.clone()];
             head.extend(Some(note.title.clone()).filter(|title| !title.is_empty()));
@@ -1691,9 +1803,6 @@ fn notes(caller: Option<&str>, cx: &mut App) -> Result<String, String> {
             if let Some(path) = &note.changes {
                 let name = state.project(path).map(|project| project.display_name()).unwrap_or_default();
                 head.push(format!("changes of {name}"));
-            }
-            if note.workspace.is_some() {
-                head.push("agents of a connected workspace".into());
             }
             head.push(match (note.position, note.side) {
                 (Some(_), _) => "placed by the user".into(),
@@ -1902,11 +2011,7 @@ mod tests {
                 project: Some("app".into()),
                 title: Some("Faster_search".into()),
                 prompt: Some("fix the search".into()),
-                worktree: false,
-                model: None,
-                effort: None,
-                idea: None,
-                cache: None,
+                ..Default::default()
             }
         );
         let isolated = new_tab(&args("claude --worktree -p app fix --worktree")).unwrap();

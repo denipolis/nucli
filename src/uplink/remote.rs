@@ -165,6 +165,7 @@ impl Uplink {
             .filter(|project| project.away() == Some(*key))
             .map(|project| place::raw(&project.path))
             .collect();
+        let led: HashSet<String> = store::store(cx).read(cx).led.iter().map(|led| led.tab.clone()).collect();
         let nuclei = catalog
             .workspaces
             .iter()
@@ -173,7 +174,9 @@ impl Uplink {
         let wanted: Vec<String> = catalog
             .tabs
             .iter()
-            .filter(|tab| names.contains(&tab.workspace) || own.contains(&tab.project))
+            .filter(|tab| {
+                names.contains(&tab.workspace) || own.contains(&tab.project) || led.contains(&mirror_id(key, &tab.id))
+            })
             .chain(nuclei)
             .filter(|tab| valid_tab(&tab.id))
             .map(|tab| tab.id.clone())

@@ -466,18 +466,11 @@ fn note_card(
 ) -> AnyElement {
     let theme = ui::theme(cx);
     let watched = view.flash.note.as_ref().is_some_and(|(name, at)| *name == note.name && at.elapsed() < FLASH);
-    let there = note.workspace.as_deref().and_then(crate::connections::End::decode);
-    let calls = crate::connections::window::calls(note, cx);
     let (glyph, default_tint, title): (SharedString, Hsla, String) = match &note.changes {
         Some(path) => (
             icons::CHANGES.into(),
             theme.cyan,
             format!("changes · {}", state.project(path).map(|project| project.display_name()).unwrap_or_default()),
-        ),
-        None if let Some(end) = &there => (
-            crate::connections::window::glyph(end, cx).into(),
-            theme.accent,
-            crate::connections::window::title(end, cx),
         ),
         None if note.name == crate::ideas::PLAN => (icons::PLAN.into(), theme.accent, "plan".into()),
         None => {
@@ -550,9 +543,6 @@ fn note_card(
         if let Some(path) = &note.changes {
             lines.extend(change_lines(view, path, note.hosted.as_ref(), cx));
         }
-        if let Some(end) = &there {
-            lines.extend(crate::connections::window::lines(&id, end, cx));
-        }
         crate::idea_view::rows_top(view, state, note, &mut lines, cx);
         lines.extend(crate::note_text::rows(view, state, note, window, cx));
         crate::idea_view::work_rows(view, state, note, &mut lines, window, cx);
@@ -577,7 +567,7 @@ fn note_card(
     let unfolded = motion::changed(scope, if note.folded { "folded" } else { "open" }, window, cx);
     frame(id.clone(), tint, watched, &theme)
         .relative()
-        .when(questions > 0 || calls, |this| this.border_color(theme.orange))
+        .when(questions > 0, |this| this.border_color(theme.orange))
         .on_drag(DraggedNote { name: name.clone(), grab: Default::default() }, |drag: &DraggedNote, offset, _, cx| {
             drag.grab.set(offset);
             cx.new(|_| gpui::Empty)
