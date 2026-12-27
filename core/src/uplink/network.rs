@@ -214,7 +214,8 @@ pub struct Network {
 
 impl Network {
     pub fn found(signer: &Signer, name: &str, os: &str) -> Network {
-        let mut network = Network { id: signer.sign.clone(), ..Default::default() };
+        let once = wire::encode_key(&Identity::generate().public);
+        let mut network = Network { id: format!("{}.{once}", signer.sign), ..Default::default() };
         let role = if phone(os) { Role::Controller } else { Role::Both };
         let member =
             Member { key: signer.key.clone(), sign: signer.sign.clone(), name: name.into(), os: os.into(), role };
@@ -230,6 +231,10 @@ impl Network {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    fn founder(&self) -> &str {
+        self.id.split('.').next().unwrap_or_default()
     }
 
     pub fn gossip(&self) -> Gossip {
@@ -324,10 +329,10 @@ impl Network {
             return false;
         }
         let founding = body.at == 0
-            && matches!(&body.change, Change::Add { member } if member.key == body.by && member.sign == self.id);
+            && matches!(&body.change, Change::Add { member } if member.key == body.by && member.sign == self.founder());
         let author = self.entries.get(&body.by);
         let before = self.entries.get(body.change.target()).map(|entry| entry.member.role);
-        let sign = if founding { &self.id } else { author.map_or("", |author| author.member.sign.as_str()) };
+        let sign = if founding { self.founder() } else { author.map_or("", |author| author.member.sign.as_str()) };
         if !signed(&record, sign)
             || !founding && !author.is_some_and(|author| allowed(author, before, &body, &record.sign))
         {
@@ -671,6 +676,21 @@ mod tests {
         network.remove(&macbook, &studio.key);
         assert_eq!(hear(&mut own, &studio.key, network.gossip(), false), Heard::Left);
         assert!(own.is_none());
+    }
+
+    #[test]
+    fn who_left_a_network_starts_a_new_one_with_the_same_devices() {
+        let (macbook, studio) = (signer(), signer());
+        let mut network = Network::found(&macbook, "macbook", "macos");
+        network.add(&macbook, member(&studio, "studio", Role::Both));
+        let mut there = Some(copy(&network));
+        network.remove(&macbook, &macbook.key);
+        assert_eq!(hear(&mut there, &studio.key, network.gossip(), false), Heard::Changed);
+        assert!(alone(there.as_ref()));
+        let mut again = Network::found(&macbook, "macbook", "macos");
+        again.add(&macbook, member(&studio, "studio", Role::Both));
+        assert_eq!(hear(&mut there, &studio.key, again.gossip(), true), Heard::Joined);
+        assert_eq!(names(&there.unwrap()), ["macbook", "studio"]);
     }
 
     #[test]
