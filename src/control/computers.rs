@@ -352,12 +352,12 @@ pub fn named_there(project: &store::Project, wanted: &str, cx: &App) -> bool {
 
 pub fn place(project: &store::Project, cx: &App) -> String {
     let name = project.display_name();
-    let Some((key, raw)) = place::split(&project.path) else {
+    let Some((key, _)) = place::split(&project.path) else {
         return format!("{name} · {}", paths::display(&project.path));
     };
     let device = uplink::uplink(cx).map(|uplink| slug(&uplink.read(cx).device_name(&key))).unwrap_or_default();
     let offline = if project.offline { ", offline" } else { "" };
-    format!("{name} · {raw} on {device}{offline}")
+    format!("{name} · {} on {device}{offline}", paths::display(&project.path))
 }
 
 fn listing(cx: &App) -> String {

@@ -32,6 +32,21 @@ pub fn plain(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+pub fn short(path: &Path) -> String {
+    let plain = plain(path);
+    let parts: Vec<&str> = plain.splitn(4, ['/', '\\']).collect();
+    let home = match parts[..] {
+        ["", "Users" | "home", _] | ["", "Users" | "home", _, _] => true,
+        [drive, "Users", _] | [drive, "Users", _, _] => drive.ends_with(':'),
+        _ => false,
+    };
+    match (home, parts.get(3)) {
+        (true, None) => "~".into(),
+        (true, Some(rest)) => format!("~{}{rest}", if parts[0].is_empty() { '/' } else { '\\' }),
+        _ => plain,
+    }
+}
+
 pub fn name(path: &Path) -> String {
     let plain = plain(path);
     let trimmed = plain.trim_end_matches(['/', '\\']);
@@ -41,6 +56,16 @@ pub fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_folder_of_another_computer_shows_as_a_tilde() {
+        let shown = |raw: &str| short(&path(&[7; 32], raw));
+        assert_eq!((shown("/Users/mira/web"), shown("/home/mira")), ("~/web".to_string(), "~".to_string()));
+        assert_eq!(
+            (shown("C:\\Users\\mira\\a\\b"), shown("/srv/web")),
+            ("~\\a\\b".to_string(), "/srv/web".to_string())
+        );
+    }
 
     #[test]
     fn a_folder_of_another_computer_keeps_its_place_in_its_path() {

@@ -76,7 +76,7 @@ pub fn scrollback_dir() -> PathBuf {
 
 pub fn display(path: &Path) -> String {
     if crate::uplink::place::is_away(path) {
-        return crate::uplink::place::plain(path);
+        return crate::uplink::place::short(path);
     }
     let home = home();
     match path.strip_prefix(&home) {
