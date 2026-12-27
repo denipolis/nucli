@@ -328,6 +328,15 @@ impl Uplink {
             reply(&outbox, Response::Done);
             return;
         }
+        if let Request::News { id: letter, workspace, from, news } = request {
+            let admitted = crate::connections::admits(&workspace, &device.key, &from, cx);
+            if admitted {
+                let from = crate::connections::End { computer: Some(device.key.clone()), id: from };
+                self.hear(letter, workspace, from, news, cx);
+            }
+            reply(&outbox, if admitted { Response::Done } else { failed("The workspaces are not connected.") });
+            return;
+        }
         let shared = shared_projects(cx);
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
@@ -415,6 +424,10 @@ impl Uplink {
             Request::Command { workspace, from, args } => {
                 if !crate::connections::admits(&workspace, &device.key, &from, cx) {
                     reply(&outbox, failed("The workspaces are not connected."));
+                    return;
+                }
+                if !control && !crate::control::guest_reads(&args) {
+                    reply(&outbox, view_only());
                     return;
                 }
                 let computer = device.key.clone();

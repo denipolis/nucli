@@ -167,15 +167,7 @@ fn note_out(note: &Note, workspace: &Workspace, store: &Store, cx: &App) -> Remo
 }
 
 fn review_out(review: &crate::review::Review, store: &Store, cx: &App) -> RemoteReview {
-    let from = review
-        .requester
-        .as_ref()
-        .and_then(|tab| store.session(tab))
-        .map(|session| match session.read(cx).nucleus {
-            true => "the nucleus".to_string(),
-            false => session.read(cx).display_title(),
-        })
-        .unwrap_or_default();
+    let from = crate::review::requester(review, store, cx);
     RemoteReview {
         id: review.id,
         project: review.project.to_string_lossy().into_owned(),

@@ -97,7 +97,7 @@ impl TabInfo {
             gutter: 12.0,
             indent: 26.0,
             watched: false,
-            supervised: session.supervised,
+            supervised: session.led(),
             cache: ui::cache_line(session.agent_info.as_ref()),
             parent: None,
         }

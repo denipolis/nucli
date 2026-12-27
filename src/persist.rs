@@ -121,6 +121,8 @@ pub struct SavedTab {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub guest: Option<crate::connections::End>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -363,6 +365,14 @@ pub struct StateFile {
     pub keep_awake: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<crate::connections::Connection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub letters: Vec<crate::connections::letters::Letter>,
+}
+
+impl SavedTab {
+    pub fn led(&self) -> bool {
+        self.supervised || self.guest.is_some()
+    }
 }
 
 impl StateFile {

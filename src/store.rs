@@ -579,6 +579,7 @@ pub struct Store {
     pub notices: crate::notices::Notices,
     pub subagent_closed: std::collections::HashSet<String>,
     pub connections: Vec<crate::connections::Connection>,
+    pub letters: Vec<crate::connections::letters::Letter>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -641,6 +642,7 @@ impl Store {
             notices: Default::default(),
             subagent_closed: Default::default(),
             connections: state.connections,
+            letters: state.letters,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -1262,6 +1264,7 @@ impl Store {
             picks: self.picks.clone(),
             keep_awake: crate::awake::is_on(cx),
             connections: self.connections.clone(),
+            letters: self.letters.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);
@@ -1402,6 +1405,7 @@ impl Store {
             session.uplink = tab.uplink;
             session.notifications = tab.notifications;
             session.supervised = tab.supervised;
+            session.guest = tab.guest.clone();
             session.launched_by = tab.launched_by.clone();
             session.task = tab.task.clone();
             session.idle_since = tab.idle.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
@@ -1420,7 +1424,7 @@ impl Store {
         }
         let mut tab = session.saved_tab();
         tab.idle = Some(std::time::SystemTime::now());
-        let unasked = !tab.supervised && session.chat.messages.is_empty();
+        let unasked = !tab.led() && session.chat.messages.is_empty();
         tab.draft = tab.draft.or(tab.task.clone().filter(|_| unasked));
         let workspace = self.workspace_of(id)?;
         let (path, workspace) = (workspace.project_of(id)?.path.clone(), workspace.id.clone());
@@ -1606,7 +1610,7 @@ fn restored_input(
     agent: Option<crate::agents::AgentKind>,
     resume: bool,
 ) -> (Option<String>, Option<String>) {
-    let task = tab.task.clone().filter(|_| tab.supervised && !resume);
+    let task = tab.task.clone().filter(|_| tab.led() && !resume);
     if agent == Some(crate::agents::AgentKind::Codex) {
         (None, tab.draft.clone().or(task))
     } else {

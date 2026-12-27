@@ -95,7 +95,7 @@ pub fn card(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Option<AnyElem
                 .child(
                     div()
                         .text_color(theme.muted)
-                        .child("The Nucleus of each workspace can then read what goes on in the other one."),
+                        .child("The Nucleus of each workspace can then read what goes on in the other one and work there: start, message and close agents."),
                 )
                 .child(div().flex().gap(px(8.0)).child(choice(yes, true)).child(choice(no, false))),
         );

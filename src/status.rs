@@ -513,7 +513,7 @@ impl Store {
         });
         let own = {
             let session = entity.read(cx);
-            !session.nucleus && !session.supervised
+            !session.nucleus && !session.led()
         };
         let title = entity.read(cx).display_title();
         let worked = entity.read(cx).worked.as_secs();

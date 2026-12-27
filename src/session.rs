@@ -102,6 +102,7 @@ pub struct Session {
     pub nucleus: bool,
     pub idea_fork: bool,
     pub supervised: bool,
+    pub guest: Option<crate::connections::End>,
     pub launched_by: Option<String>,
     pub trusted: bool,
     pub task: Option<String>,
@@ -350,6 +351,7 @@ impl Session {
                 nucleus: false,
                 idea_fork: false,
                 supervised: false,
+                guest: None,
                 launched_by: None,
                 trusted: false,
                 task: None,
@@ -639,6 +641,10 @@ impl Session {
         self.label.as_deref().or(self.profile.as_deref())
     }
 
+    pub fn led(&self) -> bool {
+        self.supervised || self.guest.is_some()
+    }
+
     pub fn saved_tab(&self) -> crate::persist::SavedTab {
         crate::persist::SavedTab {
             id: self.id.clone(),
@@ -653,6 +659,7 @@ impl Session {
             uplink: self.uplink,
             notifications: self.notifications,
             supervised: self.supervised,
+            guest: self.guest.clone(),
             launched_by: self.launched_by.clone(),
             task: self.task.clone(),
             draft: self.chat.kept_draft(),

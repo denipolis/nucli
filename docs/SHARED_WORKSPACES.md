@@ -1,6 +1,6 @@
 # Shared workspaces for the Nucleus
 
-Status: step 1 of the order of building is in the app and `docs/SPEC.md` describes it. Steps 2 and 3 are a proposal.
+Status: steps 1 and 2 of the order of building are in the app and `docs/SPEC.md` describes them. Step 3 is a proposal.
 
 Two workspaces can be connected, on the same computer or over Uplink. The Nucleus of each then knows the other workspace, sees what goes on there, talks to the Nucleus there and has the same tools there as at home. It is off by default. While it is off, a Nucleus learns nothing about other workspaces: not their names, and not that the feature exists.
 

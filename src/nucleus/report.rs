@@ -71,9 +71,9 @@ impl Owed {
         }
     }
 
-    pub fn quoted(mut self, tab: &str) -> Option<String> {
+    pub fn report(mut self) -> String {
         self.resume(self.since);
-        quoted(&self.earlier.join("\n\n"), tab)
+        self.earlier.join("\n\n")
     }
 }
 
@@ -145,7 +145,7 @@ fn takes_result(ideas: &[Idea], tab: &str, turn: &Turn, kept: Option<u64>) -> Op
     news.then(|| idea.id.clone())
 }
 
-fn quoted(report: &str, tab: &str) -> Option<String> {
+pub fn quoted(report: &str, tab: &str) -> Option<String> {
     let clean: Vec<char> =
         report.replace('\t', "    ").chars().filter(|&letter| letter == '\n' || !letter.is_control()).collect();
     if clean.is_empty() {
@@ -254,7 +254,7 @@ mod tests {
         owed.resume(at(605));
         assert_eq!(owed.rest(at(606), false, false, Some("Started the build.\nThe build passed.".into())), Rest::Soon);
         assert_eq!(owed.rest(at(609), false, false, Some("Started the build.\nThe build passed.".into())), Rest::Due);
-        assert_eq!(owed.quoted("ab").unwrap(), "> Started the build.\n> The build passed.");
+        assert_eq!(quoted(&owed.report(), "ab").unwrap(), "> Started the build.\n> The build passed.");
     }
 
     #[test]

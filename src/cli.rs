@@ -99,6 +99,8 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         _ => {}
     }
+    let there = args.iter().position(|arg| arg == "-w");
+    let aim: Vec<String> = there.map(|at| args.drain(at..(at + 2).min(args.len())).collect()).unwrap_or_default();
     let stdin_at =
         if args.first().is_some_and(|arg| arg == "idea") && args.len() >= 3 && args[args.len() - 2] == "--summary" {
             reads_stdin(&args[..args.len() - 2]).then(|| args.len() - 3)
@@ -113,12 +115,14 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         args[at] = text;
     }
-    if args.first().map(String::as_str) == Some("open")
+    if aim.is_empty()
+        && args.first().map(String::as_str) == Some("open")
         && let Some(path) = args.get(1).and_then(|path| std::fs::canonicalize(path).ok())
     {
         args[1] = path.to_string_lossy().into_owned();
     }
     let hint = summary_hint(&args);
+    args.splice(there.unwrap_or(0)..there.unwrap_or(0), aim);
     match call(args) {
         Ok(reply) if reply.ok => {
             println!("{}", reply.text);

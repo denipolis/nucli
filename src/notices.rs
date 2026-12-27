@@ -109,7 +109,7 @@ impl Store {
         for project in workspace.all_projects() {
             for tab in &project.tabs {
                 let Some(session) = self.session(tab).map(|session| session.read(cx)) else { continue };
-                if session.supervised && !session.nucleus && !session.idea_fork {
+                if session.led() && !session.nucleus && !session.idea_fork {
                     agents.push(agent_of(workspace, session, Role::Supervised));
                 }
             }

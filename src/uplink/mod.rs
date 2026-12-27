@@ -14,7 +14,7 @@ mod transfers;
 
 pub use nucli_core::uplink::{devices, invite, net, protocol, transfer, wire};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -148,6 +148,8 @@ pub struct Uplink {
     pub histories: HashMap<Key, (Instant, Option<Vec<protocol::RemoteConversation>>)>,
     chats: HashMap<(u64, String), chat::Synced>,
     last: HashMap<Key, (u64, Catalog)>,
+    pub heard: VecDeque<String>,
+    pub missed: HashSet<(String, Key)>,
 }
 
 pub fn init(cx: &mut App) {
@@ -213,6 +215,8 @@ impl Uplink {
             histories: HashMap::new(),
             chats: HashMap::new(),
             last: HashMap::new(),
+            heard: VecDeque::new(),
+            missed: HashSet::new(),
         };
         uplink.trust();
         uplink
@@ -1104,6 +1108,7 @@ impl Uplink {
         store::store(cx).update(cx, |store, cx| {
             store.settle_connections(&wire::encode_key(&key), &device, &catalog, cx);
         });
+        self.back_online(&key, cx);
         self.sync_remotes(&key, cx);
         self.update_mirrors(&key, cx);
         cx.notify();
@@ -1399,7 +1404,7 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         chat: session.chat.capable,
         profile: session.agent_label().map(String::from),
         nucleus: session.nucleus,
-        supervised: session.supervised,
+        supervised: session.led(),
         parent: session.subagent.as_ref().map(|link| link.parent.clone()),
         idle: session.rested(),
         ..Default::default()

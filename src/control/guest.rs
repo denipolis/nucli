@@ -1,46 +1,83 @@
 use gpui::App;
 
 use super::{Answer, done, later, run};
-use crate::connections::{self, Look, Reach};
-use crate::ideas::{Actor, Idea};
+use crate::connections::{self, End, Look, Reach};
+use crate::ideas::{self, Actor, Event, Idea};
 use crate::store;
-use crate::uplink::protocol::{Catalog, RemoteWorkspace, Request, Response};
+use crate::uplink::protocol::{Catalog, News, RemoteWorkspace, Request, Response};
 use crate::uplink::{self, nucleus::idea_in, wire::Key};
 
 pub const HELP: &str = "
 Connected workspaces (the user connects them in Settings › Nucleus):
   nucli workspaces                        the connected workspaces: computer, online or not, whether a Nucleus
                                           runs there, running and waiting agents, open questions to the user
-  nucli <command> -w <workspace>          run a command for that workspace. These work there: tabs, projects,
-                                          agents, read, screen, notes, idea tree, idea list and idea show.
-                                          <workspace> is its name in lower case with hyphens, or
-                                          <computer>/<workspace> when two have the same name
+  nucli <command> -w <workspace>          run any other command for that workspace, on its computer and with its
+                                          settings, projects and agents. <workspace> is its name in lower case
+                                          with hyphens, or <computer>/<workspace> when two have the same name
+  nucli new -w <workspace> [--direct] ... while a Nucleus runs there, it starts the agents itself: --direct
+                                          starts one anyway, for when the user wants you to do it
   nucli note <name> --workspace <workspace>
                                           show a live card beside the chat: the agents there and what
                                           waits for the user
-IDs of tabs and ideas belong to one workspace: without -w a command only knows your own.
+IDs of tabs and ideas belong to one workspace: without -w a command only knows your own. Paths are those of the
+computer of the workspace. An agent you start or message there reports to you, as at home.
 ";
 
 const PREFIX: &str = "guest:";
-const READING: &str = "Only these work in another workspace: tabs, projects, agents, read, screen, notes, idea tree, idea list and idea show.";
+const LED: &str = "A Nucleus runs there and starts the agents itself. When the user wants you to start this one, run it again with --direct.";
 
-pub struct Guest<'a> {
-    pub workspace: &'a str,
-    pub remote: bool,
+pub struct Guest {
+    pub workspace: String,
+    pub from: End,
 }
 
-pub fn parse(caller: &str) -> Option<Guest<'_>> {
-    let (workspace, computer) = caller.strip_prefix(PREFIX)?.split_once('/')?;
-    Some(Guest { workspace, remote: !computer.starts_with('/') })
+pub fn parse(caller: &str) -> Option<Guest> {
+    let (workspace, from) = caller.strip_prefix(PREFIX)?.split_once('/')?;
+    Some(Guest { workspace: workspace.into(), from: End::decode(from)? })
 }
 
-fn caller(workspace: &str, computer: Option<&str>, from: &str) -> String {
-    format!("{PREFIX}{workspace}/{}/{from}", computer.unwrap_or_default())
+pub fn guest_of(caller: &str) -> Option<End> {
+    parse(caller).map(|guest| guest.from)
+}
+
+fn caller(workspace: &str, from: &End) -> String {
+    format!("{PREFIX}{workspace}/{}", from.encode())
+}
+
+pub fn rules(prompt: &str) -> Option<String> {
+    let lines: Vec<&str> = prompt.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            " The user's instructions for this workspace, written for its Nucleus (follow what concerns your task): {}",
+            lines.join(" / ")
+        )
+    })
+}
+
+pub fn sign(workspace: &str, guest: &End, idea: &str, cx: &mut App) {
+    let Some(place) = connections::reach_of(guest.clone(), cx).map(|reach| reach.place()) else { return };
+    let text = format!("Started by the Nucleus of {place}.");
+    let _ = ideas::change(workspace, cx, |nucleus| {
+        let event = Event::Action { summary: text.clone(), text };
+        ideas::record(&mut nucleus.ideas, idea, Actor::Nucleus, event).map(|_| ())
+    });
+}
+
+pub fn tell(caller: &str, subject: &str, title: &str, text: &str, cx: &mut App) -> bool {
+    let Some(guest) = parse(caller) else { return false };
+    let news = News {
+        subject: subject.into(),
+        title: title.into(),
+        text: text.trim_end_matches('.').into(),
+        ..Default::default()
+    };
+    store::store(cx).update(cx, |store, cx| store.tell_guest(&guest.workspace, &guest.from, news, cx));
+    true
 }
 
 pub fn sees_tab(caller: Option<&str>, tab: &str, cx: &App) -> bool {
     let Some(guest) = caller.and_then(parse) else { return true };
-    if guest.remote {
+    if guest.from.computer.is_some() {
         return uplink::shared(tab, cx);
     }
     let store = store::store(cx).read(cx);
@@ -50,14 +87,14 @@ pub fn sees_tab(caller: Option<&str>, tab: &str, cx: &App) -> bool {
 
 pub fn sees_project(caller: Option<&str>, project: &store::Project, cx: &App) -> bool {
     let Some(guest) = caller.and_then(parse) else { return true };
-    let shared = match guest.remote {
+    let shared = match guest.from.computer.is_some() {
         true => uplink::project_shared(&project.path, cx),
         false => project.uplink != Some(false),
     };
     project.is_scratch() || shared || project.tabs.iter().any(|tab| sees_tab(caller, tab, cx))
 }
 
-fn reads(args: &[String]) -> bool {
+pub fn reads(args: &[String]) -> bool {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     matches!(
         words.as_slice(),
@@ -70,10 +107,33 @@ pub fn answer(workspace: &str, computer: Option<&str>, from: &str, args: &[Strin
     if store.workspaces.iter().all(|state| state.id != workspace || state.closed) {
         return done(Err("The workspace is closed, so nothing runs there.".into()));
     }
-    if !reads(args) {
-        return done(Err(READING.into()));
+    let mut args = args.to_vec();
+    match args.first().map(String::as_str) {
+        None | Some("workspaces" | "launch") => {
+            return done(Err("This command is only for your own workspace.".into()));
+        }
+        Some("new") => {
+            let direct = args.iter().position(|arg| arg == "--direct").map(|at| args.remove(at));
+            if direct.is_none() && store.runs_nucleus(workspace, cx) {
+                return done(Err(LED.into()));
+            }
+        }
+        _ => {}
     }
-    run(Some(&caller(workspace, computer, from)), &args[0], &args[1..], cx)
+    let from = End { computer: computer.map(String::from), id: from.into() };
+    run(Some(&caller(workspace, &from)), &args[0], &args[1..], cx)
+}
+
+fn aimed(text: &str, place: &str) -> String {
+    let parts: Vec<String> = text
+        .split('`')
+        .enumerate()
+        .map(|(at, part)| match at % 2 == 1 && part.starts_with("nucli ") && !part.contains(" -w ") {
+            true => format!("{part} -w {place}"),
+            false => part.into(),
+        })
+        .collect();
+    parts.join("`")
 }
 
 fn split(args: &[String]) -> Option<(Vec<String>, Option<String>)> {
@@ -101,14 +161,15 @@ pub fn route(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
         Err(error) => return Some(done(Err(error))),
     };
     let full = reach.full();
+    let told = !reads(&words);
     let answer = match reach.end.key() {
-        _ if !reads(&words) => done(Err(READING.into())),
         None => self::answer(&reach.end.id, None, &workspace, &words, cx),
         Some(key) => ask(key, reach, workspace, words, cx),
     };
     Some(Box::new(move || match answer() {
+        Ok(text) if told => Ok(format!("{full}:\n{}", aimed(&text, &full))),
         Ok(text) => Ok(format!("{full}:\n{text}")),
-        Err(error) => Err(format!("{full}: {error}")),
+        Err(error) => Err(format!("{full}:\n{}", aimed(&error, &full))),
     }))
 }
 
@@ -122,17 +183,21 @@ fn ask(key: Key, reach: Reach, from: String, args: Vec<String>, cx: &mut App) ->
         return done(Err(format!("{device} does not share it any more.")));
     };
     if let Some(at) = since {
+        let answer = saved(&args, catalog, there, connections::look(&reach.end, cx).as_ref(), &key);
+        if answer.is_none() {
+            uplink.update(cx, |uplink, _| uplink.missed.insert((from, key)));
+        }
         let at = connections::since(at);
-        return done(match saved(&args, catalog, there, connections::look(&reach.end, cx).as_ref(), &key) {
+        return done(match answer {
             Some(text) => text.map(|text| format!("({device} is offline since {at}, this is from then)\n{text}")),
             None => Err(format!(
-                "{device} is offline since {at}. Only tabs, projects, idea tree, idea list and idea show answer from what was known then."
+                "{device} is offline since {at}, so nothing was done. Only tabs, projects, idea tree, idea list and idea show answer from what was known then. A [nucli] line tells you when it is back."
             )),
         });
     }
-    if !catalog.control {
+    if !catalog.control && !reads(&args) {
         return done(Err(format!(
-            "{device} lets this computer only watch. The user can allow control there in Settings › Uplink."
+            "{device} lets this computer only watch, so only reading works there. The user can allow control there in Settings › Uplink."
         )));
     }
     later(
@@ -223,14 +288,12 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_only_reads() {
+    fn reading_is_told_from_changing() {
         for text in ["tabs", "projects", "agents", "read ab", "screen ab", "notes", "idea tree --all", "idea show plan"]
         {
             assert!(reads(&words(text)), "{text}");
         }
-        for text in
-            ["send ab hi", "keys ab y", "new", "close ab", "note a b", "idea add a b", "idea", "workspaces", "help"]
-        {
+        for text in ["send ab hi", "keys ab y", "new", "close ab", "note a b", "idea add a b", "idea", "open /work"] {
             assert!(!reads(&words(text)), "{text}");
         }
         assert!(!reads(&[]));
@@ -238,11 +301,30 @@ mod tests {
 
     #[test]
     fn a_guest_carries_where_it_comes_from() {
-        let here = caller("shop", None, "personal");
-        let away = caller("shop", Some("key"), "personal");
-        assert!(parse(&here).is_some_and(|guest| guest.workspace == "shop" && !guest.remote));
-        assert!(parse(&away).is_some_and(|guest| guest.workspace == "shop" && guest.remote));
+        let here = End { computer: None, id: "personal".into() };
+        let away = End { computer: Some("key".into()), id: "personal".into() };
+        for from in [here, away] {
+            let guest = parse(&caller("shop", &from)).unwrap();
+            assert_eq!((guest.workspace.as_str(), guest.from), ("shop", from));
+        }
         assert!(parse("shop").is_none());
+    }
+
+    #[test]
+    fn replies_name_commands_that_work_there() {
+        let text = "Typed into ab12. Check it with `nucli read ab12`, not `git log` or `nucli read ab12 -w home`.";
+        let aimed = aimed(text, "studio/shop");
+        assert!(
+            aimed.contains("`nucli read ab12 -w studio/shop`, not `git log` or `nucli read ab12 -w home`"),
+            "{aimed}"
+        );
+    }
+
+    #[test]
+    fn the_instructions_of_a_workspace_are_one_line_for_its_agents() {
+        assert_eq!(rules(" \n"), None);
+        let rules = rules("- Small commits\n\n- Never push\n").unwrap();
+        assert!(rules.ends_with("- Small commits / - Never push") && !rules.contains('\n'), "{rules}");
     }
 
     #[test]

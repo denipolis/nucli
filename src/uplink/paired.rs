@@ -105,7 +105,11 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                     let _ = tell.send(Heard::Prompt(prompt));
                 }
                 Some(Frame::Message(Message::Request { id, request })) => {
-                    write(Message::Response { id, response: Response::Answer { value: "no project".into() } });
+                    let response = match &request {
+                        Request::News { .. } => Response::Done,
+                        _ => Response::Answer { value: "no project".into() },
+                    };
+                    write(Message::Response { id, response });
                     let _ = tell.send(Heard::Asked(request));
                 }
                 _ => {}
@@ -432,10 +436,12 @@ fn a_nucleus_reads_in_a_connected_workspace_of_a_paired_computer(cx: &mut TestAp
     pair.connect(&home, true, cx);
     let computer = pair.uplink.read_with(cx, |uplink, _| connections::slug(&uplink.device_name(&pair.key)));
     assert_eq!(pair.run("tabs -w garden", cx), Some(Ok(format!("{computer}/garden:\nno project"))));
-    let command = Request::Command { workspace: "garden".into(), from: home, args: vec!["tabs".into()] };
+    let command = Request::Command { workspace: "garden".into(), from: home.clone(), args: vec!["tabs".into()] };
     assert_eq!(pair.heard.try_recv(), Ok(Heard::Asked(command)));
     assert!(pair.run("workspaces", cx).unwrap().unwrap().contains(" · online · "));
-    assert!(pair.run("close abc -w garden", cx).unwrap().unwrap_err().contains("Only these work"));
+    assert!(pair.run("close abc -w garden", cx).unwrap().is_ok());
+    let Ok(Heard::Asked(Request::Command { args, .. })) = pair.heard.try_recv() else { panic!() };
+    assert_eq!(args, ["close", "abc"]);
     assert!(pair.run("tabs -w barn", cx).unwrap().unwrap_err().contains("nucli workspaces"));
     assert!(pair.run("tabs", cx).is_none());
     assert!(pair.heard.try_recv().is_err());
@@ -444,7 +450,79 @@ fn a_nucleus_reads_in_a_connected_workspace_of_a_paired_computer(cx: &mut TestAp
     pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
     assert!(pair.run("workspaces", cx).unwrap().unwrap().contains("offline since"));
     assert!(pair.run("projects -w garden", cx).unwrap().unwrap().contains("this is from then"));
-    assert!(pair.run("read abc -w garden", cx).unwrap().unwrap_err().contains("is offline since"));
+    assert!(pair.run("send abc hi -w garden", cx).unwrap().unwrap_err().contains("nothing was done"));
+    pair.told(cx);
+    pair.receive(wish(&home, true), cx);
+    cx.run_until_parked();
+    assert!(pair.told(cx).iter().any(|line| line.contains("is online again")));
+}
+
+#[gpui::test]
+fn an_agent_led_from_a_paired_computer_reports_there_once(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.connect(&home, true, cx);
+    pair.told(cx);
+    let garden = connections::End { computer: Some(wire::encode_key(&pair.key)), id: "garden".into() };
+    let agent = pair.nucleus.update(cx, |session, _| {
+        session.guest = Some(garden.clone());
+        session.id.clone()
+    });
+    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
+    let link = pair.uplink.update(cx, |uplink, _| uplink.links.remove(&pair.key).unwrap());
+    let report = |text: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.report(&agent, text, cx)));
+        cx.run_until_parked();
+    };
+    report("Claude finished", cx);
+    let letters = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).letters.len());
+    assert_eq!(letters(cx), 1);
+    assert!(pair.told(cx).is_empty() && pair.heard.try_recv().is_err());
+
+    assert_eq!(link.conn, conn);
+    pair.uplink.update(cx, |uplink, _| uplink.links.insert(pair.key, link));
+    pair.receive(wish(&home, true), cx);
+    wait("arrival", || {
+        pair.pump(cx);
+        (letters(cx) == 0).then_some(())
+    });
+    let Ok(Heard::Asked(Request::News { id, workspace, from, news })) = pair.heard.try_recv() else { panic!() };
+    assert_eq!((workspace.as_str(), &from, news.text.as_str()), ("garden", &home, "Claude finished"));
+    assert!(pair.heard.try_recv().is_err());
+
+    for _ in 0..2 {
+        let (id, garden, news) = (id.clone(), garden.clone(), news.clone());
+        pair.uplink.update(cx, |uplink, cx| uplink.hear(id, home.clone(), garden, news, cx));
+        cx.run_until_parked();
+    }
+    let told = pair.told(cx);
+    assert!(told.len() == 1 && told[0].contains("/garden`"), "{told:?}");
+
+    pair.receive(None, cx);
+    assert_eq!(pair.nucleus.read_with(cx, |session, _| session.guest.clone()), None);
+}
+
+#[gpui::test]
+fn a_guest_works_within_the_rules_of_the_other_workspace(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.nucleus.update(cx, |session, _| session.exit = None);
+    cx.update(|cx| {
+        let ask = |words: &[&str], cx: &mut gpui::App| {
+            let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            crate::control::guest(&home, Some("key"), "garden", &words, cx)()
+        };
+        assert!(ask(&["new", "Water the beds"], cx).unwrap_err().contains("--direct"));
+        assert!(ask(&["new", "--direct", "Water the beds"], cx).unwrap_err().contains("agent profile"));
+        assert!(ask(&["idea", "add", "beds", "Beds"], cx).is_ok());
+        let ideas = &store::store(cx).read(cx).workspace(&home).unwrap().nucleus.ideas;
+        assert!(ideas.iter().any(|idea| idea.id == "beds"));
+
+        let hidden =
+            crate::persist::Note { name: "barn".into(), workspace: Some("/barn".into()), ..Default::default() };
+        store::store(cx).update(cx, |store, cx| store.set_note(&home, hidden, cx));
+        assert!(!ask(&["notes"], cx).unwrap().contains("barn"));
+    });
 }
 
 #[gpui::test]
@@ -475,7 +553,7 @@ fn a_paired_computer_reads_only_what_is_connected_and_shared(cx: &mut TestAppCon
             assert!(seen.contains("beds") && !seen.contains("diary"), "{seen}");
             assert!(!ask("tabs", cx).unwrap().contains("diary"));
             assert!(ask("notes", cx).is_ok() && ask("idea tree", cx).is_ok());
-            assert!(ask("idea add beds Beds", cx).is_err() && ask("workspaces", cx).is_err());
+            assert!(ask("workspaces", cx).is_err() && ask("launch", cx).is_err());
         }
         store::store(cx).update(cx, |store, _| store.workspaces[0].uplink = Some(false));
         assert!(!connections::admits(&home, &computer, "garden", cx));

@@ -314,8 +314,20 @@ fn looked(what: &str) -> Act {
 }
 
 fn act(args: &[String]) -> Act {
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
+    let mut words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(at) = words.iter().position(|word| *word == "-w") {
+        let place = words.drain(at..(at + 2).min(args.len())).nth(1).unwrap_or_default();
+        words.retain(|word| *word != "--direct");
+        let act = act_on(&words);
+        let there = |words: Words| Words::from(format!("{words} in {place}"));
+        return Act { running: there(act.running), done: there(act.done), failed: there(act.failed), ..act };
+    }
+    act_on(&words)
+}
+
+fn act_on(words: &[&str]) -> Act {
+    match words {
+        ["workspaces", ..] => looked("the connected workspaces"),
         ["tabs", ..] => looked("running agents"),
         ["projects", ..] => looked("the projects"),
         ["agents", ..] => looked("agent profiles"),
@@ -523,12 +535,20 @@ pub fn report(line: &str) -> Act {
         return report;
     }
     let about_tab = || {
-        let (id, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
+        let (head, rest) = line.strip_prefix("tab ")?.split_once(" (")?;
+        let (id, place) = head.split_once(" in ").unwrap_or((head, ""));
         let (title, rest) = rest.split_once("): ")?;
-        (!id.contains(' ')).then_some((id, title, rest.strip_suffix('.').unwrap_or(rest)))
+        (!id.contains(' ')).then_some((id, place, title, rest.strip_suffix('.').unwrap_or(rest)))
     };
-    let Some((id, title, rest)) = about_tab() else {
+    let connected = |start: &str| Some(line.strip_prefix(start)?.split_once(": ")?.0);
+    let Some((id, place, title, rest)) = about_tab() else {
         return match () {
+            _ if let Some(place) = connected("the user connected this workspace with ") => {
+                mine(icons::NUCLEUS, format!("Connected with {place}"))
+            }
+            _ if let Some(place) = connected("the user disconnected ") => {
+                mine(icons::NUCLEUS, format!("Disconnected from {place}"))
+            }
             _ if line.starts_with("Started ") => mine(icons::ADD, "Started an agent"),
             _ if crate::resume::MESSAGE.ends_with(line) => mine(icons::RESTART, "Continued after a restart of Nucli"),
             _ if crate::failure::MESSAGE.ends_with(line) => mine(icons::RESTART, "Continued after an error"),
@@ -558,6 +578,7 @@ pub fn report(line: &str) -> Act {
         _ if did.is_some() => icons::CHECK,
         _ => icons::AGENT,
     };
+    let words = if place.is_empty() { words } else { words.replacen("{}", &format!("{{}} in {place}"), 1) };
     mine(icon, words).tab(id).titled(title)
 }
 

@@ -652,8 +652,30 @@ pub enum Request {
         from: String,
         args: Vec<String>,
     },
+    News {
+        id: String,
+        workspace: String,
+        from: String,
+        news: News,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct News {
+    pub subject: String,
+    pub title: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+    pub asks: bool,
+    pub handled: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

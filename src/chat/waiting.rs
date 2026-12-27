@@ -86,7 +86,7 @@ impl Session {
     pub fn waiting(&self) -> Vec<Waiting> {
         let busy = self.activity != Activity::Idle || self.limited_until().is_some();
         let at = self.started.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64);
-        let first = self.pending.iter().filter(|_| !self.supervised);
+        let first = self.pending.iter().filter(|_| !self.led());
         let first = first.map(|text| Waiting { text: text.clone(), at, images: Vec::new() });
         first.chain(self.chat.waiting(busy)).collect()
     }

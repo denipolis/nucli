@@ -316,3 +316,26 @@ fn an_error_that_cut_a_turn_is_told_as_one() {
     assert_eq!(told(&[act]), "Fix the pump failed: API Error: the job finished");
     assert_eq!(told(&[report(crate::failure::MESSAGE)]), "Continued after an error");
 }
+
+#[test]
+fn names_the_workspace_of_work_done_elsewhere() {
+    assert_eq!(
+        say("nucli new -w shed --direct --title 'Water the beds' go; nucli send 1a2b3c4d hi -w shed"),
+        "Started Water the beds in shed, Sent to Soil test in shed"
+    );
+    assert_eq!(say("nucli workspaces"), "Looked at the connected workspaces");
+    let row = |line: &str| told(&[report(line)]);
+    let act = report(
+        "[nucli] tab 5e6f in mill/shed (Fix the roof): Claude finished. See it with `nucli read 5e6f -w mill/shed`.",
+    );
+    assert_eq!((act.done.as_ref(), act.title.as_deref()), ("{} in mill/shed finished", Some("Fix the roof")));
+    assert_eq!(
+        row("[nucli] the user connected this workspace with Shed on mill: `nucli workspaces` lists them."),
+        "Connected with Shed on mill"
+    );
+    assert_eq!(
+        row("[nucli] the user disconnected Shed on mill: it is out of reach."),
+        "Disconnected from Shed on mill"
+    );
+    assert_eq!(row("[nucli] mill is online again. What was refused did not happen."), "mill is online again");
+}

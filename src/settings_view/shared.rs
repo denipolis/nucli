@@ -16,7 +16,7 @@ use crate::{icons, spinner};
 
 const TITLE: &str = "Shared workspaces";
 const WORDS: &str = "Nucleus Shared workspaces connect connection connected mark other computer Uplink";
-const ABOUT: &str = "A mark connects two workspaces: the Nucleus of each knows the other one and reads what goes on there, its tabs, conversations, ideas and notes. Without a mark it does not know that the other one exists.";
+const ABOUT: &str = "A mark connects two workspaces: the Nucleus of each knows the other one, reads what goes on there and has the same tools there as at home, with the settings of that workspace. Without a mark it does not know that the other one exists.";
 const ALONE: &str = "There is only this workspace. A second one, or a paired computer, shows up here to be connected.";
 
 #[derive(Default)]

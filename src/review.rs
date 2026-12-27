@@ -14,7 +14,7 @@ use crate::motion::{Pose, Trail};
 use crate::nucleus_menu::NucleusMenu;
 use crate::palette::{self, Palette};
 use crate::store::{self, Store};
-use crate::uplink::protocol::NucleusAction;
+use crate::uplink::protocol::{News, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
@@ -116,15 +116,39 @@ impl Store {
         if nucleus != review.requester.as_ref() {
             let project = workspace.and_then(|workspace| workspace.project(&review.project));
             let project = project.map(|project| project.display_name()).unwrap_or_default();
-            let requester = review.requester.as_deref().map(crate::control::short).unwrap_or("user");
+            let requester = match review.requester.as_deref().and_then(crate::control::guest_of) {
+                Some(_) => requester(&review, self, cx),
+                None => review.requester.as_deref().map(crate::control::short).unwrap_or("user").to_string(),
+            };
             self.tell_nucleus(
                 &review.workspace,
                 format!("{for_nucleus}\nProject: {project} · Requested by: {requester}\nReview note: {}", review.note),
                 cx,
             );
         }
+        if let Some(guest) = review.requester.as_deref().and_then(crate::control::guest_of) {
+            let news = News {
+                subject: format!("review {id}"),
+                title: review.note.clone(),
+                text: text.trim_end_matches('.').into(),
+                ..Default::default()
+            };
+            self.tell_guest(&review.workspace, &guest, news, cx);
+        }
         cx.notify();
     }
+}
+
+pub fn requester(review: &Review, store: &Store, cx: &App) -> String {
+    let Some(tab) = review.requester.as_deref() else { return String::new() };
+    if let Some(guest) = crate::control::guest_of(tab) {
+        return format!("the nucleus of {}", store.guest_name(&guest));
+    }
+    let session = store.session(tab).map(|session| match session.read(cx).nucleus {
+        true => "the nucleus".to_string(),
+        false => session.read(cx).display_title(),
+    });
+    session.unwrap_or_default()
 }
 
 fn approved(staged: Option<(usize, Result<(), String>)>, said: &str) -> String {
@@ -211,15 +235,7 @@ fn shown(view: &WorkspaceView, cx: &App) -> Vec<Shown> {
         .map(|review| Shown {
             id: review.id,
             project: review.project.clone(),
-            from: review
-                .requester
-                .as_ref()
-                .and_then(|tab| store.session(tab))
-                .map(|session| match session.read(cx).nucleus {
-                    true => "the nucleus".to_string(),
-                    false => session.read(cx).display_title(),
-                })
-                .unwrap_or_default(),
+            from: requester(review, store, cx),
             note: review.note.clone(),
             scope: Some(review.wanted.clone()),
             checks: review.checks.clone(),
@@ -267,7 +283,9 @@ pub(crate) fn for_agent(view: &WorkspaceView, state: &crate::store::Workspace, t
         .find(|review| {
             review.workspace == state.id
                 && (review.requester.as_deref() == Some(tab)
-                    || ((review.requester.is_none() || review.requester == state.nucleus.tab)
+                    || ((review.requester.is_none()
+                        || review.requester == state.nucleus.tab
+                        || review.requester.as_deref().and_then(crate::control::guest_of).is_some())
                         && project.is_some_and(|project| project.path == review.project)))
         })
         .map(|review| review.id)
