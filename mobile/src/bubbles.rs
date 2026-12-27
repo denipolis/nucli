@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement,
-    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage,
-    StyledText, UnderlineStyle, Window, div, img, px, rems,
+    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
+    UnderlineStyle, Window, div, img, px, rems,
 };
 use nucli_core::acts::{self, Names};
 use nucli_core::icons;
@@ -150,13 +150,11 @@ pub fn inline(
     }
     let (ranges, links): (Vec<Range<usize>>, Vec<ChatLink>) = targets.into_iter().unzip();
     let open = open.clone();
-    InteractiveText::new(id, styled)
-        .on_click(ranges, move |index, window, cx| {
-            if let Some(link) = links.get(index) {
-                open(link.clone(), window, cx);
-            }
-        })
-        .into_any_element()
+    let layout = styled.layout().clone();
+    nucli_core::tap::links(id, styled, layout, ranges, move |index, _, window, cx| {
+        open(links[index].clone(), window, cx);
+    })
+    .into_any_element()
 }
 
 pub fn markdown(
@@ -580,6 +578,33 @@ pub fn pending(index: usize, text: &str, sending: bool, look: &Look) -> AnyEleme
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Line(Open);
+
+    impl gpui::Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let theme = nucli_core::theme::resolve("auto", true, &[]);
+            let line = "[the tides](https://example.com/tides) and many more words";
+            div().w(px(600.0)).child(inline("line".into(), line, &HashMap::new(), &theme, &self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn one_press_opens_a_link_and_a_selection_does_not(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let told = opened.clone();
+        let open: Open = Rc::new(move |link, _, _| told.borrow_mut().push(link.url.unwrap_or_default()));
+        let (_, cx) = cx.add_window_view(|_, _| Line(open));
+        cx.run_until_parked();
+        let (link, words) = (point(px(20.0), px(8.0)), point(px(260.0), px(8.0)));
+        cx.simulate_click(link, Modifiers::default());
+        assert_eq!(*opened.borrow(), ["https://example.com/tides"]);
+        cx.simulate_click(words, Modifiers::default());
+        cx.simulate_mouse_down(words, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+        assert_eq!(opened.borrow().len(), 1);
+    }
 
     #[test]
     fn a_long_quote_shows_its_first_line() {

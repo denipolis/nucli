@@ -629,10 +629,8 @@ impl Draw<'_, '_> {
             let urls = Rc::new(urls);
             let (reader, tips, spans) = (self.cx.weak_entity(), urls.clone(), ranges.clone());
             let id = SharedString::from(format!("page-run-{key:?}"));
-            let text = InteractiveText::new(id, styled).on_click(ranges, move |index, window, cx| {
-                on_link(&reader, &urls[index], window.mouse_position(), cx);
-            });
-            match self.look.tip.clone() {
+            let text = InteractiveText::new(id.clone(), styled).on_click(ranges.clone(), |_, _, _| {});
+            let text = match self.look.tip.clone() {
                 Some(tip) => text
                     .tooltip(move |at, window, cx| {
                         let index = spans.iter().position(|range| range.contains(&at))?;
@@ -640,7 +638,10 @@ impl Draw<'_, '_> {
                     })
                     .into_any_element(),
                 None => text.into_any_element(),
-            }
+            };
+            let open = move |index: usize, at, _: &mut Window, cx: &mut App| on_link(&reader, &urls[index], at, cx);
+            crate::tap::links(SharedString::from(format!("{id}-links")), text, layout.clone(), ranges, open)
+                .into_any_element()
         };
         let runs = self.reader.selection.runs.clone();
         div()

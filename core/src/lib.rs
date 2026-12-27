@@ -18,6 +18,7 @@ pub mod selection;
 pub mod session;
 pub mod spinner;
 pub mod strip;
+pub mod tap;
 pub mod terminal;
 pub mod text_lines;
 pub mod theme;
