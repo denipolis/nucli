@@ -35,7 +35,7 @@ fn arrange(target: &mut Project, catalog: &Catalog, key: &Key, workspace: Option
     }
 }
 
-fn keeping(state: &mut Workspace, change: impl FnOnce(&mut Workspace)) {
+fn keeping(state: &mut Workspace, key: &Key, change: impl FnOnce(&mut Workspace)) {
     let place = match &state.selected {
         Some(Selected::Tab(tab)) => state.project_of(tab).map(|project| {
             let index = project.tabs.iter().position(|item| item == tab).unwrap_or(0);
@@ -64,15 +64,10 @@ fn keeping(state: &mut Workspace, change: impl FnOnce(&mut Workspace)) {
             }
         });
     }
-    state.mru.retain(
-        |entry| !matches!(entry, crate::store::Recent::Tab(tab) if super::is_mirror(tab) && !tabs.contains(tab)),
-    );
-    let gone: Vec<String> = state
-        .layouts
-        .iter()
-        .flat_map(crate::splits::tabs)
-        .filter(|tab| super::is_mirror(tab) && !tabs.contains(tab))
-        .collect();
+    let theirs = mirror_id(key, "");
+    let closed = |tab: &String| tab.starts_with(&theirs) && !tabs.contains(tab);
+    state.mru.retain(|entry| !matches!(entry, crate::store::Recent::Tab(tab) if closed(tab)));
+    let gone: Vec<String> = state.layouts.iter().flat_map(crate::splits::tabs).filter(closed).collect();
     for tab in gone {
         crate::splits::remove(&mut state.layouts, &tab);
     }
@@ -82,7 +77,7 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
     let name = remote.name.clone();
     let shared = catalog.workspaces.iter().find(|workspace| workspace.name == name).and_then(|w| w.nucleus.as_ref());
     super::nucleus::apply(remote, shared, key);
-    keeping(remote, |remote| {
+    keeping(remote, key, |remote| {
         let mut previous = std::mem::take(&mut remote.projects);
         for item in catalog.projects.iter().filter(|project| project.workspace == name) {
             if item.name.is_empty() {
@@ -109,7 +104,7 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
 }
 
 fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) {
-    keeping(state, |state| {
+    keeping(state, key, |state| {
         for project in state.projects.iter_mut().filter(|project| project.away() == Some(*key)) {
             let raw = place::raw(&project.path);
             project.offline = false;
@@ -274,6 +269,20 @@ mod tests {
         mirror(&mut remote, &catalog, &key);
         assert_eq!(remote.project(&place::path(&key, "/work")).map(|project| project.tabs.clone()), Some(vec![kept]));
         assert!(remote.layouts.iter().flat_map(crate::splits::tabs).all(|tab| tab != closed));
+    }
+
+    #[test]
+    fn tabs_of_another_computer_are_never_started_here() {
+        let key = [7; 32];
+        let project = |path: &str| {
+            format!(r#"{{"path":"{path}","tabs":[{{"id":"a","kind":"agent"}}],"terminals":[{{"id":"b"}}]}}"#)
+        };
+        let away = place::path(&key, "/work").to_string_lossy().into_owned();
+        let file = format!(r#"{{"name":"Personal","projects":[{},{}]}}"#, project("/work"), project(&away));
+        let own = Workspace::from_file(serde_json::from_str(&file).unwrap());
+        let saved: Vec<usize> =
+            own.projects.iter().map(|project| project.saved.len() + project.saved_terminals.len()).collect();
+        assert_eq!(saved, [2, 0]);
     }
 
     #[test]

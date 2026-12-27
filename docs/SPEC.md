@@ -703,7 +703,7 @@ A folder of any computer can be a project of a local workspace, beside the local
 
 - **Computers** at the end of the Projects view lists the computers of the network with their state. The arrow opens the projects they share; a click on one adds it to this workspace. A computer's menu has Open Folder Here… and its workspaces.
 - **Open Project on Another Computer…** (Projects menus, File menu, palette) asks for the computer when there are several and browses its folders. `nucli open studio:~/web` does the same.
-- The project's row shows the name of its computer behind its own, dimmed while the computer is offline. A computer that is offline keeps the last state of its projects, and nothing in them can be changed until it is back.
+- The project's row shows the name of its computer behind its own, dimmed while the computer is offline. While a computer is offline its projects keep their last state, and nothing in them can be changed until it is back; after a restart here they are empty until then.
 - Everything a local project has works the same: new tabs and terminals, the chat, files, the editor, search, changes, commits, branches, reviews, worktrees, drag and drop of files, downloads. The rules in Remote workspaces about control, files and transfers apply.
 - Closing the project here removes it from this workspace only. Its tabs go on there.
 - A project that is open on two computers is the same project: both see the same tabs.

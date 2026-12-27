@@ -296,7 +296,10 @@ impl Project {
         self.focused_group = self.focused_index().map(|index| self.groups[index].id.clone());
     }
 
-    fn from_file(file: ProjectFile) -> Project {
+    fn from_file(mut file: ProjectFile) -> Project {
+        if crate::uplink::place::is_away(&file.path) {
+            (file.tabs, file.terminals) = Default::default();
+        }
         let mut project = Project {
             path: file.path,
             name: file.name,
@@ -510,7 +513,7 @@ impl Workspace {
         self.visible_tabs().iter().any(|tab| tab == id) && (self.nucleus.shown || !self.file_shown())
     }
 
-    fn from_file(file: WorkspaceFile) -> Workspace {
+    pub(crate) fn from_file(file: WorkspaceFile) -> Workspace {
         let migrate = file.nucleus.version < crate::ideas::VERSION;
         let mut workspace = Workspace {
             id: file.id,
@@ -1200,8 +1203,14 @@ impl Store {
             name: project.name.clone(),
             color: project.color,
             collapsed: project.collapsed,
-            tabs: saved(&project.tabs, &project.saved, restore),
-            terminals: saved(&project.terminals, &project.saved_terminals, restore),
+            tabs: match project.away() {
+                None => saved(&project.tabs, &project.saved, restore),
+                Some(_) => Vec::new(),
+            },
+            terminals: match project.away() {
+                None => saved(&project.terminals, &project.saved_terminals, restore),
+                Some(_) => Vec::new(),
+            },
             active_tab: project.active_tab.as_deref().map(|id| self.without_subagent(id, cx)),
             terminal_shown: project.terminal_shown,
             file_groups: project.groups.clone(),
@@ -1381,11 +1390,12 @@ impl Store {
                 .all_projects()
                 .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
                 .collect();
-            if matches!(&target.selected, Some(Selected::Tab(id)) if !valid.contains(id)) {
+            let stays = |tab: &String| valid.contains(tab) || crate::uplink::is_mirror(tab);
+            if matches!(&target.selected, Some(Selected::Tab(id)) if !stays(id)) {
                 target.selected = None;
             }
-            target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(|tab| valid.contains(tab)));
-            target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(|tab| valid.contains(tab)));
+            target.layouts.retain(|layout| crate::splits::tabs(layout).iter().all(stays));
+            target.nucleus.notes.retain(|note| note.tab.as_ref().is_none_or(stays));
         }
         self.restore_nucleus(workspace, cx);
         self.resume_forks(workspace, cx);
