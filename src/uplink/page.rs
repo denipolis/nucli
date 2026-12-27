@@ -9,13 +9,14 @@ use serde_json::Value;
 
 use super::devices::{Access, Device};
 use super::network::Role;
+use super::roster::DOUBT;
 use super::wire::{self, Key};
 use super::{Uplink, invite};
 use crate::icons;
 use crate::menu;
 use crate::settings;
 use crate::settings_list::Setting;
-use crate::settings_view::row::{self, Press, Row, Sheet, act, icon, segments, switch};
+use crate::settings_view::row::{self, Press, Row, Sheet, act, button, icon, segments, switch};
 use crate::settings_view::{Blank, field};
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
@@ -359,7 +360,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     let (members, outside): (Vec<Device>, Vec<Device>) =
         uplink.roster.devices.clone().into_iter().partition(|device| device.member);
     let (own, joined) = (uplink.role(), uplink.roster.network.is_some() && !members.is_empty());
-    let me = uplink.me().to_string();
+    let (me, doubt) = (uplink.me().to_string(), uplink.roster.doubt());
     let connect = icon("uplink-add", icons::ADD, "Add a device to the network", &theme)
         .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx)));
     sheet.heading("Network", vec![connect.into_any_element()]);
@@ -378,6 +379,17 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     }
     for device in &members {
         device_row(view, sheet, device, window, cx);
+    }
+    if let Some(doubt) = doubt {
+        sheet.text(format!("{doubt} {DOUBT}"), theme.orange);
+        let button = button("network-doubt-remove", "Remove for good", &theme)
+            .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.remove_for_good(cx)));
+        let row = Row::new("network-doubt", "Left open", button).act(act(|press, _, _, cx| {
+            if press == Press::Open {
+                with_uplink(cx, |uplink, cx| uplink.remove_for_good(cx));
+            }
+        }));
+        sheet.push(row, cx);
     }
     if outside.is_empty() {
         return;

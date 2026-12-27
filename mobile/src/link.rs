@@ -768,6 +768,9 @@ impl Link {
             self.visited(connection, greeting, cx);
             return;
         };
+        for words in greeting.into_iter().filter(|_| !device.member) {
+            connection.outbox.send(&Message::Network(words));
+        }
         device.seen = now();
         let invited = device.invited.filter(|_| !device.member);
         let online = Online {

@@ -490,8 +490,7 @@ impl Network {
                 let (Some(up), Some(member)) = (held.up.and_then(|up| self.held[up].added()), held.added()) else {
                     continue;
                 };
-                let shown = seen(signer, &member.key, met) == Some(&member.sign);
-                let now = self.member(&member.key).map(|member| member.role).filter(|_| shown);
+                let now = self.known_role(signer, member, met);
                 if up.key != key || now.is_none() && !way.contains(&at) || keeps.len() == KEEPS {
                     continue;
                 }
@@ -505,6 +504,11 @@ impl Network {
         let by = self.held[by].id.clone();
         let change = |(key, role, keeps)| signer.record(&by, Change::Limit { key, role, keeps });
         self.merge(limits.into_iter().map(change).collect());
+    }
+
+    fn known_role(&self, signer: &Signer, member: &Member, met: &Met) -> Option<Role> {
+        let shown = seen(signer, &member.key, met) == Some(&member.sign);
+        self.member(&member.key).map(|member| member.role).filter(|_| shown)
     }
 
     fn sign(&mut self, signer: &Signer, by: usize, change: Change) {
@@ -821,72 +825,106 @@ impl Network {
         std::iter::successors(Some(from), |&at| self.held[at].up).filter_map(|at| Some((at, self.held[at].added()?)))
     }
 
-    fn signer(&self, limit: usize, met: &Met) -> Option<usize> {
+    fn signer(&self, limit: usize, own: &Signer, met: &Met) -> Option<usize> {
         let up = self.held[limit].up?;
         let shown = |at: usize, member: &Member| {
-            self.held[at].up.is_none() || met.get(&member.key).is_none_or(|sign| *sign == member.sign)
+            self.held[at].up.is_none() || seen(own, &member.key, met).is_none_or(|sign| *sign == member.sign)
         };
         self.way(up).find(|(at, member)| shown(*at, member)).map(|(at, _)| at)
     }
 
-    fn signers(&self, keys: &[&str], met: &Met) -> Vec<usize> {
+    fn signers(&self, own: &Signer, met: &Met, signs: impl Fn(&str, Option<Role>) -> bool) -> Vec<usize> {
         let limits = self.held.iter().enumerate().filter(|(_, held)| match &held.change {
-            Change::Limit { key, role: None, .. } => keys.contains(&key.as_str()),
-            _ => false,
+            Change::Limit { key, role, .. } => signs(key, *role),
+            Change::Add { .. } => false,
         });
-        limits.filter_map(|(at, _)| self.signer(at, met)).collect()
+        limits.filter_map(|(at, _)| self.signer(at, own, met)).collect()
     }
 
     fn key_at(&self, at: usize) -> &str {
         self.held[at].added().map_or("", |member| member.key.as_str())
     }
 
-    fn title(&self, at: usize, old: &Network, met: &Met) -> String {
-        let shown = |member: &&Member| met.get(&member.key) == Some(&member.sign);
-        let mut way = self.way(at).map(|(_, up)| old.member(&up.key).or(Some(up).filter(shown)));
-        match way.next().flatten() {
+    fn title(&self, at: usize, old: &Network, own: &Signer, met: &Met) -> String {
+        let shown = |up: &Member| match seen(own, &up.key, met) {
+            Some(sign) => *sign == up.sign,
+            None => old.member(&up.key).is_some_and(|member| member.sign == up.sign),
+        };
+        let mut way = self.way(at).map(|(_, up)| shown(up).then(|| old.member(&up.key).unwrap_or(up)));
+        let named = |member: &&Member| !member.name.trim().is_empty();
+        match way.next().flatten().filter(named) {
             Some(member) => member.name.clone(),
-            None => way.flatten().next().map_or_else(
+            None => way.flatten().find(named).map_or_else(
                 || "A device that is not known here".into(),
                 |member| format!("A device that {} had added", member.name),
             ),
         }
     }
 
-    pub fn removed_by(&self, key: &str, by: &str, met: &Met) -> bool {
-        self.signers(&[key], met).into_iter().any(|at| self.key_at(at) == by)
+    pub fn removed_by(&self, key: &str, own: &Signer, met: &Met) -> bool {
+        let signers = self.signers(own, met, |limited, role| limited == key && role.is_none());
+        signers.into_iter().any(|at| self.key_at(at) == own.key)
     }
 
-    pub fn loose(&self, signer: &Signer) -> Vec<String> {
-        if self.author(signer, true).is_none() {
+    fn loose(&self, signer: &Signer, met: &Met) -> Vec<usize> {
+        let own = self.authors(signer, true);
+        if own.is_empty() {
             return Vec::new();
         }
         let limits = self.limits();
-        let hides = |at: usize| {
-            let mut cuts: Vec<&Limit> = self.hits(&limits, at).filter(|limit| limit.cuts()).collect();
+        let own_way: HashSet<usize> = own.into_iter().flat_map(|at| self.way(at).map(|(at, _)| at)).collect();
+        let gives = |at: usize| self.role(&limits, at).is_some_and(Role::controls);
+        let counts = |at: usize| self.role(&limits, at).is_some() && !own_way.contains(&at);
+        let open = |at: usize, id: &String| match self.places.get(id) {
+            None => true,
+            Some(&kept) if self.held[kept].up == Some(at) => self.held[kept].added().is_some_and(|member| {
+                let false_key = seen(signer, &member.key, met).is_some_and(|sign| *sign != member.sign);
+                (gives(kept) || false_key && counts(kept)) && self.known_role(signer, member, met).is_none()
+            }),
+            Some(_) => false,
+        };
+        let lets = |at: &usize| {
+            let mut cuts: Vec<&Limit> = self.hits(&limits, *at).filter(|limit| limit.cuts()).collect();
             let least = cuts.pop();
             least.is_some_and(|least| {
                 let mut kept = least.keeps.iter().filter(|id| cuts.iter().all(|limit| limit.keeps.contains(id)));
-                kept.any(|id| !self.places.contains_key(id))
+                kept.any(|id| open(*at, id))
             })
         };
-        let open = (0..self.held.len()).filter(|&at| self.holds[at]).filter_map(|at| {
-            let member = self.held[at].added().filter(|member| member.role.controls())?;
-            (self.member(&member.key).is_none() && hides(at)).then(|| member.key.clone())
-        });
-        open.collect::<HashSet<String>>().into_iter().collect()
+        let controlled = |at: &usize| {
+            let member = self.held[*at].added().filter(|member| self.holds[*at] && member.role.controls());
+            member.is_some_and(|member| !self.member(&member.key).is_some_and(|now| now.role.controls()))
+        };
+        let mut loose: Vec<usize> = (0..self.held.len()).filter(controlled).filter(lets).collect();
+        loose.sort_by_key(|&at| (self.held[at].depth, &self.held[at].id));
+        loose
+    }
+
+    pub fn doubts(&self, signer: &Signer, met: &Met) -> BTreeMap<String, String> {
+        let loose = self.loose(signer, met).into_iter().rev();
+        loose.map(|at| (self.key_at(at).to_string(), self.title(at, self, signer, met))).collect()
     }
 
     pub fn close_off(&mut self, signer: &Signer, met: &Met) -> bool {
-        let rounds = (0..FULL).take_while(|_| {
-            let loose = self.loose(signer);
-            loose.iter().for_each(|key| self.limit(signer, key, None, met));
-            !loose.is_empty()
-        });
-        rounds.count() > 0
+        for _ in 0..FULL {
+            let loose: HashSet<String> = self.doubts(signer, met).into_keys().collect();
+            let before = self.stamp();
+            for key in &loose {
+                let now = self.clone();
+                self.limit(signer, key, self.member(key).map(|member| member.role), met);
+                if self.author(signer, true).is_none() {
+                    *self = now;
+                }
+            }
+            if loose.is_empty() || self.stamp() == before {
+                return loose.is_empty();
+            }
+        }
+        false
     }
 
-    pub fn news(&self, old: &Network, me: &str, target: Option<&str>, met: &Met) -> News {
+    pub fn news(&self, old: &Network, own: &Signer, target: Option<&str>, met: &Met) -> News {
+        let me = own.key.as_str();
         let mut news = News::default();
         let mut never: HashSet<&str> = HashSet::new();
         for Member { key, name, .. } in old.members().filter(|member| self.member(&member.key).is_none()) {
@@ -897,11 +935,11 @@ impl Network {
                 }
             }
             let shown = if key == me { "This computer" } else { name.as_str() };
-            let mut signers = self.signers(&[key], met);
+            let mut signers = self.signers(own, met, |limited, role| limited == key && role.is_none());
             if target.is_some_and(|target| target != key) {
                 signers.retain(|at| self.key_at(*at) != me);
             }
-            let line = match signers.first().map(|at| (self.key_at(*at), self.title(*at, old, met))) {
+            let line = match signers.first().map(|at| (self.key_at(*at), self.title(*at, old, own, met))) {
                 Some((by, _)) if by == me => String::new(),
                 Some((by, _)) if by == key => format!("{shown} left the network."),
                 Some((_, by)) if key == me => format!("{by} removed this computer from the network."),
@@ -922,8 +960,10 @@ impl Network {
                 never.insert(key);
             }
             if key == me {
-                let keys: Vec<&str> = way.iter().map(|up| up.key.as_str()).chain([me]).collect();
-                for at in self.signers(&keys, met) {
+                let on_way = |key: &str| way.iter().any(|up| up.key == key);
+                let takes = |role: Option<Role>| !role.is_some_and(Role::controls);
+                for at in self.signers(own, met, |key, role| key == me && role.is_none() || on_way(key) && takes(role))
+                {
                     never.extend(self.way(at).map(|(_, member)| member.key.as_str()));
                 }
             }
@@ -932,10 +972,11 @@ impl Network {
         let gone = old.members().filter(|member| member.key != me && (out || self.member(&member.key).is_none()));
         news.again = gone.filter(|member| !never.contains(member.key.as_str())).map(|gone| gone.key.clone()).collect();
         for member in self.members().filter(|member| !out && old.member(&member.key).is_none()) {
-            let own = |at: &usize| self.holds[*at] && self.key_at(*at) == member.key;
-            let near = (0..self.held.len()).filter(own).min_by_key(|&at| (self.held[at].depth, &self.held[at].id));
-            if let Some(up) = near.and_then(|at| self.held[at].up).filter(|up| self.key_at(*up) != me) {
-                news.added.push(format!("{} added {} to the network.", self.title(up, old, met), member.name));
+            let entry = |at: &usize| self.holds[*at] && self.key_at(*at) == member.key;
+            let near = (0..self.held.len()).filter(entry).min_by_key(|&at| (self.held[at].depth, &self.held[at].id));
+            let mine = |up: &usize| self.held[*up].added().is_some_and(|up| up.key == me && up.sign == own.sign);
+            if let Some(up) = near.and_then(|at| self.held[at].up).filter(|up| !mine(up)) {
+                news.added.push(format!("{} added {} to the network.", self.title(up, old, own, met), member.name));
             }
         }
         news
@@ -1124,7 +1165,7 @@ mod tests {
         let met: Met = met.into_iter().chain([card(&phone)]).collect();
         assert!(home.remove(&macbook, &laptop.key, &met));
         assert_eq!(names(&home), ["late", "macbook", "phone", "server", "studio"]);
-        let news = home.news(&before, &macbook.key, None, &met);
+        let news = home.news(&before, &macbook, None, &met);
         assert_eq!(news.lines, ["tablet is out with laptop, which had added it."]);
         assert!(news.again.len() == 1 && news.again[0] == tablet.key);
 
@@ -1205,7 +1246,7 @@ mod tests {
         assert!(home.merge(vec![record]));
         let change = Change::Limit { key: server.key.clone(), role: None, keeps: Vec::new() };
         assert!(home.merge(vec![laptop.record(&id, change)]));
-        assert_eq!(home.news(&old, &macbook.key, None, &met).lines, ["laptop removed server from the network."]);
+        assert_eq!(home.news(&old, &macbook, None, &met).lines, ["laptop removed server from the network."]);
         assert!(home.remove(&macbook, &laptop.key, &met));
         assert!(!home.holds[home.places[&id]] && role(&home, &studio) == Some(Role::Both));
     }
@@ -1473,19 +1514,26 @@ mod tests {
     }
 
     fn join(all: &mut [Roster], host: usize, guest: usize, role: Role) {
+        let note = invite(all, host, guest, role);
+        assert!(note.is_none(), "{note:?}");
+    }
+
+    fn invite(all: &mut [Roster], host: usize, guest: usize, role: Role) -> Option<String> {
         for (here, there) in [(host, guest), (guest, host)] {
             let (key, sign) = card(&all[there].signer);
             all[here].met.insert(key.clone(), sign.clone());
             all[here].devices.retain(|device| device.key != key);
-            all[here].devices.push(Device { key, sign, name: there.to_string(), ..Default::default() });
+            let device = Device { key, sign, name: there.to_string(), access: Access::None, ..Default::default() };
+            all[here].devices.push(device);
         }
         let (key, by) = (all[guest].signer.key.clone(), all[host].signer.key.clone());
         all[host].invite(&key, role, &host.to_string());
         all[guest].joining = Some(by.clone());
         let words = all[host].gossip().unwrap();
         let turn = all[guest].hear(&by, words);
-        assert!(turn.joined, "{:?}", turn.note);
+        let note = (!turn.joined).then(|| turn.note.unwrap_or_default());
         tell(all, turn.answer.map(|gossip| (guest, host, gossip)).into_iter().collect(), usize::MAX);
+        note
     }
 
     fn forge(dice: &mut Dice, plan: &mut Network, own: &[Signer], cards: &[(String, String)]) -> Record {
@@ -1534,7 +1582,7 @@ mod tests {
             let network = list(roster);
             assert!(cards[4..].iter().all(|(key, _)| network.member(key).is_none()), "{what}: a removed device is in");
             let limits = network.limits();
-            let gives = |at: &usize| network.holds[*at] && network.role(&limits, *at).is_some();
+            let gives = |at: &usize| network.holds[*at] && network.role(&limits, *at).is_some_and(Role::controls);
             let mut held = (0..network.held.len()).filter(gives).map(|at| &network.held[at]);
             let own = |member: &Member| cards.iter().any(|(key, sign)| (key, sign) == (&member.key, &member.sign));
             assert!(held.all(|held| held.added().is_some_and(own)), "{what}: a wrong signing key");
@@ -1550,7 +1598,35 @@ mod tests {
         }
     }
 
-    fn round(dice: &mut Dice, done: &mut [usize; 5]) {
+    fn controls(roster: &Roster) -> bool {
+        roster.network.as_ref().is_some_and(|network| network.author(&roster.signer, true).is_some())
+    }
+
+    fn mix(all: &mut [Roster], dice: &mut Dice) -> Vec<(usize, usize)> {
+        let mut met = Vec::new();
+        for _ in 0..4 {
+            let mut pairs: Vec<(usize, usize)> =
+                (0..all.len()).flat_map(|one| (0..one).map(move |other| (one, other))).collect();
+            dice.shuffle(&mut pairs);
+            met.extend(pairs.into_iter().filter(|(one, other)| meet(all, *one, *other)));
+        }
+        met
+    }
+
+    fn gather_all(all: &mut Vec<Roster>, dice: &mut Dice, from: usize) -> usize {
+        let met = mix(all, dice);
+        let mut reached = vec![from];
+        for _ in 0..all.len() {
+            let next = |(one, other): &(usize, usize)| reached.contains(one) != reached.contains(other);
+            if let Some((one, other)) = met.iter().find(|pair| next(pair)) {
+                reached.push(if reached.contains(one) { *other } else { *one });
+            }
+        }
+        (0..all.len()).rev().filter(|at| !reached.contains(at)).for_each(|at| _ = all.remove(at));
+        reached.iter().filter(|at| **at < from).count()
+    }
+
+    fn round(dice: &mut Dice, done: &mut [usize; 6]) {
         let ids: Vec<Identity> = (0..8).map(|_| Identity::generate()).collect();
         let own: Vec<Signer> = [4, 5, 6, 7].iter().map(|&at| Signer::new(&ids[at])).collect();
         let mut all: Vec<Roster> = (0..5).map(|at| Roster::new(Signer::new(&ids[at]), "macos")).collect();
@@ -1599,42 +1675,80 @@ mod tests {
                 _ => {}
             }
         }
-        let removers: Vec<usize> = (0..4)
-            .filter(|&at| {
-                let signer = &all[at].signer;
-                let network = all[at].network.as_ref().filter(|network| network.author(signer, true).is_some());
-                network.is_some_and(|network| {
-                    let loose = network.loose(signer).contains(&own[0].key);
-                    loose || network.member(&own[0].key).is_some()
-                })
-            })
-            .collect();
-        if removers.is_empty() {
-            done[4] += 1;
-            return;
+        for guest in 0..4 {
+            let hosts: Vec<usize> = (0..4).filter(|&at| controls(&all[at])).collect();
+            if all[guest].network.is_none() && !hosts.is_empty() && dice.chance(30) {
+                _ = invite(&mut all, hosts[dice.below(hosts.len())], guest, Role::Both);
+            }
         }
-        let remover = removers[dice.below(removers.len())];
-        all[remover].remove_for_good();
-        for _ in 0..4 {
-            for own in own.iter().filter(|own| list(&all[remover]).member(&own.key).is_some()).collect::<Vec<_>>() {
-                let was = list(&all[remover]).stamp();
-                if all[remover].remove(&own.key).is_err() {
-                    assert!(list(&all[remover]).stamp() == was && all[remover].network.is_some());
-                    let (network, signer) = (list(&all[remover]), &all[remover].signer);
-                    assert!(network.author(signer, true).is_some_and(|at| {
-                        network.way(at).any(|(_, up)| up.key == signer.key && up.sign != signer.sign)
-                    }));
+        let inside = |roster: &Roster| own.iter().any(|own| list(roster).member(&own.key).is_some());
+        let sees = |roster: &Roster| controls(roster) && (inside(roster) || roster.doubt().is_some());
+        let out = |roster: &Roster| {
+            let network = list(roster);
+            let own_limit = |held: &Held| match &held.change {
+                Change::Limit { key, role: None, .. } => {
+                    *key == own[0].key && held.up.is_some_and(|up| network.key_at(up) == roster.me())
+                }
+                _ => false,
+            };
+            network.held.iter().any(own_limit)
+        };
+        let mut remover = 0;
+        for _ in 0..6 {
+            let mut sights: Vec<usize> = (0..all.len()).filter(|&at| sees(&all[at])).collect();
+            if sights.is_empty() {
+                let Some(from) = (0..all.len()).find(|&at| controls(&all[at])) else {
+                    done[4] += 1;
+                    return;
+                };
+                let kept = gather_all(&mut all, dice, from);
+                sights = (0..all.len()).filter(|&at| sees(&all[at])).collect();
+                if sights.is_empty() && controls(&all[kept]) {
+                    for _ in 0..dice.below(14) {
+                        let here = dice.below(all.len());
+                        visited(dice, &mut plan, &mut all[here], &own, &cards);
+                        mix(&mut all, dice);
+                    }
+                    gather_all(&mut all, dice, kept);
+                    check(&all, &cards, "nobody doubted");
+                    done[5] += 1;
+                    return;
+                }
+                if sights.is_empty() {
                     done[4] += 1;
                     return;
                 }
             }
+            remover = sights[dice.below(sights.len())];
+            for _ in 0..4 {
+                for own in own.iter().filter(|own| list(&all[remover]).member(&own.key).is_some()).collect::<Vec<_>>() {
+                    let was = list(&all[remover]).stamp();
+                    if all[remover].remove(&own.key).is_err() {
+                        assert!(list(&all[remover]).stamp() == was && all[remover].network.is_some());
+                        let (network, signer) = (list(&all[remover]), &all[remover].signer);
+                        assert!(network.author(signer, true).is_some_and(|at| {
+                            network.way(at).any(|(_, up)| up.key == signer.key && up.sign != signer.sign)
+                        }));
+                        done[4] += 1;
+                        return;
+                    }
+                }
+            }
+            all[remover].remove_for_good();
+            if out(&all[remover]) {
+                break;
+            }
+            remover = gather_all(&mut all, dice, remover);
+        }
+        if !out(&all[remover]) {
+            done[4] += 1;
+            return;
         }
         let network = all[remover].network.as_ref().unwrap();
-        assert!(network.loose(&all[remover].signer).is_empty(), "nothing is left open");
-        let inside = |roster: &Roster| own.iter().any(|own| list(roster).member(&own.key).is_some());
+        assert!(network.doubts(&all[remover].signer, &all[remover].met).is_empty(), "nothing is left open");
         assert!(!inside(&all[remover]), "the remover takes them all out");
         for _ in 0..dice.below(14) {
-            let (here, there) = (dice.below(4), dice.below(4));
+            let (here, there) = (dice.below(all.len()), dice.below(all.len()));
             match dice.chance(60) {
                 true => visited(dice, &mut plan, &mut all[here], &own, &cards),
                 false if here != there && dice.chance(30) => {
@@ -1645,40 +1759,19 @@ mod tests {
                 false => {}
             }
         }
-        let mix = |all: &mut Vec<Roster>, dice: &mut Dice| {
-            let mut met = Vec::new();
-            for _ in 0..4 {
-                let mut pairs: Vec<(usize, usize)> =
-                    (0..all.len()).flat_map(|one| (0..one).map(move |other| (one, other))).collect();
-                dice.shuffle(&mut pairs);
-                met.extend(pairs.into_iter().filter(|(one, other)| meet(all, *one, *other)));
-            }
-            met
-        };
-        let settle = |all: &mut Vec<Roster>, dice: &mut Dice, from: usize| {
-            let met = mix(all, dice);
-            let mut reached = vec![from];
-            for _ in 0..all.len() {
-                let next = |(one, other): &(usize, usize)| reached.contains(one) != reached.contains(other);
-                if let Some((one, other)) = met.iter().find(|pair| next(pair)) {
-                    reached.push(if reached.contains(one) { *other } else { *one });
-                }
-            }
-            (0..all.len()).rev().filter(|at| !reached.contains(at)).for_each(|at| _ = all.remove(at));
-        };
         if dice.chance(50) {
-            let first = (remover + 1 + dice.below(3)) % 4;
-            if !meet(&mut all, remover, first) {
+            let first = (remover + 1 + dice.below(3)) % all.len();
+            if first == remover || !meet(&mut all, remover, first) {
                 return;
             }
             assert!(!inside(&all[first]), "one connection hands a removal over");
             all.remove(remover);
             done[1] += 1;
-            settle(&mut all, dice, if first > remover { first - 1 } else { first });
-            done[2] += 3 - all.len();
+            gather_all(&mut all, dice, if first > remover { first - 1 } else { first });
+            done[2] += 3 - all.len().min(3);
             check(&all, &cards, "without the remover");
         } else {
-            settle(&mut all, dice, remover);
+            gather_all(&mut all, dice, remover);
             check(&all, &cards, "after everybody met");
         }
         done[0] += 1;
@@ -1889,16 +1982,15 @@ mod tests {
                 .partition(|held| held.limits() || !held.added().is_some_and(|member| member.key == tablet.key));
             let records: Vec<Record> = ends.into_iter().map(|held| held.record).collect();
             all[macbook].hear(&thief.key, Gossip { id: hidden.id.clone(), records, ..Default::default() });
-            assert!(!has(&all, macbook, laptop) && all[macbook].doubts());
-            let text = all[macbook].lost.as_ref().unwrap().text.clone();
+            assert!(!has(&all, macbook, laptop) && all[macbook].doubt().is_some());
+            let text = all[macbook].line().unwrap();
             assert!(text.ends_with(super::super::roster::DOUBT), "{text}");
             assert_eq!(text.starts_with("A device that 2 had added removed 2"), helped, "{text}");
             let mut late = copy(list(&all[macbook]));
             late.take(hidden.held.clone());
             assert!(late.member(&tablet.key).is_some());
             all[macbook].remove_for_good();
-            assert!(!all[macbook].doubts() && all[macbook].lost.is_none(), "{:?}", all[macbook].lost);
-            assert!(list(&all[macbook]).loose(&all[macbook].signer).is_empty());
+            assert!(all[macbook].doubt().is_none() && all[macbook].lost.is_none(), "{:?}", all[macbook].lost);
             all[macbook].hear(&tablet.key, hidden.gossip());
             let inside = list(&all[macbook]);
             assert!([&tablet, &helper].iter().all(|gone| inside.member(&gone.key).is_none()));
@@ -1906,15 +1998,186 @@ mod tests {
         }
     }
 
+    fn leaves(network: &Network, signer: &Signer, keeps: Vec<String>) -> Network {
+        let change = Change::Limit { key: signer.key.clone(), role: None, keeps };
+        let ends = signer.record(&own_add(network, &signer.key), change);
+        network.gather(&Held::read(ends).into_iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_device_that_left_keeps_only_what_this_one_would_keep() {
+        for (here, removes) in [(0, false), (1, false), (0, true), (1, true)] {
+            let mut all = four();
+            let (macbook, laptop) = (1, 2);
+            let thief = copied(&all[laptop].signer);
+            let (key, tablet) = (all[macbook].signer.key.clone(), signer());
+            let entry = Member { key: key.clone(), sign: thief.sign.clone(), ..member(&thief, "macbook", Role::Both) };
+            let mut plan = list(&all[laptop]).clone();
+            assert!(plan.add(&thief, entry));
+            all[here].hear(&thief.key, plan.gossip());
+            assert!(has(&all, here, laptop) && all[here].doubt().is_none());
+            let second = plan.held.last().unwrap().id.clone();
+            let plan = leaves(&plan, &thief, vec![second.clone()]);
+            all[here].hear(&thief.key, plan.gossip());
+            assert!(!has(&all, here, laptop) && all[here].line().is_some());
+            let change = Change::Add { member: member(&tablet, "tablet", Role::Both), knows: Vec::new() };
+            let late = plan.gather(&Held::read(thief.record(&second, change)).into_iter().collect::<Vec<_>>());
+            if removes {
+                all[here].remove_for_good();
+                assert!(all[here].doubt().is_none() && all[here].line().is_none());
+            }
+            let turn = all[here].hear(&tablet.key, late.gossip());
+            assert_eq!(list(&all[here]).member(&tablet.key).is_none(), removes);
+            let added = "A device that 2 had added added tablet to the network.".to_string();
+            assert_eq!(turn.added, (!removes).then_some(added));
+        }
+    }
+
+    #[test]
+    fn an_entry_counts_only_with_the_signing_key_of_its_device() {
+        for (role, known) in [(Role::Both, true), (Role::Both, false), (Role::Watcher, true), (Role::Watcher, false)] {
+            let mut all = four();
+            let (macbook, laptop, phone) = (1, 2, 3);
+            let thief = copied(&all[laptop].signer);
+            let key = all[phone].signer.key.clone();
+            if !known {
+                all[macbook].met.remove(&key);
+            }
+            let mut plan = list(&all[laptop]).clone();
+            assert!(plan.add(&thief, Member { key, ..member(&thief, "phone", role) }));
+            let entry = plan.held.last().unwrap().id.clone();
+            all[macbook].hear(&thief.key, leaves(&plan, &thief, vec![entry]).gossip());
+            assert_eq!(all[macbook].doubt().is_some(), known || role.controls());
+        }
+    }
+
+    #[test]
+    fn what_another_signing_key_does_is_told_as_the_work_of_its_author() {
+        let mut all = four();
+        let (macbook, laptop, phone) = (1, 2, 3);
+        let thief = copied(&all[laptop].signer);
+        let entry = Member { key: all[macbook].signer.key.clone(), ..member(&thief, "macbook", Role::Both) };
+        let mut plan = list(&all[laptop]).clone();
+        assert!(plan.add(&thief, entry));
+        let entry = plan.held.last().unwrap().id.clone();
+        let change = Change::Limit { key: all[phone].signer.key.clone(), role: None, keeps: Vec::new() };
+        let plan = plan.gather(&Held::read(thief.record(&entry, change)).into_iter().collect::<Vec<_>>());
+        let turn = all[macbook].hear(&thief.key, plan.gossip());
+        assert_eq!(turn.note.as_deref(), Some("2 removed 3 from the network."));
+    }
+
+    #[test]
+    fn the_way_this_device_came_in_is_no_doubt() {
+        let [macbook, laptop, phone, other, shed] = [(); 5].map(|_| signer());
+        let mut home = Network::found(&macbook, "macbook", "macos");
+        assert!(home.add(&macbook, member(&laptop, "laptop", Role::Both)));
+        assert!(home.add(&laptop, member(&phone, "phone", Role::Both)));
+        assert!(home.add(&laptop, Member { key: phone.key.clone(), ..member(&other, "phone", Role::Both) }));
+        let way = home.held.last().unwrap().id.clone();
+        let own = Change::Add { member: member(&shed, "shed", Role::Both), knows: Vec::new() };
+        let mut home = copy(&home.gather(&Held::read(other.record(&way, own)).into_iter().collect::<Vec<_>>()));
+        let met = [&macbook, &laptop, &phone, &shed].into_iter().map(card).collect();
+        assert!(home.set_role(&shed, &phone.key, Role::Watcher, &met) && home.remove(&shed, &laptop.key, &met));
+        assert!(role(&home, &phone) == Some(Role::Watcher) && role(&home, &shed) == Some(Role::Both));
+        assert!(home.doubts(&shed, &met).is_empty());
+    }
+
+    #[test]
+    fn a_device_without_a_name_is_told_by_the_one_that_had_added_it() {
+        let (macbook, laptop, server) = (signer(), signer(), signer());
+        let mut home = Network::found(&macbook, "macbook", "macos");
+        assert!(home.add(&macbook, member(&laptop, " ", Role::Both)));
+        let mut plan = copy(&home);
+        assert!(plan.add(&laptop, member(&server, "server", Role::Both)));
+        let entry = plan.held.last().unwrap().id.clone();
+        let home = copy(&leaves(&home, &laptop, vec![entry]));
+        let doubts = home.doubts(&macbook, &[&macbook, &laptop].into_iter().map(card).collect());
+        assert_eq!(doubts.into_values().collect::<Vec<_>>(), ["A device that macbook had added"]);
+    }
+
+    #[test]
+    fn a_doubt_stays_until_the_device_is_removed_for_good() {
+        let mut all = four();
+        let (macbook, laptop, server) = (1, 2, 4);
+        let thief = copied(&all[laptop].signer);
+        all.push(Roster::new(signer(), "macos"));
+        join(&mut all, laptop, server, Role::Both);
+        assert!(meet(&mut all, laptop, macbook) && has(&all, macbook, server));
+        let plan = list(&all[laptop]).clone();
+        let mut hidden = plan.clone();
+        assert!(hidden.add(&thief, member(&signer(), "tablet", Role::Both)));
+        let plan = leaves(&plan, &thief, vec![hidden.held.last().unwrap().id.clone()]);
+        all[macbook].hear(&thief.key, plan.gossip());
+        assert!(!has(&all, macbook, server) && all[macbook].lost.as_ref().unwrap().devices.len() == 1);
+        all[server].hear(&thief.key, plan.gossip());
+        join(&mut all, macbook, server, Role::Both);
+        let line = all[macbook].line().unwrap();
+        assert!(line.starts_with("2 may still let devices in"), "{line}");
+        all[macbook].dismiss_lost();
+        let phone = all[3].signer.key.clone();
+        assert!(meet(&mut all, macbook, 0) && all[macbook].set_role(&phone, Role::Watcher).unwrap().changed);
+        assert!(all[macbook].line().is_none() && all[macbook].doubt().is_some());
+        all[macbook].remove_for_good();
+        assert!(all[macbook].doubt().is_none() && has(&all, macbook, server));
+        assert!(meet(&mut all, macbook, 0) && all[0].doubt().is_none() && has(&all, 0, server));
+    }
+
+    #[test]
+    fn a_device_without_control_leaves_nothing_open_either() {
+        let mut all = four();
+        let (macbook, laptop) = (1, 2);
+        let (thief, helper, tablet) = (copied(&all[laptop].signer), signer(), signer());
+        let mut plan = list(&all[laptop]).clone();
+        assert!(plan.add(&thief, member(&helper, "helper", Role::Both)));
+        let kept = own_add(&plan, &helper.key);
+        let mut hidden = plan.clone();
+        assert!(hidden.add(&helper, member(&tablet, "tablet", Role::Both)));
+        let keeps = vec![own_add(&hidden, &tablet.key)];
+        let lower = Change::Limit { key: helper.key.clone(), role: Some(Role::Watcher), keeps };
+        assert!(plan.merge(vec![helper.record(&kept, lower)]));
+        all[macbook].hear(&thief.key, leaves(&plan, &thief, vec![kept]).gossip());
+        assert!(!has(&all, macbook, laptop) && all[macbook].doubt().is_some());
+        all[macbook].remove_for_good();
+        assert!(all[macbook].doubt().is_none() && list(&all[macbook]).member(&helper.key).is_some());
+        all[macbook].hear(&tablet.key, hidden.gossip());
+        assert!(list(&all[macbook]).member(&tablet.key).is_none());
+    }
+
+    #[test]
+    fn add_again_leaves_out_the_one_that_took_control_away() {
+        let mut all = four();
+        let (studio, macbook, laptop, phone, server) = (0, 1, 2, 3, 4);
+        all.push(Roster::new(signer(), "macos"));
+        join(&mut all, phone, server, Role::Both);
+        assert!(meet(&mut all, phone, laptop) && has(&all, laptop, server));
+        let thief = copied(&all[laptop].signer);
+        let mut plan = list(&all[laptop]).clone();
+        assert!(plan.set_role(&thief, &all[phone].signer.key.clone(), Role::Watcher, &Met::new()));
+        all[server].hear(&thief.key, plan.gossip());
+        let lost = all[server].lost.clone().unwrap();
+        let offers = |at: usize| lost.devices.iter().any(|device| device.key == all[at].signer.key);
+        assert!(offers(macbook) && !offers(studio) && !offers(laptop), "{}", lost.text);
+    }
+
+    #[test]
+    fn who_proves_nothing_is_not_heard() {
+        let mut all = four();
+        let id = list(&all[0]).id().to_string();
+        let empty = Gossip { id, took: "anything".into(), ..Default::default() };
+        assert!(all[0].hear(&signer().key, empty.clone()).close);
+        let known = all[1].signer.key.clone();
+        assert!(!all[0].hear(&known, empty).close);
+    }
+
     #[test]
     fn a_removal_closes_what_the_removed_one_had_put_out() {
         let mut all = four();
         let (studio, laptop, phone) = (0, 2, 3);
         let [gone, thief] = [phone, laptop].map(|at| all[at].signer.key.clone());
-        assert!(all[laptop].remove(&gone).is_ok() && meet(&mut all, laptop, studio) && !all[studio].doubts());
+        assert!(all[laptop].remove(&gone).is_ok() && meet(&mut all, laptop, studio) && all[studio].doubt().is_none());
         assert!(all[studio].remove(&thief).is_ok());
         let network = list(&all[studio]);
-        assert!(network.loose(&all[studio].signer).is_empty() && network.members().count() == 2);
+        assert!(network.doubts(&all[studio].signer, &all[studio].met).is_empty() && network.members().count() == 2);
     }
 
     #[test]
@@ -1924,9 +2187,8 @@ mod tests {
         all.push(Roster::new(signer(), "macos"));
         join(&mut all, laptop, server, Role::Both);
         let old = list(&all[studio]).clone();
-        let key = all[studio].signer.key.clone();
         assert!(meet(&mut all, laptop, studio));
-        let news = list(&all[studio]).news(&old, &key, None, &all[studio].met);
+        let news = list(&all[studio]).news(&old, &all[studio].signer, None, &all[studio].met);
         assert_eq!(news.added, ["2 added 4 to the network."]);
     }
 
@@ -1972,6 +2234,8 @@ mod tests {
         let proof = Network::restore(wider.gossip(), &guest.key).proof();
         let before = list(&all[studio]).stamp();
         assert!(proof.more && !all[studio].hear(&guest.key, proof.clone()).close);
+        let empty = Gossip { id: proof.id.clone(), took: "anything".into(), ..Default::default() };
+        assert!(!all[studio].hear(&guest.key, empty).close);
         assert!(all[studio].hear(&signer().key, proof).close);
         assert_eq!(list(&all[studio]).stamp(), before);
 
@@ -1979,6 +2243,20 @@ mod tests {
         assert!(all[laptop].remove(&gone).is_ok() && meet(&mut all, laptop, macbook));
         let words = all[macbook].arrive(&first, &Hello::default(), None);
         assert_eq!(words.iter().map(|words| words.more).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn a_device_that_could_not_be_added_again_still_hands_removals_on() {
+        let mut all = four();
+        let (studio, macbook, laptop, phone) = (0, 1, 2, 3);
+        let [first, gone, thief] = [studio, macbook, laptop].map(|at| all[at].signer.key.clone());
+        assert!(all[laptop].remove(&gone).is_ok() && meet(&mut all, laptop, macbook) && meet(&mut all, laptop, studio));
+        all[studio].former.clear();
+        let device = Device { key: first.clone(), access: Access::None, ..Default::default() };
+        all[macbook].devices.push(device);
+        all[macbook].former.retain(|former| former.device.key != first);
+        assert!(all[phone].remove(&thief).is_ok() && meet(&mut all, phone, macbook));
+        assert!(has(&all, studio, laptop) && meet(&mut all, macbook, studio) && !has(&all, studio, laptop));
     }
 
     #[test]
@@ -2053,7 +2331,7 @@ mod tests {
     #[test]
     fn who_is_out_stays_out_and_all_agree_in_whatever_order_they_meet() {
         let read = |name: &str, or: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(or);
-        let mut done = [0; 5];
+        let mut done = [0; 6];
         let mut dice = Dice(read("NUCLI_SEED", 1) * 7919 + 1);
         (0..read("NUCLI_ROUNDS", 150)).for_each(|_| round(&mut dice, &mut done));
         assert!(done[0] > 0);

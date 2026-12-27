@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use super::wire::Key;
 const FORMER: usize = 256;
 const GUESTS: usize = 64;
 const CHOICE: Duration = Duration::from_secs(120);
-pub(super) const DOUBT: &str = "If that was not you, remove it for good.";
+pub const DOUBT: &str = "If that was not you, remove it for good.";
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
@@ -23,6 +23,7 @@ pub struct Former {
 #[derive(Default)]
 pub struct Talk {
     greeted: bool,
+    proven: bool,
     sent: Vec<(String, Vec<String>)>,
     holds: HashSet<String>,
 }
@@ -55,6 +56,7 @@ pub struct Roster {
     pub joining: Option<String>,
     pub chosen: HashMap<String, (Role, Instant)>,
     pub talks: HashMap<String, Talk>,
+    pub doubted: HashSet<String>,
 }
 
 impl Roster {
@@ -75,6 +77,7 @@ impl Roster {
             joining: None,
             chosen: HashMap::new(),
             talks: HashMap::new(),
+            doubted: HashSet::new(),
         }
     }
 
@@ -199,7 +202,8 @@ impl Roster {
             return self.gossip().into_iter().collect();
         }
         let former = self.former.iter().any(|former| former.device.key == key);
-        let Some((list, words)) = self.list().filter(|_| former).zip(self.words(key)) else { return Vec::new() };
+        let known = former || self.network.is_none() && self.device(key).is_some();
+        let Some((list, words)) = self.list().filter(|_| known).zip(self.words(key)) else { return Vec::new() };
         vec![list.proof(), words]
     }
 
@@ -235,14 +239,16 @@ impl Roster {
         let took = talk.sent.iter().position(|(stamp, _)| *stamp == gossip.took);
         took.into_iter().for_each(|at| talk.holds.extend(talk.sent.swap_remove(at).1));
         talk.holds.extend(gossip.ids());
-        let greeted = talk.greeted || self.device(from).is_some_and(|device| device.member);
+        let (greeted, proven) = (talk.greeted, talk.proven || took.is_some());
+        let greeted = greeted || self.device(from).is_some_and(|device| device.member);
         if gossip.records.is_empty() {
             self.tell(from);
-            return Turn { close: self.device(from).is_none() && gossip.took.is_empty(), ..Default::default() };
+            return Turn { close: !proven && self.device(from).is_none(), ..Default::default() };
         }
         if gossip.more {
             let list = self.list().filter(|list| list.id() == gossip.id);
             let proven = list.is_some_and(|list| list.proves(from, gossip.records));
+            self.talks.entry(from.into()).or_default().proven |= proven;
             return Turn { close: !proven && self.device(from).is_none(), ..Default::default() };
         }
         let took = gossip.stamp();
@@ -304,7 +310,7 @@ impl Roster {
             again = own.add_again(&self.signer, Member { key, sign, name, os, role }, &shown);
             visit = Visit::Changed;
         }
-        let news = own.news(&old, &self.signer.key, None, &self.met);
+        let news = own.news(&old, &self.signer, None, &self.met);
         let (stays, member) = (own.member(&self.signer.key).is_some(), own.member(from).is_some());
         if !stays {
             return Some(self.fall(news));
@@ -357,12 +363,14 @@ impl Roster {
         let gone = self.settle();
         let known = |device: &&Device| news.again.contains(&device.key);
         let again: Vec<Device> = gone.iter().filter(known).cloned().collect();
-        let loose = self.network.as_ref().map(|network| network.loose(&self.signer)).unwrap_or_default();
-        let doubt = gone.iter().any(|device| loose.contains(&device.key));
+        let doubts: HashSet<String> = self.doubts().into_keys().collect();
+        let new = doubts.iter().any(|key| !self.doubted.contains(key));
+        self.doubted = doubts;
         let text = news.lines.join(" ");
-        if doubt || !again.is_empty() {
-            let text = if doubt { format!("{text} {DOUBT}") } else { text.clone() };
-            self.lost = Some(Lost::after(self.lost.take(), text, again));
+        if new || !again.is_empty() {
+            let before = self.lost.take();
+            let said = before.as_ref().filter(|_| text.is_empty()).map(|lost| lost.text.clone());
+            self.lost = Some(Lost::after(before, said.unwrap_or_else(|| text.clone()), again));
         }
         self.remember(&gone);
         let said = |lines: Vec<String>| Some(lines.join(" ")).filter(|text| !text.is_empty());
@@ -370,27 +378,42 @@ impl Roster {
         Turn { gone, changed: true, note, added, ..Default::default() }
     }
 
-    pub fn doubts(&self) -> bool {
-        self.lost.is_some() && self.network.as_ref().is_some_and(|network| !network.loose(&self.signer).is_empty())
+    fn doubts(&self) -> BTreeMap<String, String> {
+        self.network.as_ref().map(|network| network.doubts(&self.signer, &self.met)).unwrap_or_default()
+    }
+
+    pub fn doubt(&self) -> Option<String> {
+        let names: Vec<String> = self.doubts().into_values().collect::<BTreeSet<String>>().into_iter().collect();
+        let names = names.join(" and ").replace(" and A ", " and a ");
+        (!names.is_empty()).then(|| format!("{names} may still let devices in that {} has never met.", self.this()))
+    }
+
+    pub fn line(&self) -> Option<String> {
+        let (lost, doubt) = (self.lost.as_ref()?, self.doubt());
+        let offers = self.network.is_none() || !lost.devices.is_empty();
+        match doubt {
+            Some(doubt) => Some(format!("{} {DOUBT}", if lost.text.is_empty() { &doubt } else { &lost.text })),
+            None => offers.then(|| lost.text.clone()),
+        }
     }
 
     pub fn remove_for_good(&mut self) -> Turn {
         let Some(network) = &mut self.network else { return Turn::default() };
         let old = network.clone();
-        if !network.close_off(&self.signer, &self.met) {
-            return Turn::default();
-        }
-        let mut news = network.news(&old, &self.signer.key, None, &self.met);
+        let closed = network.close_off(&self.signer, &self.met);
+        let mut news = network.news(&old, &self.signer, None, &self.met);
         news.again.retain(|key| self.met.contains_key(key));
-        self.lost = self.lost.take().filter(|lost| !lost.devices.is_empty());
-        self.follow(asking(news))
+        self.lost = self.lost.take().filter(|lost| !closed || !lost.devices.is_empty());
+        let turn = self.follow(asking(news));
+        let left = self.doubts().into_values().next();
+        Turn { note: left.map(|name| network::kept(&name)).or(turn.note), ..turn }
     }
 
     fn remember(&mut self, gone: &[Device]) {
         for device in gone {
             let known = self.former.iter().any(|former| former.device.key == device.key)
                 || self.device(&device.key).is_some()
-                || self.list().is_some_and(|list| list.removed_by(&device.key, self.me(), &self.met));
+                || self.list().is_some_and(|list| list.removed_by(&device.key, &self.signer, &self.met));
             if !known {
                 let device = Device { member: false, invited: None, ..device.clone() };
                 self.former.push(Former { device, told: String::new() });
@@ -411,7 +434,10 @@ impl Roster {
             self.devices.extend(back);
         }
         let gone = network::settle(self.network.as_ref(), &self.signer.key, self.open, &mut self.devices);
-        self.lost = self.lost.take().and_then(|lost| lost.without(&self.devices));
+        if let Some(lost) = self.lost.take() {
+            let doubts = !self.doubts().is_empty();
+            self.lost = lost.without(&self.devices).or_else(|| doubts.then(Lost::default));
+        }
         gone
     }
 
@@ -534,7 +560,7 @@ impl Roster {
 
     fn done(&mut self, old: Network, key: &str) -> Turn {
         let Some(network) = &self.network else { return Turn::default() };
-        let news = network.news(&old, &self.signer.key, Some(key), &self.met);
+        let news = network.news(&old, &self.signer, Some(key), &self.met);
         self.follow(asking(news))
     }
 

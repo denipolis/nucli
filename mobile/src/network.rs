@@ -10,7 +10,7 @@ use nucli_core::uplink::devices::Device;
 use nucli_core::uplink::net::{Connection, Outbox};
 use nucli_core::uplink::network::{self, Gossip, Role};
 use nucli_core::uplink::protocol::{Hello, Message};
-use nucli_core::uplink::roster::Turn;
+use nucli_core::uplink::roster::{DOUBT, Turn};
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::home::{Home, Screen};
@@ -231,8 +231,8 @@ impl Home {
     pub fn lost_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let link = self.link.read(cx);
         let (roster, lost) = (&link.roster, link.roster.lost.as_ref());
-        let text = lost.map(|lost| &lost.text).or(link.added.as_ref())?.clone();
-        let doubts = roster.doubts();
+        let text = roster.line().or_else(|| link.added.clone())?;
+        let doubts = roster.doubt().is_some();
         let offers = lost.is_some_and(|lost| roster.network.is_none() || !lost.devices.is_empty());
         let buttons = div()
             .flex()
@@ -258,6 +258,15 @@ impl Home {
         let note = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(12.0));
         let note = note.border_b_1().border_color(theme.border).bg(theme.surface);
         Some(note.child(div().text_color(theme.orange).child(text)).child(buttons).into_any_element())
+    }
+
+    pub fn doubt_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let doubt = self.link.read(cx).roster.doubt()?;
+        let note = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(12.0));
+        let remove = ui::secondary("doubt-remove", icons::UPLINK, "Remove for good", theme)
+            .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.remove_for_good(cx))));
+        let text = div().text_color(theme.orange).child(format!("{doubt} {DOUBT}"));
+        Some(note.child(text).child(remove).into_any_element())
     }
 
     pub fn lost_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

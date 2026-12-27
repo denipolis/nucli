@@ -11,7 +11,7 @@ pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
     let link = uplink(cx)?;
     let roster = &link.read(cx).roster;
     let lost = roster.lost.as_ref()?;
-    let (text, doubts) = (lost.text.clone(), roster.doubts());
+    let (text, doubts) = (roster.line()?, roster.doubt().is_some());
     let offers = roster.network.is_none() || !lost.devices.is_empty();
     let theme = ui::theme_of(Some(&view.workspace), cx);
     let again =

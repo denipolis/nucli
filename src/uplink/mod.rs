@@ -538,6 +538,9 @@ impl Uplink {
             self.visited(connection, greeting, cx);
             return;
         };
+        for words in greeting.into_iter().filter(|_| !device.member) {
+            connection.outbox.send(&Message::Network(words));
+        }
         device.seen = now();
         self.keep_last(key);
         if let Some(existing) = self.links.get(&key) {
@@ -936,7 +939,7 @@ impl Uplink {
     fn message(&mut self, conn: u64, mut message: Message, cx: &mut Context<Self>) {
         let Some((key, _)) = self.link_of(conn) else {
             if let (Message::Network(gossip), Some(visitor)) = (message, self.visitors.get_mut(&conn)) {
-                visitor.heard = !gossip.more;
+                visitor.heard |= !gossip.more && !gossip.records.is_empty();
                 let key = visitor.key;
                 self.hear_network(conn, key, gossip, cx);
             }

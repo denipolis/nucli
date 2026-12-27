@@ -497,6 +497,7 @@ fn a_removed_computer_says_who_did_it_and_is_added_again(cx: &mut TestAppContext
         assert!(uplink.roster.lost.is_none() && uplink.role() == Role::Both);
 
         home.remove(&laptop, &studio.key, &Met::from([(me.clone(), sign.clone())]));
+        uplink.roster.met.insert(laptop.key.clone(), laptop.sign.clone());
         let laptop = wire::decode_key(&laptop.key).unwrap();
         uplink.hear_network(0, laptop, home.gossip(), cx);
         assert_eq!(uplink.note.as_deref(), Some("laptop removed studio from the network."));
@@ -725,6 +726,30 @@ fn a_computer_that_is_out_hands_over_a_removal_when_it_is_called(cx: &mut TestAp
         told && peers[0].roster.network.is_none() && peers[1].open.is_empty()
     });
     assert!(macbook.met == ["server"] && !macbook.has(&server));
+}
+
+#[gpui::test]
+fn a_computer_that_is_out_tells_a_device_it_still_lists(cx: &mut TestAppContext) {
+    let Four { listening: _listening, mut pair, port, server, mut macbook, laptop, mut phone, .. } = four(true, cx);
+    let (gone, known) = (laptop.card(), macbook.card());
+    let by = phone.shared.identity.public;
+    phone.roster.remove(&server.key).unwrap();
+    macbook.roster.hear(phone.roster.me(), phone.roster.gossip().unwrap());
+    macbook.roster.former.clear();
+    macbook.trust();
+    let farewell = |phone: &Peer| phone.roster.network.as_ref().unwrap().farewell();
+    pair.uplink.update(cx, |uplink, cx| uplink.hear_network(0, by, farewell(&phone), cx));
+    phone.roster.remove(&gone.key).unwrap();
+    pair.uplink.update(cx, |uplink, cx| {
+        uplink.hear_network(0, by, farewell(&phone), cx);
+        assert!(uplink.roster.network.is_none());
+        uplink.roster.former.clear();
+        uplink.roster.devices = vec![Device { key: known.key.clone(), ..Default::default() }];
+        uplink.save(cx);
+    });
+    assert!(macbook.has(&gone) && !macbook.has(&server));
+    macbook.dial(wire::decode_key(&server.key).unwrap(), port);
+    until("news", &mut pair, &mut [&mut macbook], cx, |_, peers| !peers[0].has(&gone));
 }
 
 #[gpui::test]

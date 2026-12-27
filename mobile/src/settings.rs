@@ -34,6 +34,7 @@ impl Home {
             .children(link.role().map(|role| ui::label_value("Role", div().child(role.label()), theme)))
             .child(ui::section("Network", theme))
             .children(self.network_rows(theme, cx))
+            .children(self.doubt_note(theme, cx))
             .child(
                 ui::row("settings-add", theme)
                     .child(ui::mark(icons::ADD, theme.accent))
