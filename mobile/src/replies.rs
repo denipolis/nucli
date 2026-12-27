@@ -259,7 +259,9 @@ impl Home {
         let Some(mirror) = self.mirrors.get(&place).filter(|mirror| mirror.read(cx).takes_text()) else {
             return Outcome::Later;
         };
-        mirror.clone().update(cx, |mirror, cx| mirror.say(text, cx));
+        if let Some(rest) = self.say_to(&mirror.clone(), text, cx) {
+            self.add_to_draft(key, tab, &rest, cx);
+        }
         self.link.read(cx).seen(key, tab);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LEAVING).await;

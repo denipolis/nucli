@@ -633,8 +633,6 @@ impl Home {
         let state = online.and_then(|online| online.catalog.tab(&tab));
         let running = state.map(|tab| tab.running);
         let working = state.is_some_and(|tab| tab.activity == Activity::Working);
-        let agent = state.and_then(|tab| tab.agent.clone()).unwrap_or_default();
-        let pending = link.chats.get(&(key, tab.clone())).is_some_and(|chat| !chat.sent.is_empty());
         let turns: Vec<_> =
             link.chats.get(&(key, tab.clone())).into_iter().flat_map(|chat| &chat.messages).map(turn).collect();
         let text = draft.message(&typed, |index, emoji| react::aim(&turns, index, emoji, working));
@@ -652,7 +650,23 @@ impl Home {
             Some(false) => return self.say("The tab has exited."),
             None => return self.say("The computer is offline."),
         }
-        let rest = mirror.update(cx, |mirror, cx| {
+        let rest = self.say_to(&mirror, &text, cx);
+        self.link.update(cx, |link, cx| {
+            link.chats.entry((key, tab.clone())).or_default().send(&text);
+            link.tell_waiting(key, &tab);
+            cx.notify();
+        });
+        draft.text = rest.unwrap_or_default();
+        self.sent(draft, cx);
+    }
+
+    pub fn say_to(&self, mirror: &Entity<Mirror>, text: &str, cx: &mut Context<Self>) -> Option<String> {
+        let place = (mirror.read(cx).key, mirror.read(cx).tab.clone());
+        let link = self.link.read(cx);
+        let tab = link.online.get(&place.0).and_then(|online| online.catalog.tab(&place.1));
+        let agent = tab.and_then(|tab| tab.agent.clone()).unwrap_or_default();
+        let pending = link.chats.get(&place).is_some_and(|chat| !chat.sent.is_empty());
+        mirror.update(cx, |mirror, cx| {
             let free = !pending && crate::question::read(&mirror.screen()).is_none();
             let draft = mirror.draft(&agent).filter(|_| free);
             let rest = match (draft, prompt::aside(&agent)) {
@@ -666,16 +680,9 @@ impl Home {
                 }
                 _ => None,
             };
-            mirror.say(&text, cx);
+            mirror.say(text, cx);
             rest
-        });
-        self.link.update(cx, |link, cx| {
-            link.chats.entry((key, tab.clone())).or_default().send(&text);
-            link.tell_waiting(key, &tab);
-            cx.notify();
-        });
-        draft.text = rest.unwrap_or_default();
-        self.sent(draft, cx);
+        })
     }
 
     fn sent(&mut self, left: Draft, cx: &mut Context<Self>) {
