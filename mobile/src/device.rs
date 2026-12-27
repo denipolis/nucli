@@ -134,8 +134,10 @@ impl Home {
                             .child(format!("{} {}", icons::TRASH, if forgetting { "Tap again to do it" } else { label }))
                             .on_click(cx.listener(move |home, _, window, cx| {
                                 if home.forgetting == Some(key) {
-                                    home.link.update(cx, |link, cx| link.throw_out(&key, cx));
-                                    home.back(window, cx);
+                                    match home.link.update(cx, |link, cx| link.throw_out(&key, cx)) {
+                                        Ok(()) => home.back(window, cx),
+                                        Err(reason) => home.say(reason),
+                                    }
                                 } else {
                                     home.forgetting = Some(key);
                                     cx.notify();

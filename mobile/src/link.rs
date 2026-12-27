@@ -86,7 +86,7 @@ pub struct Link {
 
 pub fn start(name: String, cx: &mut App) -> Entity<Link> {
     let path = crate::prefs::dir().join("uplink.json");
-    let (identity, devices, network) = devices::load(&path);
+    let (identity, devices, network, _) = devices::load(&path);
     let signer = Signer::new(&identity);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let hello = Hello {
@@ -763,6 +763,7 @@ impl Link {
             device.name = connection.hello.name.chars().take(64).collect();
         }
         device.os = connection.hello.os.clone();
+        device.meet(&connection.hello.sign);
         let online = Online {
             conn: connection.id,
             address: connection.address.to_string(),
@@ -895,6 +896,7 @@ impl Link {
         self.devices.retain(|device| device.public().as_ref() != Some(&key));
         let mut device = Device {
             key: wire::encode_key(&key),
+            sign: hello.sign,
             name: name.clone(),
             os: hello.os,
             access,
@@ -919,7 +921,7 @@ impl Link {
     }
 
     pub(crate) fn save(&self) {
-        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref());
+        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref(), false);
     }
 }
 

@@ -7,7 +7,7 @@ use nucli_core::theme::Theme;
 use nucli_core::uplink::devices::{Access, Device};
 use nucli_core::uplink::network::{self, Gossip, Heard, Member, Reach, Role};
 use nucli_core::uplink::protocol::{Hello, Message};
-use nucli_core::uplink::wire::{self, Key};
+use nucli_core::uplink::wire::Key;
 
 use crate::home::{Home, Screen};
 use crate::link::Link;
@@ -66,31 +66,32 @@ impl Link {
         let (name, os) = (device.name.clone(), device.os.clone());
         let member = Member { key: device.key.clone(), sign, name, role: default_role(&os), os };
         if let Some(network) = &mut self.network {
-            network.add(&self.signer, member);
+            network.welcome(&self.signer, member);
         }
         self.changed(None, cx);
     }
 
-    pub fn set_role(&mut self, key: &str, role: Role, cx: &mut Context<Self>) {
-        if let Some(network) = &mut self.network
-            && network.set_role(&self.signer, key, role)
-        {
+    pub fn set_role(&mut self, key: &str, role: Role, cx: &mut Context<Self>) -> Result<(), String> {
+        let set = self.network.as_mut().is_some_and(|network| network.set_role(&self.signer, key, role));
+        if set {
             self.changed(None, cx);
         }
         cx.notify();
+        set.then_some(()).ok_or("The role stays: the network does not take this change.".into())
     }
 
-    pub fn throw_out(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let member = self.device(key).is_some_and(|device| device.member);
-        if !member {
-            return self.forget(key, cx);
+    pub fn throw_out(&mut self, key: &Key, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(device) = self.device(key).filter(|device| device.member) else {
+            self.forget(key, cx);
+            return Ok(());
+        };
+        let (key, name) = (device.key.clone(), device.name.clone());
+        if !self.network.as_mut().is_some_and(|network| network.remove(&self.signer, &key)) {
+            return Err(network::kept(&name));
         }
-        if let Some(network) = &mut self.network
-            && network.remove(&self.signer, &wire::encode_key(key))
-        {
-            self.changed(None, cx);
-        }
+        self.changed(None, cx);
         cx.notify();
+        Ok(())
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -118,7 +119,7 @@ impl Link {
 
     fn changed(&mut self, from: Option<Key>, cx: &gpui::App) {
         let me = self.signer.key.clone();
-        let gone = network::settle(self.network.as_ref(), &me, &mut self.devices);
+        let gone = network::settle(self.network.as_ref(), &me, false, &mut self.devices);
         self.tell(from);
         for device in &gone {
             let online = device.public().and_then(|key| self.online.get(&key));
@@ -141,7 +142,7 @@ impl Link {
         let welcome = self.joins == Some(key) || !device.member && device.access != Access::None;
         let (me, name) = (self.signer.key.clone(), device.name.clone());
         let reach = gossip.reach.clone();
-        match network::hear(&mut self.network, &me, gossip, welcome) {
+        match network::hear(&mut self.network, &self.signer, &self.devices, gossip, welcome) {
             Heard::Other => return,
             Heard::Same => {}
             Heard::Changed => self.changed(Some(key), cx),
@@ -173,7 +174,9 @@ impl Home {
             .map(|role| {
                 let key = key.clone();
                 action(format!("{} {}", icons::checkbox(current == Some(role)), role.label()), move |home, _, cx| {
-                    home.link.update(cx, |link, cx| link.set_role(&key, role, cx))
+                    if let Err(reason) = home.link.update(cx, |link, cx| link.set_role(&key, role, cx)) {
+                        home.say(reason);
+                    }
                 })
             })
             .chain([Item::Header("It counts for the whole network".into())])

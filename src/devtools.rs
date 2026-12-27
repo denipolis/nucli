@@ -62,7 +62,7 @@ fn uplink(line: &str, cx: &mut App) {
         }
         "remove" => {
             if let Some(key) = uplink.devices.iter().find(|device| device.name == rest).and_then(|device| device.public()) {
-                uplink.remove_member(&key, cx);
+                eprintln!("REMOVE {:?}", uplink.remove_member(&key, cx));
             }
         }
         "leave" => uplink.leave(cx),

@@ -138,8 +138,8 @@ pub struct Uplink {
     pub shared: Arc<Shared>,
     pub signer: Signer,
     pub network: Option<Network>,
+    open: bool,
     joining: Option<Key>,
-    signs: HashMap<Key, String>,
     pub devices: Vec<Device>,
     path: PathBuf,
     server: Option<Server>,
@@ -172,10 +172,10 @@ pub struct Uplink {
 pub fn init(cx: &mut App) {
     cx.background_executor().spawn(async { crate::handover::clean() }).detach();
     let path = crate::paths::data_dir().join("uplink.json");
-    let (identity, list, network) = devices::load(&path);
+    let (identity, list, network, open) = devices::load(&path);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
-    let entity = cx.new(|_| Uplink::new(shared, list, network, path));
+    let entity = cx.new(|_| Uplink { open, ..Uplink::new(shared, list, network, path) });
     cx.set_global(UplinkHandle(entity.clone()));
     let events_entity = entity.clone();
     cx.spawn(async move |cx| {
@@ -211,8 +211,8 @@ impl Uplink {
         let uplink = Uplink {
             signer: Signer::new(&shared.identity),
             network,
+            open: false,
             joining: None,
-            signs: HashMap::new(),
             shared,
             devices,
             path,
@@ -268,7 +268,7 @@ impl Uplink {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref());
+        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref(), self.open);
         self.trust();
         cx.notify();
     }
@@ -553,6 +553,7 @@ impl Uplink {
                 device.name = connection.hello.name.chars().take(64).collect();
             }
             device.os = connection.hello.os.clone();
+            device.meet(&connection.hello.sign);
         }
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.insert(key, connection.outbox.clone());
@@ -700,7 +701,6 @@ impl Uplink {
             Err(reason) => return self.dialog_refused(reason, cx),
         };
         let access = if old { access } else { Access::None };
-        self.signs.insert(key, hello.sign.clone());
         self.joining = (!old && !invites).then_some(key);
         match self.device_mut(&key) {
             Some(device) => {
@@ -708,6 +708,7 @@ impl Uplink {
                 device.access = access;
                 device.name = name.clone();
                 device.os = hello.os.clone();
+                device.sign = hello.sign.clone();
                 if let Some(address) = address {
                     device.learn(address);
                 }
@@ -715,6 +716,7 @@ impl Uplink {
             None => {
                 let mut device = Device {
                     key: wire::encode_key(&key),
+                    sign: hello.sign.clone(),
                     name: name.clone(),
                     os: hello.os.clone(),
                     access,

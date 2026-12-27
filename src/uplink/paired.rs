@@ -10,9 +10,10 @@ use serde_json::json;
 
 use super::devices::Device;
 use super::net::{self, NetEvent, Shared};
+use super::network::{Member, Network, Role, Signer};
 use super::protocol::{
     self, Action, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus,
-    RemoteProject, RemoteTab, RemoteWorkspace, Request, Response,
+    RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step,
 };
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
@@ -108,6 +109,9 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                 Some(Frame::Message(Message::Request { id, request })) => {
                     let response = match &request {
                         Request::Post { .. } => Response::Done,
+                        Request::Step { step: Step::Look { .. } } => Response::Answer {
+                            value: json!({ "path": "/there/a", "name": ".profile", "folder": false }),
+                        },
                         _ => Response::Answer { value: "no project".into() },
                     };
                     write(Message::Response { id, response });
@@ -420,6 +424,69 @@ fn commands_reach_a_tab_of_another_computer_by_its_id(cx: &mut TestAppContext) {
     let listed = pair.run("computers", cx).unwrap().unwrap();
     assert!(listed.contains("shed") && listed.contains("projects beds"), "{listed}");
     assert!(pair.run("tabs", cx).is_none() && pair.run("read zzzz", cx).is_none());
+}
+
+#[gpui::test]
+fn a_computer_decides_for_itself_whether_others_work_on_it(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let studio = Signer::new(&Identity::generate());
+    let mut home = Network::found(&studio, "studio", "macos");
+    pair.uplink.update(cx, |uplink, cx| {
+        let member = |uplink: &Uplink, role| Member {
+            key: uplink.me().into(),
+            sign: uplink.signer.sign.clone(),
+            name: "shed".into(),
+            os: "linux".into(),
+            role,
+        };
+        home.add(&studio, member(uplink, Role::Both));
+        let key = wire::decode_key(&studio.key).unwrap();
+        uplink.devices = vec![Device { key: studio.key.clone(), name: "studio".into(), ..Default::default() }];
+        uplink.joining = Some(key);
+        uplink.hear_network(key, home.gossip(), cx);
+        let state = |uplink: &Uplink| (uplink.role(), uplink.device(&key).unwrap().access);
+        assert_eq!(state(uplink), (Role::Both, super::Access::Control));
+
+        let me = uplink.me().to_string();
+        uplink.set_role(&me, Role::Controller, cx).unwrap();
+        assert_eq!(state(uplink), (Role::Controller, super::Access::None));
+        let mut other = Network::found(&studio, "studio", "macos");
+        other.add(&studio, member(uplink, Role::Both));
+        uplink.network = Some(other);
+        uplink.changed_network(None, cx);
+        assert_eq!(state(uplink), (Role::Controller, super::Access::None));
+        let (.., open) = super::devices::load(&uplink.path);
+        assert!(!open);
+        uplink.set_role(&me, Role::Both, cx).unwrap();
+        assert_eq!(state(uplink), (Role::Both, super::Access::Control));
+    });
+}
+
+#[gpui::test]
+fn a_removal_that_does_not_count_says_so(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let studio = Signer::new(&Identity::generate());
+    pair.uplink.update(cx, |uplink, cx| {
+        let mut home = Network::found(&studio, "studio", "macos");
+        let (key, sign) = (uplink.me().to_string(), uplink.signer.sign.clone());
+        home.add(&studio, Member { key, sign, role: Role::Watcher, ..Default::default() });
+        uplink.network = Some(home);
+        let key = wire::decode_key(&studio.key).unwrap();
+        assert!(uplink.remove_member(&key, cx).unwrap_err().contains("controls the network"));
+        assert!(uplink.network.as_ref().unwrap().member(&studio.key).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_copy_takes_only_the_file_that_was_asked_for(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    let copied = pair.run(&format!("copy shed:notes.txt {}/", pair.folder.display()), cx).unwrap();
+    let error = copied.unwrap_err();
+    assert!(error.contains("nothing was copied"), "{error}");
+    let asked: Vec<Heard> = pair.heard.try_iter().collect();
+    assert!(matches!(&asked[..], [Heard::Asked(Request::Step { step: Step::Look { .. } })]), "{asked:?}");
 }
 
 #[gpui::test]

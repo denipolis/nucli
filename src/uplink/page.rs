@@ -56,7 +56,7 @@ pub(super) fn qr(text: &str, module: f32, theme: &Theme) -> Option<AnyElement> {
     Some(element.into_any_element())
 }
 
-fn remove(key: Key, name: &str, member: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+fn remove(key: Key, name: &str, member: bool, workspace: String, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let (title, detail, button) = match member {
         true => (
             format!("Remove {name} from the network?"),
@@ -72,7 +72,12 @@ fn remove(key: Key, name: &str, member: bool, window: &mut Window, cx: &mut Cont
     let answer = window.prompt(PromptLevel::Warning, &title, Some(detail), &[button, "Cancel"], cx);
     cx.spawn(async move |_, cx| {
         if answer.await == Ok(0) {
-            cx.update(|cx| with_uplink(cx, |uplink, cx| uplink.remove_member(&key, cx)));
+            cx.update(|cx| {
+                let Some(uplink) = super::uplink(cx) else { return };
+                if let Err(reason) = uplink.update(cx, |uplink, cx| uplink.remove_member(&key, cx)) {
+                    crate::actions::alert(&workspace, "It stays in the network", reason, cx);
+                }
+            });
         }
     })
     .detach();
@@ -207,8 +212,8 @@ fn device_menu(
         items.push(menu::Item::Separator);
         let name = name.clone();
         let label = if member { "Remove from the network…" } else { "Forget…" };
-        items.push(menu::action(format!("{} {label}", icons::TRASH), move |_, window, cx| {
-            remove(key, &name, member, window, cx)
+        items.push(menu::action(format!("{} {label}", icons::TRASH), move |view, window, cx| {
+            remove(key, &name, member, view.workspace.clone(), window, cx)
         }));
         items
     }

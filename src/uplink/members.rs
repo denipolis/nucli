@@ -13,10 +13,12 @@ impl Uplink {
     }
 
     pub fn role(&self) -> Role {
-        self.network
-            .as_ref()
-            .and_then(|network| network.member(self.me()))
-            .map_or(if self.devices.is_empty() { Role::Both } else { Role::Controller }, |member| member.role)
+        match self.network.as_ref().and_then(|network| network.member(self.me())) {
+            Some(member) if self.open => member.role,
+            Some(member) => member.role.closed(),
+            None if self.devices.is_empty() => Role::Both,
+            None => Role::Controller,
+        }
     }
 
     pub fn role_choices(&self, key: &str, os: &str) -> Vec<Role> {
@@ -49,22 +51,28 @@ impl Uplink {
 
     fn found(&mut self) -> &mut Network {
         let name = self.shared.hello.lock().map(|hello| hello.name.clone()).unwrap_or_default();
-        let signer = &self.signer;
-        self.network.get_or_insert_with(|| Network::found(signer, &name, std::env::consts::OS))
+        let (signer, open) = (&self.signer, &mut self.open);
+        self.network.get_or_insert_with(|| {
+            *open = true;
+            Network::found(signer, &name, std::env::consts::OS)
+        })
     }
 
     pub fn invite(&mut self, key: &Key, role: Role, cx: &mut Context<Self>) {
-        let sign = self.links.get(key).map(|link| link.hello.sign.clone()).or_else(|| self.signs.get(key).cloned());
         let Some(device) = self.device_mut(key) else { return };
-        let Some(sign) = sign.filter(|sign| !sign.is_empty()) else {
+        if device.sign.is_empty() {
             device.invited = true;
             self.save(cx);
             return;
-        };
+        }
+        let sign = device.sign.clone();
         let member = Member { key: device.key.clone(), sign, name: device.name.clone(), os: device.os.clone(), role };
+        let name = member.name.clone();
         self.found();
-        if let Some(network) = &mut self.network {
-            network.add(&self.signer, member);
+        if let Some(network) = &mut self.network
+            && !network.welcome(&self.signer, member)
+        {
+            self.note = Some(format!("{name} could not be added: the network does not take it from this computer."));
         }
         self.changed_network(None, cx);
     }
@@ -89,28 +97,31 @@ impl Uplink {
         if !role.controls() && network.last_controller(key) {
             return Err("At least one computer or phone has to control the network.".into());
         }
-        if !network.set_role(&self.signer, key, role) {
+        let listed = network.member(key).is_some_and(|member| member.role == role);
+        if !(own && listed) && !network.set_role(&self.signer, key, role) {
             return Err(match own {
                 true => "Only a computer that controls the network can allow this.".into(),
                 false => format!("{name} does not let others work on it. Change this on {name} itself."),
             });
         }
+        if own {
+            self.open = role.open();
+        }
         self.changed_network(None, cx);
         Ok(())
     }
 
-    pub fn remove_member(&mut self, key: &Key, cx: &mut Context<Self>) {
+    pub fn remove_member(&mut self, key: &Key, cx: &mut Context<Self>) -> Result<(), String> {
         let encoded = wire::encode_key(key);
-        let member = self.network.as_ref().is_some_and(|network| network.member(&encoded).is_some());
-        if !member {
+        let Some(network) = self.network.as_mut().filter(|network| network.member(&encoded).is_some()) else {
             self.forget(key, cx);
-            return;
+            return Ok(());
+        };
+        if !network.remove(&self.signer, &encoded) {
+            return Err(network::kept(&self.device_name(key)));
         }
-        if let Some(network) = &mut self.network
-            && network.remove(&self.signer, &encoded)
-        {
-            self.changed_network(None, cx);
-        }
+        self.changed_network(None, cx);
+        Ok(())
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -141,7 +152,8 @@ impl Uplink {
 
     pub(super) fn changed_network(&mut self, from: Option<Key>, cx: &mut Context<Self>) {
         let me = self.signer.key.clone();
-        let gone = network::settle(self.network.as_ref(), &me, &mut self.devices);
+        self.open &= self.network.as_ref().and_then(|network| network.member(&me)).is_none_or(|own| own.role.open());
+        let gone = network::settle(self.network.as_ref(), &me, self.open, &mut self.devices);
         self.tell_network(from, cx);
         for device in &gone {
             let link = device.public().and_then(|key| self.links.get(&key));
@@ -165,11 +177,13 @@ impl Uplink {
         let welcome = self.joining == Some(key) || !device.member && device.controls();
         let (me, name) = (self.signer.key.clone(), device.name.clone());
         let reach = gossip.reach.clone();
-        match network::hear(&mut self.network, &me, gossip, welcome) {
+        match network::hear(&mut self.network, &self.signer, &self.devices, gossip, welcome) {
             Heard::Other => return,
             Heard::Same => {}
             Heard::Changed => self.changed_network(Some(key), cx),
             Heard::Joined => {
+                let role = self.network.as_ref().and_then(|network| network.member(&me)).map(|member| member.role);
+                self.open = role.is_some_and(Role::open);
                 if self.joining.take().is_none() {
                     self.note = Some(format!("{name} added this computer to its network."));
                 }
