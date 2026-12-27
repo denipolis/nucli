@@ -663,8 +663,10 @@ pub fn run_here(project: &str, command: &str, cx: &mut App) -> Answer {
         None if project.is_empty() => settings::get(cx).env.clone(),
         None => return done(Err("This project is not open there.".into())),
     };
-    let launch = crate::session::setup_launch(command, &env, &folder, &folder);
-    Box::new(move || crate::worktree::output(&launch))
+    let mark = format!("nucli-{}", uuid::Uuid::new_v4().simple());
+    let command = if cfg!(windows) { command.to_string() } else { format!("echo {mark}\n{command}") };
+    let launch = crate::session::setup_launch(&command, &env, &folder, &folder);
+    Box::new(move || crate::worktree::output(&launch, &mark))
 }
 
 pub fn brief(cx: &App) -> &'static str {

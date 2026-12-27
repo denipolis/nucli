@@ -284,12 +284,13 @@ pub fn setup(folder: &Path, launch: &Launch, limit: Option<Duration>) -> Result<
     })
 }
 
-pub fn output(launch: &Launch) -> Result<String, String> {
+pub fn output(launch: &Launch, mark: &str) -> Result<String, String> {
     let log = std::env::temp_dir().join(format!("nucli-run-{}.log", uuid::Uuid::new_v4()));
     nucli_core::uplink::devices::write_private(&log, b"").map_err(|error| error.to_string())?;
     let ran = attempt(launch, &log, None);
     let bytes = std::fs::read(&log).unwrap_or_default();
     let _ = std::fs::remove_file(&log);
+    let bytes = after(&bytes, mark);
     let from = bytes.len().saturating_sub(OUTPUT_LIMIT);
     let cut = if from > 0 { "[the start is cut]\n" } else { "" };
     let text = format!("{cut}{}", String::from_utf8_lossy(&bytes[from..]).trim_end());
@@ -297,6 +298,12 @@ pub fn output(launch: &Launch) -> Result<String, String> {
         Ok(()) => Ok(text),
         Err(why) => Err(format!("The command {why}.\n{text}").trim_end().to_string()),
     }
+}
+
+fn after<'a>(bytes: &'a [u8], mark: &str) -> &'a [u8] {
+    let line = format!("{mark}\n");
+    let at = bytes.windows(line.len()).position(|part| part == line.as_bytes());
+    at.map_or(bytes, |at| &bytes[at + line.len()..])
 }
 
 fn attempt(launch: &Launch, log: &Path, limit: Option<Duration>) -> Result<(), String> {
@@ -634,6 +641,13 @@ mod tests {
 
     fn log(dir: &Path, format: &str) -> String {
         git::run_checked(dir, &["log", "-1", format, "main"]).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn what_the_shell_says_before_the_command_is_no_output() {
+        let said = b"sh: can't access tty; job control turned off\nnucli-1\nLinux\nnucli-1\n";
+        assert_eq!(after(said, "nucli-1"), b"Linux\nnucli-1\n");
+        assert_eq!(after(b"sh: not found\n", "nucli-1"), b"sh: not found\n");
     }
 
     #[test]
