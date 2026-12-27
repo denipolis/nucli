@@ -328,6 +328,7 @@ impl Home {
             .when(writes && remote.is_some(), |this| this.child(self.composer(key, &tab, remote.as_ref(), theme, cx)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn messages(
         &self,
         key: Key,

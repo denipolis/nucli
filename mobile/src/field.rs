@@ -358,7 +358,7 @@ impl Field {
         let at = point(at.x.clamp(bounds.left(), bounds.right()), at.y.max(bounds.top()));
         let some = !self.selected.is_empty();
         let all = self.selected == (0..self.text.len());
-        let items: [(&'static str, bool, fn(&mut Field, &mut Context<Field>)); 4] = [
+        let items: [(&'static str, bool, Edit); 4] = [
             ("Cut", some && !self.fixed, |field, cx| {
                 field.copy(cx);
                 field.change(field.selected.clone(), "", cx);
@@ -453,7 +453,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.from_native(&range);
+        let range = self.native_range(&range);
         *adjusted = Some(self.to_native(&range));
         Some(self.text[range].to_string())
     }
@@ -467,7 +467,7 @@ impl EntityInputHandler for Field {
     }
 
     fn set_selected_text_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.from_native(&range);
+        self.selected = self.native_range(&range);
         self.reversed = false;
         self.menu = false;
         self.reveal = true;
@@ -522,7 +522,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.from_native(&range);
+        let range = self.native_range(&range);
         let (start, end) = (self.point_of(range.start)?, self.point_of(range.end)?);
         let right = if start.y == end.y { end.x.max(start.x) } else { self.bounds?.right() };
         Some(Bounds::from_corners(start, point(right, start.y + self.lines.as_ref()?.line_height)))
@@ -535,7 +535,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        let range = self.from_native(&range);
+        let range = self.native_range(&range);
         let (Some(lines), Some(bounds)) = (&self.lines, self.bounds) else { return Vec::new() };
         let quads = lines.quads(&range, bounds.size.width).into_iter();
         quads.map(|quad| Bounds::new(bounds.origin + quad.origin - self.scroll, quad.size)).collect()
@@ -561,8 +561,10 @@ impl EntityInputHandler for Field {
     }
 }
 
+type Edit = fn(&mut Field, &mut Context<Field>);
+
 impl Field {
-    fn from_native(&self, range: &Range<usize>) -> Range<usize> {
+    fn native_range(&self, range: &Range<usize>) -> Range<usize> {
         let start = from_utf16(&self.text, range.start);
         start..from_utf16(&self.text, range.end).max(start)
     }
@@ -572,7 +574,7 @@ impl Field {
     }
 
     fn replaced(&self, range: Option<Range<usize>>) -> Range<usize> {
-        range.map(|range| self.from_native(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone())
+        range.map(|range| self.native_range(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone())
     }
 }
 

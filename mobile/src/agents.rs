@@ -107,6 +107,8 @@ fn ago(since: SystemTime) -> Option<String> {
     (known && seconds >= 60).then(|| duration(seconds))
 }
 
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 impl Home {
     pub fn tab_row(
         &self,
@@ -408,13 +410,7 @@ impl Home {
         view
     }
 
-    fn answer_tap(
-        key: Key,
-        tab: String,
-        index: usize,
-        label: String,
-        cx: &mut Context<Self>,
-    ) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> {
+    fn answer_tap(key: Key, tab: String, index: usize, label: String, cx: &mut Context<Self>) -> Click {
         Box::new(cx.listener(move |home, _, _, cx| {
             home.choose(key, &tab, index, &label, cx);
         }))

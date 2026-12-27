@@ -157,7 +157,7 @@ fn steps(family: &[&RemoteIdea]) -> Steps {
     steps
 }
 
-fn free<'a>(nucleus: &'a RemoteNucleus) -> impl Iterator<Item = &'a RemoteNote> {
+fn free(nucleus: &RemoteNucleus) -> impl Iterator<Item = &RemoteNote> {
     nucleus.notes.iter().filter(|note| {
         let owned = |ideas: &Vec<RemoteIdea>| ideas.iter().any(|idea| idea.note.as_ref() == Some(&note.name));
         !nucleus.ideas.as_ref().is_some_and(owned)
@@ -356,13 +356,13 @@ impl Home {
             let empty = ui::empty(icons::PLAN, "This task is gone", "It was removed on the computer.", theme);
             return page(self.back_bar("Task", theme, cx), empty.into_any_element());
         };
-        let family = family(&ideas, root);
+        let family = family(ideas, root);
         let tabs = workers(&catalog, &family);
         let groups: Vec<Group> = tabs.iter().map(|tab| group(tab)).collect();
         let stage = stage(&family, &groups);
         let live = self.link.read(cx).state(&key) != State::Offline;
         let (glyph, word, color) = stage.look(live, theme);
-        let card = self.card(key, workspace, &catalog, &nucleus, cx);
+        let card = self.card(key, workspace, &catalog, nucleus, cx);
         let header = self.back_bar("Task", theme, cx).child(
             div()
                 .flex()
