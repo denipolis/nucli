@@ -162,6 +162,7 @@ pub fn tar(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 pub fn archive(folder: &Path, out: &Path) -> Result<(), String> {
+    let folder = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
     let (parent, name) = folder.parent().zip(folder.file_name()).ok_or("This folder cannot be copied.")?;
     let name = Path::new(".").join(name);
     tar(&["-cf".as_ref(), out.as_ref(), "-C".as_ref(), parent.as_ref(), name.as_ref()])
@@ -255,8 +256,43 @@ impl Drop for Package {
     }
 }
 
+fn of_git(name: &str) -> bool {
+    let unseen = |letter: char| {
+        letter.is_whitespace()
+            || letter.is_control()
+            || matches!(letter, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+    };
+    let name = name.split(':').next().unwrap_or_default().replace(unseen, "").to_ascii_lowercase();
+    matches!(name.trim_end_matches('.'), ".git" | "git~1")
+}
+
 fn plain(path: &str) -> bool {
-    !path.is_empty() && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+    let fine = |part| matches!(part, Component::Normal(name) if !of_git(&name.to_string_lossy()));
+    !path.is_empty() && Path::new(path).components().all(fine)
+}
+
+fn without_git(folder: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| error.to_string();
+    if !folder.symlink_metadata().map_err(failed)?.is_dir() {
+        return Err("The folder of this work is damaged.".into());
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if of_git(&name) {
+            match entry.file_type().map_err(failed)?.is_dir() {
+                true => std::fs::remove_dir_all(entry.path()).map_err(failed)?,
+                false => std::fs::remove_file(entry.path()).map_err(failed)?,
+            }
+        }
+        names.push(name);
+    }
+    let has = |name: &str| names.iter().any(|known| known == name);
+    match has("head") && (has("commondir") || has("objects") && has("refs")) {
+        true => Err("This folder is the inside of a git repository, so it does not move.".into()),
+        false => Ok(()),
+    }
 }
 
 fn commit(text: &str) -> bool {
@@ -310,9 +346,7 @@ impl Package {
                 let moved = extract(&self.folder.join(FOLDER), &stage).and_then(|_| {
                     let inner = std::fs::read_dir(&stage).ok().and_then(|mut entries| entries.next()?.ok());
                     let inner = inner.ok_or("The folder of this work is empty.")?;
-                    let git = inner.path().join(".git");
-                    let removed = if git.is_dir() { std::fs::remove_dir_all(&git) } else { Ok(()) };
-                    removed.map_err(|error| error.to_string())?;
+                    without_git(&inner.path())?;
                     std::fs::rename(inner.path(), &folder).map_err(|error| error.to_string())
                 });
                 let _ = std::fs::remove_dir_all(&stage);
@@ -610,9 +644,49 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_brings_no_git_settings_of_the_other_computer() {
+        let place = Place::new();
+        let brought = |files: &[&str]| {
+            let folder = place.at("sent/notes");
+            let _ = std::fs::remove_dir_all(&folder);
+            for file in files.iter().chain(&["plan.md"]) {
+                std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+                write(&folder, file, "gitdir: ./other\n");
+            }
+            let stage = place.fresh();
+            std::fs::create_dir_all(&stage).unwrap();
+            archive(&folder, &stage.join(FOLDER)).unwrap();
+            let manifest = Manifest { name: "notes".into(), ..Default::default() };
+            Package { folder: stage, manifest }.settle(&place.at("here"))
+        };
+        for files in [&[".git"][..], &[".git/config"], &[".GIT/config"], &[".git", "other/HEAD", "other/config"]] {
+            let there = brought(files).unwrap();
+            assert_eq!(read(&there, "plan.md").as_deref(), Some("gitdir: ./other\n"));
+            let left = std::fs::read_dir(&there).unwrap().flatten().map(|entry| entry.file_name());
+            assert!(!left.into_iter().any(|name| name.eq_ignore_ascii_case(".git")), "{files:?}");
+        }
+        for files in [&["HEAD", "objects/a", "refs/a", "config"][..], &["HEAD", "commondir", "config"]] {
+            assert!(brought(files).is_err(), "{files:?}");
+        }
+        assert!(brought(&["HEAD", "refs.md"]).is_ok());
+    }
+
+    #[test]
+    fn a_package_names_no_file_of_git() {
+        for name in [".git", ".git/config", "sub/.git/config", "sub/.GIT/config", "git~1/config", ".git. /config"] {
+            assert!(!plain(name), "{name}");
+        }
+        assert!(!plain(".g\u{200c}it/config") && !plain(".git::$INDEX_ALLOCATION/config"));
+        for name in [".env", ".gitignore", "sub/.github/a.yml", "web.git/notes", "git"] {
+            assert!(plain(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_damaged_package_is_refused() {
         let place = Place::new();
         for manifest in [
+            Manifest { files: vec!["sub/.git/config".into()], ..Default::default() },
             Manifest { files: vec!["../out".into()], ..Default::default() },
             Manifest {
                 work: Some(Work { head: "--upload-pack=x".into(), ..Default::default() }),
