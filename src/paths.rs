@@ -19,7 +19,9 @@ pub fn home() -> PathBuf {
 pub fn config_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        if cfg!(windows) {
+        if cfg!(test) {
+            std::env::temp_dir().join(format!("nucli-test-config-{}", std::process::id()))
+        } else if cfg!(windows) {
             dirs::config_dir().unwrap_or_else(home).join(app_name())
         } else {
             let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
