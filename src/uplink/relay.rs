@@ -119,7 +119,9 @@ impl Uplink {
             return reply(&outbox, failed("This project is not shared."));
         }
         match request {
-            Request::Download { part: Some(_), .. } if self.protocol(&owner) < PART_PROTOCOL => {
+            Request::Download { part: Some(_), .. }
+                if self.links.get(&owner).is_some_and(|link| link.hello.protocol < PART_PROTOCOL) =>
+            {
                 reply(&outbox, failed("Update Nucli on the computer that has this file."));
             }
             Request::Download { project, path, part } => {

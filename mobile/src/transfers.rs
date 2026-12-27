@@ -170,6 +170,9 @@ impl Link {
             let mut bytes = Vec::new();
             while let Some(Piece::Data(data)) = pieces.next().await {
                 bytes.extend(data);
+                if bytes.len() as u64 > part.1 {
+                    return Err("The computer sent more than was asked for.".into());
+                }
             }
             match answered.await {
                 Ok(Response::Done) if bytes.len() as u64 == part.1 => Ok(bytes),
