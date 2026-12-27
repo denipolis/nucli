@@ -6,22 +6,42 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 mod ios;
 
 #[cfg(target_os = "ios")]
-pub use ios::{active, keep, post};
+pub use ios::{active, keep, settled};
 
-static CLICKS: OnceLock<Mutex<UnboundedSender<String>>> = OnceLock::new();
+static PRESSES: OnceLock<Mutex<UnboundedSender<Press>>> = OnceLock::new();
 
-pub fn clicks() -> UnboundedReceiver<String> {
+#[derive(Debug, Clone, PartialEq)]
+pub struct Press {
+    pub id: String,
+    pub action: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Style {
+    Plain,
+    Danger,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub id: String,
+    pub title: String,
+    pub style: Style,
+}
+
+pub fn presses() -> UnboundedReceiver<Press> {
     let (sender, receiver) = unbounded();
-    let _ = CLICKS.set(Mutex::new(sender));
+    let _ = PRESSES.set(Mutex::new(sender));
     #[cfg(target_os = "ios")]
     ios::listen();
     receiver
 }
 
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn clicked(id: String) {
-    if let Some(sender) = CLICKS.get().and_then(|sender| sender.lock().ok()) {
-        let _ = sender.unbounded_send(id);
+pub fn pressed(press: Press) {
+    if let Some(sender) = PRESSES.get().and_then(|sender| sender.lock().ok()) {
+        let _ = sender.unbounded_send(press);
     }
 }
 
@@ -34,4 +54,12 @@ pub fn active() -> bool {
 pub fn keep(_on: bool) {}
 
 #[cfg(not(target_os = "ios"))]
-pub fn post(_title: &str, _place: &str, _text: &str, _id: &str) {}
+pub fn settled() {}
+
+pub fn post(title: &str, place: &str, text: &str, id: &str, answers: &[Answer]) {
+    if std::env::var_os("NUCLI_CONTROL").is_some() {
+        eprintln!("ALERT {id} {title:?} {place:?} {text:?} {answers:?}");
+    }
+    #[cfg(target_os = "ios")]
+    ios::post(title, place, text, id, answers);
+}

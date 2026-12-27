@@ -30,6 +30,7 @@ mod prefs;
 mod project;
 mod projects;
 mod question;
+mod replies;
 mod review;
 mod runs;
 mod scanner;
@@ -54,7 +55,7 @@ fn main() {
         let _ = opened.unbounded_send(list);
     });
     application.run(|cx: &mut App| {
-        let mut clicks = alerts::clicks();
+        let mut presses = alerts::presses();
         if let Err(error) = cx.text_system().add_fonts(nucli_core::fonts::bundled()) {
             eprintln!("fonts: {error}");
         }
@@ -72,10 +73,8 @@ fn main() {
             Ok(window) => {
                 ui::dress(cx);
                 cx.spawn(async move |cx| {
-                    while let Some(id) = clicks.next().await {
-                        let Some((key, tab)) = id.split_once(' ') else { continue };
-                        let Some(key) = nucli_core::uplink::wire::decode_key(key) else { continue };
-                        let _ = window.update(cx, |home, window, cx| home.open(key, tab.to_string(), window, cx));
+                    while let Some(press) = presses.next().await {
+                        let _ = window.update(cx, |home, window, cx| home.pressed(press, window, cx));
                     }
                 })
                 .detach();

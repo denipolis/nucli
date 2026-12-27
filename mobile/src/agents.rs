@@ -415,27 +415,33 @@ impl Home {
         label: String,
         cx: &mut Context<Self>,
     ) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> {
-        Box::new(cx.listener(move |home, _, _, cx| home.choose(key, &tab, index, &label, cx)))
+        Box::new(cx.listener(move |home, _, _, cx| {
+            home.choose(key, &tab, index, &label, cx);
+        }))
     }
 
-    fn choose(&mut self, key: Key, tab: &str, index: usize, label: &str, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, key: Key, tab: &str, index: usize, label: &str, cx: &mut Context<Self>) -> bool {
         let place = (key, tab.to_string());
-        let Some(mirror) = self.mirrors.get(&place).cloned() else { return };
-        let screen = mirror.read(cx).screen();
-        let bytes = question::read(&screen)
-            .filter(|question| question.choices.get(index).is_some_and(|choice| choice.label == label))
-            .and_then(|question| Some((question.answer(&screen, index)?, question.choices[index].checked.is_none())));
+        let Some(mirror) = self.mirrors.get(&place).cloned() else { return false };
+        let bytes = self
+            .question_of(key, tab, cx)
+            .filter(|(_, question)| question.choices.get(index).is_some_and(|choice| choice.label == label))
+            .and_then(|(screen, question)| {
+                Some((question.answer(&screen, index)?, question.choices[index].checked.is_none()))
+            });
         let Some((bytes, answers)) = bytes else {
             self.say("The question has changed.");
             cx.notify();
-            return;
+            return false;
         };
         haptic::success();
         mirror.update(cx, |mirror, cx| mirror.write(&bytes, cx));
+        self.link.read(cx).seen(key, tab);
         if answers {
             self.answered.insert(place, std::time::Instant::now());
         }
         cx.notify();
+        true
     }
 }
 

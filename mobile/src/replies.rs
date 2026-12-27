@@ -1,0 +1,210 @@
+use std::time::Duration;
+
+use gpui::{Context, Window};
+use nucli_core::session::Activity;
+use nucli_core::uplink::wire::{self, Key};
+
+use crate::alerts::{self, Answer, Press, Style};
+use crate::home::Home;
+use crate::mirror::Grid;
+use crate::question::{self, Question};
+
+const STEP: Duration = Duration::from_millis(250);
+const READING: usize = 8;
+const SENDING: usize = 80;
+const LEAVING: Duration = Duration::from_secs(2);
+const OPTIONS: usize = 6;
+const CONTEXT: usize = 4;
+
+#[derive(Debug, Clone, Default)]
+pub struct Post {
+    pub key: Key,
+    pub tab: String,
+    pub title: String,
+    pub place: String,
+    pub text: String,
+}
+
+enum Outcome {
+    Sent,
+    Later,
+    Failed(&'static str),
+}
+
+fn answers(question: &Question) -> Vec<Answer> {
+    if question.choices.iter().any(|choice| choice.checked.is_some()) {
+        return Vec::new();
+    }
+    let last = question.choices.len().saturating_sub(1);
+    let choices = question.choices.iter().enumerate();
+    let typed = |label: &str| label.starts_with("Type ") || label.starts_with("Chat about");
+    let answer = |(index, choice): (usize, &question::Choice)| {
+        let (title, style) = match question.permission() {
+            true if index == 0 => ("Allow", Style::Plain),
+            true if index == last => ("Deny", Style::Danger),
+            true => ("Always", Style::Plain),
+            false => (choice.label.as_str(), Style::Plain),
+        };
+        Answer { id: format!("choose {index} {}", choice.label), title: title.to_string(), style }
+    };
+    choices.filter(|(_, choice)| !typed(&choice.label)).take(OPTIONS).map(answer).collect()
+}
+
+fn words(question: &Question) -> String {
+    let lines: Vec<&str> = question
+        .context
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| line.chars().any(char::is_alphanumeric))
+        .collect();
+    let shown = lines.len().saturating_sub(CONTEXT);
+    let asked = Some(question.text.as_str()).filter(|text| !text.is_empty());
+    lines[shown..].iter().copied().chain(asked).collect::<Vec<_>>().join("\n")
+}
+
+impl Post {
+    fn send(&self, text: &str, answers: &[Answer]) {
+        let id = format!("{} {}", wire::encode_key(&self.key), self.tab);
+        alerts::post(&self.title, &self.place, text, &id, answers);
+    }
+}
+
+impl Home {
+    pub fn question_of(&self, key: Key, tab: &str, cx: &Context<Self>) -> Option<(Grid, Question)> {
+        let screen = self.mirrors.get(&(key, tab.to_string()))?.read(cx).screen();
+        let question = question::read(&screen)?;
+        Some((screen, question))
+    }
+
+    fn waiting(&self, key: Key, tab: &str, cx: &Context<Self>) -> Option<bool> {
+        let online = self.link.read(cx).online.get(&key)?;
+        let tab = online.catalog.tab(tab)?;
+        Some(tab.running && tab.activity == Activity::Waiting)
+    }
+
+    pub fn notify(&mut self, post: Post, cx: &mut Context<Self>) {
+        let control = self.link.read(cx).control(&post.key);
+        if !control || self.waiting(post.key, &post.tab, cx) != Some(true) {
+            let reply = Answer { id: "reply".into(), title: "Reply".into(), style: Style::Text };
+            let talks = control && self.link.read(cx).chat_capable(&post.key, &post.tab);
+            return post.send(&post.text, if talks { std::slice::from_ref(&reply) } else { &[] });
+        }
+        cx.spawn(async move |this, cx| {
+            for _ in 0..READING {
+                cx.background_executor().timer(STEP).await;
+                let Ok(found) = this.update(cx, |home, cx| home.question_of(post.key, &post.tab, cx)) else { return };
+                if let Some((_, question)) = found {
+                    return post.send(&words(&question), &answers(&question));
+                }
+            }
+            post.send(&post.text, &[]);
+        })
+        .detach();
+    }
+
+    pub fn pressed(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, tab)) = press.id.split_once(' ') else { return alerts::settled() };
+        let Some(key) = wire::decode_key(key) else { return alerts::settled() };
+        let tab = tab.to_string();
+        let Some(action) = press.action else { return self.open(key, tab, window, cx) };
+        cx.spawn(async move |this, cx| {
+            let mut problem = "The computer could not be reached.";
+            for _ in 0..SENDING {
+                let tried = this.update(cx, |home, cx| home.carry_out(key, &tab, &action, &press.text, cx));
+                match tried {
+                    Ok(Outcome::Sent) => return alerts::settled(),
+                    Ok(Outcome::Failed(reason)) => {
+                        problem = reason;
+                        break;
+                    }
+                    Ok(Outcome::Later) => cx.background_executor().timer(STEP).await,
+                    Err(_) => break,
+                }
+            }
+            let _ = this.update(cx, |home, cx| {
+                home.telling.remove(&(key, tab.clone()));
+                let title = home
+                    .link
+                    .read(cx)
+                    .online
+                    .get(&key)
+                    .and_then(|online| Some(online.catalog.tab(&tab)?.title.clone()));
+                let place = "Your answer was not sent".to_string();
+                let post =
+                    Post { key, tab, title: title.unwrap_or_else(|| "Nucli".into()), place, text: problem.into() };
+                post.send(&post.text, &[]);
+            });
+            alerts::settled();
+        })
+        .detach();
+    }
+
+    fn carry_out(&mut self, key: Key, tab: &str, action: &str, text: &str, cx: &mut Context<Self>) -> Outcome {
+        let Some(waiting) = self.waiting(key, tab, cx) else { return Outcome::Later };
+        if !self.link.read(cx).control(&key) {
+            return Outcome::Failed("This phone may only view this computer.");
+        }
+        if action == "reply" {
+            if waiting {
+                return Outcome::Failed("The agent asks something now.");
+            }
+            return match text.trim() {
+                "" => Outcome::Sent,
+                text => self.tell(key, tab, text, cx),
+            };
+        }
+        let chosen = action.strip_prefix("choose ").and_then(|rest| rest.split_once(' '));
+        let Some((index, label)) = chosen.and_then(|(index, label)| Some((index.parse::<usize>().ok()?, label))) else {
+            return Outcome::Failed("The question has changed.");
+        };
+        match self.question_of(key, tab, cx) {
+            Some(_) if self.choose(key, tab, index, label, cx) => Outcome::Sent,
+            None if waiting => Outcome::Later,
+            _ => Outcome::Failed("The question has changed."),
+        }
+    }
+
+    fn tell(&mut self, key: Key, tab: &str, text: &str, cx: &mut Context<Self>) -> Outcome {
+        let place = (key, tab.to_string());
+        if self.telling.insert(place.clone()) {
+            self.follow(cx);
+        }
+        let Some(mirror) = self.mirrors.get(&place).filter(|mirror| mirror.read(cx).takes_text()) else {
+            return Outcome::Later;
+        };
+        mirror.clone().update(cx, |mirror, cx| mirror.say(text, cx));
+        self.link.read(cx).seen(key, tab);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVING).await;
+            let _ = this.update(cx, |home, cx| {
+                home.telling.remove(&place);
+                home.follow(cx);
+            });
+        })
+        .detach();
+        Outcome::Sent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Question {
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        lines.resize(30, String::new());
+        question::read(&Grid { lines, cursor: None, application: false }).unwrap()
+    }
+
+    #[test]
+    fn puts_the_options_of_a_question_on_buttons() {
+        let rule = "─".repeat(40);
+        let asked = read(&format!(
+            "{rule}\n ☐ Queue\n\nWhere should the queue live?\n\n❯ 1. Postgres\n  2. Redis\n     One more service\n  3. Type something.\n{rule}\n  4. Chat about this\n\nEnter to select · Esc to cancel"
+        ));
+        let shown: Vec<_> = answers(&asked).into_iter().map(|answer| (answer.id, answer.title)).collect();
+        let pair = |id: &str, title: &str| (id.to_string(), title.to_string());
+        assert_eq!(shown, [pair("choose 0 Postgres", "Postgres"), pair("choose 1 Redis", "Redis")]);
+        assert_eq!(words(&asked), "☐ Queue\nWhere should the queue live?");
+    }
+}

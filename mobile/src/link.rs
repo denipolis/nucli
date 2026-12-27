@@ -15,6 +15,7 @@ use nucli_core::uplink::transfer::Piece;
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::chat::Chat;
+use crate::replies::Post;
 
 const PORT: u16 = 47100;
 const CHAT_PROTOCOL: u32 = 5;
@@ -36,6 +37,7 @@ struct Dialing {
 }
 
 pub struct Link {
+    pub posts: Vec<Post>,
     shared: Arc<Shared>,
     path: PathBuf,
     pub devices: Vec<Device>,
@@ -97,6 +99,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         transfers: HashMap::new(),
         sinks: HashMap::new(),
         stops: HashMap::new(),
+        posts: Vec::new(),
     });
     let handling = link.clone();
     cx.spawn(async move |cx| {
@@ -341,12 +344,16 @@ impl Link {
         }
     }
 
+    pub fn seen(&self, key: Key, tab: &str) {
+        if let Some(online) = self.online.get(&key) {
+            online.outbox.send(&Message::Seen { tab: tab.to_string() });
+        }
+    }
+
     pub fn read_tabs(&mut self, tabs: Vec<(Key, String)>) {
         let tabs: HashSet<_> = tabs.into_iter().collect();
         for (key, tab) in tabs.difference(&self.reading) {
-            if let Some(online) = self.online.get(key) {
-                online.outbox.send(&Message::Seen { tab: tab.clone() });
-            }
+            self.seen(*key, tab);
         }
         let keys: HashSet<Key> = tabs.iter().map(|(key, _)| *key).collect();
         self.reading = tabs;
@@ -649,10 +656,10 @@ impl Link {
         }
     }
 
-    fn alert(&self, key: Key, previous: &Catalog) {
-        let Some(catalog) = self.online.get(&key).map(|online| &online.catalog) else { return };
+    fn alert(&mut self, key: Key, previous: &Catalog) {
+        let Some(catalog) = self.online.get(&key).map(|online| online.catalog.clone()) else { return };
         let device = self.device(&key).map(|device| device.name.clone()).unwrap_or_default();
-        for alert in nucli_core::uplink::protocol::alerts(previous, catalog) {
+        for alert in nucli_core::uplink::protocol::alerts(previous, &catalog) {
             if self.is_read(key, &alert.tab) && crate::alerts::active() {
                 continue;
             }
@@ -663,12 +670,7 @@ impl Link {
                 Some(project) => format!("{device} · {}", project.name),
                 None => device.clone(),
             };
-            crate::alerts::post(
-                &alert.title,
-                &place,
-                &alert.text,
-                &format!("{} {}", wire::encode_key(&key), alert.tab),
-            );
+            self.posts.push(Post { key, tab: alert.tab, title: alert.title, place, text: alert.text });
         }
     }
 

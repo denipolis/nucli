@@ -94,6 +94,7 @@ pub struct Home {
     pub lane: Lane,
     pub mirrors: HashMap<(Key, String), Entity<Mirror>>,
     pub answered: HashMap<(Key, String), Instant>,
+    pub telling: std::collections::HashSet<(Key, String)>,
     pub raw: std::collections::HashSet<(Key, String)>,
     pub idea_details: std::collections::HashSet<String>,
     pub address: Entity<Field>,
@@ -144,7 +145,8 @@ pub struct Home {
 impl Home {
     pub fn new(link: Entity<Link>, window: &mut Window, cx: &mut Context<Self>) -> Home {
         cx.observe_in(&link, window, |home, link, window, cx| {
-            let (paired, opened) = link.update(cx, |link, _| (link.paired.take(), link.opened.take()));
+            let (paired, opened, posts) =
+                link.update(cx, |link, _| (link.paired.take(), link.opened.take(), std::mem::take(&mut link.posts)));
             if let Some(key) = paired
                 && home.screen == Screen::Pair
             {
@@ -156,6 +158,9 @@ impl Home {
             }
             home.sync_review(window, cx);
             home.follow(cx);
+            for post in posts {
+                home.notify(post, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -220,6 +225,7 @@ impl Home {
             lane: Lane::default(),
             mirrors: HashMap::new(),
             answered: HashMap::new(),
+            telling: Default::default(),
             raw: Default::default(),
             idea_details: Default::default(),
             address,
@@ -457,6 +463,7 @@ impl Home {
         let read: Vec<_> =
             screens.into_iter().chain([leaving]).flatten().filter_map(|screen| self.target(screen, cx)).collect();
         let mut needed = read.clone();
+        needed.extend(self.telling.iter().cloned());
         for (key, online) in &self.link.read(cx).online {
             needed.extend(asking(&online.catalog).map(|tab| (*key, tab.id.clone())));
         }
@@ -841,6 +848,18 @@ impl Home {
             "say" if matches!(self.sheet, Some(Sheet::Ask { .. })) => {
                 self.input.update(cx, |field, cx| field.set(rest, cx));
                 self.answer(window, cx);
+            }
+            "lock" => {
+                let mut words = rest.splitn(3, '|').map(|word| word.trim().to_string());
+                let title = words.next().unwrap_or_default();
+                let found = self.link.read(cx).online.iter().find_map(|(key, online)| {
+                    let tab = online.catalog.tabs.iter().find(|tab| tab.title == title)?;
+                    Some(format!("{} {}", wire::encode_key(key), tab.id))
+                });
+                if let Some(id) = found {
+                    let (action, text) = (words.next(), words.next().unwrap_or_default());
+                    crate::alerts::pressed(crate::alerts::Press { id, action, text });
+                }
             }
             "answer" => {
                 self.input.update(cx, |field, cx| field.set(rest, cx));

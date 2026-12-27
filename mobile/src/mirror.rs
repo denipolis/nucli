@@ -147,6 +147,10 @@ impl Mirror {
         self.send(&prompt::erase([text], columns), cx);
     }
 
+    pub fn takes_text(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let mode = *self.term.lock().mode();
         self.send(&keys::paste(text, mode), cx);

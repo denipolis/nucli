@@ -1,25 +1,33 @@
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, class, define_class, msg_send};
-use objc2_foundation::{NSData, NSError, NSString};
+use objc2_foundation::{NSArray, NSData, NSError, NSSet, NSString};
 use objc2_ui_kit::{UIApplication, UIApplicationState};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+    UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
+    UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
 
+use super::{Answer, Style};
+
 const MIX_WITH_OTHERS: usize = 1;
+const KEPT: usize = 40;
 
 static ASKED: AtomicBool = AtomicBool::new(false);
 static GRANTED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static PLAYER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    static WAITING: RefCell<Vec<RcBlock<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+    static KINDS: RefCell<Vec<Retained<UNNotificationCategory>>> = const { RefCell::new(Vec::new()) };
 }
 
 define_class!(
@@ -49,8 +57,19 @@ define_class!(
             response: &UNNotificationResponse,
             done: &block2::DynBlock<dyn Fn()>,
         ) {
-            super::clicked(response.notification().request().identifier().to_string());
-            done.call(());
+            let action = response.actionIdentifier().to_string();
+            let text = response.downcast_ref::<UNTextInputNotificationResponse>();
+            let answered = !action.starts_with("com.apple.UNNotification");
+            super::pressed(super::Press {
+                id: response.notification().request().identifier().to_string(),
+                action: answered.then_some(action),
+                text: text.map(|text| text.userText().to_string()).unwrap_or_default(),
+            });
+            if answered {
+                WAITING.with_borrow_mut(|waiting| waiting.push(done.copy()));
+            } else {
+                done.call(());
+            }
         }
     }
 );
@@ -66,15 +85,73 @@ pub fn active() -> bool {
         .is_none_or(|marker| UIApplication::sharedApplication(marker).applicationState() == UIApplicationState::Active)
 }
 
-pub fn post(title: &str, place: &str, text: &str, id: &str) {
+pub fn settled() {
+    for done in WAITING.take() {
+        done.call(());
+    }
+}
+
+fn kind(answers: &[Answer]) -> Retained<UNNotificationCategory> {
+    let actions: Vec<Retained<UNNotificationAction>> = answers
+        .iter()
+        .map(|answer| {
+            let (id, title) = (NSString::from_str(&answer.id), NSString::from_str(&answer.title));
+            let locked = UNNotificationActionOptions::AuthenticationRequired;
+            match answer.style {
+                Style::Plain => UNNotificationAction::actionWithIdentifier_title_options(&id, &title, locked),
+                Style::Danger => UNNotificationAction::actionWithIdentifier_title_options(
+                    &id,
+                    &title,
+                    locked | UNNotificationActionOptions::Destructive,
+                ),
+                Style::Text => {
+                    let (send, hint) = (NSString::from_str("Send"), NSString::from_str("Message"));
+                    UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                        &id, &title, locked, &send, &hint,
+                    )
+                    .into_super()
+                }
+            }
+        })
+        .collect();
+    let mut hash = std::hash::DefaultHasher::new();
+    for answer in answers {
+        (&answer.id, &answer.title).hash(&mut hash);
+    }
+    UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str(&format!("{:x}", hash.finish())),
+        &NSArray::from_retained_slice(&actions),
+        &NSArray::new(),
+        UNNotificationCategoryOptions::empty(),
+    )
+}
+
+pub fn post(title: &str, place: &str, text: &str, id: &str, answers: &[Answer]) {
+    let center = UNUserNotificationCenter::currentNotificationCenter();
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(title));
     content.setSubtitle(&NSString::from_str(place));
     content.setThreadIdentifier(&NSString::from_str(place));
     content.setBody(&NSString::from_str(text));
     content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if !answers.is_empty() {
+        let kind = kind(answers);
+        content.setCategoryIdentifier(&kind.identifier());
+        let known = KINDS.with_borrow_mut(|kinds| {
+            kinds.retain(|known| known.identifier() != kind.identifier());
+            kinds.push(kind);
+            let old = kinds.len().saturating_sub(KEPT);
+            kinds.drain(..old);
+            NSSet::from_retained_slice(kinds)
+        });
+        center.setNotificationCategories(&known);
+    }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(id), &content, None);
-    UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
+    let add = RcBlock::new(move |_| {
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, None);
+    });
+    center.getNotificationCategoriesWithCompletionHandler(&add);
 }
 
 pub fn keep(on: bool) {
