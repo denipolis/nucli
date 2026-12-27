@@ -11,7 +11,9 @@ pub const ROW: [&str; 8] = ["👍", "❤️", "🔥", "🎉", "😂", "🤔", "�
 const OPEN: &str = "[react ";
 const QUOTE: usize = 40;
 const NEWEST: EmojiVersion = EmojiVersion::new(15, 0);
-const FONT: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
+const FONT: &str = if cfg!(target_os = "ios") {
+    crate::fonts::FAMILY
+} else if cfg!(target_os = "macos") {
     "Helvetica"
 } else if cfg!(windows) {
     "Segoe UI Emoji"
