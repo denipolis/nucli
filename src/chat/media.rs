@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::terminal::links::Target;
+use crate::uplink::files;
+
 #[derive(IntoElement)]
 pub struct Media {
     pub index: usize,
@@ -156,6 +159,23 @@ pub(crate) fn record_origins(
     }
 }
 
+pub(crate) fn there(session: &crate::session::Session, index: usize, path: &str, cx: &App) -> Result<PathBuf, String> {
+    let scoped = recorded(session, index).and_then(|recorded| {
+        let current = Origin::current(session, cx).filter(|current| recorded.same_scope(current))?;
+        Some(Path::new(&current.project).join(relative_media(&current.project, path)?))
+    });
+    if let Some(path) = scoped {
+        return Ok(path);
+    }
+    if let Some(Target::File(path, _)) = session.chat.links.get(path) {
+        return Ok(path.clone());
+    }
+    match &session.remote {
+        Some(remote) if files::outside(path) => files::source(&remote.key, path, cx).map(|_| PathBuf::from(path)),
+        _ => Err("Media unavailable in the paired project.".into()),
+    }
+}
+
 fn label(caption: &str, path: &str) -> SharedString {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     SharedString::from(if caption.is_empty() { name } else { caption }.to_string())
@@ -183,28 +203,19 @@ fn link(
 impl Media {
     fn render_remote(self, cx: &App) -> gpui::Div {
         let theme = crate::ui::theme(cx);
-        let project = self
+        let found = self
             .session
-            .read_with(cx, |session, cx| {
-                let recorded = recorded(session, self.index)?;
-                let current = Origin::current(session, cx)?;
-                recorded.same_scope(&current).then_some(current.project)
-            })
-            .ok()
-            .flatten();
-        let relative = project.and_then(|project| {
-            let relative = relative_media(&project, &self.path)?;
-            Some(Path::new(&project).join(relative))
-        });
-        match relative {
-            Some(path) => div().flex().child(link(label(&self.caption, &self.path), path, self.session, &theme)),
-            None => div()
+            .read_with(cx, |session, cx| there(session, self.index, &self.path, cx))
+            .unwrap_or_else(|_| Err(String::new()));
+        match found {
+            Ok(path) => div().flex().child(link(label(&self.caption, &self.path), path, self.session, &theme)),
+            Err(reason) => div()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
                 .child(self.path)
                 .child(self.caption)
-                .child(div().text_color(theme.faint).child("Media unavailable in the paired project.")),
+                .child(div().text_color(theme.faint).child(reason)),
         }
     }
 }

@@ -288,6 +288,28 @@ fn a_running_agent_gets_a_message_with_all_its_files_or_not_at_all(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_remote_nucleus_chat_opens_media_of_every_project(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let found = |path: &str, cx: &mut TestAppContext| {
+        pair.nucleus.read_with(cx, |session, cx| crate::chat::media::there(session, 0, path, cx))
+    };
+    let film = "/home/sam/film/trailer.mp4";
+    assert_eq!(found(film, cx), Ok(PathBuf::from(film)));
+    assert!(found("cut/trailer.mp4", cx).is_err());
+    pair.nucleus.update(cx, |session, _| {
+        let target = crate::terminal::links::Target::File(PathBuf::from(film), None);
+        session.chat.links = std::rc::Rc::new(HashMap::from([("cut/trailer.mp4".to_string(), target)]));
+    });
+    assert_eq!(found("cut/trailer.mp4", cx), Ok(PathBuf::from(film)));
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, _| {
+        let catalog = uplink.links.get_mut(&key).unwrap().catalog.as_mut().unwrap();
+        std::sync::Arc::make_mut(catalog).control = false;
+    });
+    assert_eq!(found(film, cx), Err(super::files::OUTSIDE.to_string()));
+}
+
+#[gpui::test]
 fn a_message_from_a_paired_computer_waits_for_a_nucleus_that_starts_or_runs(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let wake = |text: &str| NucleusAction::Restart { fresh: false, prompt: Some(text.into()) };
