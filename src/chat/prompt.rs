@@ -135,8 +135,12 @@ impl Session {
     }
 
     fn take_stopped(&mut self, cx: &mut Context<Self>) -> bool {
-        let own = |message: &&Message| message.role == Role::User && !message.text.starts_with("[nucli]");
-        let Some(last) = self.chat.messages.last().filter(own).cloned() else { return false };
+        let Some(last) = self.chat.messages.last().filter(|message| message.role == Role::User).cloned() else {
+            return false;
+        };
+        if last.text.starts_with("[nucli]") {
+            return self.remote.is_none() && self.keep_told(last);
+        }
         let sent = self.chat.taken.as_ref().filter(|(_, sent)| sent.taken_by(&last));
         let sent = match sent {
             Some((Some(by), _)) if crate::uplink::shows(by, &self.id, cx) => return false,
@@ -152,6 +156,26 @@ impl Session {
         self.chat.unsent = Some("stopped unanswered, back in the input");
         self.take_back(vec![sent], cx);
         true
+    }
+
+    fn keep_told(&mut self, last: Message) -> bool {
+        let text = last.written();
+        let told = squash(&self.told.join("\n")) == squash(&text);
+        let own = told || [crate::failure::MESSAGE, crate::resume::MESSAGE].contains(&text.as_str());
+        if !own || !self.stands(&text) {
+            return false;
+        }
+        self.terminal.write(&self.erasing([&text]));
+        self.chat.rewind(last);
+        if told {
+            self.stopped = std::mem::take(&mut self.told);
+            self.inbox.splice(0..0, self.stopped.iter().cloned());
+        }
+        true
+    }
+
+    pub(crate) fn keeps_stopped(&self) -> bool {
+        self.chat.stopped() && self.inbox.iter().all(|line| self.stopped.contains(line))
     }
 }
 

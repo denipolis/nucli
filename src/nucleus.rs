@@ -788,6 +788,7 @@ impl Session {
             || self.chat.holds()
             || !self.is_running()
             || self.holds_inbox()
+            || self.keeps_stopped()
         {
             return None;
         }
@@ -804,12 +805,15 @@ impl Session {
         if starts && !self.takes_prompt() || self.asked(&self.terminal.screen_lines()).is_some() {
             return None;
         }
-        let typed = std::mem::take(&mut self.inbox);
+        let mut typed = std::mem::take(&mut self.inbox);
+        let stopped = std::mem::take(&mut self.stopped);
+        self.told = typed.clone();
         if replied {
             self.say(&typed.join("\n"), cx);
         } else {
             self.type_message(&typed.join("\n"), cx);
         }
+        typed.retain(|line| !stopped.contains(line));
         Some(typed)
     }
 }
