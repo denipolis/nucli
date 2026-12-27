@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use gpui::{AsyncApp, Context, WeakEntity, Window};
 use nucli_core::session::Activity;
+use nucli_core::uplink::protocol::ChatRole;
 use nucli_core::uplink::wire::{self, Key};
 
 use crate::alerts::{self, Answer, Press, Style};
@@ -15,6 +16,7 @@ const SENDING: usize = 80;
 const LEAVING: Duration = Duration::from_secs(2);
 const OPTIONS: usize = 6;
 const CONTEXT: usize = 4;
+const ANSWER: usize = 220;
 
 #[derive(Debug, Clone, Default)]
 pub struct Post {
@@ -23,6 +25,7 @@ pub struct Post {
     pub title: String,
     pub place: String,
     pub text: String,
+    pub finished: bool,
 }
 
 enum Outcome {
@@ -48,6 +51,28 @@ fn answers(question: &Question) -> Vec<Answer> {
         Answer { id: format!("choose {index} {}", choice.label), title: title.to_string(), style }
     };
     choices.filter(|(_, choice)| !typed(&choice.label)).take(OPTIONS).map(answer).collect()
+}
+
+fn start_of(answer: &str) -> String {
+    let mut code = false;
+    let prose = answer.lines().filter(|line| {
+        let fence = line.trim_start().starts_with("```");
+        code ^= fence;
+        !code && !fence
+    });
+    let prose = prose.map(|line| line.trim_start().trim_start_matches('#')).collect::<Vec<_>>().join(" ");
+    let prose = prose.replace("**", "").replace('`', "");
+    let mut start = String::new();
+    for word in prose.split_whitespace() {
+        if start.chars().count() + word.chars().count() > ANSWER {
+            return start + "…";
+        }
+        if !start.is_empty() {
+            start.push(' ');
+        }
+        start.push_str(word);
+    }
+    start
 }
 
 fn words(question: &Question) -> String {
@@ -106,12 +131,44 @@ impl Home {
         Some(tab.running && tab.activity == Activity::Waiting)
     }
 
+    fn last_answer(&self, place: &(Key, String), cx: &Context<Self>) -> Option<String> {
+        let chat = self.link.read(cx).chats.get(place)?;
+        let last = &chat.messages.last()?.message;
+        (last.role == ChatRole::Assistant).then(|| start_of(&last.text)).filter(|text| !text.is_empty())
+    }
+
     pub fn notify(&mut self, post: Post, cx: &mut Context<Self>) {
         let control = self.link.read(cx).control(&post.key);
         if !control || self.waiting(post.key, &post.tab, cx) != Some(true) {
             let reply = Answer { id: "reply".into(), title: "Reply".into(), style: Style::Text };
-            let talks = control && self.link.read(cx).chat_capable(&post.key, &post.tab);
-            return post.send(&post.text, if talks { std::slice::from_ref(&reply) } else { &[] });
+            let talks = self.link.read(cx).chat_capable(&post.key, &post.tab);
+            let answers = if control && talks { vec![reply] } else { Vec::new() };
+            if !talks || !post.finished {
+                return post.send(&post.text, &answers);
+            }
+            cx.spawn(async move |this, cx| {
+                let place = (post.key, post.tab.clone());
+                let _ = this.update(cx, |home, cx| {
+                    home.telling.insert(place.clone());
+                    home.follow(cx);
+                    home.link.update(cx, |link, _| link.read_chat(place.0, place.1.clone()));
+                });
+                let mut said = None;
+                for _ in 0..READING {
+                    cx.background_executor().timer(STEP).await;
+                    said = this.update(cx, |home, cx| home.last_answer(&place, cx)).ok().flatten();
+                    if said.is_some() {
+                        break;
+                    }
+                }
+                post.send(said.as_deref().unwrap_or(&post.text), &answers);
+                let _ = this.update(cx, |home, cx| {
+                    home.telling.remove(&place);
+                    home.follow(cx);
+                });
+            })
+            .detach();
+            return;
         }
         cx.spawn(async move |this, cx| {
             for _ in 0..READING {
@@ -143,8 +200,8 @@ impl Home {
                     .get(&key)
                     .and_then(|online| Some(online.catalog.tab(&tab)?.title.clone()));
                 let place = "Your answer was not sent".to_string();
-                let post =
-                    Post { key, tab, title: title.unwrap_or_else(|| "Nucli".into()), place, text: problem.into() };
+                let title = title.unwrap_or_else(|| "Nucli".into());
+                let post = Post { key, tab, title, place, text: problem.into(), finished: false };
                 post.send(&post.text, &[]);
             });
             alerts::settled();
@@ -224,6 +281,14 @@ mod tests {
         let mut lines: Vec<String> = text.lines().map(String::from).collect();
         lines.resize(30, String::new());
         question::read(&Grid { lines, cursor: None, application: false }).unwrap()
+    }
+
+    #[test]
+    fn shows_the_start_of_an_answer_without_its_marks() {
+        let answer = "## Done\n\nThe **tiles** stay in `cache.ts`:\n\n```ts\nconst days = 14\n```\n\nTests pass.";
+        assert_eq!(start_of(answer), "Done The tiles stay in cache.ts: Tests pass.");
+        let long = start_of(&"harbor ".repeat(60));
+        assert!(long.ends_with("harbor…") && long.chars().count() <= ANSWER + 1);
     }
 
     #[test]

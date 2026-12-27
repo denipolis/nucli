@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures::StreamExt;
 use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Task};
+use nucli_core::notice::Event;
 use nucli_core::terminal::Feed;
 use nucli_core::uplink::devices::{self, Access, Device};
 use nucli_core::uplink::invite;
@@ -531,20 +532,22 @@ impl Link {
     }
 
     fn chat_watch(&mut self, key: Key) {
-        let tabs: Vec<String> = self
-            .reading
-            .iter()
-            .filter(|(watched, tab)| {
-                *watched == key && !self.chatting.contains(&(key, tab.clone())) && self.chat_capable(&key, tab)
-            })
-            .map(|(_, tab)| tab.clone())
-            .collect();
-        let Some(online) = self.online.get(&key) else { return };
+        let tabs = self.reading.iter().filter(|(watched, _)| *watched == key);
+        let tabs: Vec<String> = tabs.map(|(_, tab)| tab.clone()).collect();
         for tab in tabs {
-            let agent = self.chats.get(&(key, tab.clone())).and_then(|chat| chat.agent.clone());
-            online.outbox.send(&Message::ChatWatch { tab: tab.clone(), agent });
-            self.chatting.insert((key, tab));
+            self.read_chat(key, tab);
         }
+    }
+
+    pub fn read_chat(&mut self, key: Key, tab: String) {
+        let place = (key, tab);
+        let Some(online) = self.online.get(&key) else { return };
+        if self.chatting.contains(&place) || !self.chat_capable(&key, &place.1) {
+            return;
+        }
+        let agent = self.chats.get(&place).and_then(|chat| chat.agent.clone());
+        online.outbox.send(&Message::ChatWatch { tab: place.1.clone(), agent });
+        self.chatting.insert(place);
     }
 
     pub fn tell_waiting(&mut self, key: Key, tab: &str) {
@@ -831,7 +834,8 @@ impl Link {
                 Some(project) => format!("{device} · {}", project.name),
                 None => device.clone(),
             };
-            self.posts.push(Post { key, tab: alert.tab, title: alert.title, place, text: alert.text });
+            let finished = alert.event == Event::Finished;
+            self.posts.push(Post { key, tab: alert.tab, title: alert.title, place, text: alert.text, finished });
         }
     }
 
