@@ -367,8 +367,7 @@ impl Terminal {
 
     pub fn dispatch(&mut self, bytes: &[u8]) -> bool {
         if let Backend::Mirror { requests, .. } = &mut self.backend {
-            requests(Request::Input(bytes.to_vec()));
-            return true;
+            return requests(Request::Input(bytes.to_vec()));
         }
         self.listener.write_bytes(bytes)
     }

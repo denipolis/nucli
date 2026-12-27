@@ -1388,7 +1388,7 @@ impl Session {
             || self.chat.asking
             || self.chat.tasks.busy()
             || !self.is_running()
-            || self.remote.as_ref().is_some_and(|remote| !remote.online)
+            || self.is_offline()
         {
             return;
         }

@@ -685,7 +685,7 @@ Each paired device is one row: its system glyph, name, state (`online · address
 
 - **control** means typing into shared tabs, resizing them, clearing them and opening new tabs in shared projects. A device that can control a tab can run any command there. **view** means watching only; its keystrokes are ignored.
 
-A paired device with a live connection keeps that connection and its file transfers. Uplink checks a silent connection for activity before accepting a reconnect. For peers that support fast heartbeats, four seconds without TCP read progress closes the connection, and Uplink reconnects automatically. Older peers use a 45-second timeout. The device goes offline when its connection closes.
+A paired device with a live connection keeps that connection and its file transfers. Uplink checks a silent connection for activity before accepting a reconnect. For peers that support fast heartbeats, four seconds without TCP read progress closes the connection, and Uplink reconnects automatically. Older peers use a 45-second timeout. The device goes offline when its connection closes. A chat message whose text was typed when the connection broke gets its enter once the computer is back.
 
 Clicking a row opens its details: the fingerprint, **also reach it at**, and the buttons below.
 

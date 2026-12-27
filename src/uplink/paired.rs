@@ -724,3 +724,31 @@ fn a_paired_computer_reads_only_what_is_connected_and_shared(cx: &mut TestAppCon
         assert!(!connections::admits(&home, &computer, "garden", cx));
     });
 }
+
+#[gpui::test]
+fn enter_waits_while_the_other_computer_is_away(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+    let online = |online: bool, cx: &mut TestAppContext| {
+        pair.nucleus.update(cx, |session, _| session.remote.as_mut().unwrap().online = online);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    let typed = |what: &str| {
+        wait(what, || match pair.heard.try_recv() {
+            Ok(Heard::Typed(_, text)) => Some(text),
+            _ => None,
+        })
+    };
+    pair.nucleus.update(cx, |session, cx| session.type_message("Water the beds", cx));
+    assert!(typed("text").contains("Water the beds"));
+    online(false, cx);
+    pair.nucleus.update(cx, |session, cx| session.type_message("Then rest", cx));
+    online(false, cx);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(pair.heard.try_recv().is_err());
+    online(true, cx);
+    assert_eq!(typed("enter"), "\r");
+    assert!(typed("next text").contains("Then rest"));
+}

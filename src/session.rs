@@ -611,6 +611,10 @@ impl Session {
         Some(age).filter(|age| silent && *age < Duration::from_secs(15))
     }
 
+    pub fn is_offline(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| !remote.online)
+    }
+
     pub fn is_starting(&self) -> bool {
         self.remote.is_none() && self.silent_for().is_some_and(|age| age >= PROGRESS_DELAY)
     }

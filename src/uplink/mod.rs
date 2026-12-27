@@ -1247,9 +1247,7 @@ impl Uplink {
                     return false;
                 };
                 match request {
-                    Request::Input(data) => {
-                        outbox.input(&remote_tab, &data);
-                    }
+                    Request::Input(data) => return outbox.input(&remote_tab, &data),
                     Request::Resize { cols, rows, used } => {
                         outbox.send(&Message::Resize {
                             tab: remote_tab.clone(),

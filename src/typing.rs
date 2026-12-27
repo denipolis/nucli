@@ -73,7 +73,8 @@ impl Session {
         }
         let answers = self.asked(&self.terminal.screen_lines()).is_some();
         let empty = mirrored || self.draft().is_none();
-        let free = answers || !self.typing.busy() && !self.holds_enter() && self.takes_text() && empty;
+        let free =
+            answers || !self.is_offline() && !self.typing.busy() && !self.holds_enter() && self.takes_text() && empty;
         let paste = free.then(|| Paste { answers, ..self.paste_message(images, text) });
         let (images, text) = (images.to_vec(), text.to_owned());
         let earlier = if answers { None } else { self.typing.last.take() };
@@ -163,12 +164,12 @@ async fn deliver(
     let since = now_ms();
     let mut aside = mirrored.then_some((since, None));
     let typed = Sent::typed_as(images, text).typed();
-    let paste = match paste {
+    let mut paste = match paste {
         Some(paste) => paste,
         None => loop {
             let free = this.update(cx, |session, cx| {
                 let ready = session.takes_text() || now_ms().saturating_sub(since) >= SILENT;
-                if !ready || session.holds_enter() {
+                if !ready || session.is_offline() || session.holds_enter() {
                     return None;
                 }
                 let (at, _) = aside.get_or_insert_with(|| (now_ms(), session.set_aside(&typed, cx)));
@@ -184,7 +185,13 @@ async fn deliver(
     let answers = paste.answers;
     loop {
         cx.background_executor().timer(STEP).await;
-        if this.update(cx, |session, _| answers || session.may_enter(text, &paste)).ok()? {
+        let ready = this.update(cx, |session, _| {
+            if session.is_offline() {
+                paste.at = now_ms();
+            }
+            answers || !session.is_offline() && session.may_enter(text, &paste)
+        });
+        if ready.ok()? {
             break;
         }
     }
