@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,8 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
+pub const SAME_PROTOCOL: u32 = 9;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
@@ -351,6 +353,8 @@ pub struct RemoteIdea {
     pub parent: Option<String>,
     pub log: Vec<crate::ideas::Entry>,
     pub check: Option<RemoteCheck>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -373,6 +377,8 @@ pub struct RemoteNote {
     pub files: Vec<String>,
     pub added: usize,
     pub removed: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -417,6 +423,97 @@ pub struct Catalog {
     pub notices: Option<Vec<RemoteNotice>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<UsageRow>,
+}
+
+trait Listed: Clone + PartialEq {
+    fn name(&self) -> &str;
+    fn stub(&self) -> Self;
+    fn same(&self) -> bool;
+}
+
+impl Listed for RemoteIdea {
+    fn name(&self) -> &str {
+        &self.id
+    }
+
+    fn stub(&self) -> Self {
+        RemoteIdea { id: self.id.clone(), same: true, ..Default::default() }
+    }
+
+    fn same(&self) -> bool {
+        self.same
+    }
+}
+
+impl Listed for RemoteNote {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn stub(&self) -> Self {
+        RemoteNote { name: self.name.clone(), same: true, ..Default::default() }
+    }
+
+    fn same(&self) -> bool {
+        self.same
+    }
+}
+
+fn by_name<T: Listed>(list: &[T]) -> HashMap<&str, &T> {
+    list.iter().map(|item| (item.name(), item)).collect()
+}
+
+fn shorten<T: Listed>(list: &mut [T], sent: &[T]) {
+    let sent = by_name(sent);
+    for item in list {
+        if sent.get(item.name()).is_some_and(|sent| **sent == *item) {
+            *item = item.stub();
+        }
+    }
+}
+
+fn restore<T: Listed>(list: &mut [T], known: &[T]) {
+    let known = by_name(known);
+    for item in list.iter_mut().filter(|item| item.same()) {
+        if let Some(known) = known.get(item.name()) {
+            *item = (*known).clone();
+        }
+    }
+}
+
+impl Catalog {
+    pub fn since(&self, sent: &Catalog) -> Catalog {
+        let mut short = self.clone();
+        short.each_nucleus(sent, |nucleus, sent| {
+            shorten(&mut nucleus.notes, &sent.notes);
+            shorten(&mut nucleus.hidden, &sent.hidden);
+            if let (Some(ideas), Some(sent)) = (&mut nucleus.ideas, &sent.ideas) {
+                shorten(ideas, sent);
+            }
+        });
+        short
+    }
+
+    pub fn complete(&mut self, known: &Catalog) {
+        self.each_nucleus(known, |nucleus, known| {
+            restore(&mut nucleus.notes, &known.notes);
+            restore(&mut nucleus.hidden, &known.hidden);
+            if let (Some(ideas), Some(known)) = (&mut nucleus.ideas, &known.ideas) {
+                restore(ideas, known);
+            }
+        });
+    }
+
+    fn each_nucleus(&mut self, other: &Catalog, change: impl Fn(&mut RemoteNucleus, &RemoteNucleus)) {
+        for workspace in &mut self.workspaces {
+            let other = other.workspaces.iter().find(|other| other.id == workspace.id);
+            if let (Some(nucleus), Some(other)) =
+                (&mut workspace.nucleus, other.and_then(|other| other.nucleus.as_ref()))
+            {
+                change(nucleus, other);
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -1136,6 +1233,37 @@ pub fn decode(frame: &[u8]) -> Option<Frame> {
 mod tests {
     use super::*;
     use crate::chips::UsageState;
+
+    #[test]
+    fn a_catalog_names_what_stayed_the_same_and_comes_back_whole() {
+        let idea = |id: &str, text: &str| RemoteIdea { id: id.into(), text: text.into(), ..Default::default() };
+        let note = |name: &str, text: &str| RemoteNote { name: name.into(), text: text.into(), ..Default::default() };
+        let catalog = |ideas: Vec<RemoteIdea>, notes: Vec<RemoteNote>, hidden: Vec<RemoteNote>| Catalog {
+            workspaces: vec![RemoteWorkspace {
+                id: "garden".into(),
+                nucleus: Some(RemoteNucleus { ideas: Some(ideas), notes, hidden, ..Default::default() }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let long = "Rake the beds. ".repeat(1000);
+        let before = catalog(vec![idea("a", &long), idea("b", &long)], vec![note("plan", &long)], vec![]);
+        let after = catalog(
+            vec![idea("c", "New"), idea("b", &long), idea("a", "Done")],
+            vec![note("plan", &long)],
+            vec![note("b", "Hidden")],
+        );
+        let short = after.since(&before);
+        let bytes = serde_json::to_vec(&short).unwrap();
+        assert!(bytes.len() < 2000, "{}", bytes.len());
+        let mut read: Catalog = serde_json::from_slice(&bytes).unwrap();
+        read.complete(&before);
+        assert_eq!(read, after);
+        let mut whole = after.since(&Catalog::default());
+        assert_eq!(whole, after);
+        whole.complete(&before);
+        assert_eq!(whole, after);
+    }
 
     #[test]
     fn a_tab_names_its_parent_only_when_it_has_one() {

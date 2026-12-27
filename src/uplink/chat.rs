@@ -218,9 +218,10 @@ pub struct Synced {
     waiting: Option<Vec<String>>,
 }
 
-fn links_out(links: &HashMap<String, Target>) -> Vec<ChatLink> {
+fn links_out(links: &HashMap<String, Target>, sent: Option<&HashMap<String, Target>>) -> Vec<ChatLink> {
     links
         .iter()
+        .filter(|(token, target)| sent.and_then(|sent| sent.get(*token)) != Some(*target))
         .map(|(token, target)| match target {
             Target::Url(url) => ChatLink { token: token.clone(), url: Some(url.clone()), ..Default::default() },
             Target::File(path, line) => {
@@ -261,6 +262,7 @@ fn agent_path(session: &Session, id: &str) -> Option<PathBuf> {
 impl Uplink {
     pub(super) fn push_chats(&mut self, cx: &mut Context<Self>) {
         let mut reads = Vec::new();
+        let mut later = false;
         let store = store::store(cx).read(cx);
         for ((conn, tab), synced) in &mut self.chats {
             let alive = self.watchers.iter().find(|watcher| {
@@ -272,9 +274,13 @@ impl Uplink {
             if !session.chat.capable {
                 continue;
             }
+            if !link.outbox.roomy() {
+                later = true;
+                continue;
+            }
             let mut chat = RemoteChat::default();
             if synced.links.as_ref().is_none_or(|links| !Rc::ptr_eq(links, &session.chat.links)) {
-                chat.links = Some(links_out(&session.chat.links));
+                chat.links = Some(links_out(&session.chat.links, synced.links.as_deref()));
                 synced.links = Some(session.chat.links.clone());
             }
             let changed = crate::chat::kept_edits(session, cx);
@@ -327,10 +333,18 @@ impl Uplink {
                     break;
                 }
                 link.outbox.send(&Wire::Chat { tab: tab.clone(), chat: std::mem::take(&mut chat) });
-                if synced.shown.done() || !link.outbox.roomy() {
+                if synced.shown.done() {
+                    break;
+                }
+                if !link.outbox.roomy() {
+                    later = true;
                     break;
                 }
             }
+            later |= !synced.agent_shown.done();
+        }
+        if later {
+            self.schedule_push(cx);
         }
         for (conn, tab, agent, path, format) in reads {
             cx.spawn(async move |uplink, cx| {
@@ -497,6 +511,19 @@ mod tests {
 
     fn said(text: &str) -> Message {
         Message::new(Role::User, text)
+    }
+
+    #[test]
+    fn only_new_and_changed_links_go_out() {
+        let link = |token: &str, path: &str| (token.to_string(), Target::File(PathBuf::from(path), None));
+        let before = HashMap::from([link("a.rs", "/p/a.rs"), link("b.rs", "/p/b.rs")]);
+        let after = HashMap::from([link("a.rs", "/p/a.rs"), link("b.rs", "/q/b.rs"), link("c.rs", "/p/c.rs")]);
+        assert_eq!(links_out(&after, None).len(), 3);
+        let mut known = before.clone();
+        let changed = links_in(links_out(&after, Some(&before)));
+        assert_eq!(changed.len(), 2);
+        known.extend(changed);
+        assert_eq!(known, after);
     }
 
     #[test]

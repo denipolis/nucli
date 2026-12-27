@@ -305,7 +305,7 @@ fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
     });
     let Some(tab) = found.map(|(id, _)| id.clone()) else { return };
     if let Some(uplink) = super::uplink(cx) {
-        uplink.update(cx, |uplink, cx| uplink.push_catalogs(cx));
+        uplink.update(cx, |uplink, cx| uplink.push_catalogs(true, cx));
     }
     outbox.send(&Message::Opened { tab });
 }

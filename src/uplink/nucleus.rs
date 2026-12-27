@@ -65,6 +65,7 @@ fn idea_out(idea: &crate::ideas::Idea) -> RemoteIdea {
         parent: idea.parent.clone(),
         log: idea.log.clone(),
         check,
+        same: false,
     }
 }
 
@@ -163,6 +164,7 @@ fn note_out(note: &Note, workspace: &Workspace, store: &Store, cx: &App) -> Remo
         files,
         added,
         removed,
+        same: false,
     }
 }
 

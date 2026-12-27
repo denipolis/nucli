@@ -538,7 +538,7 @@ impl Uplink {
             },
         );
         self.save(cx);
-        self.push_catalogs(cx);
+        self.push_catalogs(true, cx);
         let mirrors: Vec<String> = self
             .mirrors
             .iter()
@@ -838,20 +838,26 @@ impl Uplink {
             self.release(&tab, cx);
         }
         self.hide_unseen(cx);
-        self.push_catalogs(cx);
         self.push_chats(cx);
+        self.push_catalogs(false, cx);
     }
 
-    fn push_catalogs(&mut self, cx: &mut Context<Self>) {
+    fn push_catalogs(&mut self, now: bool, cx: &mut Context<Self>) {
         let keys: Vec<Key> = self.links.keys().copied().collect();
         let asks = self.asks(cx);
         for key in keys {
             let Some(device) = self.device(&key).cloned() else { continue };
+            if !now && self.links.get(&key).is_some_and(|link| !link.outbox.quiet()) {
+                self.schedule_push(cx);
+                continue;
+            }
             let catalog = catalog(&device, &asks, cx);
             if let Some(link) = self.links.get_mut(&key)
                 && link.sent.as_ref() != Some(&catalog)
             {
-                link.outbox.send(&Message::Catalog(catalog.clone()));
+                let sent = link.sent.as_ref().filter(|_| link.hello.protocol >= protocol::SAME_PROTOCOL);
+                let short = sent.map_or_else(|| catalog.clone(), |sent| catalog.since(sent));
+                link.outbox.send(&Message::Catalog(short));
                 link.sent = Some(catalog);
             }
         }
@@ -1084,7 +1090,7 @@ impl Uplink {
         };
         let opened = store_entity.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx));
         if let Some(tab) = opened {
-            self.push_catalogs(cx);
+            self.push_catalogs(true, cx);
             if let Some(link) = self.links.get(&key) {
                 link.outbox.send(&Message::Opened { tab });
             }

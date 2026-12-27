@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::UnboundedSender;
 
 use super::devices::Access;
-use super::protocol::{self, Frame, Hello, Message};
+use super::protocol::{self, Catalog, Frame, Hello, Message};
 use super::wire::{self, Channel, Identity, Key, Mode};
 use crate::terminal::Feed;
 
@@ -265,6 +265,10 @@ impl Outbox {
         self.queued.load(Ordering::Acquire) < BACKLOG / 4
     }
 
+    pub fn quiet(&self) -> bool {
+        self.queued.load(Ordering::Acquire) < BACKLOG / 128
+    }
+
     pub fn input(&self, tab: &str, data: &[u8]) -> bool {
         data.chunks(PIECE).all(|piece| self.push(protocol::input(tab, piece)))
     }
@@ -377,6 +381,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     let shared = shared.clone();
     let reading = outbox;
     std::thread::spawn(move || {
+        let mut known = Catalog::default();
         while let Ok(bytes) = reader.read_with_progress(|| reading.session.received()) {
             match protocol::decode(&bytes) {
                 Some(Frame::Feed(tab, feed)) => {
@@ -391,6 +396,11 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
                 Some(Frame::Input(tab, data)) => shared.post(NetEvent::Input(id, tab, data)),
                 Some(Frame::Chunk(transfer, data)) => shared.post(NetEvent::Chunk(id, transfer, data)),
                 Some(Frame::Message(Message::Ping | Message::Unknown)) => {}
+                Some(Frame::Message(Message::Catalog(mut catalog))) => {
+                    catalog.complete(&known);
+                    known = catalog.clone();
+                    shared.post(NetEvent::Message(id, Message::Catalog(catalog)));
+                }
                 Some(Frame::Message(message)) => shared.post(NetEvent::Message(id, message)),
                 None => break,
             }
@@ -824,7 +834,7 @@ impl Drop for Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uplink::protocol::{Catalog, Request};
+    use crate::uplink::protocol::Request;
     use crate::uplink::transfer::PIECE;
 
     fn next(events: &mut futures::channel::mpsc::UnboundedReceiver<NetEvent>) -> NetEvent {
