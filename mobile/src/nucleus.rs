@@ -22,7 +22,7 @@ use crate::agents;
 use crate::bubbles::{self, Open};
 use crate::home::Home;
 use crate::projects::in_workspace;
-use crate::sheet::{Item, Sheet, action, confirm};
+use crate::sheet::{Item, Sheet, action, ask, confirm};
 use crate::ui;
 
 pub fn nucleus_of<'a>(catalog: &'a Catalog, workspace: &str) -> Option<&'a RemoteNucleus> {
@@ -684,6 +684,14 @@ impl Home {
         {
             items.push(action("Open tab", move |home, window, cx| home.open(key, tab.clone(), window, cx)));
         }
+        if note.tab.is_none() && note.changes.is_none() {
+            let (place, held) = (workspace.to_string(), note.clone());
+            items.push(action("Edit text…", move |home, window, cx| home.edit_note(key, &place, &held, window, cx)));
+        }
+        let (place, held) = (workspace.to_string(), note.name.clone());
+        items.push(ask("Rename", "Name of the note", note.title.clone(), move |title, home, _, cx| {
+            home.nucleus_act(key, &place, NucleusAction::Title { note: held.clone(), title }, cx)
+        }));
         let (workspace, name, folded) = (workspace.to_string(), note.name.clone(), note.folded);
         let act = move |action: NucleusAction| {
             let workspace = workspace.clone();

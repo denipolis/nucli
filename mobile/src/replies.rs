@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{AsyncApp, Context, WeakEntity, Window};
 use nucli_core::session::Activity;
 use nucli_core::uplink::wire::{self, Key};
 
@@ -69,6 +69,30 @@ impl Post {
     }
 }
 
+async fn attempt(
+    home: &WeakEntity<Home>,
+    key: Key,
+    tab: &str,
+    action: &str,
+    text: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), &'static str> {
+    let mut problem = "The computer could not be reached.";
+    for _ in 0..SENDING {
+        match home.update(cx, |home, cx| home.carry_out(key, tab, action, text, cx)) {
+            Ok(Outcome::Sent) => return Ok(()),
+            Ok(Outcome::Failed(reason)) => {
+                problem = reason;
+                break;
+            }
+            Ok(Outcome::Later) => cx.background_executor().timer(STEP).await,
+            Err(_) => break,
+        }
+    }
+    let _ = home.update(cx, |home, _| home.telling.remove(&(key, tab.to_string())));
+    Err(problem)
+}
+
 impl Home {
     pub fn question_of(&self, key: Key, tab: &str, cx: &Context<Self>) -> Option<(Grid, Question)> {
         let screen = self.mirrors.get(&(key, tab.to_string()))?.read(cx).screen();
@@ -108,21 +132,10 @@ impl Home {
         let tab = tab.to_string();
         let Some(action) = press.action else { return self.open(key, tab, window, cx) };
         cx.spawn(async move |this, cx| {
-            let mut problem = "The computer could not be reached.";
-            for _ in 0..SENDING {
-                let tried = this.update(cx, |home, cx| home.carry_out(key, &tab, &action, &press.text, cx));
-                match tried {
-                    Ok(Outcome::Sent) => return alerts::settled(),
-                    Ok(Outcome::Failed(reason)) => {
-                        problem = reason;
-                        break;
-                    }
-                    Ok(Outcome::Later) => cx.background_executor().timer(STEP).await,
-                    Err(_) => break,
-                }
-            }
+            let Err(problem) = attempt(&this, key, &tab, &action, &press.text, cx).await else {
+                return alerts::settled();
+            };
             let _ = this.update(cx, |home, cx| {
-                home.telling.remove(&(key, tab.clone()));
                 let title = home
                     .link
                     .read(cx)
@@ -135,6 +148,23 @@ impl Home {
                 post.send(&post.text, &[]);
             });
             alerts::settled();
+        })
+        .detach();
+    }
+
+    pub fn deliver(&mut self, key: Key, tab: String, text: String, done: &'static str, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let sent = attempt(&this, key, &tab, "reply", &text, cx).await;
+            let _ = this.update(cx, |home, cx| {
+                if sent.is_err() {
+                    home.add_to_draft(key, &tab, &text, cx);
+                }
+                match sent {
+                    Ok(()) => home.say(done),
+                    Err(problem) => home.say(format!("{problem} The text waits in the message field.")),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

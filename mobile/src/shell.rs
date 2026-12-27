@@ -15,7 +15,7 @@ use crate::home::{Home, Screen, Section};
 use crate::link::State;
 use crate::nucleus::nucleus_of;
 use crate::sheet::Sheet;
-use crate::{board, haptic, prefs, ui};
+use crate::{board, connect, haptic, prefs, ui};
 
 pub fn workspaces(catalog: &Catalog) -> Vec<RemoteWorkspace> {
     if !catalog.workspaces.is_empty() {
@@ -34,6 +34,7 @@ pub struct Needs {
     pub nucleus: usize,
     pub board: usize,
     pub agents: usize,
+    pub asks: usize,
 }
 
 impl Needs {
@@ -44,11 +45,12 @@ impl Needs {
             nucleus: nucleus.and_then(|nucleus| nucleus.tab.as_ref()).map_or(0, |tab| wants(group(tab))),
             board: nucleus.map_or(0, |nucleus| nucleus.reviews.len() + board::questions(nucleus)),
             agents: agents_in(catalog, workspace).map(|tab| wants(group(tab))).sum(),
+            asks: connect::asks(catalog, workspace).len(),
         }
     }
 
     pub fn all(&self) -> usize {
-        self.nucleus + self.board + self.agents
+        self.nucleus + self.board + self.agents + self.asks
     }
 
     fn section(&self, section: Section) -> usize {
@@ -258,6 +260,7 @@ impl Home {
         let catalog = self.link.read(cx).catalog(&key).cloned();
         let known = catalog.is_some();
         let section = self.shown_section(cx);
+        let ask = catalog.as_ref().and_then(|catalog| self.connect_card(key, &workspace, catalog, theme, cx));
         let body = match catalog {
             None => self.offline(key, theme, cx),
             Some(catalog) => match section {
@@ -272,7 +275,16 @@ impl Home {
             false => body,
         };
         let strip = self.away_strip(key, theme, cx);
-        div().flex_1().min_h_0().flex().flex_col().child(header).children(strip).child(body).into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(strip)
+            .children(ask)
+            .child(body)
+            .into_any_element()
     }
 
     fn offline(&self, key: Key, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

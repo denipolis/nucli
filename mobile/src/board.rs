@@ -210,6 +210,19 @@ impl Home {
             };
             list = list.child(ui::empty(glyph, title, detail, theme));
         }
+        let new = match self.lane {
+            Lane::Todo if nucleus.tab.is_some() => Some("New task"),
+            Lane::Notes => Some("New note"),
+            _ => None,
+        };
+        if let Some(label) = new.filter(|_| catalog.control) {
+            let (workspace, note) = (workspace.to_string(), self.lane == Lane::Notes);
+            let row = ui::row("board-new", theme).text_color(theme.accent).child(icons::ADD).child(label);
+            list = list.child(row.on_click(cx.listener(move |home, _, window, cx| match note {
+                true => home.new_note(key, &workspace, window, cx),
+                false => home.new_task(key, &workspace, window, cx),
+            })));
+        }
         if self.lane == Lane::Notes {
             for note in free(nucleus) {
                 list = list.child(div().px(px(12.0)).pt(px(12.0)).child(self.note_card(&card, note, theme, cx)));
@@ -362,6 +375,7 @@ impl Home {
                 .child(word),
         );
         let title = if root.title.is_empty() { root.id.clone() } else { root.title.clone() };
+        let (place, name) = (workspace.to_string(), title.clone());
         let mut list = div()
             .flex()
             .flex_col()
@@ -440,12 +454,18 @@ impl Home {
                 Stage::Review => ui::primary("finish", icons::CHECK, "Approve", theme),
                 _ => ui::secondary("finish", icons::CHECK, "Mark as done", theme),
             };
-            div().flex_none().p(px(12.0)).border_t_1().border_color(theme.border).child(button.on_click(cx.listener(
-                move |home, _, _, cx| {
-                    haptic::success();
-                    home.nucleus_act(key, &workspace, NucleusAction::Finish { idea: idea.clone() }, cx)
-                },
-            )))
+            let finish = button.flex_1().on_click(cx.listener(move |home, _, _, cx| {
+                haptic::success();
+                home.nucleus_act(key, &workspace, NucleusAction::Finish { idea: idea.clone() }, cx)
+            }));
+            let start = (stage == Stage::Todo && tabs.is_empty() && nucleus.tab.is_some()).then(|| {
+                let (workspace, title) = (place, name);
+                ui::primary("start", icons::AGENT, "Start agent", theme).flex_1().on_click(
+                    cx.listener(move |home, _, window, cx| home.start_task(key, &workspace, &title, window, cx)),
+                )
+            });
+            let bar = div().flex_none().flex().gap(px(8.0)).p(px(12.0)).border_t_1().border_color(theme.border);
+            bar.child(finish).children(start)
         });
         let body = div()
             .flex_1()
