@@ -607,13 +607,11 @@ impl Terminal {
     }
 
     pub fn screen_lines(&self) -> Vec<String> {
-        let term = self.term.lock();
-        (0..term.screen_lines() as i32)
-            .map(|line| {
-                let row = &term.grid()[Line(line)];
-                (0..term.columns()).map(|column| row[Column(column)].c).collect::<String>().trim_end().to_string()
-            })
-            .collect()
+        nucli_core::prompt::lines(&self.term.lock())
+    }
+
+    pub fn draft(&self, agent: &str) -> Option<String> {
+        nucli_core::prompt::draft(&self.term.lock(), agent)
     }
 
     pub fn marked(&self, row: usize) -> Option<Range<usize>> {

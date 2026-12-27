@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use alacritty_terminal::term::TermMode;
 use gpui::Context;
 
-use super::{Chat, Sent, codex, image_words, squash, untag, whole, without_images};
+use nucli_core::prompt::{self, Aside, TAGS, squash};
+
+use super::{Chat, Sent, codex, image_words, untag, whole, without_images};
 use crate::messages::{Message, Role};
 use crate::session::{Activity, Session};
+use crate::terminal::keys;
 
-const TAGS: [&str; 4] = ["[Image#", "[Pastedtext#", "[PastedContent", "[paste#"];
 const LATE: u64 = 10000;
 
 impl Sent {
@@ -67,8 +69,7 @@ impl Session {
             return codex::input(&lines).map(|text| (text, false));
         }
         let (top, bottom) = self.input_box(&lines)?;
-        let rows = lines.get(top + 1..bottom)?;
-        Some((squash(rows.join(" ").trim_start().trim_start_matches(['>', '❯', '›'])), rows.len() > 3))
+        lines.get(top + 1..bottom).map(prompt::shown)
     }
 
     pub(crate) fn stands(&self, typed: &str) -> bool {
@@ -81,8 +82,7 @@ impl Session {
     }
 
     pub(crate) fn erasing(&self, typed: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<u8> {
-        let columns = self.terminal.size().cols;
-        typed.into_iter().fold(vec![5, 21, 21], |keys, text| [keys, vec![21; rows(text.as_ref(), columns)]].concat())
+        prompt::erase(typed, self.terminal.size().cols)
     }
 
     pub(super) fn clear_prompt(&mut self, sent: &[Sent]) {
@@ -94,6 +94,33 @@ impl Session {
         own.iter().any(|typed| self.stands(typed) || self.extended(typed))
     }
 
+    pub(crate) fn draft(&self) -> Option<String> {
+        let agent = self.agent().filter(|_| self.running_agent.is_some())?.command;
+        prompt::aside(agent)?;
+        self.terminal.draft(agent).filter(|_| self.asked(&self.terminal.screen_lines()).is_none())
+    }
+
+    pub(crate) fn set_aside(&mut self, typed: &str, cx: &mut Context<Self>) -> Option<String> {
+        if self.activity == Activity::Idle && self.chat.shown && self.take_stopped(cx) {
+            return None;
+        }
+        let draft = self.draft()?;
+        let aside = prompt::aside(self.agent()?.command).filter(|_| !self.stands(typed));
+        match aside {
+            Some(Aside::Key(key)) => self.terminal.write(key),
+            _ => self.terminal.write(&self.erasing([&draft])),
+        }
+        aside.filter(|aside| *aside == Aside::Retype).map(|_| draft)
+    }
+
+    pub(crate) fn put_back(&mut self, draft: String, typed: &str, cx: &mut Context<Self>) {
+        if self.stands(typed) || !self.is_running() {
+            self.take_back(vec![Sent::new(&draft)], cx);
+        } else {
+            self.terminal.write(&keys::paste(&draft, self.terminal.mode()));
+        }
+    }
+
     pub fn take_rewound(&mut self, cx: &mut Context<Self>) {
         let settled = self.activity == Activity::Idle
             && self.is_running()
@@ -101,50 +128,35 @@ impl Session {
             && self.chat.mirror.is_none()
             && !self.chat.asking
             && !self.chat.tasks.busy();
-        if !settled || !self.chat.shown || self.remote.as_ref().is_some_and(|remote| !remote.online || !remote.control)
-        {
-            return;
+        let reachable = self.remote.as_ref().is_none_or(|remote| remote.online && remote.control);
+        if settled && self.chat.shown && reachable {
+            self.take_stopped(cx);
         }
+    }
+
+    fn take_stopped(&mut self, cx: &mut Context<Self>) -> bool {
         let own = |message: &&Message| message.role == Role::User && !message.text.starts_with("[nucli]");
-        let Some(last) = self.chat.messages.last().filter(own).cloned() else { return };
+        let Some(last) = self.chat.messages.last().filter(own).cloned() else { return false };
         let sent = self.chat.taken.as_ref().filter(|(_, sent)| sent.taken_by(&last));
         let sent = match sent {
-            Some((Some(by), _)) if crate::uplink::shows(by, &self.id, cx) => return,
+            Some((Some(by), _)) if crate::uplink::shows(by, &self.id, cx) => return false,
             Some((_, sent)) => sent.clone(),
-            None if self.remote.is_some() => return,
+            None if self.remote.is_some() => return false,
             None => Sent::new(untag(&whole(last.written(), self.task.as_deref())).trim()),
         };
         if sent.is_command() || !self.stands(&sent.typed()) {
-            return;
+            return false;
         }
         self.clear_prompt(std::slice::from_ref(&sent));
         self.chat.rewind(last);
         self.chat.unsent = Some("stopped unanswered, back in the input");
         self.take_back(vec![sent], cx);
+        true
     }
-}
-
-fn rows(typed: &str, columns: usize) -> usize {
-    let half = (columns / 2).max(8);
-    typed.lines().map(|line| line.len() / half + 2).sum()
 }
 
 fn holds(shown: &str, typed: &str, cut: bool) -> bool {
-    let long = typed.lines().count() > 2 || typed.chars().count() > 200 || !image_words(typed).is_empty();
-    let typed = squash(typed);
-    let (mut rest, mut left, mut tagged) = (shown, typed.as_str(), false);
-    loop {
-        let tag = TAGS.iter().filter_map(|tag| rest.find(tag)).min().filter(|_| long);
-        let piece = &rest[..tag.unwrap_or(rest.len())];
-        match left.find(piece) {
-            Some(at) if tagged || cut || tag.is_some() || at == 0 => left = &left[at + piece.len()..],
-            _ => return false,
-        }
-        let Some(tag) = tag else { break };
-        tagged = true;
-        rest = rest[tag..].split_once(']').map_or("", |(_, rest)| rest);
-    }
-    !shown.is_empty() && (tagged || cut || left.is_empty())
+    prompt::holds(shown, typed, cut, !image_words(typed).is_empty())
 }
 
 fn adds(shown: &str, typed: &str) -> bool {
@@ -179,15 +191,6 @@ mod tests {
         assert!(shown("[Pasted text #1 +39 lines]", &long));
         assert!(holds(&squash("row 30 row 31 row 32 row 33"), &long, true));
         assert!(!holds(&squash("row 30 row 31 row 99"), &long, true));
-    }
-
-    #[test]
-    fn erases_every_row_a_narrow_input_wraps_to() {
-        let line = "the north gate opens at nine and the young trees need water before that ".repeat(3);
-        let lines = ["the north gate opens at nine and the young trees need water before noon"; 3].join("\n");
-        for (typed, columns, needed) in [(&line, 42, 6), (&lines, 42, 8), (&line, 100, 3), (&lines, 100, 5)] {
-            assert!((needed..needed * 3).contains(&rows(typed.trim(), columns)), "{columns} {typed}");
-        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use nucli_core::prompt::squash;
 use nucli_core::quoted::unquote;
 use nucli_core::react::{self, Reaction};
 use nucli_core::working::{Working, tool_phrase};
@@ -184,10 +185,6 @@ fn shell_word(path: &std::path::Path) -> String {
 
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn squash(text: &str) -> String {
-    text.split_whitespace().collect()
 }
 
 fn said(text: &str) -> String {

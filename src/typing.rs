@@ -17,6 +17,7 @@ const ECHO: u64 = 5000;
 const AGAIN: u64 = 2000;
 const SILENT: u64 = 30000;
 const TRIES: usize = 3;
+const RETYPED: usize = 7;
 
 #[derive(Default)]
 pub struct Typing {
@@ -40,6 +41,7 @@ impl Typing {
 
 struct Paste {
     ok: bool,
+    answers: bool,
     at: u64,
     before: Option<String>,
 }
@@ -65,12 +67,14 @@ impl Session {
         dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.chat.mirror.take().is_some() {
+        let mirrored = self.chat.mirror.take().is_some();
+        if mirrored {
             self.terminal.write(&[5, 21]);
         }
         let answers = self.asked(&self.terminal.screen_lines()).is_some();
-        let free = answers || !self.typing.busy() && !self.holds_enter() && self.takes_text();
-        let paste = free.then(|| self.paste_message(images, text));
+        let empty = mirrored || self.draft().is_none();
+        let free = answers || !self.typing.busy() && !self.holds_enter() && self.takes_text() && empty;
+        let paste = free.then(|| Paste { answers, ..self.paste_message(images, text) });
         let (images, text) = (images.to_vec(), text.to_owned());
         let earlier = if answers { None } else { self.typing.last.take() };
         let turn = self.typing.turn();
@@ -78,7 +82,7 @@ impl Session {
             if let Some(earlier) = earlier {
                 earlier.await;
             }
-            deliver(&this, cx, paste, &images, &text, answers, dispatched).await;
+            deliver(&this, cx, paste, mirrored, &images, &text, dispatched).await;
             drop(turn);
             let _ = this.update(cx, |_, cx| cx.notify());
         });
@@ -97,7 +101,11 @@ impl Session {
         };
         let bytes: Vec<u8> = images.iter().flat_map(|image| keys::paste(image, mode)).chain(own).collect();
         let before = self.prompt();
-        Paste { at: now_ms(), ok: self.terminal.dispatch(&bytes), before }
+        Paste { at: now_ms(), ok: self.terminal.dispatch(&bytes), answers: false, before }
+    }
+
+    fn enter(&mut self) -> (bool, u64) {
+        (self.terminal.dispatch(b"\r"), now_ms())
     }
 
     pub fn heard_since(&self, at: u64) -> bool {
@@ -147,18 +155,25 @@ async fn deliver(
     this: &WeakEntity<Session>,
     cx: &mut AsyncApp,
     paste: Option<Paste>,
+    mirrored: bool,
     images: &[String],
     text: &str,
-    answers: bool,
     dispatched: impl FnOnce(bool, &mut Context<Session>) + 'static,
 ) -> Option<()> {
     let since = now_ms();
+    let mut aside = mirrored.then_some((since, None));
+    let typed = Sent::typed_as(images, text).typed();
     let paste = match paste {
         Some(paste) => paste,
         None => loop {
-            let free = this.update(cx, |session, _| {
+            let free = this.update(cx, |session, cx| {
                 let ready = session.takes_text() || now_ms().saturating_sub(since) >= SILENT;
-                (ready && !session.holds_enter()).then(|| session.paste_message(images, text))
+                if !ready || session.holds_enter() {
+                    return None;
+                }
+                let (at, _) = aside.get_or_insert_with(|| (now_ms(), session.set_aside(&typed, cx)));
+                let stale = now_ms().saturating_sub(*at) < AGAIN && session.draft().is_some();
+                (!stale).then(|| session.paste_message(images, text))
             });
             if let Some(paste) = free.ok()? {
                 break paste;
@@ -166,6 +181,7 @@ async fn deliver(
             cx.background_executor().timer(STEP).await;
         },
     };
+    let answers = paste.answers;
     loop {
         cx.background_executor().timer(STEP).await;
         if this.update(cx, |session, _| answers || session.may_enter(text, &paste)).ok()? {
@@ -173,10 +189,9 @@ async fn deliver(
         }
     }
     let ok = paste.ok;
-    let enter = |session: &mut Session| (session.terminal.dispatch(b"\r"), now_ms());
-    let (mut at, mut shown) = this
+    let (at, shown) = this
         .update(cx, |session, cx| {
-            let (entered, at) = enter(session);
+            let (entered, at) = session.enter();
             dispatched(ok && entered, cx);
             (at, session.prompt() != paste.before)
         })
@@ -184,18 +199,37 @@ async fn deliver(
     if answers {
         return None;
     }
-    let typed = Sent::typed_as(images, text).typed();
+    settle(this, cx, &typed, paste.at, at, shown).await;
+    let draft = aside.and_then(|(_, draft)| draft)?;
+    this.update(cx, |session, cx| session.put_back(draft, &typed, cx)).ok()?;
+    for _ in 0..RETYPED {
+        cx.background_executor().timer(STEP).await;
+        if this.update(cx, |session, _| session.draft().is_some()).ok()? {
+            break;
+        }
+    }
+    None
+}
+
+async fn settle(
+    this: &WeakEntity<Session>,
+    cx: &mut AsyncApp,
+    typed: &str,
+    since: u64,
+    mut at: u64,
+    mut shown: bool,
+) -> Option<()> {
     for tries in 1..=TRIES {
         let source = loop {
             cx.background_executor().timer(STEP).await;
-            match this.update(cx, |session, _| session.entered(&typed, at, shown)).ok()? {
+            match this.update(cx, |session, _| session.entered(typed, at, shown)).ok()? {
                 Entered::Gone => return None,
                 Entered::Wait => {}
                 Entered::Stands(source) => break source,
             }
         };
         shown = true;
-        let (own, since) = (typed.clone(), paste.at);
+        let own = typed.to_string();
         let taken = cx.background_executor().spawn(async move {
             source.is_some_and(|(path, format)| {
                 let mut own = Sent::typed_as(&[], &own);
@@ -207,7 +241,7 @@ async fn deliver(
         if taken.await || tries == TRIES {
             return None;
         }
-        at = this.update(cx, |session, _| session.stands(&typed).then(|| enter(session).1)).ok()??;
+        at = this.update(cx, |session, _| session.stands(typed).then(|| session.enter().1)).ok()??;
     }
     None
 }
