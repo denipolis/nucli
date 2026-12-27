@@ -164,7 +164,8 @@ pub fn quoted(report: &str, tab: &str) -> Option<String> {
 pub fn headlines(text: &str) -> impl Iterator<Item = &str> {
     let mut quoting = false;
     text.lines().filter(move |line| {
-        quoting = line.starts_with("[nucli]") && line.contains(MARK) || quoting && line.starts_with(QUOTE);
+        let marked = line.contains(MARK) || line.contains(crate::connections::talks::WORDS);
+        quoting = line.starts_with("[nucli]") && marked || quoting && line.starts_with(QUOTE);
         !(quoting && line.starts_with(QUOTE))
     })
 }

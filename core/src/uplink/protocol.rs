@@ -676,6 +676,10 @@ pub struct News {
     pub kept: Option<String>,
     pub asks: bool,
     pub handled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

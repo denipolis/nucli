@@ -1,11 +1,11 @@
-use gpui::App;
+use gpui::{App, AsyncApp, Entity};
 
-use super::{Answer, done, later, run};
+use super::{Answer, done, later, run, talk};
 use crate::connections::{self, End, Look, Reach};
 use crate::ideas::{self, Actor, Event, Idea};
 use crate::store;
 use crate::uplink::protocol::{Catalog, News, RemoteWorkspace, Request, Response};
-use crate::uplink::{self, nucleus::idea_in, wire::Key};
+use crate::uplink::{self, Uplink, nucleus::idea_in, wire::Key};
 
 pub const HELP: &str = "
 Connected workspaces (the user connects them in Settings › Nucleus):
@@ -16,6 +16,14 @@ Connected workspaces (the user connects them in Settings › Nucleus):
                                           with hyphens, or <computer>/<workspace> when two have the same name
   nucli new -w <workspace> [--direct] ... while a Nucleus runs there, it starts the agents itself: --direct
                                           starts one anyway, for when the user wants you to do it
+  nucli talk <workspace> [--on <talk>] <message>
+                                          ask the Nucleus there, up to three times until your user writes
+                                          again; its answer comes by itself as a [nucli] line; --on goes
+                                          on in the same talk (- reads the message from stdin)
+  nucli reply <talk> [--later] [--idea <idea>] <answer>
+                                          answer a talk that the other Nucleus opened; --later says that
+                                          an agent or an open question comes first, on an idea made in
+                                          this turn or on <idea>: Nucli sends the result when it is done
   nucli note <name> --workspace <workspace>
                                           show a live card beside the chat: the agents there and what
                                           waits for the user
@@ -24,7 +32,7 @@ computer of the workspace. An agent you start or message there reports to you, a
 ";
 
 const PREFIX: &str = "guest:";
-const LED: &str = "A Nucleus runs there and starts the agents itself. When the user wants you to start this one, run it again with --direct.";
+const LED: &str = "A Nucleus runs there and starts the agents itself: ask it with `nucli talk`. When the user wants you to start this one, run it again with --direct.";
 
 pub struct Guest {
     pub workspace: String,
@@ -109,7 +117,12 @@ pub fn answer(workspace: &str, computer: Option<&str>, from: &str, args: &[Strin
     }
     let mut args = args.to_vec();
     match args.first().map(String::as_str) {
-        None | Some("workspaces" | "launch") => {
+        Some("talk") => {
+            let [_, id, text] = args.as_slice() else { return done(Err("This is not a talk.".into())) };
+            let from = End { computer: computer.map(String::from), id: from.into() };
+            return done(connections::talks::asked(workspace, from, id, text, cx));
+        }
+        None | Some("workspaces" | "launch" | "reply") => {
             return done(Err("This command is only for your own workspace.".into()));
         }
         Some("new") => {
@@ -128,9 +141,11 @@ fn aimed(text: &str, place: &str) -> String {
     let parts: Vec<String> = text
         .split('`')
         .enumerate()
-        .map(|(at, part)| match at % 2 == 1 && part.starts_with("nucli ") && !part.contains(" -w ") {
-            true => format!("{part} -w {place}"),
-            false => part.into(),
+        .map(|(at, part)| {
+            match at % 2 == 1 && part.starts_with("nucli ") && part != "nucli talk" && !part.contains(" -w ") {
+                true => format!("{part} -w {place}"),
+                false => part.into(),
+            }
         })
         .collect();
     parts.join("`")
@@ -149,8 +164,18 @@ pub fn route(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
     if all.is_empty() {
         return None;
     }
-    let Some((words, wanted)) = split(args) else {
-        return (args.first()? == "workspaces").then(|| done(Ok(connections::listing(&workspace, cx))));
+    let aim = split(args);
+    let words = aim.as_ref().map_or(args, |(words, _)| words);
+    if let Some(reason) = talk::refusal(&workspace, caller, words, aim.is_some(), cx) {
+        return Some(done(Err(reason)));
+    }
+    let Some((words, wanted)) = aim else {
+        return match args.first()?.as_str() {
+            "workspaces" => Some(done(Ok(connections::listing(&workspace, cx)))),
+            "talk" => Some(talk::talk(&workspace, all, &args[1..], cx)),
+            "reply" => Some(done(talk::reply(&workspace, &args[1..], cx))),
+            _ => None,
+        };
     };
     let reach = match wanted.ok_or("-w needs a workspace: run `nucli workspaces`.".to_string()) {
         Ok(wanted) => connections::pick(all, &wanted),
@@ -164,7 +189,10 @@ pub fn route(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
     let told = !reads(&words);
     let answer = match reach.end.key() {
         None => self::answer(&reach.end.id, None, &workspace, &words, cx),
-        Some(key) => ask(key, reach, workspace, words, cx),
+        Some(key) => match reachable(key, &reach, &workspace, &words, cx) {
+            Ok(uplink) => later(async move |cx| command(uplink, key, &reach, workspace, words, cx).await, cx),
+            Err(answer) => answer,
+        },
     };
     Some(Box::new(move || match answer() {
         Ok(text) if told => Ok(format!("{full}:\n{}", aimed(&text, &full))),
@@ -173,45 +201,52 @@ pub fn route(caller: &str, args: &[String], cx: &mut App) -> Option<Answer> {
     }))
 }
 
-fn ask(key: Key, reach: Reach, from: String, args: Vec<String>, cx: &mut App) -> Answer {
-    let device = reach.device.clone();
-    let Some(uplink) = uplink::uplink(cx) else { return done(Err("Uplink is off.".into())) };
+pub fn reachable(key: Key, reach: &Reach, from: &str, args: &[String], cx: &mut App) -> Result<Entity<Uplink>, Answer> {
+    let refused = |reason: String| Err(done(Err(reason)));
+    let device = &reach.device;
+    let Some(uplink) = uplink::uplink(cx) else { return refused("Uplink is off.".into()) };
     let Some((catalog, since)) = uplink.read(cx).known(&key) else {
-        return done(Err(format!("{device} is offline, and nothing is known yet since Nucli started.")));
+        return refused(format!("{device} is offline, and nothing is known yet since Nucli started."));
     };
     let Some(there) = connections::there(catalog, &reach.end.id) else {
-        return done(Err(format!("{device} does not share it any more.")));
+        return refused(format!("{device} does not share it any more."));
     };
     if let Some(at) = since {
-        let answer = saved(&args, catalog, there, connections::look(&reach.end, cx).as_ref(), &key);
+        let answer = saved(args, catalog, there, connections::look(&reach.end, cx).as_ref(), &key);
         if answer.is_none() {
-            uplink.update(cx, |uplink, _| uplink.missed.insert((from, key)));
+            uplink.update(cx, |uplink, _| uplink.missed.insert((from.into(), key)));
         }
         let at = connections::since(at);
-        return done(match answer {
+        return Err(done(match answer {
             Some(text) => text.map(|text| format!("({device} is offline since {at}, this is from then)\n{text}")),
             None => Err(format!(
                 "{device} is offline since {at}, so nothing was done. Only tabs, projects, idea tree, idea list and idea show answer from what was known then. A [nucli] line tells you when it is back."
             )),
-        });
+        }));
     }
-    if !catalog.control && !reads(&args) {
-        return done(Err(format!(
+    if !catalog.control && !reads(args) {
+        return refused(format!(
             "{device} lets this computer only watch, so only reading works there. The user can allow control there in Settings › Uplink."
-        )));
+        ));
     }
-    later(
-        async move |cx| {
-            let request = Request::Command { workspace: reach.end.id, from, args };
-            let answered = cx.update(|cx| uplink.update(cx, |uplink, _| uplink.ask(key, request)));
-            match answered.await {
-                Ok(Response::Answer { value }) => Ok(value.as_str().unwrap_or_default().to_string()),
-                Ok(Response::Failed { reason }) => Err(reason),
-                _ => Err(format!("{device} did not answer.")),
-            }
-        },
-        cx,
-    )
+    Ok(uplink)
+}
+
+pub async fn command(
+    uplink: Entity<Uplink>,
+    key: Key,
+    reach: &Reach,
+    from: String,
+    args: Vec<String>,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    let request = Request::Command { workspace: reach.end.id.clone(), from, args };
+    let answered = cx.update(|cx| uplink.update(cx, |uplink, _| uplink.ask(key, request)));
+    match answered.await {
+        Ok(Response::Answer { value }) => Ok(value.as_str().unwrap_or_default().to_string()),
+        Ok(Response::Failed { reason }) => Err(reason),
+        _ => Err(format!("{} did not answer.", reach.device)),
+    }
 }
 
 fn saved(
@@ -297,6 +332,16 @@ mod tests {
             assert!(!reads(&words(text)), "{text}");
         }
         assert!(!reads(&[]));
+    }
+
+    #[test]
+    fn the_command_line_lets_every_command_of_the_help_through() {
+        let named: Vec<&str> =
+            HELP.lines().filter_map(|line| line.strip_prefix("  nucli ")?.split(' ').next()).collect();
+        assert!(named.contains(&"talk") && named.contains(&"reply"));
+        for command in named.into_iter().filter(|command| !command.starts_with('<')) {
+            assert!(crate::cli::COMMANDS.contains(&command), "{command}");
+        }
     }
 
     #[test]

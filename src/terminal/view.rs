@@ -310,6 +310,7 @@ impl Session {
         self.view.cursor_hidden = false;
         self.view.viewport.follow_cursor();
         self.typed = Some(std::time::Instant::now());
+        self.wrote |= bytes.contains(&b'\r');
         self.terminal.claim();
         self.terminal.write(bytes);
         cx.notify();

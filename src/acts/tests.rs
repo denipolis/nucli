@@ -303,6 +303,7 @@ pub(crate) fn read_out(report: &Act) -> String {
     let word = |piece| match piece {
         Piece::Words(words) => words,
         Piece::Name(Subject::Idea(id, title)) => title.unwrap_or(id),
+        Piece::Name(Subject::Named(name)) => name,
         Piece::Name(_) => report.title.clone().unwrap_or_default(),
     };
     pieces.into_iter().map(word).collect()
@@ -338,4 +339,28 @@ fn names_the_workspace_of_work_done_elsewhere() {
         "Disconnected from Shed on mill"
     );
     assert_eq!(row("[nucli] mill is online again. What was refused did not happen."), "mill is online again");
+}
+
+#[test]
+fn a_talk_names_the_other_workspace() {
+    let said = |command: &str, output: &str| told(&read(command, output));
+    assert_eq!(said("nucli talk shed 'Is it dry?'", ""), "Asked shed");
+    assert_eq!(
+        said("nucli talk shed --on a1 'Is it dry?'", "Asked Shed on mill in talk a1. The"),
+        "Asked Shed on mill"
+    );
+    assert_eq!(said("nucli reply a1 'Dry.'", "Answered Shed on mill in talk a1. Nothing"), "Answered Shed on mill");
+    let later =
+        said("nucli reply a1 --later 'An agent looks.'", "Told Shed on mill in talk a1 that it takes a while. Nucli");
+    assert_eq!(later, "Told Shed on mill that it takes a while");
+    let text = |command: &str| read(command, "").remove(0).text;
+    assert_eq!(text("nucli talk shed --on a1 'Is it dry?'").as_deref(), Some("Is it dry?"));
+    assert_eq!(text("nucli reply a1 --idea beds 'Dry.'").as_deref(), Some("Dry."));
+    assert_eq!(
+        told(&[report("[nucli] talk a1 from Shed on mill still waits for your answer: `nucli reply a1`.")]),
+        "Shed on mill still waits for an answer"
+    );
+    let refused = "Not done: landing a branch waits for your user, because the Nucleus of Shed on mill started this turn. Ask them.";
+    let why = names().why(&reason(refused).unwrap(), None);
+    assert_eq!(why, "landing a branch waits for your user, because the Nucleus of Shed on mill started this turn");
 }

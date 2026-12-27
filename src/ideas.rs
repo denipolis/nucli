@@ -47,6 +47,8 @@ pub struct Idea {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fork: Option<crate::idea_fork::Fork>,
     #[serde(skip)]
     pub check: Option<Check>,
@@ -194,6 +196,10 @@ pub fn family<'a>(ideas: &'a [Idea], root: &'a Idea) -> Vec<&'a Idea> {
         index += 1;
     }
     found
+}
+
+pub fn stands(ideas: &[Idea], idea: &Idea) -> bool {
+    family(ideas, idea).into_iter().any(|idea| idea.status.open() || idea.checking() || !idea.pending().is_empty())
 }
 
 pub fn ancestors<'a>(ideas: &'a [Idea], idea: &'a Idea) -> impl Iterator<Item = &'a Idea> {

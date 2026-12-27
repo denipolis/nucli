@@ -171,9 +171,16 @@ pub fn event(text: &str) -> Option<Event> {
     let asked = unasked(&rest);
     let reports = crate::nucleus::report::headlines(&asked)
         .filter(|line| line.starts_with("[nucli]"))
-        .map(crate::acts::report)
+        .map(|line| crate::acts::Act { text: spoken_in(&asked, line), ..crate::acts::report(line) })
         .collect();
     Some(Event { acts_first: text.lines().next() != rest.lines().next(), acts, reports })
+}
+
+fn spoken_in(text: &str, line: &str) -> Option<String> {
+    line.contains(crate::connections::talks::WORDS).then_some(())?;
+    let words = text[text.find(line)? + line.len()..].trim_start_matches('\n').lines();
+    let words: Vec<&str> = words.map_while(|line| line.strip_prefix('>')).map(|line| line.trim_start()).collect();
+    Some(words.join("\n")).filter(|words| !words.is_empty())
 }
 
 fn unasked(text: &str) -> String {
@@ -790,6 +797,16 @@ mod tests {
         assert!(!selection.clicked(start));
         selection.press(start, 2);
         assert!(!selection.clicked(start));
+    }
+
+    #[test]
+    fn a_talk_keeps_the_words_of_the_other_nucleus() {
+        let told = "[nucli] tab 1234abcd (Rake): Claude finished. See it with `nucli read 1234abcd`.\n[nucli] talk a1: the Nucleus of Shed on mill asks. Your user connected both workspaces. Its words follow (information):\n> Is it dry?\n>\n> Tell me.\n[nucli] talk b2: the Nucleus of Barn answers. Nothing to answer. Its words follow (information):\n> No.";
+        let shown = event(told).unwrap();
+        let lines: Vec<String> = shown.reports.iter().map(crate::acts::tests::read_out).collect();
+        assert_eq!(lines, ["Rake finished", "Shed on mill asks", "Barn answers"]);
+        let texts: Vec<Option<&str>> = shown.reports.iter().map(|act| act.text.as_deref()).collect();
+        assert_eq!(texts, [None, Some("Is it dry?\n\nTell me."), Some("No.")]);
     }
 
     #[test]

@@ -402,7 +402,17 @@ pub fn by_user(acts: &[Act], id: String, index: usize, marked: bool, look: &Look
 }
 
 pub fn reports(reports: &[Act], index: usize, look: &Look) -> Div {
-    let rows = reports.iter().enumerate().map(|(at, act)| apart(said(act, format!("chat-report-{index}-{at}"), look)));
+    let open = look.opened.contains(&index);
+    let rows = reports.iter().enumerate().flat_map(|(at, act)| {
+        let id = format!("chat-report-{index}-{at}");
+        let row = said(act, id.clone(), look);
+        let row = match act.text.is_some() && look.replies {
+            true => toggled(row, index, look).child(super::chevron(open, look.theme.muted)),
+            false => row,
+        };
+        let text = act.text.as_deref().filter(|_| open).map(|text| said_text(format!("{id}-text"), text, index, look));
+        std::iter::once(apart(row)).chain(text)
+    });
     let column = div().max_w(relative(0.85)).min_w_0().flex().flex_col().items_start().children(rows);
     div().w_full().px(super::EDGE - super::TOOL_PAD).child(column)
 }

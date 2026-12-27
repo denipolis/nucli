@@ -403,6 +403,9 @@ impl Store {
     }
 
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
+        if prompt.is_some() {
+            self.user_wrote(workspace, cx);
+        }
         let profile = self.nucleus_profile(workspace, cx);
         if fresh || profile.is_some() || prompt.as_deref().is_some_and(conversation::resets) {
             self.replace_nucleus(workspace, profile, fresh, prompt, cx);
@@ -567,7 +570,7 @@ impl Store {
             kept: owed.as_ref().and_then(|owed| owed.kept.clone()),
             report: owed.map(report::Owed::report),
             asks,
-            handled: false,
+            ..Default::default()
         };
         let (supervised, guest) = (session.supervised, session.guest.clone());
         if waiting && !session.asks_trust() {
@@ -718,6 +721,7 @@ impl Store {
                 self.forward_replies(&id, cx);
             }
             let Some(typed) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
+            self.talks_typed(&id, &typed, cx);
             self.snapshot(false, cx).write();
             self.handoffs_sent(&id, &typed.join("\n"), cx);
             for line in

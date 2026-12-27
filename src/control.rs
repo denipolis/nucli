@@ -11,6 +11,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentProfile, CacheTime};
+use crate::connections::talks;
 use crate::messages::{self, Message, Role, plain};
 use crate::note_text::Edit;
 use crate::persist::{Note, Side, Worktree};
@@ -23,6 +24,7 @@ use crate::{paths, settings};
 
 mod guest;
 mod ideas;
+mod talk;
 
 pub use guest::{answer as guest, guest_of, reads as guest_reads, route};
 
@@ -163,6 +165,11 @@ fn serve(stream: TcpStream, credentials: &Credentials, calls: futures::channel::
     if let Ok(json) = serde_json::to_string(&reply) {
         let _ = writeln!(writer, "{json}");
     }
+}
+
+#[cfg(test)]
+pub fn as_nucleus(caller: &str, args: &[String], cx: &mut App) -> Result<String, String> {
+    run(Some(caller), &args[0], &args[1..], cx)()
 }
 
 fn seen(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) {
@@ -869,6 +876,11 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     });
     let guest = caller.and_then(guest::parse).map(|guest| guest.from);
     let supervised = is_nucleus(caller, cx) && guest.is_none();
+    let own = text;
+    let text = match talk::held(caller, cx).filter(|_| checks_delivery(&own)) {
+        Some(_) => format!("{own}\n\n[nucli]{}", talks::GUARD),
+        None => own.clone(),
+    };
     let noted = transcript.is_some() && checks_delivery(&text);
     entity.update(cx, |session, cx| {
         session.supervised |= supervised;
@@ -880,7 +892,7 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     });
     let typing = entity.read(cx).typing.watch();
     let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));
-    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &text, cx));
+    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &own, cx));
     Ok(Box::new(move || {
         if !checks_delivery(&text) {
             return Ok(format!(
@@ -1199,7 +1211,8 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
     let launched_by = caller.map(String::from);
     let guest = caller.and_then(guest::parse).map(|guest| guest.from);
     let rules = guest.as_ref().and_then(|_| guest::rules(&settings::of(cx, &workspace).nucleus.prompt));
-    let rules = rules.unwrap_or_default();
+    let held = talk::held(caller, cx);
+    let rules = rules.unwrap_or_else(|| if held.is_some() { talks::GUARD.into() } else { String::new() });
     let id = uuid::Uuid::new_v4().to_string();
     let name = crate::worktree::slug(title.as_deref().unwrap_or_default());
     let tracked = match &idea {
@@ -1286,6 +1299,9 @@ fn new(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, St
         };
         if let Some((guest, task)) = guest.zip(task.as_ref()) {
             guest::sign(&workspace, &guest, task, cx);
+        }
+        if let Some((talk, task)) = held.filter(|talk| talk.open).zip(task.as_ref()) {
+            let _ = talks::attach(&workspace, task, &talk, cx);
         }
         let place = store
             .read(cx)

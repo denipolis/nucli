@@ -526,6 +526,149 @@ fn a_guest_works_within_the_rules_of_the_other_workspace(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_talk_waits_for_its_answer_and_ends_after_three_rounds(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.connect(&home, true, cx);
+    pair.receive(wish(&home, true), cx);
+    pair.told(cx);
+    let garden = connections::End { computer: Some(wire::encode_key(&pair.key)), id: "garden".into() };
+    let hears = |pair: &Pair, id: &str, later: bool, cx: &mut TestAppContext| {
+        let news = protocol::News { talk: Some(id.into()), later, report: Some("Dry.".into()), ..Default::default() };
+        let (letter, from, home) = (uuid::Uuid::new_v4().to_string(), garden.clone(), home.clone());
+        pair.uplink.update(cx, |uplink, cx| uplink.hear(letter, home, from, news, cx));
+        cx.run_until_parked();
+        pair.told(cx)
+    };
+
+    assert!(pair.run("talk garden how is the soil", cx).unwrap().unwrap().starts_with("Asked Garden on "));
+    let Ok(Heard::Asked(Request::Command { args, .. })) = pair.heard.try_recv() else { panic!() };
+    let [command, id, text] = args.as_slice() else { panic!("{args:?}") };
+    assert_eq!((command.as_str(), text.as_str()), ("talk", "how is the soil"));
+    assert!(pair.run("talk garden and now", cx).unwrap().unwrap_err().contains("waits for its answer"));
+
+    assert!(hears(&pair, "other", false, cx).is_empty());
+    let works = hears(&pair, id, true, cx);
+    assert!(works.len() == 1 && works[0].contains("works on it"), "{works:?}");
+    assert!(pair.run("talk garden and now", cx).unwrap().unwrap_err().contains(&format!("--on {id}")));
+    assert!(hears(&pair, id, false, cx)[0].contains("> Dry."));
+    assert!(hears(&pair, id, false, cx).is_empty());
+
+    for _ in 0..2 {
+        assert!(pair.run(&format!("talk garden --on {id} sure"), cx).unwrap().is_ok());
+        assert_eq!(hears(&pair, id, false, cx).len(), 1);
+    }
+    for words in [format!("talk garden --on {id} sure"), "talk garden another".into()] {
+        assert!(pair.run(&words, cx).unwrap().unwrap_err().contains("3 times"), "{words}");
+    }
+    pair.nucleus.update(cx, |session, _| session.wrote = true);
+    assert!(pair.run("talk garden another", cx).unwrap().is_ok());
+}
+
+#[gpui::test]
+fn a_turn_started_by_another_workspace_waits_for_the_user_with_what_matters(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    pair.connect(&home, true, cx);
+    pair.receive(wish(&home, true), cx);
+    pair.told(cx);
+    let computer = wire::encode_key(&pair.key);
+    let asks = |id: &str, text: &str, cx: &mut TestAppContext| {
+        let words = ["talk", id, text].map(String::from);
+        cx.update(|cx| crate::control::guest(&home, Some(&computer), "garden", &words, cx)())
+    };
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    let refuses = |pair: &mut Pair, words: &str, cx: &mut TestAppContext| matches!(pair.run(words, cx), Some(Err(error)) if error.contains("Garden on ") && error.contains("Not done"));
+    let types = |pair: &Pair, cx: &mut TestAppContext| {
+        let lines = pair.told(cx);
+        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.talks_typed(&nucleus, &lines, cx)));
+        lines
+    };
+    let arrives = |pair: &mut Pair, cx: &mut TestAppContext| {
+        wait("letter", || {
+            pair.pump(cx);
+            pair.heard.try_iter().find_map(|heard| match heard {
+                Heard::Asked(Request::News { news, .. }) => Some(news),
+                _ => None,
+            })
+        })
+    };
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..2 {
+            cx.update(|cx| connections::talks::settle(Duration::ZERO, cx));
+        }
+    };
+
+    pair.nucleus.update(cx, |session, _| session.exit = Some(None));
+    assert!(asks("a1", "Land it", cx).unwrap_err().contains("No Nucleus runs there"));
+    pair.nucleus.update(cx, |session, _| session.exit = None);
+    assert!(asks("a 1", "Land it", cx).is_err());
+    assert!(asks("a1", "Land it", cx).is_ok());
+    let held =
+        ["land ab", "open /work", "keys ab y", "idea answer a b c", "idea remove a", "talk garden hi", "new -w garden"];
+    assert!(!refuses(&mut pair, held[0], cx));
+    assert!(types(&pair, cx)[0].ends_with("\n> Land it"));
+    for words in held {
+        assert!(refuses(&mut pair, words, cx), "{words}");
+    }
+    for words in ["tabs", "idea add beds Beds", "review Done", "send ab go"] {
+        assert_eq!(pair.run(words, cx), None, "{words}");
+    }
+
+    settle(cx);
+    assert!(types(&pair, cx)[0].contains("still waits for your answer"));
+    settle(cx);
+    assert!(pair.told(cx).is_empty());
+
+    assert!(pair.run("reply a1 --later soon", cx).unwrap().unwrap_err().contains("Nobody works on it"));
+    cx.update(|cx| {
+        let words = ["idea", "add", "beds", "Beds"].map(String::from);
+        crate::control::as_nucleus(&nucleus, &words, cx).unwrap();
+    });
+    let step = |idea: &mut crate::ideas::Idea| {
+        let event =
+            crate::ideas::Event::Blocker { id: "seeds".into(), text: "No seeds".into(), summary: String::new() };
+        idea.log.push(crate::ideas::Entry { at: 9, time: 9, by: crate::ideas::Actor::Nucleus, event });
+    };
+    let beds = |change: &dyn Fn(&mut crate::ideas::Idea), cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            crate::ideas::change(&home, cx, |nucleus| {
+                let idea = nucleus.ideas.iter_mut().find(|idea| idea.id == "beds").unwrap();
+                assert_eq!(idea.talk.as_deref(), Some("a1"));
+                change(idea);
+                Ok(())
+            })
+            .unwrap()
+        })
+    };
+    beds(&step, cx);
+    let told = pair.run("reply a1 it grows", cx).unwrap().unwrap();
+    assert!(told.contains("did not count as the last word"), "{told}");
+    let sent = arrives(&mut pair, cx);
+    assert!(sent.later && sent.report.as_deref() == Some("it grows"), "{sent:?}");
+    settle(cx);
+    assert!(pair.told(cx).is_empty());
+
+    beds(&|idea| crate::ideas::set_status(idea, crate::ideas::Status::Done), cx);
+    settle(cx);
+    let sent = arrives(&mut pair, cx);
+    assert!(sent.handled && !sent.later, "{sent:?}");
+    assert!(pair.run("reply a1 done", cx).unwrap().unwrap_err().contains("is answered"));
+
+    assert!(refuses(&mut pair, "land ab", cx));
+    pair.nucleus.update(cx, |session, _| session.wrote = true);
+    assert_eq!(pair.run("land ab", cx), None);
+
+    assert!(asks("a1", "Sure?", cx).is_ok());
+    assert!(types(&pair, cx)[0].contains("asks again"));
+    assert!(pair.run("reply a1 yes", cx).unwrap().is_ok());
+    assert!(refuses(&mut pair, "land ab", cx));
+    let answered = "[nucli] idea beds: the user answered question land: Yes".to_string();
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.talks_typed(&nucleus, &[answered], cx)));
+    assert_eq!(pair.run("land ab", cx), None);
+}
+
+#[gpui::test]
 fn a_paired_computer_reads_only_what_is_connected_and_shared(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);

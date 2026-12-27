@@ -501,6 +501,9 @@ fn add(
         }
         ideas::assign(&mut nucleus.ideas, fresh, by)
     })?;
+    if let Some(talk) = super::talk::held(caller, cx).filter(|talk| talk.open) {
+        crate::connections::talks::attach(&workspace, &id, &talk, cx)?;
+    }
     if let Some(tab) = tab {
         tell_assigned(&id, &tab, cx);
     }
@@ -525,12 +528,6 @@ pub(super) fn assigned_line(idea: &str, read: bool) -> String {
     format!(
         "[nucli] idea {idea} is assigned to you. {result} A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
     )
-}
-
-fn stands(ideas: &[Idea], idea: &Idea) -> bool {
-    ideas::family(ideas, idea)
-        .into_iter()
-        .any(|idea| idea.status.open() || idea.checking() || !idea.pending().is_empty())
 }
 
 fn left_out(count: usize) -> Option<String> {
@@ -565,7 +562,7 @@ fn branch(
     all: bool,
     status: &dyn Fn(&str) -> String,
 ) -> Vec<String> {
-    if !all && !stands(ideas, idea) {
+    if !all && !ideas::stands(ideas, idea) {
         return Vec::new();
     }
     let mut lines = Vec::new();
@@ -614,7 +611,7 @@ fn list(groups: &[&[Idea]], actor: &Actor, all: bool) -> Result<String, String> 
     }
     let ideas: Vec<Summary> = groups
         .iter()
-        .flat_map(|ideas| ideas.iter().filter(move |idea| all || stands(ideas, idea)))
+        .flat_map(|ideas| ideas.iter().filter(move |idea| all || ideas::stands(ideas, idea)))
         .filter(|idea| idea.visible_to(actor))
         .map(|idea| Summary {
             id: &idea.id,
@@ -790,7 +787,8 @@ mod move_tests {
             idea("dropped", PLAN, Status::Dropped),
         ];
         ideas[3].check = Some(crate::persist::Check::Pending);
-        let shown: Vec<&str> = ideas.iter().filter(|idea| stands(&ideas, idea)).map(|idea| idea.id.as_str()).collect();
+        let shown: Vec<&str> =
+            ideas.iter().filter(|idea| ideas::stands(&ideas, idea)).map(|idea| idea.id.as_str()).collect();
         assert_eq!(shown, ["half", "step", "ticked"]);
         assert_eq!(left_out(0), None);
         assert!(left_out(1).unwrap().starts_with("1 finished idea is left out"));

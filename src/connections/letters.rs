@@ -63,14 +63,23 @@ impl Store {
         }
         if to.computer.is_none() {
             let name = self.workspace(workspace).map(|state| state.name.clone()).unwrap_or_default();
-            let place = super::full(&super::this_computer(cx), &name);
-            self.tell_nucleus(&to.id, line(news, Some(&place)), cx);
+            let end = End { computer: None, id: workspace.into() };
+            let reach = super::Reach { end, name, device: super::this_computer(cx) };
+            self.take_news(&to.id, &reach, news, cx);
             return;
         }
         let id = uuid::Uuid::new_v4().to_string();
         self.letters.push(Letter { id, workspace: workspace.into(), to: to.clone(), news, under_way: false });
         self.schedule_save(cx);
         cx.defer(post);
+    }
+
+    fn take_news(&mut self, workspace: &str, reach: &super::Reach, news: News, cx: &mut Context<Self>) {
+        if let Some(id) = &news.talk {
+            self.hear_talk(workspace, reach, id, &news, cx);
+        } else if ["tab ", "review ", "new agent"].iter().any(|start| news.subject.starts_with(start)) {
+            self.tell_nucleus(workspace, line(news, Some(&reach.full())), cx);
+        }
     }
 
     pub fn guest_name(&self, guest: &End) -> String {
@@ -126,9 +135,8 @@ impl Uplink {
             self.heard.pop_front();
         }
         cx.defer(move |cx| {
-            let Some(place) = super::reach_of(from, cx).map(|reach| reach.full()) else { return };
-            let store = store::store(cx);
-            store.update(cx, |store, cx| store.tell_nucleus(&workspace, line(news, Some(&place)), cx));
+            let Some(reach) = super::reach_of(from, cx) else { return };
+            store::store(cx).update(cx, |store, cx| store.take_news(&workspace, &reach, news, cx));
         });
     }
 

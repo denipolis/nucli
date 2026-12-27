@@ -6,10 +6,12 @@ use crate::control::{Reply, Request};
 
 const NOT_RUNNING: &str = "Nucli is not running. Run nucli in a Nucli tab, or start Nucli first.";
 
-pub(crate) const COMMANDS: [&str; 19] = [
+pub(crate) const COMMANDS: [&str; 21] = [
     "help",
     "tabs",
     "workspaces",
+    "talk",
+    "reply",
     "projects",
     "agents",
     "new",
@@ -176,7 +178,7 @@ fn reads_stdin(args: &[String]) -> bool {
     }
     let words: Vec<_> = before.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["send", _, ..] => true,
+        ["send" | "talk" | "reply", _, ..] => true,
         ["idea", "add", _] => true,
         ["idea", "add", _, _, flags @ ..] => {
             matches!(flags.chunks(2).last(), Some(["--text"]))

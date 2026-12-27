@@ -1032,6 +1032,7 @@ impl Uplink {
             let typing = typing(data);
             if typing {
                 session.typed = Some(Instant::now());
+                session.wrote |= data.contains(&b'\r');
                 session.terminal.claim_for(key);
             }
             session.terminal.write_remote(data, typing);

@@ -2210,6 +2210,7 @@ impl Session {
             sent.after = Some(self.chat.messages.len());
         }
         self.typed = Some(std::time::Instant::now());
+        self.wrote = true;
         if let Some(codex) = &sent.codex {
             let dispatch = codex.dispatch.clone();
             let images: Vec<String> = sent.images.iter().map(|path| shell_word(path)).collect();

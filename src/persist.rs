@@ -367,6 +367,8 @@ pub struct StateFile {
     pub connections: Vec<crate::connections::Connection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub letters: Vec<crate::connections::letters::Letter>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub talks: Vec<crate::connections::talks::Talk>,
 }
 
 impl SavedTab {
