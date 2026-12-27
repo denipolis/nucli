@@ -436,7 +436,7 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             }));
             items.push(Item::Separator);
         }
-        items.push(menu::copy("Copy Path", root.join(path).to_string_lossy().into_owned()));
+        items.push(menu::copy("Copy Path", crate::paths::text(&root.join(path))));
         items.push(menu::copy("Copy Relative Path", path.to_string()));
     }
     items

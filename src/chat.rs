@@ -1156,7 +1156,7 @@ impl Session {
 
     fn attach_project_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match self.remote {
-            Some(_) => self.mention(&shell_word(&path), window, cx),
+            Some(_) => self.mention(&shell_word(std::path::Path::new(&crate::paths::text(&path))), window, cx),
             None => self.attach(vec![path], cx),
         }
     }

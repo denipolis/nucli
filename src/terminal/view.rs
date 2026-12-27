@@ -726,6 +726,10 @@ impl Session {
         self.type_paths(paths.paths(), cx);
     }
 
+    pub(crate) fn type_project_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.paste_text(&format!("{} ", crate::agents::quote(&crate::paths::text(path))), cx);
+    }
+
     fn type_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
         if self.remote.is_some() {
             let (session, paths) = (cx.entity(), paths.to_vec());
@@ -806,11 +810,11 @@ impl Session {
             .on_scroll(cx.listener(Self::scroll_wheel))
             .on_drop(cx.listener(Self::drop_paths))
             .on_drop(cx.listener(|session, drag: &crate::file_ops::DraggedPath, _, cx| {
-                session.type_paths(std::slice::from_ref(&drag.path), cx)
+                session.type_project_file(&drag.path, cx)
             }))
             .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
                 let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-                session.type_paths(&[path], cx)
+                session.type_project_file(&path, cx)
             }))
             .child(TerminalElement { session: cx.entity(), focused })
     }

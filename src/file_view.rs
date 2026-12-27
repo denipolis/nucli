@@ -1116,7 +1116,7 @@ pub fn open_with_menu(view: &WorkspaceView, file: PathBuf, cx: &App) -> Vec<Item
 }
 
 pub fn copy_paths(full: &Path, relative: &str) -> Vec<Item> {
-    vec![menu::copy("Copy Path", full.to_string_lossy()), menu::copy("Copy Relative Path", relative)]
+    vec![menu::copy("Copy Path", crate::paths::text(full)), menu::copy("Copy Relative Path", relative)]
 }
 
 pub fn path_menu(full: &Path, relative: &str) -> Vec<Item> {

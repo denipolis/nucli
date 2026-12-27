@@ -81,6 +81,15 @@ pub fn display(path: &Path) -> String {
     }
 }
 
+pub fn text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { slashes(&text) } else { text.into_owned() }
+}
+
+fn slashes(text: &str) -> String {
+    if text.starts_with('/') { text.replace('\\', "/") } else { text.to_string() }
+}
+
 pub fn expand(path: &str) -> PathBuf {
     let home = home();
     let home = home.to_string_lossy();
@@ -113,6 +122,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn a_path_of_a_unix_computer_keeps_its_slashes_on_windows() {
+        assert_eq!(slashes("/home/sam/web\\src/main.rs"), "/home/sam/web/src/main.rs");
+        assert_eq!(slashes("C:\\web\\main.rs"), "C:\\web\\main.rs");
+    }
 
     #[test]
     fn keeps_who_may_read_a_file() {

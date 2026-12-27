@@ -457,7 +457,7 @@ fn change_menu(
     }
     items.push(Item::Separator);
     if panel.read(cx).backend.is_remote() {
-        items.push(menu::copy("Copy Path", full.to_string_lossy().into_owned()));
+        items.push(menu::copy("Copy Path", crate::paths::text(&full)));
         items.push(menu::copy("Copy Relative Path", change.path.clone()));
     } else if deleted {
         items.extend(crate::file_view::path_menu(&full, &change.path));

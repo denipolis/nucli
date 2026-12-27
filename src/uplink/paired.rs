@@ -752,3 +752,13 @@ fn enter_waits_while_the_other_computer_is_away(cx: &mut TestAppContext) {
     assert_eq!(typed("enter"), "\r");
     assert!(typed("next text").contains("Then rest"));
 }
+
+#[gpui::test]
+fn a_file_of_the_other_computer_goes_into_its_terminal_by_path(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+    let plan = PathBuf::from("/home/sam/garden/my plan.md");
+    pair.nucleus.update(cx, |session, cx| session.type_project_file(&plan, cx));
+    assert_eq!(pair.hear(cx), [Heard::Typed("nucleus".into(), "'/home/sam/garden/my plan.md' ".into())]);
+}
