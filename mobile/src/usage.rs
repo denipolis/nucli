@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -11,12 +11,12 @@ use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::Catalog;
 use nucli_core::uplink::wire::Key;
 
-use crate::agents::ago;
 use crate::home::Home;
 use crate::nucleus::nucleus_of;
 use crate::sheet::Sheet;
 use crate::ui;
 
+const OLD: Duration = Duration::from_secs(1200);
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +54,12 @@ fn resets(at: SystemTime, now: SystemTime) -> String {
         Some((at, today)) => time(at, today),
         None => format!("in {}", duration(left)),
     }
+}
+
+fn age(seen: Option<SystemTime>, now: SystemTime) -> (String, bool) {
+    let Some(since) = seen.and_then(|seen| now.duration_since(seen).ok()) else { return Default::default() };
+    let text = if since.as_secs() < 60 { "now".into() } else { format!("{} ago", duration(since.as_secs())) };
+    (text, since > OLD)
 }
 
 fn passed(limit: &Limit, now: SystemTime) -> bool {
@@ -104,11 +110,10 @@ impl Home {
 fn profile(row: &UsageRow, now: SystemTime, theme: &Theme) -> Div {
     let (glyph, color) = icons::agent(&row.command);
     let color = row.color.unwrap_or(color).color(theme.dark);
-    let age = row.seen.map(|seen| ago(seen).map_or("now".to_string(), |age| format!("{age} ago"))).unwrap_or_default();
-    let (badge, tone) = match (row.limited_until.filter(|until| *until > now), row.state) {
-        (Some(until), _) => (format!("limited until {}", resets(until, now)), theme.red),
-        (None, UsageState::Stale) => (format!("old, {age}"), theme.orange),
-        _ => (age, theme.faint),
+    let (age, old) = age(row.seen, now);
+    let (badge, tone) = match row.limited_until.filter(|until| *until > now) {
+        Some(until) => (format!("limited until {}", resets(until, now)), theme.red),
+        None => (age, if old { theme.orange } else { theme.faint }),
     };
     let body = match row.state {
         UsageState::NoLimit => vec![note("A local model without limits", theme)],
@@ -172,8 +177,6 @@ fn bar(limit: &Limit, now: SystemTime, theme: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     fn row(name: &str, percents: &[u64], resets: Option<SystemTime>) -> UsageRow {
@@ -193,6 +196,15 @@ mod tests {
         rows[0].limited_until = later;
         assert_eq!(highest(&rows, &["Garden"], now), Some(100));
         assert_eq!(highest(&[], &[], now), None);
+    }
+
+    #[test]
+    fn only_numbers_of_long_ago_stand_out() {
+        let now = SystemTime::now();
+        let since = |seconds| age(Some(now - Duration::from_secs(seconds)), now);
+        assert_eq!([since(5), since(70)], [("now".into(), false), ("1m ago".into(), false)]);
+        assert_eq!(since(5000), ("1h 23m ago".into(), true));
+        assert_eq!(age(None, now), (String::new(), false));
     }
 
     #[test]
