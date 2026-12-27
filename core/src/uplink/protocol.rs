@@ -1053,6 +1053,19 @@ pub enum Action {
     Unknown,
 }
 
+impl Action {
+    pub fn of_workspace(&self) -> bool {
+        matches!(
+            self,
+            Action::RenameProject { .. }
+                | Action::ColorProject { .. }
+                | Action::MoveProject { .. }
+                | Action::MuteProject { .. }
+                | Action::CloseProject
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reset {

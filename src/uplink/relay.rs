@@ -50,6 +50,9 @@ pub(super) enum Aim {
 }
 
 pub(super) fn aim(mut request: Request) -> Aim {
+    if matches!(&request, Request::Act { action, .. } if action.of_workspace()) {
+        return Aim::Here(request);
+    }
     if let Request::Query { project, query } = &mut request
         && project.is_empty()
         && let Some(serde_json::Value::String(path)) = query.get_mut("path")
@@ -253,6 +256,9 @@ mod tests {
         };
         assert_eq!(aimed(rename(there("/work/web"))), Some((key, rename("/work/web".into()))));
         assert_eq!(aimed(rename("/work/web".into())), None);
+        for action in [Action::CloseProject, Action::RenameProject { name: "Shop".into() }] {
+            assert_eq!(aimed(Request::Act { project: there("/work/web"), action }), None);
+        }
         let file = |path: String| Request::File { project: String::new(), path };
         assert_eq!(aimed(file(there("/work/notes.md"))), Some((key, file("/work/notes.md".into()))));
         let load = |path: String| Request::Query {

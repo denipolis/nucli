@@ -65,6 +65,12 @@ pub struct TabInfo {
 }
 
 impl TabInfo {
+    fn within(state: &crate::store::Workspace, session: &Session, theme: &crate::theme::Theme) -> TabInfo {
+        let led = session.remote.as_ref().is_some_and(|remote| remote.led && state.host.is_some());
+        let info = TabInfo::new(session, theme);
+        TabInfo { supervised: info.supervised || led, ..info }
+    }
+
     pub fn new(session: &Session, theme: &crate::theme::Theme) -> TabInfo {
         let title = session.display_title();
         let subtitle = if session.failed().is_some() {
@@ -605,7 +611,7 @@ fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Con
             });
             let selected = state.selected_tab() == Some(id.as_str());
             let theme = ui::theme(cx);
-            let mut info = TabInfo::new(session.read(cx), &theme);
+            let mut info = TabInfo::within(&state, session.read(cx), &theme);
             info.gutter = width;
             info.indent = indent + NEST * (*depth).min(MAX_NEST) as f32;
             info.watched = crate::uplink::sidebar::watched(id, cx);
@@ -688,7 +694,7 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
             let Some((_, session, path)) = items.iter().find(|(item, ..)| *item == id) else { continue };
             let project = state.project(path).cloned().unwrap_or_default();
             let selected = state.selected_tab() == Some(id.as_str());
-            let mut info = TabInfo::new(session.read(cx), &theme);
+            let mut info = TabInfo::within(&state, session.read(cx), &theme);
             info.indent += NEST * depth.min(MAX_NEST) as f32;
             let key = SharedString::from(format!("tab-{id}"));
             let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));

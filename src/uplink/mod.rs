@@ -108,7 +108,7 @@ pub struct Link {
     outbox: Outbox,
     routes: Routes,
     pub catalog: Option<Arc<Catalog>>,
-    sent: Option<Catalog>,
+    sent: Option<Arc<Catalog>>,
 }
 
 struct Watcher {
@@ -913,12 +913,12 @@ impl Uplink {
             }
             let catalog = catalog(&device, &self.devices, cx);
             if let Some(link) = self.links.get_mut(&key)
-                && link.sent.as_ref() != Some(&catalog)
+                && link.sent.as_deref() != Some(&catalog)
             {
-                let sent = link.sent.as_ref().filter(|_| link.hello.protocol >= protocol::SAME_PROTOCOL);
+                let sent = link.sent.as_deref().filter(|_| link.hello.protocol >= protocol::SAME_PROTOCOL);
                 let short = sent.map_or_else(|| catalog.clone(), |sent| catalog.since(sent));
                 link.outbox.send(&Message::Catalog(short));
-                link.sent = Some(catalog);
+                link.sent = Some(Arc::new(catalog));
             }
         }
     }
@@ -1336,6 +1336,7 @@ impl Uplink {
                 cwd: meta.cwd.clone(),
                 branch: meta.branch.clone(),
                 changes: meta.changes,
+                led: meta.supervised,
                 online: self.links.contains_key(&key),
                 control: catalog.control,
             };

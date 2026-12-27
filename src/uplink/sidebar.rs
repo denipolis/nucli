@@ -294,6 +294,13 @@ pub fn workspace_menu_items(view: &WorkspaceView, cx: &App) -> Vec<Item> {
 pub fn open_workspace(key: Key, name: String, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(uplink) = super::uplink(cx) else { return };
+        if key == *uplink.read(cx).identity() {
+            let own = crate::store::store(cx).read(cx).workspaces.iter().find(|state| state.name == name);
+            if let Some(id) = own.map(|state| state.id.clone()) {
+                crate::window::open(&id, cx);
+            }
+            return;
+        }
         let id = uplink.update(cx, |uplink, cx| uplink.open_remote(key, &name, cx));
         crate::window::open(&id, cx);
     });

@@ -11,8 +11,8 @@ use serde_json::json;
 use super::devices::Device;
 use super::net::{self, NetEvent, Shared};
 use super::protocol::{
-    self, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus, RemoteProject,
-    RemoteTab, RemoteWorkspace, Request, Response,
+    self, Action, Catalog, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteLauncher, RemoteNucleus,
+    RemoteProject, RemoteTab, RemoteWorkspace, Request, Response,
 };
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
@@ -572,6 +572,34 @@ fn a_guest_reaches_what_is_shared_and_only_works_where_it_may(cx: &mut TestAppCo
         assert!(ask("projects", cx).is_err());
         assert!(crate::control::run_here("", "true", cx)().is_err());
     });
+}
+
+#[gpui::test]
+fn a_project_of_a_third_computer_comes_and_goes_without_closing_there(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let path = super::place::path(&pair.key, "/work/beds");
+    let stranger = super::place::path(&[9; 32], "/work/beds");
+    let ask = |request: Request, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            let projects = &store.workspace(&home).unwrap().projects;
+            projects.iter().map(|project| (project.path.clone(), project.tabs.len())).collect::<Vec<_>>()
+        })
+    };
+    let name = cx.update(|cx| store::store(cx).read(cx).workspace(&home).unwrap().name.clone());
+    let add = |path: &std::path::Path| Request::AddProject {
+        path: path.to_string_lossy().into_owned(),
+        workspace: Some(name.clone()),
+    };
+    assert_eq!(ask(add(&stranger), cx), []);
+    assert_eq!(ask(add(&path), cx), [(path.clone(), 1)]);
+    let close = Request::Act { project: path.to_string_lossy().into_owned(), action: Action::CloseProject };
+    assert_eq!(ask(close, cx), []);
+    assert!(pair.heard.try_iter().next().is_none());
 }
 
 #[gpui::test]

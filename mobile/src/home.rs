@@ -107,6 +107,7 @@ pub struct Home {
     pub scanning: Option<String>,
     pub conversations: Option<Response>,
     pub folders: Option<Response>,
+    pub first_folder: bool,
     pub view: Option<Response>,
     pub page: Option<crate::page_view::Page>,
     pub heading: Option<String>,
@@ -244,6 +245,7 @@ impl Home {
             scanning: None,
             conversations: None,
             folders: None,
+            first_folder: true,
             view: None,
             page: None,
             heading: None,
@@ -393,6 +395,7 @@ impl Home {
 
     pub fn browse(&mut self, key: Key, path: String, cx: &mut Context<Self>) {
         self.folders = None;
+        self.first_folder = path.is_empty();
         self.fetch(key, Request::Folders { path }, |home, response| home.folders = Some(response), cx);
         cx.notify();
     }

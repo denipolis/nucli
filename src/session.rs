@@ -144,6 +144,7 @@ pub struct Remote {
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub changes: Option<crate::git::DiffStat>,
+    pub led: bool,
     pub online: bool,
     pub control: bool,
 }
@@ -487,6 +488,7 @@ impl Session {
             remote.cwd = tab.cwd.clone();
             remote.branch = tab.branch.clone();
             remote.changes = tab.changes;
+            remote.led = tab.supervised;
         }
         let after = (
             self.name.clone(),

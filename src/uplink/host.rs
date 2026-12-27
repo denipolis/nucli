@@ -59,7 +59,7 @@ pub(super) fn workspace_of(path: &Path, cx: &App) -> String {
     store
         .workspaces
         .iter()
-        .filter(|workspace| !workspace.closed && store.windows.contains_key(&workspace.id))
+        .filter(|workspace| !workspace.closed)
         .find(|workspace| workspace.project(path).is_some())
         .or_else(|| {
             store.workspaces.iter().find(|workspace| !workspace.closed && store.windows.contains_key(&workspace.id))
@@ -311,6 +311,24 @@ fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
 }
 
 impl Uplink {
+    fn add_from(&mut self, path: &str, workspace: Option<String>, cx: &mut Context<Self>) -> Response {
+        let path = Path::new(path);
+        let owner = super::place::split(path).map(|(key, _)| key);
+        let Some(key) = owner.filter(|key| self.computers().iter().any(|device| device.public() == Some(*key))) else {
+            return failed("This computer is not in the network.");
+        };
+        let store = store::store(cx);
+        let mut shown = store.read(cx).workspaces.iter().filter(|state| !state.closed && super::visible(state));
+        let Some(workspace) = shown.find(|state| Some(&state.name) == workspace.as_ref()).map(|state| state.id.clone())
+        else {
+            return failed("This workspace does not exist.");
+        };
+        store.update(cx, |store, cx| store.add_away(&workspace, path.to_path_buf(), cx));
+        self.sync_remotes(&key, cx);
+        self.push_catalogs(true, cx);
+        Response::Answer { value: project_key(path).into() }
+    }
+
     fn answer_later(
         &mut self,
         outbox: Outbox,
@@ -377,6 +395,11 @@ impl Uplink {
         let shared = shared_projects(cx);
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
+            if super::place::is_away(Path::new(project)) {
+                let path = PathBuf::from(project);
+                let held = store::store(cx).read(cx).workspace_of_project(&path).is_some();
+                return (held && super::project_shared(&path, cx)).then_some(path);
+            }
             shared.iter().find(|(root, _)| project_key(root) == project).map(|(root, _)| root.clone()).or_else(|| {
                 (Path::new(project).file_name().is_some_and(|name| name == "nucli-uplink")).then(|| upload_root.clone())
             })
@@ -518,6 +541,9 @@ impl Uplink {
                         reply(&outbox, Response::Folders { path: folder.to_string_lossy().into_owned(), folders });
                     })
                     .detach();
+            }
+            Request::AddProject { path, workspace } if super::place::is_away(Path::new(&path)) => {
+                reply(&outbox, self.add_from(&path, workspace, cx));
             }
             Request::AddProject { path, workspace } => {
                 let path = paths::home().join(paths::expand(&path));

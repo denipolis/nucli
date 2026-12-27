@@ -4,8 +4,10 @@ use gpui::{App, Context};
 use nucli_core::icons;
 use nucli_core::session::Kind;
 use nucli_core::uplink::devices::{self, Device};
+use nucli_core::uplink::place;
 use nucli_core::uplink::protocol::{
-    Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteTab, Request, Reset, Response, TabAction,
+    Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteProject, RemoteTab, Request, Reset, Response,
+    TabAction,
 };
 use nucli_core::uplink::wire::Key;
 
@@ -33,7 +35,8 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 pub fn full(project: &str, path: &str) -> String {
-    if path.is_empty() { project.to_string() } else { format!("{project}/{path}") }
+    let project = place::plain(std::path::Path::new(project));
+    if path.is_empty() { project } else { format!("{project}/{path}") }
 }
 
 fn notifications(muted: bool) -> String {
@@ -63,19 +66,20 @@ pub fn delete_entry(key: Key, project: &str, path: &str) -> Run {
     })
 }
 
-pub fn close_project(key: Key, project: &str, title: &str) -> Run {
-    let root = project.to_string();
-    ask_first(
-        format!("Close {title}?"),
-        "Its tabs close and its running agents are stopped.",
-        "Close",
-        move |home, window, cx| {
-            home.act(key, &root, Action::CloseProject, cx);
-            if matches!(&home.screen, Screen::Project { project, .. } if *project == root) {
-                home.back(window, cx);
-            }
-        },
-    )
+pub fn close_project(key: Key, project: &RemoteProject) -> Run {
+    let (root, title) = (project.path.clone(), &project.name);
+    let (question, about, button) = match &project.computer {
+        Some(computer) => {
+            (format!("Take {title} out?"), format!("It stays open on {computer}, with its tabs."), "Take out")
+        }
+        None => (format!("Close {title}?"), "Its tabs close and its running agents are stopped.".into(), "Close"),
+    };
+    ask_first(question, about, button, move |home, window, cx| {
+        home.act(key, &root, Action::CloseProject, cx);
+        if matches!(&home.screen, Screen::Project { project, .. } if *project == root) {
+            home.back(window, cx);
+        }
+    })
 }
 
 impl Home {
@@ -547,9 +551,9 @@ impl Home {
             }));
         }
         items.push(Item::Action {
-            label: "Close project…".into(),
+            label: if remote.computer.is_some() { "Take out of this workspace…" } else { "Close project…" }.into(),
             danger: true,
-            run: close_project(key, project, &remote.name),
+            run: close_project(key, &remote),
         });
         Sheet::Menu { title: remote.name, items }
     }

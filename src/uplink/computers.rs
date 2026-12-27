@@ -30,6 +30,28 @@ fn known(cx: &App) -> Vec<(Key, Device, Option<std::sync::Arc<Catalog>>)> {
         .collect()
 }
 
+fn listed(state: &store::Workspace, cx: &App) -> Vec<(Key, Device, Option<std::sync::Arc<Catalog>>)> {
+    let mut computers = known(cx);
+    let Some(host) = &state.host else { return computers };
+    computers.retain(|(_, device, _)| device.key != host.key);
+    let Some(uplink) = super::uplink(cx).map(|uplink| uplink.read(cx)) else { return computers };
+    let link = super::wire::decode_key(&host.key).and_then(|key| uplink.links.get(&key));
+    let Some(link) = link.filter(|link| link.hello.protocol >= super::protocol::NETWORK_PROTOCOL) else {
+        return Vec::new();
+    };
+    if uplink.role().open() {
+        let own = Device {
+            key: uplink.me().to_string(),
+            name: crate::settings::get(cx).uplink.device_name(),
+            os: std::env::consts::OS.into(),
+            ..Default::default()
+        };
+        computers.push((*uplink.identity(), own, link.sent.clone()));
+        computers.sort_by_key(|(_, device, _)| device.name.to_lowercase());
+    }
+    computers
+}
+
 fn loudest<'a>(tabs: impl Iterator<Item = &'a RemoteTab>) -> Option<&'a RemoteTab> {
     tabs.filter(|tab| tab.running || tab.stopped().is_some()).min_by_key(|tab| group(tab)).filter(|tab| group(tab) < 4)
 }
@@ -98,10 +120,11 @@ fn count(tabs: usize, theme: &Theme) -> Option<gpui::Div> {
     (tabs > 0).then(|| div().flex_none().text_color(theme.faint).child(tabs.to_string()))
 }
 
-fn computer_menu(key: Key, catalog: Option<&Catalog>) -> Vec<Item> {
+fn computer_menu(key: Key, catalog: Option<&Catalog>, cx: &App) -> Vec<Item> {
     let mut items = Vec::new();
     let Some(catalog) = catalog else { return items };
-    if catalog.control {
+    let own = super::uplink(cx).is_some_and(|uplink| *uplink.read(cx).identity() == key);
+    if catalog.control && !own {
         items.push(menu::action("Open Folder Here…", move |view, window, cx| {
             remote_actions::browse_on(view, key, String::new(), window, cx)
         }));
@@ -117,13 +140,14 @@ fn computer_menu(key: Key, catalog: Option<&Catalog>) -> Vec<Item> {
 }
 
 pub fn rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<(SharedString, AnyElement)> {
-    let Some(state) = view.state(cx).filter(|state| state.host.is_none()) else { return Vec::new() };
+    let Some(state) = view.state(cx) else { return Vec::new() };
+    let host = state.host.as_ref().and_then(|host| super::wire::decode_key(&host.key));
     let theme = ui::theme(cx);
     let here: Vec<_> = state.projects.iter().map(|project| project.path.clone()).collect();
     let unfolded = store::store(cx).read(cx).ui.computers.clone();
     let searching = !query.trim().is_empty();
     let mut rows: Vec<(SharedString, AnyElement)> = Vec::new();
-    for (key, device, catalog) in known(cx) {
+    for (key, device, catalog) in listed(state, cx) {
         let hit = matches(query, &[&device.name]);
         let projects: Vec<_> = catalog
             .iter()
@@ -169,7 +193,7 @@ pub fn rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                        let items = computer_menu(key, listed.as_deref());
+                        let items = computer_menu(key, listed.as_deref(), cx);
                         if !items.is_empty() {
                             view.open_menu(event.position, items, cx);
                         }
@@ -196,7 +220,10 @@ pub fn rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) 
                     .into_any_element(),
             ));
             for project in inside {
-                let path = place::path(&key, &project.path);
+                let mut path = place::path(&key, &project.path);
+                if let Some(host) = &host {
+                    path = place::path(host, &path.to_string_lossy());
+                }
                 let added = here.contains(&path);
                 let tabs = || catalog.tabs.iter().filter(|tab| tab.project == project.path && !tab.panel);
                 let tint = project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.muted);

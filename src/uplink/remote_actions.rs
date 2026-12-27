@@ -286,8 +286,11 @@ pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &m
 
 pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
-    let name =
-        view.state(cx).and_then(|state| state.project(path)).map(|project| project.display_name()).unwrap_or_default();
+    let project = view.state(cx).and_then(|state| state.project(path));
+    if project.is_some_and(|project| project.computer.is_some()) {
+        return project_action(&workspace, path, Action::CloseProject, cx);
+    }
+    let name = project.map(|project| project.display_name()).unwrap_or_default();
     let answer = window.prompt(
         PromptLevel::Warning,
         &format!("Close {name}?"),
@@ -400,10 +403,14 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
             });
             items.push(Item::Separator);
             let closed = path.to_path_buf();
-            items.push(menu::action("Close Project", move |view, window, cx| close_project(view, &closed, window, cx)));
+            let label = match project.as_ref().is_some_and(|project| project.computer.is_some()) {
+                true => "Take Out of This Workspace",
+                false => "Close Project",
+            };
+            items.push(menu::action(label, move |view, window, cx| close_project(view, &closed, window, cx)));
             items.push(Item::Separator);
         }
-        items.push(menu::copy("Copy Path", remote_path));
+        items.push(menu::copy("Copy Path", super::place::plain(path)));
     }
     items
 }
@@ -555,7 +562,10 @@ pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &
 
 pub fn add_here(view: &mut WorkspaceView, key: Key, raw: String, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
-    let known = catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
+    let hosted = host(&workspace, cx).zip(view.state(cx).map(|state| state.name.clone()));
+    let own = super::uplink(cx).is_some_and(|uplink| *uplink.read(cx).identity() == key);
+    let known =
+        own || catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
     let ready = match known {
         true => Task::ready(true),
         false => accepted(workspace.clone(), key, Request::AddProject { path: raw.clone(), workspace: None }, cx),
@@ -564,7 +574,14 @@ pub fn add_here(view: &mut WorkspaceView, key: Key, raw: String, cx: &mut Contex
         if !ready.await {
             return;
         }
-        let path = super::place::path(&key, &raw);
+        let mut path = super::place::path(&key, &raw);
+        if let Some((host, name)) = hosted {
+            let request = Request::AddProject { path: path.to_string_lossy().into_owned(), workspace: Some(name) };
+            if !cx.update(|cx| accepted(workspace.clone(), host, request, cx)).await {
+                return;
+            }
+            path = super::place::path(&host, &path.to_string_lossy());
+        }
         cx.update(|cx| {
             store::store(cx).update(cx, |store, cx| store.add_away(&workspace, path.clone(), cx));
             if let Some(uplink) = super::uplink(cx) {
@@ -588,7 +605,7 @@ pub fn browse_on(
     cx: &mut Context<WorkspaceView>,
 ) {
     let Some(uplink) = super::uplink(cx) else { return };
-    let own = host(&view.workspace, cx).is_none();
+    let elsewhere = host(&view.workspace, cx) != Some(key);
     let control = catalog(&key, cx).is_some_and(|catalog| catalog.control);
     let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
     let device = uplink.read(cx).device_name(&key);
@@ -604,7 +621,7 @@ pub fn browse_on(
                 let folder = trimmed.rsplit(slash).next().unwrap_or(&trimmed).to_string();
                 items.push(
                     palette::Item::new(format!("add {folder}"), move |view, _, cx| {
-                        if own {
+                        if elsewhere {
                             return add_here(view, key, target.clone(), cx);
                         }
                         let workspace_id = view.workspace.clone();

@@ -31,7 +31,7 @@ impl Home {
             .child(div().px(px(16.0)).pt(px(12.0)).child(self.name.clone()))
             .child(ui::hint("Computers show this name for the phone.", theme))
             .child(ui::label_value("Fingerprint", div().child(fingerprint), theme))
-            .children(link.role().map(|role| ui::label_value("In the network", div().child(role.label()), theme)))
+            .children(link.role().map(|role| ui::label_value("Role", div().child(role.label()), theme)))
             .child(ui::section("Network", theme))
             .children(self.network_rows(theme, cx))
             .child(

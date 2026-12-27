@@ -5,6 +5,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
+use nucli_core::uplink::place;
 use nucli_core::uplink::protocol::{Action, Catalog, RemoteChange, RemoteCommit, RemoteEntry, Response};
 use nucli_core::uplink::wire::Key;
 
@@ -25,11 +26,6 @@ pub fn status_color(status: &str, theme: &Theme) -> gpui::Hsla {
         "D" => theme.red,
         _ => theme.green,
     }
-}
-
-fn short(path: &str) -> String {
-    let inside = ["/Users/", "/home/"].iter().find_map(|root| path.strip_prefix(root)?.split_once('/'));
-    inside.map_or_else(|| path.to_string(), |(_, rest)| format!("~/{rest}"))
 }
 
 impl Home {
@@ -54,7 +50,7 @@ impl Home {
         let (title, detail) = if deep {
             (folder.rsplit('/').next().unwrap_or(&folder).to_string(), format!("{name}/{folder}"))
         } else {
-            (name, short(project))
+            (name, place::short(std::path::Path::new(project)))
         };
         let (root, held) = (project.to_string(), folder.clone());
         let header = ui::bar(theme)
@@ -472,18 +468,5 @@ impl Home {
                     home.show(sheet, cx)
                 })))
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shortens_the_home_folder() {
-        assert_eq!(short("/Users/mira/work/ferry"), "~/work/ferry");
-        assert_eq!(short("/home/mira/ferry"), "~/ferry");
-        assert_eq!(short("/srv/ferry"), "/srv/ferry");
-        assert_eq!(short("C:\\work\\ferry"), "C:\\work\\ferry");
     }
 }

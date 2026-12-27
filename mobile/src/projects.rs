@@ -148,8 +148,9 @@ impl Home {
                 })))
             });
         if control {
-            let close = close_project(key, &project.path, &project.name);
-            self.swipeable(id, row, "Close", close, theme, cx).into_any_element()
+            let close = close_project(key, project);
+            self.swipeable(id, row, if project.computer.is_some() { "Take out" } else { "Close" }, close, theme, cx)
+                .into_any_element()
         } else {
             row.into_any_element()
         }
