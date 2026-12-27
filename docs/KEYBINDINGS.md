@@ -38,6 +38,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Nucleus: flash the note of an idea | `show_idea` | | |
 | Nucleus: answer an agent's idea question | `answer_idea_question` | `cmd-alt-j` | `ctrl-alt-j` |
 | Open project | `open_project` | `cmd-o` | `ctrl-o` |
+| Open project on another computer | `open_project_elsewhere` | | |
 | Command palette: commands, files, tabs, projects, workspaces, agents and conversations | `command_palette` (also `quick_open`) | `cmd-p` | `ctrl-p` |
 | Command palette on commands only (`>`) | `show_commands` | `cmd-shift-p` | `ctrl-shift-p` |
 | Close file tab, else tab | `close` | `cmd-w` | `ctrl-w` |
@@ -55,7 +56,7 @@ While a terminal shows and has focus, `ctrl-d`, `ctrl-e`, `ctrl-l`, `ctrl-o` and
 | Filter the shown list | `filter_list` | `cmd-alt-f` | `ctrl-alt-f` |
 | Show Projects / Agents / History (conversations) | `show_projects` / `show_agents` / `show_history` | | |
 | Turn Uplink on or off | `toggle_uplink` | | |
-| Uplink: pair a device (shows a one-time code) | `pair_device` | | |
+| Uplink: add a device to the network (shows a one-time code) | `pair_device` | | |
 | Show Files / Changes / History (commits) | `show_files` / `show_changes` / `show_commits` | | |
 | Find in files (shows Search) / replace in files | `find_in_files` / `replace_in_files` | `cmd-shift-f` / `cmd-shift-h` | `ctrl-shift-f` / `ctrl-shift-h` |
 | Next / previous search result (file view and Search) | `next_search_result` / `previous_search_result` | `f4` / `shift-f4` | `f4` / `shift-f4` |

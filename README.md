@@ -12,8 +12,8 @@
 - Chat view: Claude Code, Codex, pi and Gemini CLI tabs read as a chat with an input box, and their questions and menus show as cards you click
 - Nucleus: one agent per workspace, in a mode of its own, that starts, follows and checks your other agents through the `nucli` command and hands you their changes to approve or decline
 - A fast square monospace UI in Rust, with themes, tree-sitter highlighting and a command palette for everything
-- Uplink: pair your computers and phone once (pick the other one, allow it there, check that both show the same number), then watch, type into and start their agents from any of them, directly and end-to-end encrypted, with no server in between
-- Nucli Uplink, an iPhone and iPad app to do the same from your phone
+- Uplink: one network for all your computers and your phone, direct and end-to-end encrypted, with no server in between. Add a device once, then open projects of any computer beside your local ones, let agents start agents and run commands on any of them, and hand a running task over to another computer
+- Nucli Uplink, an iPhone and iPad app to watch and steer all of it from your phone
 - A settings page, backed by plain JSON files you can also edit
 - No telemetry; no network calls except Uplink and the usage limits chip, both off until you turn them on, and the update check, which `auto_update` `off` stops
 

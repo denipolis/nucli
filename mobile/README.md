@@ -40,8 +40,8 @@ The Xcode project is generated from `mobile/ios/project.yml` with [XcodeGen](htt
 
 1. On your computer, turn on Uplink in Nucli: Settings › Uplink.
 2. Open Nucli Uplink and allow Local Network access when asked.
-3. Tap your computer under computers nearby, or scan the QR code from Connect a device in Nucli.
-4. Check that both show the same six digits and allow the phone on the computer.
+3. Tap your computer under computers nearby, or scan the QR code that the plus of Network shows there.
+4. Check that both show the same six digits, allow the phone on the computer and choose what it does in the network. It then reaches all your computers.
 
 ## Simulator and desktop
 
