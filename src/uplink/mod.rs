@@ -34,7 +34,7 @@ use crate::session::{Activity, Remote, Session};
 use crate::settings::{self, Alert};
 use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
-use devices::{Access, Device};
+use devices::{Access, Device, Lost, Saved};
 use net::{Connection, Discovery, Nearby, NetEvent, Outbox, Pairing, Routes, Server, Shared};
 use network::{Network, Signer};
 use protocol::{Catalog, Hello, Message, RemoteLauncher, RemoteProject, RemoteTab, RemoteWorkspace, Stop};
@@ -139,6 +139,7 @@ pub struct Uplink {
     pub signer: Signer,
     pub network: Option<Network>,
     open: bool,
+    pub lost: Option<Lost>,
     joining: Option<Key>,
     pub devices: Vec<Device>,
     path: PathBuf,
@@ -172,10 +173,11 @@ pub struct Uplink {
 pub fn init(cx: &mut App) {
     cx.background_executor().spawn(async { crate::handover::clean() }).detach();
     let path = crate::paths::data_dir().join("uplink.json");
-    let (identity, list, network, open) = devices::load(&path);
+    let (identity, state) = devices::load(&path);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
-    let entity = cx.new(|_| Uplink { open, ..Uplink::new(shared, list, network, path) });
+    let devices::State { devices, network, open, lost } = state;
+    let entity = cx.new(|_| Uplink { open, lost, ..Uplink::new(shared, devices, network, path) });
     cx.set_global(UplinkHandle(entity.clone()));
     let events_entity = entity.clone();
     cx.spawn(async move |cx| {
@@ -212,6 +214,7 @@ impl Uplink {
             signer: Signer::new(&shared.identity),
             network,
             open: false,
+            lost: None,
             joining: None,
             shared,
             devices,
@@ -268,7 +271,9 @@ impl Uplink {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref(), self.open);
+        let (devices, network) = (&self.devices[..], self.network.as_ref());
+        let saved = Saved { devices, network, open: self.open, lost: self.lost.as_ref() };
+        devices::save(&self.path, &self.shared.identity, saved);
         self.trust();
         cx.notify();
     }
@@ -514,7 +519,9 @@ impl Uplink {
         let key = connection.key;
         if !self.device(&key).is_some_and(|device| !device.blocked) {
             if let Some(network) = self.network.as_ref().filter(|_| self.is_removed(&key)) {
-                connection.outbox.send(&Message::Network(network.farewell(&wire::encode_key(&key))));
+                for part in network.farewell(&wire::encode_key(&key)).parts() {
+                    connection.outbox.send(&Message::Network(part));
+                }
             }
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -554,6 +561,12 @@ impl Uplink {
             }
             device.os = connection.hello.os.clone();
             device.meet(&connection.hello.sign);
+        }
+        if self.network.as_mut().is_some_and(|network| network.prove(&wire::encode_key(&key), &connection.hello.sign)) {
+            self.note = self.network.as_ref().and_then(|network| network.doubt(&wire::encode_key(&key)));
+            self.changed_network(None, cx);
+            connection.outbox.close();
+            return;
         }
         if let Ok(mut outboxes) = self.outboxes.lock() {
             outboxes.insert(key, connection.outbox.clone());

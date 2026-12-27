@@ -9,13 +9,15 @@ use super::protocol::Hello;
 use super::wire::{self, Identity};
 
 const RECORDS: usize = 512;
-const BODY: usize = 8192;
+const BATCH: usize = 1024;
+const PART: usize = 4194304;
+const BODY: usize = 6144;
 const KEEPS: usize = 48;
-const AFTER: usize = 64;
-const OWN: usize = 16;
+const AFTER: usize = 32;
+const OWN: usize = 8;
 const KNOWN_ADDRESSES: usize = 8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     #[default]
@@ -198,6 +200,23 @@ pub struct Gossip {
     pub reach: Vec<Reach>,
 }
 
+impl Gossip {
+    pub fn parts(self) -> Vec<Gossip> {
+        let Gossip { id, records, reach } = self;
+        let mut parts = vec![Gossip { id: id.clone(), records: Vec::new(), reach }];
+        let mut size = 0;
+        for record in records {
+            size += record.body.len();
+            if size > PART {
+                parts.push(Gossip { id: id.clone(), ..Default::default() });
+                size = record.body.len();
+            }
+            parts.last_mut().expect("one part").records.push(record);
+        }
+        parts
+    }
+}
+
 pub struct Signer {
     pair: Ed25519KeyPair,
     pub key: String,
@@ -246,6 +265,10 @@ impl Marks {
         self.0.get(at / 64).is_some_and(|word| word & 1 << (at % 64) != 0)
     }
 
+    fn count(&self) -> u32 {
+        self.0.iter().map(|word| word.count_ones()).sum()
+    }
+
     fn join(&mut self, other: &Marks) {
         if self.0.len() < other.0.len() {
             self.0.resize(other.0.len(), 0);
@@ -262,6 +285,7 @@ struct Held {
     record: Record,
     body: Body,
     past: Marks,
+    takes: bool,
 }
 
 impl Held {
@@ -276,11 +300,60 @@ impl Held {
         }
         let name = digest::digest(&digest::SHA256, format!("{}{}", record.sign, record.body).as_bytes());
         let id = wire::encode_key(name.as_ref().try_into().ok()?);
-        Some(Held { id, record, body, past: Marks::default() })
+        Some(Held { id, record, body, past: Marks::default(), takes: false })
     }
 
     fn target(&self) -> &str {
         self.body.change.target()
+    }
+
+    fn added(&self) -> Option<&Member> {
+        match &self.body.change {
+            Change::Add { member } => Some(member),
+            _ => None,
+        }
+    }
+}
+
+struct View<'a> {
+    network: &'a Network,
+    counts: Marks,
+    roles: Vec<Role>,
+}
+
+impl View<'_> {
+    fn heads(&self, among: &[usize]) -> Vec<usize> {
+        let mut covered = Marks::default();
+        among.iter().for_each(|&at| covered.join(&self.network.held[at].past));
+        among.iter().copied().filter(|&at| !covered.has(at)).collect()
+    }
+
+    fn about(&self, key: &str, known: Option<&Marks>) -> Vec<usize> {
+        let about = self.network.about(key).iter().copied();
+        about.filter(|&at| self.counts.has(at) && known.is_none_or(|known| known.has(at))).collect()
+    }
+
+    fn entry(&self, about: &[usize]) -> Vec<usize> {
+        let held = &self.network.held;
+        let ends: Vec<usize> = about.iter().copied().filter(|&at| held[at].body.change.removes()).collect();
+        let adds = about.iter().copied().filter(|&at| held[at].added().is_some());
+        adds.filter(|&at| ends.iter().all(|&end| held[at].past.has(end))).collect()
+    }
+
+    fn role(&self, key: &str, known: Option<&Marks>) -> Option<Role> {
+        let about = self.about(key, known);
+        let mut among = self.entry(&about);
+        if among.is_empty() {
+            return None;
+        }
+        let changes =
+            about.iter().copied().filter(|&at| matches!(self.network.held[at].body.change, Change::Role { .. }));
+        let changes: Vec<usize> = changes.collect();
+        among.extend(&changes);
+        let role = self.heads(&among).into_iter().map(|at| self.roles[at]).reduce(Role::least)?;
+        let own: Vec<usize> = changes.into_iter().filter(|&at| self.network.held[at].body.by == key).collect();
+        let closed = self.heads(&own).into_iter().any(|at| !self.roles[at].open());
+        Some(if closed { role.closed() } else { role })
     }
 }
 
@@ -289,6 +362,8 @@ pub struct Network {
     id: String,
     held: Vec<Held>,
     places: HashMap<String, usize>,
+    about: HashMap<String, Vec<usize>>,
+    counts: Marks,
     members: BTreeMap<String, Member>,
     proven: HashMap<String, String>,
 }
@@ -304,14 +379,29 @@ impl Network {
         network
     }
 
-    pub fn restore(gossip: Gossip) -> Network {
-        let mut network = Network { id: gossip.id, ..Default::default() };
+    pub fn restore(gossip: Gossip, proven: HashMap<String, String>) -> Network {
+        let mut network = Network { id: gossip.id, proven, ..Default::default() };
         network.merge(gossip.records);
         network
     }
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub fn proven(&self) -> &HashMap<String, String> {
+        &self.proven
+    }
+
+    pub fn prove(&mut self, key: &str, sign: &str) -> bool {
+        if sign.is_empty() || self.proven.contains_key(key) {
+            return false;
+        }
+        self.proven.insert(key.into(), sign.into());
+        let before = self.members.clone();
+        self.follow();
+        self.prune();
+        self.members != before
     }
 
     pub fn gossip(&self) -> Gossip {
@@ -328,13 +418,17 @@ impl Network {
     }
 
     pub fn removed(&self) -> impl Iterator<Item = &str> {
-        let known: HashSet<&str> = self.held.iter().map(Held::target).collect();
-        known.into_iter().filter(|key| !self.members.contains_key(*key))
+        self.about.keys().map(String::as_str).filter(|key| !self.members.contains_key(*key))
     }
 
     pub fn farewell(&self, key: &str) -> Gossip {
-        let parting = self.held.iter().filter(|held| held.body.change.removes() && held.target() == key);
-        let records = parting.map(|held| held.record.clone()).collect();
+        let mut told = Marks::default();
+        for &at in self.about(key).iter().filter(|&&at| self.held[at].body.change.removes()) {
+            told.set(at);
+            told.join(&self.held[at].past);
+        }
+        let told = self.held.iter().enumerate().filter(|(at, _)| told.has(*at));
+        let records = told.map(|(_, held)| held.record.clone()).collect();
         Gossip { id: self.id.clone(), records, reach: Vec::new() }
     }
 
@@ -346,34 +440,21 @@ impl Network {
 
     pub fn allows(&self, by: &str, key: &str, role: Role) -> bool {
         let change = Change::Role { key: key.into(), role, keeps: Vec::new() };
-        let body = Body { network: self.id.clone(), by: by.into(), after: self.after(key, by), change };
-        self.allowed(&body, "", &self.past(&body.after)) && (role.controls() || !self.last_controller(key))
+        let past = self.past(&self.after(key, by)).unwrap_or_default();
+        self.judge(&change, by, &self.view(Some(&past), false), &past).is_some()
+            && (role.controls() || !self.last_controller(key))
     }
 
     pub fn merge(&mut self, records: Vec<Record>) -> bool {
-        let read = records.into_iter().take(RECORDS * 4).filter_map(|record| Held::read(record, &self.id));
+        let read = records.into_iter().take(BATCH).filter_map(|record| Held::read(record, &self.id));
         let mut waiting: Vec<Held> = read.filter(|held| !self.places.contains_key(&held.id)).collect();
-        let (mut changed, mut orderly) = (false, true);
+        let mut next = self.clone();
         loop {
             let count = waiting.len();
-            let mut open: HashSet<String> = match orderly {
-                true => waiting.iter().map(|held| held.id.clone()).collect(),
-                false => HashSet::new(),
-            };
-            waiting.retain(|held| {
-                let early = held.body.after.iter().any(|id| open.contains(id));
-                let taken = !early && self.hold(held.clone(), false);
-                if taken {
-                    open.remove(&held.id);
-                }
-                !taken
-            });
-            let taken = waiting.len() < count;
-            if !taken && !orderly {
-                return changed;
+            waiting.retain(|held| next.past(&held.body.after).is_none() || !next.hold(held.clone()));
+            if waiting.len() == count {
+                return next.held.len() > self.held.len() && self.take(next);
             }
-            changed |= taken;
-            orderly = taken;
         }
     }
 
@@ -381,17 +462,36 @@ impl Network {
         self.change(signer, Change::Add { member })
     }
 
-    pub fn welcome(&mut self, signer: &Signer, member: Member) -> bool {
-        match self.member(&member.key) {
-            Some(known) if known.sign == member.sign => {
-                let (key, role, known) = (member.key.clone(), member.role, known.role);
-                if known != role {
-                    self.set_role(signer, &key, role);
+    pub fn welcome(&mut self, signer: &Signer, member: Member) -> Result<(), String> {
+        let (key, name) = (member.key.clone(), member.name.clone());
+        self.proven.insert(key.clone(), member.sign.clone());
+        self.follow();
+        let wrong = self.about(&key).iter().filter(|&&at| self.held[at].added().is_some_and(|it| !self.genuine(it)));
+        let authors: Vec<String> = wrong.map(|&at| self.held[at].body.by.clone()).collect();
+        for by in authors {
+            if self.member(&by).is_some() {
+                let by = self.name(&by);
+                return Err(format!("{by} entered {name} with another key. Remove {by} first, then add {name} again."));
+            }
+            self.remove(signer, &by);
+        }
+        let added = match self.member(&key) {
+            Some(known) => {
+                if known.role != member.role {
+                    self.set_role(signer, &key, member.role);
                 }
                 true
             }
-            _ => self.add(signer, member),
-        }
+            None => self.add(signer, member),
+        };
+        added.then_some(()).ok_or(format!("{name} could not be added: the network does not take it from this device."))
+    }
+
+    pub fn doubt(&self, key: &str) -> Option<String> {
+        let added = |&at: &usize| self.held[at].added().filter(|member| !self.genuine(member));
+        let member = self.about(key).iter().rev().find_map(added).filter(|_| !self.members.contains_key(key))?;
+        let name = &member.name;
+        Some(format!("{name} does not have the key the network has for it, so it is out here. Add {name} again."))
     }
 
     pub fn set_role(&mut self, signer: &Signer, key: &str, role: Role) -> bool {
@@ -407,204 +507,283 @@ impl Network {
 
     fn change(&mut self, signer: &Signer, change: Change) -> bool {
         let record = signer.record(&self.id, self.after(change.target(), &signer.key), change);
-        Held::read(record, &self.id).is_some_and(|held| self.hold(held, false))
+        let Some(held) = Held::read(record, &self.id) else { return false };
+        let (id, mut next) = (held.id.clone(), self.clone());
+        next.hold(held) && self.take(next) && self.places.contains_key(&id)
     }
 
-    fn about(&self, key: &str) -> Vec<usize> {
-        (0..self.held.len()).filter(|&at| self.held[at].target() == key).collect()
+    fn take(&mut self, mut next: Network) -> bool {
+        next.follow();
+        next.prune();
+        let lost = |member: &Member| next.member(&member.key).is_none_or(|now| !member.role.within(now.role));
+        let fits = next.held.len() <= RECORDS.max(self.held.len()) || self.members.values().any(lost);
+        let same =
+            next.held.len() == self.held.len() && next.held.iter().all(|held| self.places.contains_key(&held.id));
+        if same || !fits {
+            return false;
+        }
+        *self = next;
+        true
     }
 
-    fn heads(&self, among: &[usize]) -> Vec<usize> {
-        let mut covered = Marks::default();
-        among.iter().for_each(|&at| covered.join(&self.held[at].past));
-        among.iter().copied().filter(|&at| !covered.has(at)).collect()
+    fn about(&self, key: &str) -> &[usize] {
+        self.about.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    fn genuine(&self, member: &Member) -> bool {
+        self.founder() == Some(&member.key) || self.proven.get(&member.key).is_none_or(|sign| *sign == member.sign)
+    }
+
+    fn founder(&self) -> Option<&str> {
+        self.id.split('.').nth(1)
+    }
+
+    fn name(&self, key: &str) -> String {
+        let named = self.about(key).iter().rev().find_map(|&at| self.held[at].added());
+        named.map_or_else(|| "Another device".into(), |member| member.name.clone())
+    }
+
+    fn out(&self, key: &str) -> Option<String> {
+        let last = self.about(key).iter().rev().find(|&&at| self.held[at].body.change.removes())?;
+        Some(self.name(&self.held[*last].body.by))
+    }
+
+    fn news(&self, before: &BTreeMap<String, Member>) -> News {
+        let gone = before.values().filter(|member| !self.members.contains_key(&member.key));
+        let mut news = News::default();
+        for Member { key, name, .. } in gone {
+            let ended = self.about(key).iter().rev().map(|&at| &self.held[at]).find(|held| held.body.change.removes());
+            let line = match ended.map(|held| held.body.by.as_str()) {
+                Some(by) if by == key => {
+                    news.lines.push(format!("{name} left the network."));
+                    continue;
+                }
+                Some(by) => format!("{} removed {name} from the network.", self.name(by)),
+                None => format!("{name} is out of the network with the device that added it."),
+            };
+            if !ended.is_some_and(|held| self.members.contains_key(&held.body.by)) {
+                news.lost.push(key.clone());
+            }
+            news.lines.push(line);
+        }
+        news
     }
 
     fn after(&self, target: &str, by: &str) -> Vec<String> {
-        let (own, about) = (self.about(by), self.about(target));
-        let own_heads = self.heads(&own).into_iter().take(OWN);
-        let order = own_heads.chain(self.heads(&about)).chain(about.iter().rev().copied()).chain(own.into_iter().rev());
+        let view = View { network: self, counts: self.counts.clone(), roles: Vec::new() };
+        let own = view.heads(&view.about(by, None)).into_iter().take(OWN);
         let mut named = HashSet::new();
-        let fresh = order.filter(|at| named.insert(*at));
-        fresh.take(AFTER).map(|at| self.held[at].id.clone()).collect()
+        let heads = own.chain(view.heads(&view.about(target, None))).filter(|at| named.insert(*at));
+        heads.take(AFTER).map(|at| self.held[at].id.clone()).collect()
     }
 
-    fn past(&self, after: &[String]) -> Marks {
+    fn past(&self, after: &[String]) -> Option<Marks> {
         let mut past = Marks::default();
-        for &at in after.iter().filter_map(|id| self.places.get(id)) {
+        for id in after {
+            let at = *self.places.get(id)?;
             past.set(at);
             past.join(&self.held[at].past);
         }
-        past
+        Some(past)
     }
 
     fn keeps(&self, key: &str) -> Vec<String> {
-        let counts = |held: &&Held| {
+        let view = View { network: self, counts: self.counts.clone(), roles: Vec::new() };
+        let authors: HashSet<&str> = self.held.iter().map(|held| held.body.by.as_str()).collect();
+        let gave = (0..self.held.len()).filter(|&at| {
+            let held = &self.held[at];
             let target = held.target();
-            let stands = held.body.change.adds() && self.members.contains_key(target);
-            stands
-                || self.held.iter().any(|other| other.body.by == target)
-                || self.heads(&self.about(target)).iter().any(|&at| self.held[at].id == held.id)
-        };
-        let mut own: Vec<&Held> = self.held.iter().filter(|held| held.body.by == key).filter(counts).collect();
-        own.sort_by_key(|held| !held.body.change.adds());
-        own.into_iter().take(KEEPS).map(|held| held.id.clone()).collect()
-    }
-
-    fn role(&self, key: &str, known: Option<&Marks>) -> Option<Role> {
-        let mut about = self.about(key);
-        about.retain(|&at| known.is_none_or(|known| known.has(at)));
-        about.iter().find(|&&at| self.held[at].body.change.adds())?;
-        let roles = self.heads(&about).into_iter().map(|at| self.held[at].body.change.role());
-        let role = roles.collect::<Option<Vec<Role>>>()?.into_iter().reduce(Role::least)?;
-        about.retain(|&at| self.held[at].body.by == key && !self.held[at].body.change.adds());
-        let own = self.heads(&about).into_iter().filter_map(|at| self.held[at].body.change.role());
-        Some(own.filter(|own| !own.open()).fold(role, |role, _| role.closed()))
-    }
-
-    fn sign(&self, key: &str) -> Option<&str> {
-        self.held.iter().find_map(|held| match &held.body.change {
-            Change::Add { member } if member.key == key => Some(member.sign.as_str()),
-            _ => None,
-        })
-    }
-
-    fn founds(&self, body: &Body) -> bool {
-        let mut id = self.id.split('.');
-        let founder = (id.next(), id.next());
-        matches!(&body.change, Change::Add { member }
-            if member.key == body.by && founder == (Some(member.sign.as_str()), Some(member.key.as_str())))
-    }
-
-    fn allowed(&self, body: &Body, id: &str, past: &Marks) -> bool {
-        if self.held.is_empty() {
-            return self.founds(body);
-        }
-        let target = body.change.target();
-        let own = target == body.by;
-        let Some(role) = self.role(&body.by, Some(past)) else { return false };
-        let less = match &body.change {
-            Change::Role { role: wanted, .. } => own && self.members.contains_key(target) && wanted.within(role),
-            change => own && self.members.contains_key(target) && change.removes(),
-        };
-        let mut missed = self.about(&body.by);
-        missed.retain(|&at| !past.has(at) && self.held[at].body.change.disarms());
-        if !less && !missed.iter().all(|&at| self.held[at].body.change.keeps().iter().any(|kept| kept == id)) {
-            return false;
-        }
-        let proven = self.proven.get(target).map(String::as_str);
-        let now = self.member(&body.by).is_some_and(|member| member.role.controls());
-        let controls = role.controls() && (now || !missed.is_empty());
-        match &body.change {
-            Change::Add { member } => {
-                !own && controls
-                    && self.role(target, Some(past)).is_none()
-                    && self.sign(target).or(proven).is_none_or(|sign| sign == member.sign)
-                    && [&member.key, &member.sign].into_iter().all(|key| wire::decode_key(key).is_some())
-            }
-            Change::Remove { .. } => (own || controls) && self.sign(target).is_some(),
-            Change::Role { role: wanted, .. } if own => less || controls || wanted.closed().within(role),
-            Change::Role { role: wanted, .. } => {
-                controls && self.role(target, Some(past)).is_some_and(|now| !wanted.open() || now.open())
-            }
-        }
-    }
-
-    fn gives(&self, held: &Held) -> bool {
-        match &held.body.change {
-            Change::Add { .. } => true,
-            Change::Role { role, .. } => {
-                !self.role(held.target(), Some(&held.past)).is_some_and(|before| role.within(before))
-            }
-            Change::Remove { .. } => false,
-        }
-    }
-
-    fn falls(&self, new: &Held) -> HashSet<usize> {
-        let mut falls = HashSet::new();
-        if !new.body.change.disarms() || new.body.by == new.target() {
-            return falls;
-        }
-        let mut taken: HashSet<&str> = HashSet::new();
-        for (at, held) in self.held.iter().enumerate().skip(1).rev() {
-            let named = |held: &Held| held.body.after.contains(&new.id);
-            let knew = named(held) || (0..at).any(|before| held.past.has(before) && named(&self.held[before]));
-            if held.body.by == new.target()
-                && !knew
-                && !new.body.change.keeps().contains(&held.id)
-                && (self.gives(held) || !taken.insert(held.target()))
-            {
-                falls.insert(at);
-            }
-        }
-        falls
-    }
-
-    fn hold(&mut self, mut new: Held, known: bool) -> bool {
-        let throws_out = new.body.change.removes() && self.members.contains_key(new.target());
-        if self.places.contains_key(&new.id) || !known && self.held.len() >= RECORDS && !throws_out {
-            return false;
-        }
-        new.past = self.past(&new.body.after);
-        if !self.allowed(&new.body, &new.id, &new.past) {
-            return false;
-        }
-        let sign = self.sign(&new.body.by).or_else(|| self.id.split('.').next()).unwrap_or_default();
-        if !known && !signed(&new.record, sign) {
-            return false;
-        }
-        let falls = self.falls(&new);
-        let place = self.held.iter().position(|held| held.body.after.contains(&new.id));
-        if falls.is_empty() && place.is_none() {
-            let target = new.target().to_string();
-            self.places.insert(new.id.clone(), self.held.len());
-            self.held.push(new);
-            self.follow(&target);
-            return true;
-        }
-        let mut next = Network { id: self.id.clone(), proven: self.proven.clone(), ..Default::default() };
-        for (at, held) in self.held.iter().enumerate() {
-            if place == Some(at) {
-                next.hold(new.clone(), true);
-            }
-            if !falls.contains(&at) {
-                next.hold(held.clone(), true);
-            }
-        }
-        if place.is_none() {
-            next.hold(new.clone(), true);
-        }
-        let taken = next.places.contains_key(&new.id);
-        if taken {
-            *self = next;
-        }
-        taken
-    }
-
-    fn follow(&mut self, key: &str) {
-        let Some(role) = self.role(key, None) else {
-            self.members.remove(key);
-            return;
-        };
-        let about = self.about(key);
-        let ended =
-            |at: usize| about.iter().any(|&end| self.held[end].body.change.removes() && self.held[end].past.has(at));
-        let added = about.iter().find_map(|&at| match &self.held[at].body.change {
-            Change::Add { member } if !ended(at) => Some(member.clone()),
-            _ => None,
+            held.body.by == key
+                && !held.takes
+                && self.counts.has(at)
+                && (authors.contains(target)
+                    || held.added().is_some() && self.members.contains_key(target)
+                    || view.heads(&view.about(target, None)).contains(&at))
         });
-        if let Some(member) = added {
-            self.members.insert(key.into(), Member { role, ..member });
+        let mut gave: Vec<usize> = gave.collect();
+        gave.sort_by_key(|&at| self.held[at].added().is_none());
+        gave.into_iter().take(KEEPS).map(|at| self.held[at].id.clone()).collect()
+    }
+
+    fn view(&self, within: Option<&Marks>, here: bool) -> View<'_> {
+        let mut view = View { network: self, counts: Marks::default(), roles: vec![Role::Nothing; self.held.len()] };
+        for (at, held) in self.held.iter().enumerate().filter(|(at, _)| within.is_none_or(|within| within.has(*at))) {
+            if let Some(role) = held.body.change.role() {
+                let before = if held.takes { view.role(held.target(), Some(&held.past)) } else { None };
+                view.roles[at] = before.map_or(role, |before| role.least(before));
+            }
+            if at == 0 || held.takes || self.stands(held, within, &view, here) {
+                view.counts.set(at);
+            }
         }
+        view
+    }
+
+    fn strips(&self, at: usize, held: &Held) -> bool {
+        let end = &self.held[at];
+        let change = &end.body.change;
+        change.disarms() && !held.past.has(at) && end.id != held.id && !change.keeps().contains(&held.id)
+    }
+
+    fn stands(&self, held: &Held, within: Option<&Marks>, view: &View, here: bool) -> bool {
+        let by = &held.body.by;
+        let mut ends = self.about(by).iter().filter(|&&at| within.is_none_or(|within| within.has(at)));
+        if ends.any(|&at| self.strips(at, held)) {
+            return false;
+        }
+        if let Some(member) = held.added() {
+            let first = view.about(&member.key, None).into_iter().find_map(|at| self.held[at].added());
+            let fits = match self.proven.get(&member.key).filter(|_| here) {
+                Some(_) => self.genuine(member),
+                None => first.is_none_or(|first| first.sign == member.sign),
+            };
+            if !fits {
+                return false;
+            }
+        }
+        self.judge(&held.body.change, by, view, &held.past) == Some(false)
+    }
+
+    fn judge(&self, change: &Change, by: &str, view: &View, past: &Marks) -> Option<bool> {
+        let target = change.target();
+        let own = target == by;
+        let role = view.role(by, Some(past))?;
+        let before = view.role(target, Some(past));
+        let known = |key: &str| wire::decode_key(key).is_some();
+        match change {
+            Change::Add { member } => {
+                (!own && role.controls() && before.is_none() && known(&member.key) && known(&member.sign))
+                    .then_some(false)
+            }
+            Change::Remove { .. } => {
+                let listed = self.about(target).iter().any(|&at| past.has(at) && self.held[at].added().is_some());
+                ((own || role.controls()) && listed).then_some(true)
+            }
+            Change::Role { role: wanted, .. } => {
+                let before = before?;
+                let takes = wanted.within(before);
+                let may = match own {
+                    true => takes || role.controls() || wanted.closed().within(role),
+                    false => role.controls() && (takes || !wanted.open() || before.open()),
+                };
+                may.then_some(takes)
+            }
+        }
+    }
+
+    fn hold(&mut self, mut new: Held) -> bool {
+        if self.places.contains_key(&new.id) {
+            return false;
+        }
+        let Some(past) = self.past(&new.body.after) else { return false };
+        let (by, change) = (new.body.by.as_str(), &new.body.change);
+        if self.held.is_empty() {
+            let mut id = self.id.split('.');
+            let founder = (id.next(), id.next());
+            let founds = change.adds() && past.0.is_empty();
+            let member = new.added().filter(|member| founds && member.key == by);
+            let fits = |member: &&Member| founder == (Some(member.sign.as_str()), Some(member.key.as_str()));
+            if !member.filter(fits).is_some_and(|member| signed(&new.record, &member.sign)) {
+                return false;
+            }
+        } else {
+            let Some(takes) = self.judge(change, by, &self.view(Some(&past), false), &past) else { return false };
+            let added = self.about(by).iter().filter(|&&at| past.has(at)).filter_map(|&at| self.held[at].added());
+            let signs: HashSet<&str> = added.map(|member| member.sign.as_str()).collect();
+            if !signs.into_iter().any(|sign| signed(&new.record, sign)) {
+                return false;
+            }
+            new.takes = takes;
+        }
+        self.put(new);
+        true
+    }
+
+    fn put(&mut self, mut new: Held) {
+        let at = self.held.len();
+        new.past = self.past(&new.body.after).unwrap_or_default();
+        self.places.insert(new.id.clone(), at);
+        self.about.entry(new.target().to_string()).or_default().push(at);
+        self.held.push(new);
+    }
+
+    fn follow(&mut self) {
+        let view = self.view(None, true);
+        let members = self.about.keys().filter_map(|key| {
+            let role = view.role(key, None)?;
+            let added = view.entry(&view.about(key, None));
+            let member = self.held[*added.first()?].added()?;
+            Some((key.clone(), Member { role, ..member.clone() }))
+        });
+        let members = members.collect();
+        self.counts = view.counts;
+        self.members = members;
+    }
+
+    fn prune(&mut self) {
+        let added =
+            |key: &str| self.about(key).iter().any(|&at| self.counts.has(at) && self.held[at].added().is_some());
+        let controls = |key: &str| self.member(key).is_some_and(|member| member.role.controls());
+        let stay = |stays: &mut Marks, at: usize| {
+            stays.set(at);
+            stays.join(&self.held[at].past);
+        };
+        let mut stays = Marks::default();
+        let mut maybe = Vec::new();
+        for (at, held) in self.held.iter().enumerate() {
+            let entered = held.added().is_some_and(|member| !self.genuine(member));
+            if self.counts.has(at) && (!held.takes || controls(&held.body.by)) {
+                stay(&mut stays, at);
+            } else if entered || held.takes && added(held.target()) {
+                maybe.push(at);
+            }
+        }
+        if self.held.len() > RECORDS / 2 {
+            let order = |at: &usize| (self.held[*at].past.count(), &self.held[*at].id);
+            maybe.retain(|&at| !stays.has(at));
+            maybe.sort_by_key(order);
+            let roles = self.view(None, true).roles;
+            let mut seen = HashSet::new();
+            maybe.retain(|&at| {
+                let Body { by, change, .. } = &self.held[at].body;
+                seen.insert((change.target(), change.target() == by, change.removes(), change.adds(), roles[at]))
+            });
+            maybe.into_iter().for_each(|at| stay(&mut stays, at));
+            loop {
+                let counts = self.view(Some(&stays), true).counts;
+                let odd = (0..self.held.len()).find(|&at| stays.has(at) && counts.has(at) && !self.counts.has(at));
+                let Some(odd) = odd.map(|at| &self.held[at]) else { break };
+                let ends = self.about(&odd.body.by).iter().filter(|&&at| !stays.has(at) && self.strips(at, odd));
+                let Some(&end) = ends.min_by_key(|at| order(at)) else { break };
+                stay(&mut stays, end);
+            }
+        } else {
+            maybe.into_iter().for_each(|at| stay(&mut stays, at));
+        }
+        if (0..self.held.len()).all(|at| stays.has(at)) {
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        (self.places, self.about) = Default::default();
+        for (_, held) in held.into_iter().enumerate().filter(|(at, _)| stays.has(*at)) {
+            self.put(held);
+        }
+        self.follow();
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct News {
+    pub lines: Vec<String>,
+    pub lost: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub enum Heard {
     Same,
-    Changed,
+    Changed(News),
     Joined,
-    Left,
+    Left(String),
     Other,
 }
 
@@ -639,18 +818,19 @@ pub fn hear(network: &mut Option<Network>, me: &Signer, devices: &[Device], goss
     let proven = proven.chain([(me.key.clone(), me.sign.clone())]);
     if let Some(own) = network.as_mut().filter(|own| own.id == gossip.id) {
         own.proven.extend(proven);
+        let before = own.members.clone();
         if !own.merge(gossip.records) {
             return Heard::Same;
         }
         if own.member(&me.key).is_some() {
-            return Heard::Changed;
+            return Heard::Changed(own.news(&before));
         }
+        let by = own.out(&me.key).unwrap_or_else(|| "Another device".into());
         *network = None;
-        return Heard::Left;
+        return Heard::Left(by);
     }
     if welcome && alone(network.as_ref()) {
-        let mut joined = Network { id: gossip.id, proven: proven.collect(), ..Default::default() };
-        joined.merge(gossip.records);
+        let joined = Network::restore(gossip, proven.collect());
         if joined.member(&me.key).is_some() {
             *network = Some(joined);
             return Heard::Joined;
@@ -735,7 +915,11 @@ mod tests {
     }
 
     fn copy(network: &Network) -> Network {
-        Network::restore(network.gossip())
+        restored(network.gossip())
+    }
+
+    fn restored(gossip: Gossip) -> Network {
+        Network::restore(gossip, HashMap::new())
     }
 
     #[test]
@@ -751,7 +935,7 @@ mod tests {
         assert!(!second.merge(first.gossip().records));
         let mut shuffled = first.gossip();
         shuffled.records.reverse();
-        assert_eq!(names(&Network::restore(shuffled)), ["macbook", "phone", "studio"]);
+        assert_eq!(names(&restored(shuffled)), ["macbook", "phone", "studio"]);
     }
 
     #[test]
@@ -797,7 +981,7 @@ mod tests {
         assert!(!copy(&network).merge(vec![evil.record(network.id(), Vec::new(), change)]));
         let mut tampered = network.gossip();
         tampered.records[0].body = tampered.records[0].body.replace("macbook", "macbooc");
-        assert_eq!(Network::restore(tampered).members().count(), 0);
+        assert_eq!(restored(tampered).members().count(), 0);
     }
 
     #[test]
@@ -815,11 +999,12 @@ mod tests {
         assert_eq!(names(&home), ["macbook", "studio"]);
         assert!(!home.merge(thief.gossip().records));
         assert!(thief.remove(&lost, &macbook.key));
-        assert!(!home.merge(thief.gossip().records));
+        assert!(home.merge(thief.gossip().records));
         assert!(away.merge(home.gossip().records));
-        assert_eq!(names(&away), ["macbook", "studio"]);
+        assert_eq!((names(&home), names(&away)), (vec!["studio".to_string()], vec!["studio".to_string()]));
         let mut again = Some(away);
         assert_eq!(hear(&mut again, &studio, &[], thief.gossip(), true), Heard::Same);
+        assert!(home.add(&studio, member(&macbook, "macbook", Role::Both)));
         assert!(home.add(&macbook, member(&lost, "lost", Role::Watcher)));
         assert_eq!(names(&home), ["lost", "macbook", "studio"]);
     }
@@ -841,12 +1026,16 @@ mod tests {
         assert!(serde_json::to_string(&home.gossip()).unwrap().len() < 2 * RECORDS * BODY);
         assert!(home.remove(&macbook, &lost.key));
         assert!(home.member(&lost.key).is_none() && home.member(&studio.key).is_some());
-        assert!(home.held.len() <= KEEPS + 4);
-        assert!(!home.merge(thief.gossip().records));
-        for after in [home.after(&lost.key, &lost.key), thief.after(&lost.key, &lost.key)] {
-            let change = Change::Role { key: lost.key.clone(), role: Role::Nothing, keeps: Vec::new() };
-            assert!(!home.merge(vec![lost.record(home.id(), after, change)]));
+        assert!(home.held.len() < RECORDS / 2);
+        home.merge(thief.gossip().records);
+        assert!(home.held.len() < RECORDS / 2 && home.set_role(&macbook, &studio.key, Role::Controller));
+        for (turn, by) in [&lost, &studio].into_iter().enumerate() {
+            let role = [Role::Watcher, Role::Nothing][turn];
+            let change = |turn: usize| Change::Role { key: by.key.clone(), role, keeps: vec![turn.to_string()] };
+            let after = home.after(&by.key, &by.key);
+            home.merge((0..RECORDS).map(|turn| by.record(home.id(), after.clone(), change(turn))).collect());
         }
+        assert!(home.held.len() <= RECORDS / 2 && home.add(&macbook, member(&signer(), "phone", Role::Watcher)));
         assert!(thief.merge(home.gossip().records));
         assert!(thief.member(&lost.key).is_none());
     }
@@ -872,7 +1061,7 @@ mod tests {
         };
         for record in [founds(&other, &macbook.sign), founds(&other, &other.sign)] {
             assert!(!copy(&home).merge(vec![record.clone()]));
-            assert_eq!(Network::restore(Gossip { records: vec![record], ..home.gossip() }).members().count(), 0);
+            assert_eq!(restored(Gossip { records: vec![record], ..home.gossip() }).members().count(), 0);
         }
         let mut away = copy(&home);
         assert!(home.remove(&studio, &macbook.key));
@@ -960,7 +1149,8 @@ mod tests {
         network.add(&macbook, member(&laptop, "laptop", Role::Both));
         let mut away = copy(network);
         assert!(away.add(&laptop, swapped(&studio)));
-        assert_eq!(hear(&mut home, &macbook, &[known(&studio)], away.gossip(), false), Heard::Same);
+        hear(&mut home, &macbook, &[known(&studio)], away.gossip(), false);
+        assert!(home.as_ref().unwrap().member(&studio.key).is_none());
         assert!(home.unwrap().add(&macbook, member(&studio, "studio", Role::Both)));
     }
 
@@ -976,7 +1166,7 @@ mod tests {
         let out = Change::Remove { key: vault.key.clone(), keeps: Vec::new() };
         assert!(signs(&mut home, &laptop, true, out));
         assert!(home.add(&laptop, member(&vault, "vault", Role::Both)));
-        assert_eq!(hear(&mut there, &vault, &[], home.gossip(), false), Heard::Changed);
+        assert_eq!(hear(&mut there, &vault, &[], home.gossip(), false), Heard::Changed(News::default()));
         for network in [&home, there.as_ref().unwrap()] {
             assert_eq!(network.member(&vault.key).unwrap().role, Role::Controller);
         }
@@ -1035,15 +1225,158 @@ mod tests {
         for turn in 0..records.len() {
             let mut turned = records.clone();
             turned.rotate_left(turn);
-            let mut one = Network::restore(Gossip { records: Vec::new(), ..home.gossip() });
+            let mut one = restored(Gossip { records: Vec::new(), ..home.gossip() });
             turned.iter().cycle().take(records.len() * 3).for_each(|record| {
                 one.merge(vec![record.clone()]);
             });
             assert_eq!(roles(&one), wanted);
             turned.reverse();
-            assert_eq!(roles(&Network::restore(Gossip { records: turned, ..home.gossip() })), wanted);
+            assert_eq!(roles(&restored(Gossip { records: turned, ..home.gossip() })), wanted);
         }
         assert!(home.set_role(&macbook, &laptop.key, Role::Controller));
+    }
+
+    fn one_list(copies: &mut [Network]) -> Vec<String> {
+        for _ in 0..3 {
+            for at in 0..copies.len() {
+                for to in 0..copies.len() {
+                    let records = copies[at].gossip().records;
+                    copies[to].merge(records);
+                }
+            }
+        }
+        assert!(copies.iter().all(|one| one.members == copies[0].members));
+        names(&copies[0])
+    }
+
+    #[test]
+    fn a_removal_counts_also_when_its_author_was_put_out_meanwhile() {
+        let (macbook, lost, studio, helper) = (signer(), signer(), signer(), signer());
+        let mut start = Network::found(&macbook, "macbook", "macos");
+        start.add(&macbook, member(&lost, "lost", Role::Both));
+        start.add(&macbook, member(&studio, "studio", Role::Both));
+        for by_helper in [false, true] {
+            for lowers in [None, Some(Role::Watcher)] {
+                let (mut home, mut away) = (copy(&start), copy(&start));
+                assert!(away.add(&lost, member(&helper, "helper", Role::Both)));
+                let by = if by_helper { &helper } else { &lost };
+                for target in [&macbook, &studio] {
+                    let put_out = match lowers {
+                        None => away.remove(by, &target.key),
+                        Some(role) => away.set_role(by, &target.key, role),
+                    };
+                    assert!(put_out);
+                }
+                assert!(home.remove(&macbook, &lost.key));
+                assert!(away.merge(home.gossip().records));
+                assert!(away.member(&lost.key).is_none() && away.member(&helper.key).is_none());
+                let left = one_list(&mut [home, away]);
+                assert!(!left.contains(&"lost".into()) && !left.contains(&"helper".into()));
+                assert_eq!(left.is_empty(), lowers.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn changes_that_cross_end_in_the_same_list_and_the_removed_stay_out() {
+        let (macbook, lost, studio, server) = (signer(), signer(), signer(), signer());
+        let mut start = Network::found(&macbook, "macbook", "macos");
+        for (device, name) in [(&lost, "lost"), (&studio, "studio"), (&server, "server")] {
+            start.add(&macbook, member(device, name, Role::Both));
+        }
+        for role in [None, Some(Role::Watcher), Some(Role::Controlled)] {
+            for studio_first in [false, true] {
+                let (mut here, mut there, mut away) = (copy(&start), copy(&start), copy(&start));
+                assert!(here.remove(&macbook, &lost.key));
+                match role {
+                    None => assert!(there.remove(&studio, &macbook.key)),
+                    Some(role) => assert!(there.set_role(&studio, &macbook.key, role)),
+                }
+                let mut told = [here.gossip().records, there.gossip().records];
+                if studio_first {
+                    told.reverse();
+                }
+                told.into_iter().for_each(|records| assert!(away.merge(records)));
+                assert_eq!(away.member(&macbook.key).map(|member| member.role), role);
+                let left = one_list(&mut [here, there, away]);
+                assert!(!left.contains(&"lost".into()) && left.contains(&"server".into()), "{left:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_that_names_an_unknown_one_does_not_hold_it_up() {
+        let (macbook, lost, studio, new, helper) = (signer(), signer(), signer(), signer(), signer());
+        let mut start = Network::found(&macbook, "macbook", "macos");
+        start.add(&macbook, member(&lost, "lost", Role::Both));
+        start.add(&macbook, member(&studio, "studio", Role::Both));
+        let mut home = copy(&start);
+        assert!(home.add(&studio, member(&new, "new", Role::Both)) && home.remove(&new, &lost.key));
+        let removal = home.held.last().unwrap().id.clone();
+        for (by_helper, chain) in [(false, 1), (false, 3), (true, 1), (true, 3)] {
+            let mut away = copy(&start);
+            let by = if by_helper { &helper } else { &lost };
+            if by_helper {
+                assert!(away.add(&lost, member(&helper, "helper", Role::Both)));
+            }
+            let (mut names, mut early) = (removal.clone(), Vec::new());
+            for _ in 0..chain {
+                let mut after = away.after(&by.key, &by.key);
+                after.insert(0, names);
+                let change = Change::Role { key: by.key.clone(), role: Role::Both, keeps: Vec::new() };
+                let record = by.record(away.id(), after, change);
+                names = Held::read(record.clone(), away.id()).unwrap().id;
+                early.push(record);
+            }
+            away.merge(early.clone());
+            assert!(away.merge(home.gossip().records));
+            away.merge(early);
+            assert!(away.member(&lost.key).is_none() && away.member(&helper.key).is_none());
+            assert!(away.member(&new.key).is_some());
+        }
+        let mut away = copy(&start);
+        assert!(away.set_role(&macbook, &studio.key, Role::Controller));
+        let mut later = copy(&away);
+        assert!(later.set_role(&macbook, &studio.key, Role::Watcher));
+        let mut only = copy(&start);
+        let last = later.held.last().unwrap().record.clone();
+        assert!(!only.merge(vec![last.clone()]) && only.merge(away.gossip().records) && only.merge(vec![last]));
+        assert_eq!(only.member(&studio.key).unwrap().role, Role::Watcher);
+    }
+
+    #[test]
+    fn a_member_entered_with_a_wrong_key_gives_nothing_and_is_added_again() {
+        let (macbook, studio, new, same) = (signer(), signer(), signer(), Identity::generate());
+        let laptop = Signer::new(&same);
+        let mut home = Network::found(&macbook, "macbook", "macos");
+        home.add(&macbook, member(&laptop, "laptop", Role::Both));
+        let wrong = Member { sign: laptop.sign.clone(), ..member(&studio, "studio", Role::Both) };
+        assert!(home.add(&laptop, wrong));
+        let as_studio = Signer { key: studio.key.clone(), ..Signer::new(&same) };
+        let mut away = copy(&home);
+        assert!(away.add(&as_studio, member(&new, "new", Role::Both)));
+        for met_before in [true, false] {
+            let mut home = copy(&home);
+            if met_before {
+                assert!(home.prove(&studio.key, &studio.sign));
+                assert!(home.doubt(&studio.key).unwrap().contains("Add studio again"));
+                assert!(home.clone().welcome(&macbook, member(&studio, "studio", Role::Both)).is_err());
+            }
+            assert!(home.remove(&macbook, &laptop.key));
+            assert_eq!(home.member(&studio.key).is_none(), met_before);
+            if !met_before {
+                assert!(home.prove(&studio.key, &studio.sign));
+            }
+            home.merge(away.gossip().records);
+            assert!(home.member(&new.key).is_none());
+            home.welcome(&macbook, member(&studio, "studio", Role::Both)).unwrap();
+            let mut there = copy(&away);
+            assert!(there.merge(home.gossip().records));
+            for network in [&home, &there] {
+                assert_eq!(network.member(&studio.key).unwrap().sign, studio.sign);
+                assert!(network.member(&new.key).is_none() && network.member(&laptop.key).is_none());
+            }
+        }
     }
 
     #[test]
@@ -1059,7 +1392,7 @@ mod tests {
         other.add(&tower, member(&studio, "studio", Role::Both));
         assert_eq!(hear(&mut own, &studio, &[], other.gossip(), true), Heard::Other);
         network.remove(&macbook, &studio.key);
-        assert_eq!(hear(&mut own, &studio, &[], network.gossip(), false), Heard::Left);
+        assert_eq!(hear(&mut own, &studio, &[], network.gossip(), false), Heard::Left("macbook".into()));
         assert!(own.is_none());
     }
 
@@ -1070,7 +1403,8 @@ mod tests {
         network.add(&macbook, member(&studio, "studio", Role::Both));
         let mut there = Some(copy(&network));
         network.remove(&macbook, &macbook.key);
-        assert_eq!(hear(&mut there, &studio, &[], network.gossip(), false), Heard::Changed);
+        let left = Heard::Changed(News { lines: vec!["macbook left the network.".into()], lost: Vec::new() });
+        assert_eq!(hear(&mut there, &studio, &[], network.gossip(), false), left);
         assert!(alone(there.as_ref()));
         let mut again = Network::found(&macbook, "macbook", "macos");
         again.add(&macbook, member(&studio, "studio", Role::Both));

@@ -9,7 +9,7 @@ use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Task};
 use nucli_core::notice::Event;
 use nucli_core::terminal::Feed;
-use nucli_core::uplink::devices::{self, Access, Device};
+use nucli_core::uplink::devices::{self, Access, Device, Lost, Saved};
 use nucli_core::uplink::invite;
 use nucli_core::uplink::net::{self, Connection, Nearby, NetEvent, Outbox, Routes, Shared};
 use nucli_core::uplink::network::{Network, Signer};
@@ -56,6 +56,7 @@ pub struct Link {
     pub(crate) shared: Arc<Shared>,
     pub(crate) signer: Signer,
     pub network: Option<Network>,
+    pub lost: Option<Lost>,
     pub(crate) joins: Option<Key>,
     pub(crate) invited: Option<(Key, String)>,
     path: PathBuf,
@@ -86,7 +87,8 @@ pub struct Link {
 
 pub fn start(name: String, cx: &mut App) -> Entity<Link> {
     let path = crate::prefs::dir().join("uplink.json");
-    let (identity, devices, network, _) = devices::load(&path);
+    let (identity, state) = devices::load(&path);
+    let devices::State { devices, network, lost, .. } = state;
     let signer = Signer::new(&identity);
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let hello = Hello {
@@ -106,6 +108,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         shared,
         signer,
         network,
+        lost,
         joins: None,
         invited: None,
         path,
@@ -392,7 +395,9 @@ impl Link {
     }
 
     pub fn pairable(&self) -> Vec<&Nearby> {
-        self.nearby.iter().filter(|nearby| self.device(&nearby.key).is_none()).collect()
+        let lost = self.lost_computers();
+        let unknown = |key| self.device(key).is_none() && lost.iter().all(|(known, _)| known != key);
+        self.nearby.iter().filter(|nearby| unknown(&nearby.key)).collect()
     }
 
     pub fn connect(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -402,6 +407,20 @@ impl Link {
             .filter(|nearby| nearby.key == key)
             .flat_map(|nearby| nearby.addresses.iter().map(|address| address.to_string()))
             .collect();
+        self.join(addresses, None, Some(key), cx);
+    }
+
+    pub fn lost_computers(&self) -> Vec<(Key, String)> {
+        let lost = self.lost.iter().flat_map(Lost::computers);
+        lost.map(|(key, device)| (key, device.name.clone())).collect()
+    }
+
+    pub fn add_again(&mut self, key: Key, cx: &mut Context<Self>) {
+        let found = self.lost.iter().flat_map(Lost::computers).find(|(lost, _)| *lost == key);
+        let Some((_, device)) = found else { return };
+        let nearby = self.nearby.iter().filter(|nearby| nearby.key == key).flat_map(|nearby| &nearby.addresses);
+        let known = device.manual.iter().chain(&device.addresses).cloned();
+        let addresses = nearby.map(|address| address.to_string()).chain(known).collect();
         self.join(addresses, None, Some(key), cx);
     }
 
@@ -764,6 +783,13 @@ impl Link {
         }
         device.os = connection.hello.os.clone();
         device.meet(&connection.hello.sign);
+        let encoded = device.key.clone();
+        if self.network.as_mut().is_some_and(|network| network.prove(&encoded, &connection.hello.sign)) {
+            self.note = self.network.as_ref().and_then(|network| network.doubt(&encoded));
+            self.changed(None, cx);
+            connection.outbox.close();
+            return;
+        }
         let online = Online {
             conn: connection.id,
             address: connection.address.to_string(),
@@ -921,7 +947,9 @@ impl Link {
     }
 
     pub(crate) fn save(&self) {
-        devices::save(&self.path, &self.shared.identity, &self.devices, self.network.as_ref(), false);
+        let (devices, network) = (&self.devices[..], self.network.as_ref());
+        let saved = Saved { devices, network, open: false, lost: self.lost.as_ref() };
+        devices::save(&self.path, &self.shared.identity, saved);
     }
 }
 

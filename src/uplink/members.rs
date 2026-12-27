@@ -1,6 +1,6 @@
 use gpui::{App, Context};
 
-use super::devices::Device;
+use super::devices::{Device, Lost};
 use super::network::{self, Heard, Member, Network, Reach, Role};
 use super::protocol::{Hello, Message};
 use super::wire::{self, Key};
@@ -67,12 +67,11 @@ impl Uplink {
         }
         let sign = device.sign.clone();
         let member = Member { key: device.key.clone(), sign, name: device.name.clone(), os: device.os.clone(), role };
-        let name = member.name.clone();
         self.found();
         if let Some(network) = &mut self.network
-            && !network.welcome(&self.signer, member)
+            && let Err(reason) = network.welcome(&self.signer, member)
         {
-            self.note = Some(format!("{name} could not be added: the network does not take it from this computer."));
+            self.note = Some(reason);
         }
         self.changed_network(None, cx);
     }
@@ -143,14 +142,17 @@ impl Uplink {
         gossip.reach = std::iter::once(own)
             .chain(known.map(|device| Reach { key: device.key.clone(), addresses: device.addresses.clone() }))
             .collect();
+        let parts = gossip.parts();
         for (key, link) in self.links.iter().filter(|(key, _)| Some(**key) != except) {
             if self.device(key).is_some_and(|device| device.member || device.invited) {
-                link.outbox.send(&Message::Network(gossip.clone()));
+                for part in &parts {
+                    link.outbox.send(&Message::Network(part.clone()));
+                }
             }
         }
     }
 
-    pub(super) fn changed_network(&mut self, from: Option<Key>, cx: &mut Context<Self>) {
+    pub(super) fn changed_network(&mut self, from: Option<Key>, cx: &mut Context<Self>) -> Vec<Device> {
         let me = self.signer.key.clone();
         self.open &= self.network.as_ref().and_then(|network| network.member(&me)).is_none_or(|own| own.role.open());
         let gone = network::settle(self.network.as_ref(), &me, self.open, &mut self.devices);
@@ -158,7 +160,9 @@ impl Uplink {
         for device in &gone {
             let link = device.public().and_then(|key| self.links.get(&key));
             if let (Some(link), Some(network)) = (link, &self.network) {
-                link.outbox.send(&Message::Network(network.farewell(&device.key)));
+                for part in network.farewell(&device.key).parts() {
+                    link.outbox.send(&Message::Network(part));
+                }
             }
         }
         if let Ok(mut hello) = self.shared.hello.lock() {
@@ -167,9 +171,21 @@ impl Uplink {
         for key in gone.iter().filter_map(Device::public) {
             self.drop_device(&key, None, cx);
         }
+        self.lost = self.lost.take().and_then(|lost| lost.without(&self.devices));
         self.save(cx);
         self.enforce(cx);
         self.dial(cx);
+        gone
+    }
+
+    fn lose(&mut self, text: String, devices: Vec<Device>, cx: &mut Context<Self>) {
+        self.lost = Some(Lost::after(self.lost.take(), text, devices));
+        self.save(cx);
+    }
+
+    pub fn dismiss_lost(&mut self, cx: &mut Context<Self>) {
+        self.lost = None;
+        self.save(cx);
     }
 
     pub(super) fn hear_network(&mut self, key: Key, gossip: network::Gossip, cx: &mut Context<Self>) {
@@ -180,9 +196,19 @@ impl Uplink {
         match network::hear(&mut self.network, &self.signer, &self.devices, gossip, welcome) {
             Heard::Other => return,
             Heard::Same => {}
-            Heard::Changed => self.changed_network(Some(key), cx),
+            Heard::Changed(news) => {
+                let gone = self.changed_network(Some(key), cx);
+                if !news.lines.is_empty() {
+                    self.note = Some(news.lines.join(" "));
+                }
+                let lost: Vec<Device> = gone.into_iter().filter(|device| news.lost.contains(&device.key)).collect();
+                if !lost.is_empty() {
+                    self.lose(news.lines.join(" "), lost, cx);
+                }
+            }
             Heard::Joined => {
                 let role = self.network.as_ref().and_then(|network| network.member(&me)).map(|member| member.role);
+                self.lost = None;
                 self.open = role.is_some_and(Role::open);
                 if self.joining.take().is_none() {
                     self.note = Some(format!("{name} added this computer to its network."));
@@ -190,9 +216,10 @@ impl Uplink {
                 self.changed_network(Some(key), cx);
                 self.dialog_joined(cx);
             }
-            Heard::Left => {
-                self.note = Some(format!("{name} removed this computer from the network."));
-                self.changed_network(None, cx);
+            Heard::Left(by) => {
+                let gone = self.changed_network(None, cx);
+                self.lose(format!("{by} removed this computer from the network."), gone, cx);
+                self.note = None;
                 return;
             }
         }

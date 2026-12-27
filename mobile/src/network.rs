@@ -4,7 +4,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
-use nucli_core::uplink::devices::{Access, Device};
+use nucli_core::uplink::devices::{Access, Device, Lost};
 use nucli_core::uplink::network::{self, Gossip, Heard, Member, Reach, Role};
 use nucli_core::uplink::protocol::{Hello, Message};
 use nucli_core::uplink::wire::Key;
@@ -65,8 +65,10 @@ impl Link {
         let Some(device) = self.device(&key) else { return };
         let (name, os) = (device.name.clone(), device.os.clone());
         let member = Member { key: device.key.clone(), sign, name, role: default_role(&os), os };
-        if let Some(network) = &mut self.network {
-            network.welcome(&self.signer, member);
+        if let Some(network) = &mut self.network
+            && let Err(reason) = network.welcome(&self.signer, member)
+        {
+            self.note = Some(reason);
         }
         self.changed(None, cx);
     }
@@ -110,21 +112,26 @@ impl Link {
         let known = self.devices.iter().filter(|device| device.member && !device.addresses.is_empty());
         gossip.reach =
             known.map(|device| Reach { key: device.key.clone(), addresses: device.addresses.clone() }).collect();
+        let parts = gossip.parts();
         for (key, online) in self.online.iter().filter(|(key, _)| Some(**key) != except) {
             if self.device(key).is_some_and(|device| device.member) {
-                online.outbox.send(&Message::Network(gossip.clone()));
+                for part in &parts {
+                    online.outbox.send(&Message::Network(part.clone()));
+                }
             }
         }
     }
 
-    fn changed(&mut self, from: Option<Key>, cx: &gpui::App) {
+    pub(crate) fn changed(&mut self, from: Option<Key>, cx: &gpui::App) -> Vec<Device> {
         let me = self.signer.key.clone();
         let gone = network::settle(self.network.as_ref(), &me, false, &mut self.devices);
         self.tell(from);
         for device in &gone {
             let online = device.public().and_then(|key| self.online.get(&key));
             if let (Some(online), Some(network)) = (online, &self.network) {
-                online.outbox.send(&Message::Network(network.farewell(&device.key)));
+                for part in network.farewell(&device.key).parts() {
+                    online.outbox.send(&Message::Network(part));
+                }
             }
         }
         for key in gone.iter().filter_map(Device::public) {
@@ -133,8 +140,21 @@ impl Link {
         if let Ok(mut hello) = self.shared.hello.lock() {
             self.describe(&mut hello);
         }
+        self.lost = self.lost.take().and_then(|lost| lost.without(&self.devices));
         self.save();
         self.dial();
+        gone
+    }
+
+    fn note_lost(&mut self, text: String, devices: Vec<Device>) {
+        self.lost = Some(Lost::after(self.lost.take(), text, devices));
+        self.save();
+    }
+
+    pub fn dismiss_lost(&mut self, cx: &mut Context<Self>) {
+        self.lost = None;
+        self.save();
+        cx.notify();
     }
 
     pub(crate) fn hear(&mut self, key: Key, gossip: Gossip, cx: &gpui::App) {
@@ -145,15 +165,22 @@ impl Link {
         match network::hear(&mut self.network, &self.signer, &self.devices, gossip, welcome) {
             Heard::Other => return,
             Heard::Same => {}
-            Heard::Changed => self.changed(Some(key), cx),
+            Heard::Changed(news) => {
+                let gone = self.changed(Some(key), cx);
+                let lost: Vec<Device> = gone.into_iter().filter(|device| news.lost.contains(&device.key)).collect();
+                if !lost.is_empty() {
+                    self.note_lost(news.lines.join(" "), lost);
+                }
+            }
             Heard::Joined => {
                 self.joins = None;
+                self.lost = None;
                 self.note = Some(format!("Joined the network of {name}."));
                 self.changed(Some(key), cx);
             }
-            Heard::Left => {
-                self.note = Some(format!("{name} removed this phone from the network."));
-                self.changed(None, cx);
+            Heard::Left(by) => {
+                let gone = self.changed(None, cx);
+                self.note_lost(format!("{by} removed this phone from the network."), gone);
                 return;
             }
         }
@@ -201,6 +228,43 @@ impl Home {
                 ))
             })
             .into_any_element()
+    }
+
+    pub fn lost_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.link.read(cx).lost.as_ref()?.text.clone();
+        let buttons = div()
+            .flex()
+            .gap(px(8.0))
+            .child(ui::secondary("lost-again", icons::UPLINK, "Add again", theme).flex_1().on_click(cx.listener(
+                |home, _, window, cx| {
+                    home.dismiss();
+                    home.go(Screen::Pair, window, cx)
+                },
+            )))
+            .child(
+                ui::secondary("lost-dismiss", icons::CLOSE, "Dismiss", theme)
+                    .flex_1()
+                    .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.dismiss_lost(cx)))),
+            );
+        let note = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(12.0));
+        let note = note.border_b_1().border_color(theme.border).bg(theme.surface);
+        Some(note.child(div().text_color(theme.orange).child(text)).child(buttons).into_any_element())
+    }
+
+    pub fn lost_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lost = self.link.read(cx).lost_computers().into_iter().enumerate();
+        lost.map(|(index, (key, name))| {
+            ui::row(SharedString::from(format!("lost:{index}")), theme)
+                .child(ui::mark(icons::DEVICE, theme.orange))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().text_size(ui::small()).text_color(theme.accent).child("Add again"))
+                .on_click(cx.listener(move |home, _, window, cx| {
+                    window.blur(cx);
+                    home.link.update(cx, |link, cx| link.add_again(key, cx));
+                }))
+                .into_any_element()
+        })
+        .collect()
     }
 
     pub fn network_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
