@@ -259,7 +259,9 @@ impl Home {
         let Some(mirror) = self.mirrors.get(&place).filter(|mirror| mirror.read(cx).takes_text()) else {
             return Outcome::Later;
         };
-        if let Some(rest) = self.say_to(&mirror.clone(), text, cx) {
+        let mirror = mirror.clone();
+        let text = self.with_reactions(key, tab, text, cx);
+        if let Some(rest) = self.say_to(&mirror, &text, cx) {
             self.add_to_draft(key, tab, &rest, cx);
         }
         self.link.read(cx).seen(key, tab);

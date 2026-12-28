@@ -384,7 +384,6 @@ pub struct Look<'a> {
     pub names: &'a Names,
     pub working: bool,
     pub reaction: Option<&'static str>,
-    pub waiting: bool,
 }
 
 pub fn bubble(index: usize, shown: &Shown, look: &Look) -> AnyElement {
@@ -428,7 +427,7 @@ pub fn bubble(index: usize, shown: &Shown, look: &Look) -> AnyElement {
     }
     let mine = message.role == ChatRole::User;
     let reaction = look.reaction.map(|emoji| {
-        let glyph = react::glyph(emoji, px(REACTION)).when(look.waiting, |this| this.opacity(0.5));
+        let glyph = react::glyph(emoji, px(REACTION));
         let place = div().absolute().child(glyph);
         if mine { place.bottom(px(-6.0)).left(px(-17.0)) } else { place.bottom(px(-12.0)).right(px(-4.0)) }
     });

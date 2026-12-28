@@ -1,16 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use nucli_core::icons;
-use nucli_core::react::{self, Reaction};
 use nucli_core::theme::Theme;
 use nucli_core::uplink::wire::Key;
 use serde::{Deserialize, Serialize};
 
 use crate::attach::Attached;
-use crate::bubbles::command;
 use crate::chat_view::joined;
 use crate::home::Home;
 use crate::{prefs, ui};
@@ -23,15 +21,13 @@ pub struct Draft {
     pub files: Vec<Attached>,
     #[serde(skip)]
     pub leaving: bool,
-    #[serde(skip)]
-    pub reacting: BTreeMap<usize, &'static str>,
 }
 
 pub type Drafts = HashMap<(Key, String), Draft>;
 
 impl Draft {
     pub fn bare(&self) -> bool {
-        self.reply.is_none() && self.reacting.is_empty()
+        self.reply.is_none()
     }
 
     pub fn empty(&self) -> bool {
@@ -49,23 +45,12 @@ impl Draft {
         format!("{quote}{gap}{}", typed.trim()).trim_end().to_string()
     }
 
-    pub fn message(&mut self, typed: &str, aim: impl Fn(usize, &'static str) -> Reaction) -> String {
+    pub fn message(&mut self, typed: &str) -> String {
         let text =
             std::mem::take(&mut self.files).iter().fold(self.quoted(typed), |text, file| joined(&text, &file.path));
         (self.reply, self.leaving) = (None, false);
         self.text.clear();
-        if command(&text).is_some() {
-            return text;
-        }
-        let reactions: Vec<Reaction> =
-            std::mem::take(&mut self.reacting).into_iter().map(|(index, emoji)| aim(index, emoji)).collect();
-        react::write(&reactions, &text)
-    }
-
-    pub fn react(&mut self, index: usize, emoji: &'static str) {
-        if self.reacting.insert(index, emoji) == Some(emoji) {
-            self.reacting.remove(&index);
-        }
+        text
     }
 }
 
@@ -171,18 +156,7 @@ impl Home {
                         .on_click(cx.listener(|home, _, _, cx| home.change_draft(|draft| draft.reply = None, cx))),
                 )
         });
-        let reacting = (!draft.reacting.is_empty()).then(|| {
-            let glyphs = draft.reacting.values().map(|emoji| react::centered(emoji, px(15.0)));
-            line("react-bar")
-                .relative()
-                .children(glyphs)
-                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child("goes with your next message"))
-                .child(
-                    cross("unreact")
-                        .on_click(cx.listener(|home, _, _, cx| home.change_draft(|draft| draft.reacting.clear(), cx))),
-                )
-        });
-        Some(div().flex().flex_col().gap(px(2.0)).pb(px(6.0)).children(reply).children(reacting))
+        Some(div().flex().flex_col().gap(px(2.0)).pb(px(6.0)).children(reply))
     }
 }
 
@@ -191,22 +165,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn puts_reactions_and_the_quote_before_the_words() {
-        let aim = |_, emoji| Reaction { emoji, quote: None };
+    fn puts_the_quote_before_the_words() {
         let mut draft = Draft { reply: Some("Which seeds?\nOr none?".into()), ..Default::default() };
-        draft.react(3, "👍");
-        assert_eq!(draft.message(" The old ones. ", aim), "[react 👍]\n> Which seeds?\n> Or none?\n\nThe old ones.");
+        assert_eq!(draft.message(" The old ones. "), "> Which seeds?\n> Or none?\n\nThe old ones.");
         assert_eq!(draft, Draft::default());
-        draft.react(3, "👍");
-        assert_eq!(draft.message("/clear", aim), "/clear");
-        assert_eq!(draft.reacting.len(), 1);
-        assert_eq!(draft.message("", aim), "[react 👍]");
-        draft.react(3, "👍");
-        draft.react(3, "👍");
-        assert_eq!(draft.message("", aim), "");
+        assert_eq!(draft.message(""), "");
         draft.files = vec![Attached { path: "'/T/nucli-uplink/a/beds.png'".into(), ..Default::default() }];
         assert!(!draft.empty() && !draft.loading());
-        assert_eq!(draft.message("Compare", aim), "Compare '/T/nucli-uplink/a/beds.png'");
+        assert_eq!(draft.message("Compare"), "Compare '/T/nucli-uplink/a/beds.png'");
         assert!(draft.empty());
     }
 }

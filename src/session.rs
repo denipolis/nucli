@@ -706,6 +706,7 @@ impl Session {
             effort: self.effort.as_ref().map(|started| effort_now(started, self.agent_info.as_ref())),
             replies: self.inbox.clone(),
             waiting: self.waiting(),
+            reactions: self.chat.reactions.kept().to_vec(),
             cut: self.cut_at(),
             idle: (self.kind == Kind::Agent).then(|| self.rested().unwrap_or_else(SystemTime::now)),
         }

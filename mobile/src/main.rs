@@ -36,6 +36,7 @@ mod prefs;
 mod project;
 mod projects;
 mod question;
+mod reactions;
 mod refresh;
 mod replies;
 mod review;

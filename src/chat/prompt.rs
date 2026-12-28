@@ -143,7 +143,7 @@ impl Session {
             return false;
         };
         if last.text.starts_with("[nucli]") {
-            return self.remote.is_none() && self.keep_told(last);
+            return self.remote.is_none() && self.keep_told(last, cx);
         }
         let sent = self.chat.taken.as_ref().filter(|(_, sent)| sent.taken_by(&last));
         let sent = match sent {
@@ -162,15 +162,17 @@ impl Session {
         true
     }
 
-    fn keep_told(&mut self, last: Message) -> bool {
+    fn keep_told(&mut self, last: Message, cx: &mut Context<Self>) -> bool {
         let text = last.written();
-        let told = squash(&self.told.join("\n")) == squash(&text);
+        let told = squash(&self.told.join("\n")) == squash(&last.text);
         let own = told || [crate::failure::MESSAGE, crate::resume::MESSAGE].contains(&text.as_str());
         if !own || !self.stands(&text) {
             return false;
         }
         self.terminal.write(&self.erasing([&text]));
+        let reactions = last.reactions.clone();
         self.chat.rewind(last);
+        self.keep_again(&reactions, cx);
         if told {
             self.stopped = std::mem::take(&mut self.told);
             self.inbox.splice(0..0, self.stopped.iter().cloned());

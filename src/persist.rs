@@ -138,6 +138,8 @@ pub struct SavedTab {
     pub replies: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<nucli_core::react::Kept>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

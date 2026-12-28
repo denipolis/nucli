@@ -28,7 +28,6 @@ pub enum Part {
     Call(usize),
     Message(usize),
     NewCall(usize),
-    Reacting,
     Reaction(usize),
 }
 

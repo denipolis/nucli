@@ -835,10 +835,10 @@ impl Home {
                 }
             }
             "react" => {
-                if let (Some((index, code)), true) = (rest.split_once(' '), self.talking.is_some()) {
+                if let (Some((index, code)), Some((key, tab))) = (rest.split_once(' '), self.talking.clone()) {
                     let found = nucli_core::react::search(code).first().map(|emoji| emoji.as_str());
                     if let (Ok(index), Some(emoji)) = (index.parse(), found) {
-                        self.change_draft(|draft| draft.react(index, emoji), cx);
+                        self.react(key, &tab, index, emoji, cx);
                     }
                 }
             }

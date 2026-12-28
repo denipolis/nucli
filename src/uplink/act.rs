@@ -320,6 +320,14 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
             .detach();
             return;
         }
+        TabAction::React { kept, on } => {
+            let session = store::store(cx).read(cx).session(&tab).cloned();
+            let Some((session, kept)) = session.zip(kept.checked()) else {
+                reply(outbox, id, Err("This message takes no reaction.".into()));
+                return;
+            };
+            session.update(cx, |session, cx| session.change_reaction(kept, on, cx));
+        }
         TabAction::Close => store::store(cx).update(cx, |store, cx| store.close_tab(&tab, cx)),
         TabAction::Unknown => {
             reply(outbox, id, Err("Unsupported action.".into()));

@@ -212,6 +212,7 @@ pub fn turns(messages: &[Message]) -> Vec<Turn<'_>> {
             text: &message.text,
             pictures: !message.images.is_empty(),
             reactions: &message.reactions,
+            at: message.at.and_then(|at| Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)),
         })
         .collect()
 }

@@ -893,17 +893,20 @@ fn send(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, S
     let guest = computers::led_by(caller);
     let supervised = is_nucleus(caller, cx);
     let noted = transcript.is_some() && checks_delivery(&text);
-    entity.update(cx, |session, cx| {
+    let own = text.clone();
+    let text = entity.update(cx, |session, cx| {
         session.supervised |= supervised;
         session.guest = guest.or(session.guest.take());
+        let text = session.with_reactions(&text, cx);
         if noted {
             session.chat.note(&text);
         }
         session.type_message(&text, cx);
+        text
     });
     let typing = entity.read(cx).typing.watch();
     let (target, by) = (entity.read(cx).id.clone(), ideas::actor(caller, cx));
-    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &text, cx));
+    store::store(cx).update(cx, |store, cx| crate::ideas::log_message(store, &target, by, &own, cx));
     Ok(Box::new(move || {
         if !checks_delivery(&text) {
             return Ok(format!(

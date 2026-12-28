@@ -7,7 +7,7 @@ use base64::Engine;
 use gpui::{Image, ImageFormat, ListAlignment, ListState, px};
 use nucli_core::acts::{self, Act, Event};
 use nucli_core::prompt;
-use nucli_core::react::{self, Placed, Reaction, Speaker, Turn};
+use nucli_core::react::{self, Kept, Placed, Reaction, Speaker, Turn};
 use nucli_core::strip;
 use nucli_core::uplink::history;
 use nucli_core::uplink::protocol::{ChatLink, ChatMessage, ChatPicture, ChatRole, Held, RemoteChat, RemoteSubagent};
@@ -61,6 +61,7 @@ pub struct Chat {
     pub waiting: Vec<String>,
     told: Vec<String>,
     pub placed: Placed,
+    pub reactions: react::Buffer,
     pub expanded: HashSet<usize>,
     pub unfolded: HashSet<usize>,
     pub unseen: usize,
@@ -110,7 +111,13 @@ pub fn turn(shown: &Shown) -> Turn<'_> {
         ChatRole::User => Speaker::User,
         ChatRole::Assistant => Speaker::Agent,
     };
-    Turn { speaker, text: &shown.text, pictures: !shown.pictures.is_empty(), reactions: &shown.reactions }
+    Turn {
+        speaker,
+        text: &shown.text,
+        pictures: !shown.pictures.is_empty(),
+        reactions: &shown.reactions,
+        at: shown.message.at,
+    }
 }
 
 fn replace_messages(
@@ -240,6 +247,36 @@ impl Chat {
                 self.remeasure(*row);
             }
         }
+        if self.agent.is_none() {
+            let turns: Vec<_> = self.messages.iter().map(turn).collect();
+            let changed = self.reactions.follow(&turns, &self.placed);
+            changed.into_iter().for_each(|row| self.remeasure(row));
+        }
+    }
+
+    pub fn waits(&self, row: usize) -> Option<&'static str> {
+        self.reactions.seat(row).filter(|_| self.agent.is_none()).map(|seat| seat.emoji)
+    }
+
+    pub fn choose(&self, row: usize, emoji: &'static str) -> Option<(Kept, bool)> {
+        self.reactions.choose(row, emoji, &self.messages.iter().map(turn).collect::<Vec<_>>(), &self.placed)
+    }
+
+    pub fn change_reaction(&mut self, kept: Kept, on: bool) -> Option<Kept> {
+        let before = self.reactions.about(&kept);
+        let turns: Vec<_> = self.messages.iter().map(turn).collect();
+        let changed = self.reactions.change(kept, on, &turns);
+        changed.into_iter().for_each(|row| self.remeasure(row));
+        before
+    }
+
+    pub fn leaving(&self, working: bool) -> Vec<(Kept, Reaction)> {
+        let lost = !working && self.sent.is_empty() && self.waiting.is_empty();
+        self.reactions.leaving(&self.messages.iter().map(turn).collect::<Vec<_>>(), working, lost)
+    }
+
+    pub fn unsent_reaction(&self, reaction: &Reaction) -> Option<Kept> {
+        self.reactions.unsent(reaction, &self.messages.iter().map(turn).collect::<Vec<_>>())
     }
 
     pub fn remeasure(&self, index: usize) {
@@ -314,6 +351,11 @@ impl Chat {
             self.waiting = waiting;
             relist = true;
         }
+        if let Some(reactions) = chat.reactions {
+            let turns: Vec<_> = self.messages.iter().map(turn).collect();
+            let changed = self.reactions.set(reactions.into_iter().filter_map(Kept::checked).collect(), &turns);
+            changed.into_iter().for_each(|row| self.remeasure(row));
+        }
         if relist {
             self.relist(changed_rows);
             self.place();
@@ -344,6 +386,7 @@ impl Chat {
             links: Some(links.cloned().collect()),
             messages: Some(messages),
             changed: Some(self.changed.clone()),
+            reactions: Some(self.reactions.kept().to_vec()),
             ..Default::default()
         }
     }
@@ -430,6 +473,30 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reaction_waits_on_the_computer_and_leaves_with_a_message() {
+        let said = |at, role, text: &str| ChatMessage { role, text: text.into(), at: Some(at), ..Default::default() };
+        let mut chat = Chat::default();
+        let asked = said(5, ChatRole::Assistant, "Shall I water bed 1?");
+        chat.apply(RemoteChat { messages: Some(vec![asked]), ..Default::default() }, None);
+        let (kept, on) = chat.choose(0, "👍").unwrap();
+        assert_eq!((chat.change_reaction(kept.clone(), on), chat.waits(0)), (None, Some("👍")));
+        let shown = |kept| RemoteChat { reactions: Some(kept), ..Default::default() };
+        chat.apply(shown(Vec::new()), None);
+        assert_eq!(chat.waits(0), None);
+        chat.apply(shown(vec![kept]), None);
+        assert_eq!(chat.keep().reactions.unwrap().len(), 1);
+        let leaving = chat.leaving(false);
+        assert_eq!(leaving[0].1.written(), "[react 👍]");
+        chat.change_reaction(leaving[0].0.clone(), true);
+        assert_eq!(chat.waits(0), Some("👍"));
+        chat.send("[react 👍]\nBed 2 too");
+        assert!(chat.leaving(false).is_empty());
+        let told = said(6, ChatRole::User, "[react 👍]\nBed 2 too");
+        chat.apply(RemoteChat { start: 1, messages: Some(vec![told]), ..Default::default() }, None);
+        assert!(chat.reactions.kept().is_empty() && chat.placed.shown.get(&0) == Some(&"👍"));
+    }
 
     #[test]
     fn shows_a_reaction_on_the_message_it_answers() {

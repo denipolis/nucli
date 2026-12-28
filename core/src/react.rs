@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use emojis::{Emoji, EmojiVersion, Group};
 use gpui::{Div, ParentElement, Pixels, Styled, div};
+use serde::{Deserialize, Serialize};
 
 use crate::markdown::image_tags;
 use crate::viz::{closing_fence, fence};
@@ -10,6 +11,7 @@ pub const ROW: [&str; 8] = ["👍", "❤️", "🔥", "🎉", "😂", "🤔", "�
 
 const OPEN: &str = "[react ";
 const QUOTE: usize = 40;
+const OPENING: usize = 160;
 const NEWEST: EmojiVersion = EmojiVersion::new(15, 0);
 const FONT: &str = if cfg!(target_os = "ios") {
     crate::fonts::FAMILY
@@ -34,7 +36,7 @@ impl Reaction {
         let (mark, quote) = inner.split_once(' ').unwrap_or((inner, ""));
         let quote = match quote.trim() {
             "" => None,
-            quote => Some(gist(quote.strip_prefix('"')?.strip_suffix('"')?)).filter(|quote| !quote.is_empty()),
+            quote => Some(opening(quote.strip_prefix('"')?.strip_suffix('"')?)).filter(|quote| !quote.is_empty()),
         };
         Some(Reaction { emoji: find(mark)?, quote })
     }
@@ -90,20 +92,34 @@ pub fn write(reactions: &[Reaction], text: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-pub fn gist(text: &str) -> String {
-    let line = text.lines().find(|line| line.chars().any(char::is_alphanumeric)).unwrap_or_default();
-    let line = line.replace(['"', '[', ']', '`', '*', '#'], "");
+fn worded(line: &&str) -> bool {
+    line.chars().any(char::is_alphanumeric)
+}
+
+fn words<'a>(lines: impl Iterator<Item = &'a str>, most: usize) -> String {
     let mut out = String::new();
-    for word in line.split_whitespace() {
-        if !out.is_empty() && out.chars().count() + word.chars().count() >= QUOTE {
+    for word in lines.flat_map(str::split_whitespace) {
+        let word = word.replace(['"', '[', ']', '`', '*', '#'], "");
+        if word.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && out.chars().count() + word.chars().count() >= most {
             break;
         }
         if !out.is_empty() {
             out.push(' ');
         }
-        out.extend(word.chars().take(QUOTE));
+        out.extend(word.chars().take(most));
     }
     out
+}
+
+pub fn gist(text: &str) -> String {
+    words(text.lines().find(worded).into_iter(), QUOTE)
+}
+
+fn opening(text: &str) -> String {
+    words(text.lines().skip_while(|line| !worded(line)), OPENING)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,6 +136,7 @@ pub struct Turn<'a> {
     pub text: &'a str,
     pub pictures: bool,
     pub reactions: &'a [Reaction],
+    pub at: Option<u64>,
 }
 
 impl Turn<'_> {
@@ -129,10 +146,10 @@ impl Turn<'_> {
 }
 
 pub fn target(turns: &[Turn], from: Speaker, quote: Option<&str>) -> Option<usize> {
-    let to = if from == Speaker::User { Speaker::Agent } else { Speaker::User };
+    let to = if from == Speaker::Agent { Speaker::User } else { Speaker::Agent };
     let mut before = turns.iter().enumerate().rev().filter(|(_, turn)| !turn.empty() && turn.speaker == to);
     match quote {
-        Some(quote) => before.find(|(_, turn)| gist(turn.text).starts_with(quote)),
+        Some(quote) => before.find(|(_, turn)| opening(turn.text).starts_with(quote)),
         None => before.next(),
     }
     .map(|(index, _)| index)
@@ -140,8 +157,159 @@ pub fn target(turns: &[Turn], from: Speaker, quote: Option<&str>) -> Option<usiz
 
 pub fn aim(turns: &[Turn], index: usize, emoji: &'static str, running: bool) -> Reaction {
     let last = !running && target(turns, Speaker::User, None) == Some(index);
-    let quote = turns.get(index).filter(|_| !last).map(|turn| gist(turn.text)).filter(|quote| !quote.is_empty());
-    Reaction { emoji, quote }
+    let quote = turns.get(index).filter(|_| !last).map(|turn| {
+        let short = gist(turn.text);
+        let meant = target(turns, Speaker::User, Some(&short)) == Some(index);
+        if meant { short } else { opening(turn.text) }
+    });
+    Reaction { emoji, quote: quote.filter(|quote| !quote.is_empty()) }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(default)]
+pub struct Kept {
+    pub emoji: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    pub quote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+}
+
+impl Kept {
+    pub fn new(emoji: &str, turn: &Turn) -> Kept {
+        Kept { emoji: emoji.into(), at: turn.at, quote: opening(turn.text), sent: None }
+    }
+
+    pub fn checked(self) -> Option<Kept> {
+        Some(Kept {
+            emoji: find(&self.emoji)?.into(),
+            at: self.at,
+            quote: opening(&self.quote),
+            sent: self.sent.and_then(|sent| Reaction::read(&sent)).map(|sent| sent.written()),
+        })
+    }
+
+    fn about(&self, other: &Kept) -> bool {
+        self.at == other.at && self.quote == other.quote
+    }
+
+    fn row(&self, turns: &[Turn]) -> Option<usize> {
+        let same = |turn: &Turn| turn.speaker == Speaker::Agent && turn.at == self.at && !turn.empty();
+        turns.iter().rposition(|turn| same(turn) && opening(turn.text).starts_with(&self.quote))
+    }
+
+    fn arrived(&self, turns: &[Turn], placed: &Placed) -> bool {
+        let Some(row) = self.row(turns) else { return false };
+        let sent = self.sent.as_deref().and_then(Reaction::read);
+        placed.shown.get(&row).is_some_and(|shown| *shown == self.emoji)
+            || sent.is_some_and(|sent| {
+                let after = turns[row..].iter().filter(|turn| turn.speaker != Speaker::Agent);
+                after.flat_map(|turn| turn.reactions).any(|reaction| *reaction == sent)
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat {
+    pub row: usize,
+    pub emoji: &'static str,
+    pub sent: bool,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Buffer {
+    kept: Vec<Kept>,
+    seats: Vec<Seat>,
+}
+
+impl Buffer {
+    pub fn kept(&self) -> &[Kept] {
+        &self.kept
+    }
+
+    pub fn seat(&self, row: usize) -> Option<Seat> {
+        self.seats.iter().find(|seat| seat.row == row).copied()
+    }
+
+    pub fn seats(&self) -> &[Seat] {
+        &self.seats
+    }
+
+    pub fn set(&mut self, kept: Vec<Kept>, turns: &[Turn]) -> Vec<usize> {
+        self.kept = kept;
+        self.settle(turns)
+    }
+
+    pub fn change(&mut self, kept: Kept, on: bool, turns: &[Turn]) -> Vec<usize> {
+        let old = self.kept.iter().position(|known| known.about(&kept));
+        match (old, on) {
+            (Some(at), true) => self.kept[at] = kept,
+            (Some(at), false) => drop(self.kept.remove(at)),
+            (None, true) => self.kept.push(kept),
+            (None, false) => {}
+        }
+        self.settle(turns)
+    }
+
+    pub fn follow(&mut self, turns: &[Turn], placed: &Placed) -> Vec<usize> {
+        self.kept.retain(|kept| !kept.arrived(turns, placed));
+        self.settle(turns)
+    }
+
+    pub fn drop_gone(&mut self, turns: &[Turn]) {
+        self.kept.retain(|kept| kept.row(turns).is_some());
+    }
+
+    pub fn about(&self, kept: &Kept) -> Option<Kept> {
+        self.kept.iter().find(|known| known.about(kept)).cloned()
+    }
+
+    fn settle(&mut self, turns: &[Turn]) -> Vec<usize> {
+        let seat =
+            |kept: &Kept| Some(Seat { row: kept.row(turns)?, emoji: find(&kept.emoji)?, sent: kept.sent.is_some() });
+        let seats = self.kept.iter().filter_map(seat).collect();
+        let old = std::mem::replace(&mut self.seats, seats);
+        let differs = |row: &usize| {
+            let was = old.iter().find(|seat| seat.row == *row).map(|seat| seat.emoji);
+            was != self.seat(*row).map(|seat| seat.emoji)
+        };
+        old.iter().chain(&self.seats).map(|seat| seat.row).filter(differs).collect()
+    }
+
+    pub fn choose(&self, row: usize, emoji: &'static str, turns: &[Turn], placed: &Placed) -> Option<(Kept, bool)> {
+        let kept = Kept::new(emoji, turns.get(row)?);
+        match self.seat(row) {
+            Some(seat) if seat.emoji == emoji => (!seat.sent).then_some((kept, false)),
+            waits if placed.shown.get(&row) == Some(&emoji) => waits.map(|_| (kept, false)),
+            _ => Some((kept, true)),
+        }
+    }
+
+    pub fn unsent(&self, reaction: &Reaction, turns: &[Turn]) -> Option<Kept> {
+        let written = reaction.written();
+        if let Some(kept) = self.kept.iter().find(|kept| kept.sent.as_ref() == Some(&written)) {
+            return Some(Kept { sent: None, ..kept.clone() });
+        }
+        let row = target(turns, Speaker::User, reaction.quote.as_deref())?;
+        self.seat(row).is_none().then(|| Kept::new(reaction.emoji, &turns[row]))
+    }
+
+    pub fn leaving(&self, turns: &[Turn], running: bool, lost: bool) -> Vec<(Kept, Reaction)> {
+        let mut leaving = Vec::new();
+        for kept in self.kept.iter().filter(|kept| lost || kept.sent.is_none()) {
+            let Some(emoji) = find(&kept.emoji) else { continue };
+            let row = kept.row(turns);
+            let reaction = match row {
+                Some(row) => aim(turns, row, emoji, running),
+                None if kept.quote.is_empty() => continue,
+                None => Reaction { emoji, quote: Some(gist(&kept.quote)) },
+            };
+            leaving.push((row, Kept { sent: Some(reaction.written()), ..kept.clone() }, reaction));
+        }
+        leaving.sort_by_key(|(row, ..)| *row);
+        leaving.into_iter().map(|(_, kept, reaction)| (kept, reaction)).collect()
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -193,7 +361,7 @@ mod tests {
     use super::*;
 
     fn turn(speaker: Speaker, text: &'static str) -> Turn<'static> {
-        Turn { speaker, text, pictures: false, reactions: &[] }
+        Turn { speaker, text, pictures: false, reactions: &[], at: None }
     }
 
     #[test]
@@ -226,7 +394,7 @@ mod tests {
         use Speaker::*;
         let thumb = [Reaction { emoji: "👍", quote: None }];
         let older = [Reaction { emoji: "🔥", quote: Some("Bed 1".into()) }];
-        let reacts = |speaker, reactions| Turn { speaker, text: "", pictures: false, reactions };
+        let reacts = |speaker, reactions| Turn { speaker, text: "", pictures: false, reactions, at: None };
         let mut turns = vec![
             turn(User, "What goes into bed 1?"),
             turn(Agent, "**Bed 1** gets peas."),
@@ -269,5 +437,69 @@ mod tests {
         assert!(search("ok").iter().any(|emoji| emoji.as_str() == "👌"));
         assert!(search("").len() > 1000);
         assert!(search("zzzz").is_empty());
+    }
+
+    #[test]
+    fn a_waiting_reaction_stays_on_its_message_and_leaves_once() {
+        use Speaker::{Agent, Event, User};
+        let at = |at, text| Turn { at: Some(at), ..turn(Agent, text) };
+        let mut turns = vec![at(1, "Done.\n\nBed 1 is dug."), turn(User, "Go on"), at(2, "Done.\n\nBed 2 is dug.")];
+        let mut buffer = Buffer::default();
+        let none = Placed::default();
+        let (kept, on) = buffer.choose(0, "🎉", &turns, &none).unwrap();
+        assert!(on);
+        assert_eq!(buffer.change(kept.clone(), on, &turns), [0]);
+        assert_eq!(buffer.choose(0, "🎉", &turns, &none), Some((kept, false)));
+        let (kept, on) = buffer.choose(0, "👍", &turns, &none).unwrap();
+        buffer.change(kept, on, &turns);
+        let (last, on) = buffer.choose(2, "🔥", &turns, &none).unwrap();
+        buffer.change(last, on, &turns);
+
+        let saved = serde_json::to_string(buffer.kept()).unwrap();
+        let mut buffer = Buffer::default();
+        buffer.set(serde_json::from_str(&saved).unwrap(), &[]);
+        assert!(buffer.seats().is_empty());
+        turns.push(at(3, "Bed 3 is next."));
+        buffer.follow(&turns, &none);
+        assert_eq!(buffer.seat(0), Some(Seat { row: 0, emoji: "👍", sent: false }));
+
+        let leaving = buffer.leaving(&turns, false, false);
+        let written: Vec<String> = leaving.iter().map(|(_, reaction)| reaction.written()).collect();
+        assert_eq!(written, ["[react 👍 \"Done. Bed 1 is dug.\"]", "[react 🔥 \"Done.\"]"]);
+        let reactions: Vec<Reaction> = leaving.iter().map(|(_, reaction)| reaction.clone()).collect();
+        for (kept, _) in leaving {
+            buffer.change(kept, true, &turns);
+        }
+        assert!(buffer.seat(0).unwrap().sent && buffer.leaving(&turns, false, false).is_empty());
+        assert_eq!(buffer.leaving(&turns, false, true).len(), 2);
+        let back = buffer.unsent(&reactions[1], &turns).unwrap();
+        assert_eq!((back.emoji.as_str(), back.at, back.sent.as_deref()), ("🔥", Some(2), None));
+
+        turns.push(Turn { reactions: &reactions, ..turn(Event, "[nucli] tab ab: finished") });
+        let placed = place(&turns);
+        assert_eq!(placed.shown, HashMap::from([(0, "👍"), (2, "🔥")]));
+        assert!(placed.hidden.is_empty() && buffer.follow(&turns, &placed).len() == 2);
+        assert!(buffer.kept().is_empty() && buffer.choose(0, "👍", &turns, &placed).is_none());
+    }
+
+    #[test]
+    fn a_reaction_to_a_message_that_is_gone_leaves_only_from_an_unread_chat() {
+        let turns = [turn(Speaker::Agent, "Bed 1 is dug.")];
+        let mut buffer = Buffer::default();
+        buffer.change(Kept::new("👍", &turns[0]), true, &turns);
+        let written = |buffer: &Buffer, turns: &[Turn]| {
+            buffer.leaving(turns, false, false).iter().map(|(_, reaction)| reaction.written()).collect::<Vec<_>>()
+        };
+        assert_eq!(written(&buffer, &turns), ["[react 👍]"]);
+        assert_eq!(written(&buffer, &[]), ["[react 👍 \"Bed 1 is dug.\"]"]);
+        buffer.drop_gone(&[]);
+        assert!(buffer.kept().is_empty());
+    }
+
+    #[test]
+    fn a_reaction_from_another_device_holds_only_an_emoji_and_first_words() {
+        let kept = |emoji: &str, quote: &str| Kept { emoji: emoji.into(), quote: quote.into(), ..Default::default() };
+        assert_eq!(kept("rm -rf", "Bed").checked(), None);
+        assert_eq!(kept(":tada:", "Bed 1\"]\nDig").checked(), Some(kept("🎉", "Bed 1 Dig")));
     }
 }

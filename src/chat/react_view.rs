@@ -2,16 +2,15 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, px,
+    App, Context, Div, InteractiveElement, MouseButton, ParentElement, Pixels, Point, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, px,
 };
-use nucli_core::react::{self, Placed, Reaction};
+use nucli_core::react::{self, Kept, Placed, Reaction};
 
 use super::{Chat, Look, enter};
-use crate::messages::{Message, Role, turns};
+use crate::messages::{Message, Role, command, turns};
 use crate::session::{Activity, Session};
-use crate::theme::Theme;
-use crate::{icons, motion, ui};
+use crate::{motion, ui};
 
 const CORNER: f32 = 1.1;
 const INSIDE: f32 = 6.0;
@@ -20,26 +19,18 @@ const REACH: f32 = 4.0;
 const BADGE: f32 = 0.55;
 const OVER: f32 = 0.6;
 const DROP: f32 = 0.38;
-const WAITING: f32 = 0.85;
 const ABOVE: Point<Pixels> = point(px(150.0), px(62.0));
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum State {
-    Kept,
-    Sent,
-    Placed,
-}
 
 #[derive(Clone, Copy)]
 pub struct Mark {
     emoji: &'static str,
-    state: State,
+    waits: bool,
 }
 
 pub type Marks = HashMap<usize, Mark>;
 
 pub fn marks(placed: &Placed) -> Marks {
-    placed.shown.iter().map(|(at, emoji)| (*at, Mark { emoji, state: State::Placed })).collect()
+    placed.shown.iter().map(|(at, emoji)| (*at, Mark { emoji, waits: false })).collect()
 }
 
 fn reactable(message: &Message) -> bool {
@@ -49,32 +40,16 @@ fn reactable(message: &Message) -> bool {
 impl Chat {
     pub(crate) fn marks(&self) -> Marks {
         let mut marks = marks(&self.placed);
-        let sent: Vec<Reaction> = self.outgoing.iter().flat_map(|sent| super::lifted(&sent.text).0).collect();
-        for (at, emoji) in self.aimed(&sent) {
-            marks.insert(at, Mark { emoji, state: State::Sent });
-        }
-        for &(at, emoji) in &self.reacting {
-            marks.insert(at, Mark { emoji, state: State::Kept });
-        }
+        let seats = self.reactions.seats().iter();
+        marks.extend(seats.map(|seat| (seat.row, Mark { emoji: seat.emoji, waits: !seat.sent })));
         marks
-    }
-
-    fn aimed(&self, reactions: &[Reaction]) -> Vec<(usize, &'static str)> {
-        if reactions.is_empty() {
-            return Vec::new();
-        }
-        let turns = turns(&self.messages);
-        let aim = |reaction: &Reaction| react::target(&turns, react::Speaker::User, reaction.quote.as_deref());
-        reactions.iter().filter_map(|reaction| Some((aim(reaction)?, reaction.emoji))).collect()
     }
 
     pub(super) fn place(&mut self, loaded: bool) -> Vec<usize> {
         let reacted = self.messages.iter().any(|message| !message.reactions.is_empty());
         let placed = if reacted { react::place(&turns(&self.messages)) } else { Placed::default() };
-        let messages = self.messages.clone();
-        self.reacting.retain(|(at, _)| messages.get(*at).is_some_and(reactable));
         let old = std::mem::replace(&mut self.placed, std::rc::Rc::new(placed));
-        let changed: Vec<usize> = self
+        let mut changed: Vec<usize> = self
             .placed
             .shown
             .iter()
@@ -84,6 +59,7 @@ impl Chat {
         for at in changed.iter().filter(|at| loaded && self.messages[**at].role == Role::User) {
             self.entering.start(enter::Part::Reaction(*at));
         }
+        changed.extend(self.reactions.follow(&turns(&self.messages), &self.placed));
         changed
     }
 
@@ -99,19 +75,14 @@ impl Chat {
         }
     }
 
-    pub(super) fn keep(&mut self, reactions: &[Reaction]) {
-        for (at, emoji) in self.aimed(reactions) {
-            if !self.reacting.iter().any(|(kept, _)| *kept == at) {
-                self.reacting.push((at, emoji));
-            }
-        }
+    pub fn keep_reactions(&mut self, kept: Vec<Kept>) {
+        let changed = self.reactions.set(kept.into_iter().filter_map(Kept::checked).collect(), &turns(&self.messages));
+        self.remeasure(&changed);
     }
 
-    fn unkeep(&mut self, index: Option<usize>) {
-        let gone: Vec<usize> =
-            self.reacting.iter().map(|(at, _)| *at).filter(|at| index.is_none_or(|index| index == *at)).collect();
-        self.reacting.retain(|(at, _)| !gone.contains(at));
-        self.remeasure(&gone);
+    fn change_reaction(&mut self, kept: Kept, on: bool) {
+        let changed = self.reactions.change(kept, on, &turns(&self.messages));
+        self.remeasure(&changed);
     }
 }
 
@@ -120,7 +91,7 @@ impl Session {
         (self.is_running() || self.nucleus)
             && self.chat.capable
             && self.subagent.is_none()
-            && self.remote.as_ref().is_none_or(|remote| remote.control)
+            && self.remote.as_ref().is_none_or(|remote| remote.online && remote.control)
     }
 
     pub fn can_react_to(&self, index: usize) -> bool {
@@ -131,22 +102,69 @@ impl Session {
         if !self.can_react_to(index) {
             return;
         }
-        let same = self.chat.reacting.contains(&(index, emoji));
-        self.chat.unkeep(Some(index));
-        if !same && self.chat.placed.shown.get(&index) != Some(&emoji) {
-            self.chat.reacting.push((index, emoji));
+        let chosen = self.chat.reactions.choose(index, emoji, &turns(&self.chat.messages), &self.chat.placed);
+        let Some((kept, on)) = chosen else { return };
+        if on {
             self.chat.entering.start(enter::Part::Reaction(index));
         }
-        self.chat.remeasure(&[index]);
+        self.change_reaction(kept, on, cx);
+    }
+
+    pub(crate) fn change_reaction(&mut self, kept: Kept, on: bool, cx: &mut Context<Self>) {
+        let before = self.chat.reactions.about(&kept);
+        self.chat.change_reaction(kept.clone(), on);
+        cx.notify();
+        if self.remote.is_some() {
+            crate::uplink::chat::tell_reaction(self, kept, on, before, cx);
+        } else {
+            cx.defer(|cx| crate::store::store(cx).update(cx, |store, cx| store.changed(cx)));
+        }
+    }
+
+    pub(crate) fn undo_reaction(&mut self, kept: Kept, before: Option<Kept>, cx: &mut Context<Self>) {
+        let on = before.is_some();
+        self.chat.change_reaction(before.unwrap_or(kept), on);
         cx.notify();
     }
 
-    pub(super) fn take_reacting(&mut self, fresh: bool) -> Vec<Reaction> {
-        let mut kept = std::mem::take(&mut self.chat.reacting);
-        kept.sort_unstable();
+    pub(super) fn keep_again(&mut self, reactions: &[Reaction], cx: &mut Context<Self>) {
+        for reaction in reactions {
+            if let Some(kept) = self.chat.reactions.unsent(reaction, &turns(&self.chat.messages)) {
+                self.change_reaction(kept, true, cx);
+            }
+        }
+    }
+
+    pub(super) fn take_reactions(&mut self, fresh: bool, cx: &mut Context<Self>) -> Vec<Reaction> {
+        if self.chat.reactions.kept().is_empty() {
+            return Vec::new();
+        }
         let turns = turns(&self.chat.messages);
-        let running = fresh || self.activity == Activity::Working;
-        kept.into_iter().map(|(at, emoji)| react::aim(&turns, at, emoji, running)).collect()
+        self.chat.reactions.follow(&turns, &self.chat.placed);
+        if self.remote.is_none() && self.chat.length.is_some() {
+            self.chat.reactions.drop_gone(&turns);
+        }
+        let running = fresh || self.activity == Activity::Working || self.chat.holds();
+        let lost = self.activity == Activity::Idle
+            && self.chat.outgoing.is_empty()
+            && self.chat.noted.is_empty()
+            && !self.typing.busy();
+        let leaving = self.chat.reactions.leaving(&turns, running, lost);
+        drop(turns);
+        leaving
+            .into_iter()
+            .map(|(kept, reaction)| {
+                self.change_reaction(kept, true, cx);
+                reaction
+            })
+            .collect()
+    }
+
+    pub(crate) fn with_reactions(&mut self, text: &str, cx: &mut Context<Self>) -> String {
+        if command(text).is_some() || self.asked(&self.terminal.screen_lines()).is_some() {
+            return text.to_string();
+        }
+        react::write(&self.take_reactions(false, cx), text)
     }
 }
 
@@ -168,12 +186,11 @@ pub fn beside(actions: Div, own: bool, index: usize, look: &Look) -> Div {
 }
 
 fn mark(index: usize, size: f32, look: &Look) -> Option<Stateful<Div>> {
-    let &Mark { emoji, state } = look.marks.get(&index)?;
-    let kept = state == State::Kept;
+    let &Mark { emoji, waits } = look.marks.get(&index)?;
     let session = look.paint.session.clone();
-    let glyph = react::centered(emoji, px(size.round())).when(state != State::Placed, |this| this.opacity(0.5));
+    let glyph = react::centered(emoji, px(size.round()));
     let mark = pop(div(), index, look).id(SharedString::from(format!("chat-reaction-{index}"))).child(glyph).when(
-        kept,
+        waits,
         |this| {
             this.p(px(REACH))
                 .m(px(-REACH))
@@ -181,10 +198,7 @@ fn mark(index: usize, size: f32, look: &Look) -> Option<Stateful<Div>> {
                 .tooltip(ui::tooltip("Goes with your next message, click to take it back"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
-                    let _ = session.update(cx, |session, cx| {
-                        session.chat.unkeep(Some(index));
-                        cx.notify();
-                    });
+                    let _ = session.update(cx, |session, cx| session.react(index, emoji, cx));
                 })
         },
     );
@@ -220,44 +234,4 @@ pub fn open(session: &WeakEntity<Session>, index: usize, at: Point<Pixels>, wind
     let Some(root) = window.root::<crate::window::WorkspaceView>().flatten() else { return };
     let item = crate::menu::Item::React { session: session.clone(), index };
     root.update(cx, |view, cx| view.open_menu(at - ABOVE, vec![item], cx));
-}
-
-pub fn waiting(session: &Session, theme: &Theme, cx: &mut Context<Session>) -> Option<AnyElement> {
-    let kept = &session.chat.reacting;
-    let first = kept.first()?;
-    let born = session.chat.entering.born(enter::Part::Reacting);
-    let line = session.chat.messages.get(first.0).map(|message| react::gist(&message.text)).unwrap_or_default();
-    let about = if kept.len() > 1 { format!("{} reactions", kept.len()) } else { format!("to \"{line}\"") };
-    let hint = match session.chat.composer.as_ref().is_none_or(|input| input.read(cx).text.trim().is_empty()) {
-        true => format!("with your next message, {} now", icons::KEY_ENTER),
-        false => "with this message".into(),
-    };
-    let size = px(crate::settings::here(cx).chat_text().0 * WAITING).round();
-    let row = motion::born(div(), born, motion::FAST, px(0.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .mx(px(10.0))
-        .mt(px(8.0))
-        .pl(px(8.0))
-        .border_l_2()
-        .border_color(theme.accent)
-        .children(kept.iter().take(12).map(|(_, emoji)| react::centered(emoji, size)))
-        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(about))
-        .child(div().flex_none().text_color(theme.faint).child(hint))
-        .child(
-            div()
-                .id(SharedString::from(format!("chat-unreact-{}", session.id)))
-                .flex_none()
-                .px(px(4.0))
-                .text_color(theme.faint)
-                .hover(|style| style.text_color(theme.red))
-                .child(icons::CROSS)
-                .tooltip(ui::tooltip("Take it back"))
-                .on_click(cx.listener(|session, _, _, cx| {
-                    session.chat.unkeep(None);
-                    cx.notify();
-                })),
-        );
-    Some(row.into_any_element())
 }

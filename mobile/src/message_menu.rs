@@ -78,11 +78,11 @@ impl Home {
         } else {
             let text = shown.text.clone();
             if own && message.role == ChatRole::Assistant && !text.is_empty() {
-                let current = self.draft().and_then(|draft| draft.reacting.get(&index).copied());
+                let place = tab.to_string();
                 items.push(Item::Reactions {
-                    current: current.or(chat.placed.shown.get(&index).copied()),
+                    current: chat.waits(index).or(chat.placed.shown.get(&index).copied()),
                     run: Rc::new(move |emoji, home, cx| {
-                        home.change_draft(|draft| draft.react(index, emoji), cx);
+                        home.react(key, &place, index, emoji, cx);
                     }),
                 });
             }

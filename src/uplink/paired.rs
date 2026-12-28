@@ -14,7 +14,7 @@ use super::net::{self, NetEvent, Outbox, Server, Shared};
 use super::network::{Member, Met, Network, Role, Signer};
 use super::protocol::{
     self, Action, Catalog, ChatMessage, ChatRole, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteChat,
-    RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step,
+    RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step, TabAction,
 };
 use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
@@ -123,6 +123,10 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                 }
                 Some(Frame::Message(Message::Request { id, request })) => {
                     let response = match &request {
+                        Request::Tab { action: TabAction::React { .. }, .. } => match refuses {
+                            Refuses::Nothing => Response::Done,
+                            _ => Response::Failed { reason: "This message takes no reaction.".into() },
+                        },
                         Request::Post { .. } => Response::Done,
                         Request::Download { part: Some((from, count)), .. } => {
                             send(protocol::chunk(id, &vec![*from as u8; *count as usize]));
@@ -1468,8 +1472,8 @@ fn no_request_of_another_computer_stops_this_one(cx: &mut TestAppContext) {
         }
     }
     for tab in [&mirror, &nucleus, "rake0002", "nobody"] {
-        for action in ["rename", "color", "move_out", "hand_over", "mute", "mode", "close", "later"] {
-            let action = json!({ "do": action, "title": "Rake", "muted": true, "mode": "plan", "computer": "shed" });
+        for action in ["rename", "color", "move_out", "hand_over", "mute", "mode", "react", "close", "later"] {
+            let action = json!({ "do": action, "title": "Rake", "muted": true, "mode": "plan", "computer": "shed", "kept": { "emoji": "👍" }, "on": true });
             requests.push(json!({ "kind": "tab", "tab": tab, "action": action }));
         }
         for step in ["task", "pack", "look", "box", "repository", "later"] {
@@ -1538,4 +1542,141 @@ fn a_file_of_the_other_computer_goes_into_its_terminal_by_path(cx: &mut TestAppC
     let plan = PathBuf::from("/home/sam/garden/my plan.md");
     pair.nucleus.update(cx, |session, cx| session.type_project_file(&plan, cx));
     assert_eq!(pair.hear(cx), [Heard::Typed("nucleus".into(), "'/home/sam/garden/my plan.md' ".into())]);
+}
+
+impl Pair {
+    fn asks(&mut self, cx: &mut TestAppContext) {
+        let key = self.key;
+        self.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+        let question = ChatMessage { text: "Shall I water bed 1?".into(), at: Some(1000), ..Default::default() };
+        let chat = RemoteChat { total: Some(1), messages: Some(vec![question]), ..Default::default() };
+        self.uplink.update(cx, |uplink, cx| uplink.receive_chat(key, "nucleus", chat, cx));
+        self.nucleus.update(cx, |session, _| session.chat.capable = true);
+    }
+
+    fn says(&mut self, text: &str, cx: &mut TestAppContext) {
+        self.nucleus.update(cx, |session, cx| {
+            session.composer(cx).update(cx, |composer, cx| composer.insert(text, cx));
+            session.send_chat(cx);
+        });
+    }
+
+    fn seat(&self, cx: &mut TestAppContext) -> Option<(&'static str, bool)> {
+        self.nucleus.read_with(cx, |session, _| session.chat.reactions.seat(0).map(|seat| (seat.emoji, seat.sent)))
+    }
+
+    fn reacted(&mut self, cx: &mut TestAppContext) -> (nucli_core::react::Kept, bool) {
+        wait("reaction", || {
+            self.pump(cx);
+            match self.heard.try_recv() {
+                Ok(Heard::Asked(Request::Tab { action: TabAction::React { kept, on }, .. })) => Some((kept, on)),
+                Ok(other) => panic!("{other:?}"),
+                Err(_) => None,
+            }
+        })
+    }
+}
+
+#[gpui::test]
+fn a_reaction_waits_on_the_computer_of_the_agent_and_leaves_with_the_next_message(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.asks(cx);
+    pair.nucleus.update(cx, |session, cx| session.react(0, "👍", cx));
+    let (kept, on) = pair.reacted(cx);
+    assert_eq!((kept.emoji.as_str(), kept.at, kept.sent, on), ("👍", Some(1000), None, true));
+    assert_eq!(pair.seat(cx), Some(("👍", false)));
+    pair.nucleus.update(cx, |session, cx| session.send_chat(cx));
+    std::thread::sleep(Duration::from_millis(100));
+    pair.pump(cx);
+    assert!(pair.heard.try_recv().is_err());
+
+    pair.says("Bed 2 too", cx);
+    let heard = pair.hear(cx);
+    let Some(Heard::Typed(_, text)) = heard.last() else { panic!("{heard:?}") };
+    assert!(text.contains("[react 👍]") && text.contains("Bed 2 too"), "{text:?}");
+    let (kept, on) = pair.reacted(cx);
+    assert_eq!((kept.sent.as_deref(), on), (Some("[react 👍]"), true));
+    assert_eq!(pair.seat(cx), Some(("👍", true)));
+
+    let there = RemoteChat { reactions: Some(Vec::new()), ..Default::default() };
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_chat(pair.key, "nucleus", there, cx));
+    assert_eq!(pair.seat(cx), None);
+}
+
+#[gpui::test]
+fn a_refused_reaction_goes_away_and_an_older_computer_gets_it_with_the_message(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Files, cx);
+    pair.asks(cx);
+    pair.nucleus.update(cx, |session, cx| session.react(0, "👍", cx));
+    pair.reacted(cx);
+    wait("refusal", || {
+        pair.pump(cx);
+        pair.seat(cx).is_none().then_some(())
+    });
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, _| {
+        uplink.links.get_mut(&key).unwrap().hello.protocol = protocol::REACT_PROTOCOL - 1;
+    });
+    pair.nucleus.update(cx, |session, cx| session.react(0, "🎉", cx));
+    pair.says("Go on", cx);
+    let heard = pair.hear(cx);
+    let [Heard::Typed(_, text)] = heard.as_slice() else { panic!("{heard:?}") };
+    assert!(text.contains("[react 🎉]") && text.contains("Go on"));
+    pair.nucleus.update(cx, |session, _| session.remote.as_mut().unwrap().online = false);
+    assert!(!pair.nucleus.read_with(cx, |session, _| session.can_react_to(0)));
+}
+
+#[gpui::test]
+fn a_reaction_of_another_device_leaves_with_what_the_agent_gets_next(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    let session = cx.update(|cx| {
+        let remote = pair.nucleus.read(cx).remote.clone().unwrap();
+        let tab = RemoteTab { kind: Kind::Agent, running: true, ..Default::default() };
+        let (session, _) = Session::mirror("rake0002".into(), remote, &tab, Box::new(|_| true), cx);
+        session.update(cx, |session, _| {
+            session.remote = None;
+            let question = crate::messages::Message::new(crate::messages::Role::Assistant, "Shall I water bed 1?");
+            session.chat.update(1, vec![question]);
+        });
+        store::store(cx).update(cx, |store, _| {
+            store.sessions.insert("rake0002".into(), session.clone());
+            let mut project = store::Project::new(pair.folder.clone());
+            project.tabs.push("rake0002".into());
+            store.workspaces[0].projects.push(project);
+        });
+        session
+    });
+    let react = |emoji: &str, on: bool, cx: &mut TestAppContext| {
+        let kept =
+            nucli_core::react::Kept { emoji: emoji.into(), quote: "Shall I water bed 1?".into(), ..Default::default() };
+        let request = Request::Tab { tab: "rake0002".into(), action: TabAction::React { kept, on } };
+        pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+        cx.run_until_parked();
+        session.read_with(cx, |session, _| session.saved_tab().reactions.len())
+    };
+    let allow = |access, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = access);
+    };
+    allow(super::Access::View, cx);
+    assert_eq!(react("👍", true, cx), 0);
+    allow(super::Access::Control, cx);
+    assert_eq!(react("nonsense", true, cx), 0);
+    assert_eq!(react("👍", true, cx), 1);
+    assert_eq!(react("👍", false, cx), 0);
+    assert_eq!(react("🎉", true, cx), 1);
+    let line = "[nucli] tab ab: finished";
+    session.update(cx, |session, cx| {
+        assert_eq!(session.with_reactions("/compact", cx), "/compact");
+        let text = session.with_reactions(line, cx);
+        assert_eq!(text, format!("[react 🎉]\n{line}"));
+        assert_eq!(session.chat.reactions.seat(0).map(|seat| seat.sent), Some(true));
+        let mut messages = session.chat.messages.to_vec();
+        messages.push(crate::messages::Message::new(crate::messages::Role::User, &text));
+        session.chat.update(2, messages);
+        assert!(session.saved_tab().reactions.is_empty() && session.chat.marks().contains_key(&0));
+        assert_eq!(session.chat.messages[1].text, line);
+        assert_eq!(session.with_reactions(line, cx), line);
+    });
 }

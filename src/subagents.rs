@@ -251,7 +251,10 @@ impl Store {
         let (parent, link, description) = self.subagent_link(id, cx)?;
         let parent_session = self.sessions.get(&parent)?.clone();
         let text = mention(&description, &link.id, text);
-        parent_session.update(cx, |session, cx| session.type_message(&text, cx));
+        parent_session.update(cx, |session, cx| {
+            let text = session.with_reactions(&text, cx);
+            session.type_message(&text, cx)
+        });
         Some(parent)
     }
 

@@ -382,7 +382,7 @@ pub struct Chat {
     pub hover: Option<gpui::WeakEntity<HoverCard>>,
     pub reply: Option<String>,
     placed: std::rc::Rc<react::Placed>,
-    reacting: Vec<(usize, &'static str)>,
+    pub(crate) reactions: react::Buffer,
     board_mention: Option<String>,
     pub links: std::rc::Rc<std::collections::HashMap<String, Target>>,
     checked: HashSet<String>,
@@ -1070,7 +1070,7 @@ impl Chat {
         self.found.clear();
         self.reply = None;
         self.placed = Default::default();
-        self.reacting.clear();
+        self.reactions.follow(&[], &self.placed);
         self.unseen = 0;
         self.stepped = None;
         self.dismissed = None;
@@ -1320,11 +1320,7 @@ impl Session {
         let files: Vec<String> = files.iter().map(|path| shell_word(path)).collect();
         let quote = self.chat.reply.as_deref().map(reply_prefix);
         let text = match (text.is_empty(), files.is_empty()) {
-            (true, true)
-                if quote.is_none() && images.is_empty() && uploads.is_empty() && self.chat.reacting.is_empty() =>
-            {
-                return;
-            }
+            (true, true) if quote.is_none() && images.is_empty() && uploads.is_empty() => return,
             (_, true) => text,
             (true, false) => listed(&files, &self.chat.notes),
             (false, false) => format!("{text}\n\n{}", listed(&files, &self.chat.notes)),
@@ -1374,7 +1370,7 @@ impl Session {
         }
         let mut text = text.trim_end().to_string();
         if command(&text).is_none() {
-            text = react::write(&self.take_reacting(fresh), &text);
+            text = react::write(&self.take_reactions(fresh, cx), &text);
         }
         if !text.starts_with('!') {
             text = noted(&text, &self.chat.notes);
@@ -1557,7 +1553,6 @@ impl Session {
             && (typed
                 || !self.chat.attachments.is_empty()
                 || self.chat.reply.is_some()
-                || !self.chat.reacting.is_empty()
                 || self.chat.outgoing.iter().any(Sent::queued))
     }
 
@@ -1626,7 +1621,7 @@ impl Session {
         for sent in &mut sent {
             let (reactions, text) = lifted(&sent.text);
             sent.text = self.chat.learn(&text, self.remote.is_none());
-            self.chat.keep(&reactions);
+            self.keep_again(&reactions, cx);
         }
         let aside = self.chat.recall.take().map(|(_, draft)| draft);
         let composer = self.composer(cx);
@@ -4884,8 +4879,7 @@ fn composer_box(
     let working = session.activity == Activity::Working;
     let ready = !composer.read(cx).text.trim().is_empty()
         || !session.chat.attachments.is_empty()
-        || session.chat.reply.is_some()
-        || !session.chat.reacting.is_empty();
+        || session.chat.reply.is_some();
     let now = session.can_send_now(cx);
     let row = bar_view::row(session, mode, compact, working, ready, now, theme, cx);
     div()
@@ -4943,7 +4937,6 @@ fn composer_box(
                     ),
             )
         })
-        .children(react_view::waiting(session, theme, cx))
         .when(!attachments.is_empty(), |this| {
             let row = crate::motion::born(div(), attached_born, crate::motion::FAST, px(0.0));
             this.child(row.flex().flex_wrap().gap(px(4.0)).px(px(8.0)).pt(px(8.0)).children(attachments))
@@ -5384,8 +5377,6 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     let replying = session.chat.reply.is_some();
     let attached = !session.chat.attachments.is_empty() || !image_words(&composer.read(cx).text).is_empty();
     session.chat.entering.show(enter::Part::Reply, replying);
-    let reacting = !session.chat.reacting.is_empty();
-    session.chat.entering.show(enter::Part::Reacting, reacting);
     session.chat.entering.show(enter::Part::Attachments, attached);
     session.chat.entering.show(enter::Part::Completion, session.chat.completion.is_some());
     let selecting = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some());
@@ -5641,11 +5632,14 @@ mod tests {
         chat.update(1, messages.clone());
         assert_eq!(chat.messages[1].text, "Swapped.");
         assert_eq!(chat.placed.shown, std::collections::HashMap::from([(0, "👌")]));
-        chat.keep(&[Reaction { emoji: "🎉", quote: None }]);
-        assert_eq!(chat.reacting, [(1, "🎉")]);
+        let (kept, on) = chat.reactions.choose(1, "🎉", &crate::messages::turns(&chat.messages), &chat.placed).unwrap();
+        assert!(on);
+        chat.keep_reactions(vec![kept]);
+        assert_eq!(chat.marks().len(), 2);
         messages.push(Message::new(Role::User, "[react 🎉]"));
         chat.update(2, messages);
         assert_eq!(chat.placed.shown, std::collections::HashMap::from([(0, "👌"), (1, "🎉")]));
+        assert!(chat.reactions.kept().is_empty());
         assert_eq!(chat.rows.iter().filter(|row| matches!(row, Row::Message(_))).count(), 2);
     }
 

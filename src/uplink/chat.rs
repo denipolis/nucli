@@ -6,11 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use gpui::Context;
+use nucli_core::react::Kept;
 
 use super::history;
 use super::protocol::{
     AgentChat, ChatCall, ChatLink, ChatMessage, ChatPicture, ChatRole, ChatTask, ChatTaskKind, Held,
-    LATEST_FIRST_PROTOCOL, Message as Wire, RemoteChat, RemoteSubagent,
+    LATEST_FIRST_PROTOCOL, Message as Wire, REACT_PROTOCOL, RemoteChat, RemoteSubagent, Request, Response, TabAction,
 };
 use super::wire::Key;
 use super::{Uplink, mirror_id};
@@ -347,6 +348,7 @@ pub struct Synced {
     agent_read: Rc<Vec<Message>>,
     reading: bool,
     waiting: Option<Vec<String>>,
+    reactions: Option<Vec<Kept>>,
 }
 
 fn named(links: &HashMap<String, Target>, told: &mut HashSet<String>, messages: &[Message]) -> Vec<ChatLink> {
@@ -497,6 +499,11 @@ impl Uplink {
             if synced.waiting.as_ref() != Some(&waiting) {
                 chat.waiting = Some(waiting.clone());
                 synced.waiting = Some(waiting);
+            }
+            let reactions = session.chat.reactions.kept();
+            if synced.reactions.as_deref() != Some(reactions) {
+                chat.reactions = Some(reactions.to_vec());
+                synced.reactions = Some(reactions.to_vec());
             }
             if let Some(agent) = synced.agent.clone() {
                 if !synced.reading
@@ -695,6 +702,9 @@ fn apply(session: &mut Session, chat: RemoteChat, origin: Option<crate::chat::me
     if let Some(waiting) = chat.waiting {
         session.chat.show_held(waiting);
     }
+    if let Some(reactions) = chat.reactions {
+        session.chat.keep_reactions(reactions);
+    }
 }
 
 pub fn watch_agent(session: &Session, agent: Option<String>, cx: &mut gpui::App) {
@@ -737,6 +747,35 @@ pub fn tell_waiting(session: &mut Session, cx: &mut gpui::App) {
                 link.outbox.send(&Wire::Waiting { tab: remote.tab, texts });
             }
         });
+    });
+}
+
+pub fn tell_reaction(session: &Session, kept: Kept, on: bool, before: Option<Kept>, cx: &mut Context<Session>) {
+    let Some(remote) = session.remote.clone() else { return };
+    let (id, own) = (session.id.clone(), cx.entity().downgrade());
+    cx.defer(move |cx| {
+        let Some(uplink) = super::uplink(cx) else { return };
+        if uplink.read(cx).links.get(&remote.key).is_some_and(|link| link.hello.protocol < REACT_PROTOCOL) {
+            return;
+        }
+        let action = TabAction::React { kept: kept.clone(), on };
+        let answered = uplink.update(cx, |uplink, _| uplink.ask(remote.key, Request::Tab { tab: remote.tab, action }));
+        cx.spawn(async move |cx| {
+            let reason = match answered.await {
+                Ok(Response::Done) => return,
+                Ok(Response::Failed { reason }) => reason,
+                _ => "The other computer did not answer.".into(),
+            };
+            let chosen = kept.sent.is_none();
+            let _ = own.update(cx, |session, cx| session.undo_reaction(kept, before, cx));
+            cx.update(|cx| {
+                let workspace = store::store(cx).read(cx).shower_of(&id).map(|workspace| workspace.id.clone());
+                if let Some(workspace) = workspace.filter(|_| chosen) {
+                    crate::actions::alert(&workspace, "Your reaction did not arrive", reason, cx);
+                }
+            });
+        })
+        .detach();
     });
 }
 

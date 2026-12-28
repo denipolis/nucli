@@ -312,6 +312,7 @@ impl Store {
                         session.inbox.extend_from_slice(&saved.replies);
                         session.chat.draft = saved.draft.clone().unwrap_or_default();
                         session.chat.hold(saved.waiting.clone());
+                        session.chat.keep_reactions(saved.reactions.clone());
                     });
                 }
                 if let Some(target) = store.workspace_mut(&workspace) {
@@ -769,10 +770,11 @@ impl Session {
         let mut typed = std::mem::take(&mut self.inbox);
         let stopped = std::mem::take(&mut self.stopped);
         self.told = typed.clone();
+        let text = self.with_reactions(&typed.join("\n"), cx);
         if replied {
-            self.say(&typed.join("\n"), cx);
+            self.say(&text, cx);
         } else {
-            self.type_message(&typed.join("\n"), cx);
+            self.type_message(&text, cx);
         }
         typed.retain(|line| !stopped.contains(line));
         Some(typed)

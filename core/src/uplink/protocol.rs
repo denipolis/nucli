@@ -9,7 +9,8 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
+pub const REACT_PROTOCOL: u32 = 12;
 pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
 pub const NETWORK_PROTOCOL: u32 = 10;
@@ -314,6 +315,8 @@ pub struct RemoteChat {
     pub nested: Option<Vec<ChatTask>>,
     pub agent: Option<AgentChat>,
     pub waiting: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<crate::react::Kept>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1142,6 +1145,10 @@ pub enum TabAction {
     },
     Mode {
         mode: String,
+    },
+    React {
+        kept: crate::react::Kept,
+        on: bool,
     },
     Close,
     #[serde(other)]

@@ -9,7 +9,6 @@ use nucli_core::acts;
 use nucli_core::icons;
 use nucli_core::modes;
 use nucli_core::prompt::{self, Aside};
-use nucli_core::react;
 use nucli_core::retry;
 use nucli_core::session::Activity;
 use nucli_core::spinner;
@@ -20,7 +19,7 @@ use nucli_core::uplink::wire::Key;
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::bubbles::{self, Look};
-use crate::chat::{Shown, turn};
+use crate::chat::Shown;
 use crate::draft::Draft;
 use crate::home::{Home, Screen};
 use crate::link::State;
@@ -390,7 +389,6 @@ impl Home {
             })
         };
         let link_entity = link.clone();
-        let reacting = self.draft().map(|draft| draft.reacting.clone()).unwrap_or_default();
         let slides = self.slide.is_some().then(|| cx.entity().downgrade());
         let replies = control && self.link.read(cx).chats.get(&place).is_some_and(|chat| chat.agent.is_none());
         self.link.update(cx, |link, _| link.read_older(key, &tab));
@@ -408,7 +406,6 @@ impl Home {
                 theme: &theme,
             };
             let media = |video, path, caption, id| preview.render(video, path, caption, id);
-            let waiting = reacting.get(&index).copied();
             let look = Look {
                 theme: &theme,
                 links: &chat.links,
@@ -424,8 +421,7 @@ impl Home {
                 expanded: &chat.expanded,
                 unfolded: &chat.unfolded,
                 names: &names,
-                reaction: waiting.or(chat.placed.shown.get(&index).copied()),
-                waiting: waiting.is_some(),
+                reaction: chat.waits(index).or(chat.placed.shown.get(&index).copied()),
                 working,
             };
             let mut last = index;
@@ -644,15 +640,12 @@ impl Home {
         let online = link.online.get(&key).filter(|_| link.state(&key) == State::Online);
         let state = online.and_then(|online| online.catalog.tab(&tab));
         let running = state.map(|tab| tab.running);
-        let working = state.is_some_and(|tab| tab.activity == Activity::Working);
-        let turns: Vec<_> =
-            link.chats.get(&(key, tab.clone())).into_iter().flat_map(|chat| &chat.messages).map(turn).collect();
-        let text = draft.message(&typed, |index, emoji| react::aim(&turns, index, emoji, working));
-        drop(turns);
+        let text = draft.message(&typed);
         if text.is_empty() {
             return;
         }
         if let (Screen::Main, Some((_, workspace)), Some(false)) = (&self.screen, self.here(cx), running) {
+            let text = self.with_reactions(key, &tab, &text, cx);
             let action = NucleusAction::Restart { fresh: false, prompt: Some(text) };
             self.nucleus_act(key, &workspace, action, cx);
             return self.sent(draft, cx);
@@ -662,6 +655,7 @@ impl Home {
             Some(false) => return self.say("The tab has exited."),
             None => return self.say("The computer is offline."),
         }
+        let text = self.with_reactions(key, &tab, &text, cx);
         let rest = self.say_to(&mirror, &text, cx);
         self.link.update(cx, |link, cx| {
             link.chats.entry((key, tab.clone())).or_default().send(&text);

@@ -9,6 +9,7 @@ use gpui::{
 };
 use nucli_core::icons;
 use nucli_core::quoted::{end, unquote};
+use nucli_core::react;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::protocol::Response;
@@ -67,7 +68,9 @@ pub fn apart(text: &str) -> (String, Vec<Attached>) {
 
 impl Home {
     pub fn give_back(&mut self, key: Key, tab: &str, text: &str, cx: &mut Context<Self>) {
-        let (words, files) = apart(text);
+        let (reactions, text) = react::take(text).unwrap_or_else(|| (Vec::new(), text.to_string()));
+        self.keep_again(key, tab, &reactions, cx);
+        let (words, files) = apart(&text);
         let place = (key, tab.to_string());
         let shown = self.talking.as_ref() == Some(&place);
         let draft = self.drafts.entry(place).or_default();
