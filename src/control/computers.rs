@@ -591,7 +591,7 @@ pub fn start(caller: Option<&str>, aim: Aim, tab: NewTab, notes: bool, cx: &mut 
             Ok(Response::Failed { reason }) if reason == uplink::LOST => {
                 return Err(format!(
                     "{device} went offline before it answered. Look with `nucli tabs {}` once it is back, before you start the agent again.",
-                    slug(&device)
+                    crate::handover::word(&slug(&device))
                 ));
             }
             failed => {
