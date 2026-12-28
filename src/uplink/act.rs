@@ -322,6 +322,7 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
         }
         TabAction::React { kept, on } => {
             let session = store::store(cx).read(cx).session(&tab).cloned();
+            let session = session.filter(|session| session.read(cx).can_react());
             let Some((session, kept)) = session.zip(kept.checked()) else {
                 reply(outbox, id, Err("This message takes no reaction.".into()));
                 return;

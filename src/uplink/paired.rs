@@ -1639,6 +1639,7 @@ fn a_reaction_of_another_device_leaves_with_what_the_agent_gets_next(cx: &mut Te
             session.remote = None;
             let question = crate::messages::Message::new(crate::messages::Role::Assistant, "Shall I water bed 1?");
             session.chat.update(1, vec![question]);
+            session.chat.capable = true;
         });
         store::store(cx).update(cx, |store, _| {
             store.sessions.insert("rake0002".into(), session.clone());
@@ -1663,6 +1664,9 @@ fn a_reaction_of_another_device_leaves_with_what_the_agent_gets_next(cx: &mut Te
     assert_eq!(react("👍", true, cx), 0);
     allow(super::Access::Control, cx);
     assert_eq!(react("nonsense", true, cx), 0);
+    session.update(cx, |session, _| session.chat.capable = false);
+    assert_eq!(react("👍", true, cx), 0);
+    session.update(cx, |session, _| session.chat.capable = true);
     assert_eq!(react("👍", true, cx), 1);
     assert_eq!(react("👍", false, cx), 0);
     assert_eq!(react("🎉", true, cx), 1);

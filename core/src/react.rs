@@ -99,7 +99,7 @@ fn worded(line: &&str) -> bool {
 fn words<'a>(lines: impl Iterator<Item = &'a str>, most: usize) -> String {
     let mut out = String::new();
     for word in lines.flat_map(str::split_whitespace) {
-        let word = word.replace(['"', '[', ']', '`', '*', '#'], "");
+        let word = word.replace(|letter: char| letter.is_control() || "\"[]`*#".contains(letter), "");
         if word.is_empty() {
             continue;
         }
@@ -303,7 +303,7 @@ impl Buffer {
             let reaction = match row {
                 Some(row) => aim(turns, row, emoji, running),
                 None if kept.quote.is_empty() => continue,
-                None => Reaction { emoji, quote: Some(gist(&kept.quote)) },
+                None => Reaction { emoji, quote: Some(kept.quote.clone()) },
             };
             leaving.push((row, Kept { sent: Some(reaction.written()), ..kept.clone() }, reaction));
         }
@@ -494,6 +494,9 @@ mod tests {
         assert_eq!(written(&buffer, &[]), ["[react 👍 \"Bed 1 is dug.\"]"]);
         buffer.drop_gone(&[]);
         assert!(buffer.kept().is_empty());
+        let long = "Shall I write the plan of the garden down for bed 1 or for bed 2 as well?";
+        buffer.change(Kept::new("👍", &turn(Speaker::Agent, long)), true, &[]);
+        assert_eq!(written(&buffer, &[]), [format!("[react 👍 \"{long}\"]")]);
     }
 
     #[test]
@@ -501,5 +504,6 @@ mod tests {
         let kept = |emoji: &str, quote: &str| Kept { emoji: emoji.into(), quote: quote.into(), ..Default::default() };
         assert_eq!(kept("rm -rf", "Bed").checked(), None);
         assert_eq!(kept(":tada:", "Bed 1\"]\nDig").checked(), Some(kept("🎉", "Bed 1 Dig")));
+        assert_eq!(kept("👍", "Bed\u{3} 1\u{9b}2 \u{1b}\u{7f}Dig").checked(), Some(kept("👍", "Bed 12 Dig")));
     }
 }
