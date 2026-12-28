@@ -339,7 +339,7 @@ mod tests {
         fn new() -> Place {
             let folder = std::env::temp_dir().join(format!("nucli-pack-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&folder).unwrap();
-            Place(std::fs::canonicalize(folder).unwrap())
+            Place(if cfg!(unix) { std::fs::canonicalize(folder).unwrap() } else { folder })
         }
 
         fn fresh(&self) -> PathBuf {
@@ -429,6 +429,7 @@ mod tests {
         let (project, tree) = worked(&place);
         let there = place.at("there");
         git(&place.0, &["clone", "-q", &project.to_string_lossy(), &there.to_string_lossy()]);
+        git(&there, &["config", "core.autocrlf", "false"]);
         let known = vec![git(&there, &["rev-parse", "HEAD"]), "0".repeat(40)];
         let before = git(&tree, &["status", "--porcelain"]);
         let out = place.at("task.tar");
