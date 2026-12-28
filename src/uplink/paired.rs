@@ -1720,6 +1720,20 @@ fn a_tab_of_another_computer_keeps_the_choice_between_chat_and_terminal(cx: &mut
 }
 
 #[gpui::test]
+fn an_empty_chat_of_an_offline_computer_says_that_it_is_offline(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let asks = |online: bool, cx: &mut TestAppContext| {
+        pair.nucleus.update(cx, |session, _| {
+            session.remote.as_mut().unwrap().online = online;
+            crate::chat::invitation(session)
+        })
+    };
+    assert_eq!(asks(true, cx), "what should it do?");
+    let device = pair.nucleus.read_with(cx, |session, _| session.remote.as_ref().unwrap().device.clone());
+    assert_eq!(asks(false, cx), format!("its messages show when {device} is back"));
+}
+
+#[gpui::test]
 fn a_tab_of_another_computer_opens_as_the_settings_here_say(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     let opens = |chat: bool, nucleus: bool, cx: &mut TestAppContext| {

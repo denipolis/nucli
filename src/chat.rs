@@ -4157,6 +4157,9 @@ fn status(
             session.failure_line(false).map(|words| (format!("{} {words}", icons::CROSS), theme.red))
         }
         (Some(_), _) => Some(("exited".into(), theme.red)),
+        _ if session.is_offline() => {
+            session.remote.as_ref().map(|remote| (format!("{} is offline", remote.device), theme.faint))
+        }
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
         }
@@ -4282,6 +4285,13 @@ fn exited(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Sessi
 
 const REASON_WIDTH: f32 = 560.0;
 
+pub(crate) fn invitation(session: &Session) -> String {
+    match session.remote.as_ref().filter(|remote| !remote.online) {
+        Some(remote) => format!("its messages show when {} is back", remote.device),
+        None => "what should it do?".into(),
+    }
+}
+
 fn empty(session: &Session, theme: &crate::theme::Theme, window: &mut Window, cx: &mut Context<Session>) -> AnyElement {
     let silent = session.silent_for();
     let scope = SharedString::from(format!("chat-caption-{}", session.id));
@@ -4302,7 +4312,7 @@ fn empty(session: &Session, theme: &crate::theme::Theme, window: &mut Window, cx
         return column
             .child(div().text_size(px(32.0)).line_height(px(40.0)).text_color(color.color(theme.dark)).child(glyph))
             .child(div().font_weight(FontWeight::BOLD).child(session.display_title()))
-            .child(caption(div().text_color(theme.faint).child("what should it do?")))
+            .child(caption(div().text_color(theme.faint).child(invitation(session))))
             .into_any_element();
     }
     let hints: Vec<(String, &str)> =
