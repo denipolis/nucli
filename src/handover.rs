@@ -355,12 +355,20 @@ pub fn by_user(tab: &str, computer: &str, cx: &mut App) -> Task<Result<String, S
     crate::control::user(&workspace, vec!["move".into(), tab.into(), computer.into()], cx)
 }
 
-pub fn ask_agent(tab: &str, computer: &str, cx: &mut App) -> Task<Result<String, String>> {
-    let workspace = store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).unwrap_or_default();
-    let text = format!(
+pub fn asking(tab: &str, computer: &str, cx: &App) -> Result<String, String> {
+    let computer = word(&crate::control::slug(&crate::control::named(computer, cx)?.device.name));
+    Ok(format!(
         "Move your task to {computer}. Its project is not open there: `nucli move {} {computer}` says what you can do about it.",
-        crate::control::short(tab)
-    );
+        word(crate::control::short(tab))
+    ))
+}
+
+pub fn ask_agent(tab: &str, computer: &str, cx: &mut App) -> Task<Result<String, String>> {
+    let text = match asking(tab, computer, cx) {
+        Ok(text) => text,
+        Err(reason) => return Task::ready(Err(reason)),
+    };
+    let workspace = store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).unwrap_or_default();
     crate::control::user(&workspace, vec!["send".into(), tab.into(), text], cx)
 }
 
@@ -466,26 +474,66 @@ fn side(caller: Option<&str>, path: &str, cx: &mut App) -> Result<(Spot, String,
     Ok((Spot::There(key), raw, rest.into()))
 }
 
-fn word(text: &str) -> String {
+pub fn word(text: &str) -> String {
     let plain = |letter: char| letter.is_alphanumeric() || "-_./:~+@".contains(letter);
     if text.chars().all(plain) { text.into() } else { agents::quote(text) }
 }
 
-fn absent(name: &str, from: &str, target: &str, tab: &str, agent: bool) -> String {
-    let nothing = format!("{name} is not open on {target}, so the task did not move and its agent goes on. {ABSENT}");
-    if !agent {
+fn one_line(text: &str) -> bool {
+    !text.contains(char::is_control)
+}
+
+fn called(name: &str) -> &str {
+    if valid_name(name) && one_line(name) { name } else { "This project" }
+}
+
+fn may_open_here(source: Spot, cx: &App) -> Result<(), String> {
+    let Spot::There(key) = source else { return Ok(()) };
+    let controls =
+        uplink::uplink(cx).is_some_and(|uplink| uplink.read(cx).device(&key).is_some_and(|device| device.controls()));
+    match controls {
+        true => Ok(()),
+        false => Err(format!(
+            "{} may not control this computer, so its folder does not open by itself. Copy it without --open, then the user opens it.",
+            source.name(cx)
+        )),
+    }
+}
+
+struct Absent<'a> {
+    name: &'a str,
+    from: &'a str,
+    target: &'a str,
+    tab: &'a str,
+    agent: bool,
+    opens: bool,
+}
+
+fn absent(Absent { name, from, target, tab, agent, opens }: Absent) -> String {
+    let usable = called(name) == name && one_line(from);
+    let computer = if agent { word(target) } else { target.into() };
+    let project = if agent && usable { word(name) } else { called(name).into() };
+    let nothing =
+        format!("{project} is not open on {computer}, so the task did not move and its agent goes on. {ABSENT}");
+    if !agent || !usable {
         return format!(
-            "{nothing} An agent can do it: bring the folder over, set up what the project needs there, then hand the task over. Or open {name} on {target} yourself first."
+            "{nothing} An agent can do it: bring the folder over, set up what the project needs there, then hand the task over. Or open the project on {computer} yourself first."
         );
     }
-    let there = word(&format!("{target}/{name}"));
+    let (there, folder) = (word(&format!("{target}/{name}")), word(&format!("{target}:~/Projects/")));
+    let (from, tab) = (word(from), word(tab));
+    let bring = match opens {
+        true => format!("`nucli copy {from} {folder} --open` brings the whole folder over and opens it there."),
+        false => format!(
+            "`nucli copy {from} {folder}` brings the whole folder over. It does not open by itself, because its computer may not control this one: ask the user to open it."
+        ),
+    };
     format!(
-        "{nothing} You can do it when the task needs it. Ask the user first if they did not ask for this, and before anything is installed outside of the project's folder.\n\
-         1. `nucli copy {} {target}:~/Projects/ --open` brings the whole folder over and opens it there. Any other new folder there works too.\n\
+        "{nothing} You can do it when the task needs it. Ask the user first if they did not ask for this, and before anything is installed outside of the project folder.\n\
+         1. {bring} Any other new folder there works too.\n\
          2. `nucli new -p {there} '<what to set up>'` starts an agent there that sets up the tools and dependencies the project needs, `nucli run {there} '<command>'` runs one command there.\n\
          3. `nucli move {tab} {there}` hands the task over then.\n\
-         If the user opens {name} on {target} themselves, only step 3 is left.",
-        word(from)
+         If the user opens the project on {computer} themselves, only step 3 is left."
     )
 }
 
@@ -500,6 +548,9 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
     let (target, into, place) = side(caller, to, cx)?;
     if source == Spot::Here && target == Spot::Here {
         return Err(COPY.into());
+    }
+    if open {
+        may_open_here(source, cx)?;
     }
     let names = (source.name(cx), target.name(cx));
     Ok(crate::control::patient(
@@ -519,6 +570,9 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
             };
             let file = fetch(source, &sent, cx).await?;
             let from = carry(target, file, cx).await?;
+            if open {
+                cx.update(|cx| may_open_here(source, cx))?;
+            }
             let step = Step::Put { from, name: name.clone(), folder, path: place, base: into, open };
             let landed = at(target, step, cx).await?;
             let landed = landed.as_str().unwrap_or_default();
@@ -616,7 +670,8 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                 let name = text(&task["manifest"], "name");
                 return Err(match &kept {
                     Some(kept) if !online => format!(
-                        "{name} is not open on {}, and {}, which has it, is offline. Open it on {} first, for example from its git remote, then move the task again. Its work is kept here: {}.",
+                        "{} is not open on {}, and {}, which has it, is offline. Open it on {} first, for example from its git remote, then move the task again. Its work is kept here: {}.",
+                        called(&name),
                         names.1,
                         names.0,
                         names.1,
@@ -625,7 +680,9 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                     _ => {
                         let path = text(&task, "project");
                         let from = if source == Spot::Here { path } else { format!("{}:{path}", names.0) };
-                        absent(&name, &from, &names.1, crate::control::short(&id), caller.is_some())
+                        let opens = cx.update(|cx| may_open_here(source, cx)).is_ok();
+                        let (tab, agent) = (crate::control::short(&id), caller.is_some());
+                        absent(Absent { name: &name, from: &from, target: &names.1, tab, agent, opens })
                     }
                 });
             }
@@ -708,6 +765,27 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_stand_as_one_word_in_the_steps_for_an_agent() {
+        let steps = |name: &str, from: &str, target: &str, opens: bool| {
+            absent(Absent { name, from, target, tab: "ab12", agent: true, opens })
+        };
+        let plain = steps("shop", "/work/shop", "studio", true);
+        assert!(plain.contains("`nucli copy /work/shop studio:~/Projects/ --open`"), "{plain}");
+        assert!(plain.contains("`nucli move ab12 studio/shop`"), "{plain}");
+        let user_opens = steps("shop", "studio:/work/shop", "macbook", false);
+        assert!(user_opens.contains("`nucli copy studio:/work/shop macbook:~/Projects/`"), "{user_opens}");
+        assert!(user_opens.contains("ask the user to open it") && !user_opens.contains("--open"), "{user_opens}");
+        let odd = steps("a shop;b", "red shed;c:/work/a shop", "studio;{touch,x}", true);
+        let outside: String = odd.split('\'').step_by(2).collect();
+        assert!(odd.contains("'studio;{touch,x}/a shop;b'") && !outside.contains([';', '{']), "{odd}");
+        for (name, from) in [("a\nb", "/work/a"), ("a/b", "/work/a"), ("", "/work/a"), ("a", "/work/a\nb")] {
+            let text = steps(name, from, "studio", true);
+            assert!(!text.contains("nucli copy") && !text.contains('\n'), "{text}");
+        }
+        assert!(steps("a\nb", "/work/a", "studio", true).starts_with("This project is not open on studio"));
+    }
 
     #[test]
     fn notes_keep_what_happened_on_every_computer_before() {

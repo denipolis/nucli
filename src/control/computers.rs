@@ -199,7 +199,7 @@ fn computer(name: &str, cx: &App) -> Result<Option<Computer>, String> {
     }
 }
 
-fn named(name: &str, cx: &App) -> Result<Computer, String> {
+pub fn named(name: &str, cx: &App) -> Result<Computer, String> {
     computer(name, cx)?.ok_or_else(|| format!("No computer {name} in the network. Run `nucli computers`."))
 }
 
@@ -637,9 +637,9 @@ fn open(caller: Option<&str>, computer: Computer, path: &str, cx: &mut App) -> R
     uplink.update(cx, |uplink, cx| uplink.sync_remotes(&key, cx));
     let project = place::name(&path);
     Ok(done(Ok(format!(
-        "{project} of {} is a project here now: use -p {}/{project}.",
+        "{project} of {} is a project here now: use -p {}.",
         device.name,
-        slug(&device.name)
+        crate::handover::word(&format!("{}/{project}", slug(&device.name)))
     ))))
 }
 

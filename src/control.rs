@@ -27,7 +27,7 @@ mod ideas;
 
 pub use computers::{
     Aim, Guest, OFF, aim, answer as guest, brief as computers_brief, from_guest, holder_of, home, homeward, link,
-    locate, reads as guest_reads, run_here, slug,
+    locate, named, reads as guest_reads, run_here, slug,
 };
 
 #[derive(Serialize, Deserialize)]

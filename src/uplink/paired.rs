@@ -131,6 +131,18 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         Request::Step { step: Step::Task { .. } } => Response::Answer {
                             value: json!({ "manifest": { "name": "beds" }, "root": "a".repeat(40), "project": "/work/beds" }),
                         },
+                        Request::Step { step: Step::Look { path, .. } } if path.ends_with("shop") => {
+                            Response::Answer { value: json!({ "path": path, "name": "shop", "folder": true }) }
+                        }
+                        Request::Step { step: Step::Box { path } } => {
+                            let packed = format!("{path}.tar");
+                            crate::pack::archive(path.as_ref(), packed.as_ref()).unwrap();
+                            Response::Answer { value: packed.into() }
+                        }
+                        Request::Fetch { path } => {
+                            send(protocol::chunk(id, &std::fs::read(path).unwrap()));
+                            Response::Done
+                        }
                         Request::Step { step: Step::Look { .. } } => Response::Answer {
                             value: json!({ "path": "/there/a", "name": ".profile", "folder": false }),
                         },
@@ -1253,6 +1265,53 @@ fn a_folder_opens_from_another_computer_only_as_it_is_brought(cx: &mut TestAppCo
     let news = pair.uplink.read_with(cx, |uplink, _| uplink.news.clone());
     assert!(news.len() == 1 && news[0].1.starts_with("Shed brought the project shop here"), "{news:?}");
     assert!(refused(ask(&mut pair, put("shop", true, "there/"), cx)));
+}
+
+#[gpui::test]
+fn only_a_computer_that_controls_this_one_opens_a_folder_here(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    let base = pair.folder.clone();
+    std::fs::create_dir_all(base.join("from/shop")).unwrap();
+    std::fs::write(base.join("from/shop/plan.md"), "Plan").unwrap();
+    let copy = format!("copy shed:{} {}/", base.join("from/shop").display(), base.join("there").display());
+    let projects = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let projects = &store::store(cx).read(cx).workspaces[0].projects;
+            projects.iter().map(|item| item.path.clone()).collect::<Vec<_>>()
+        })
+    };
+    let before = projects(cx);
+    for access in [super::Access::View, super::Access::None] {
+        pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = access);
+        let error = pair.run(&format!("{copy} --open"), cx).unwrap().unwrap_err();
+        assert!(error.contains("shed may not control this computer"), "{error}");
+        assert!(pair.heard.try_recv().is_err() && !base.join("there").exists());
+        assert_eq!(projects(cx), before);
+    }
+    let answer = pair.run(&copy, cx).unwrap().unwrap();
+    assert!(answer.starts_with("Copied") && base.join("there/shop/plan.md").is_file(), "{answer}");
+    assert_eq!(projects(cx), before);
+    std::fs::remove_dir_all(base.join("there")).unwrap();
+    pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = super::Access::Control);
+    let answer = pair.run(&format!("{copy} --open"), cx).unwrap().unwrap();
+    assert!(answer.contains("It is open there as a project"), "{answer}");
+    assert_eq!(projects(cx).last(), Some(&base.join("there/shop")));
+}
+
+#[gpui::test]
+fn an_agent_is_asked_to_move_only_to_a_known_computer(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().name = "Studio;{touch,x}".into());
+    cx.update(|cx| {
+        let text = crate::handover::asking("rake0001", "studio;{touch,x}", cx).unwrap();
+        assert!(text.contains("`nucli move rake0001 'studio;{touch,x}'`"), "{text}");
+        assert!(!text.split('\'').step_by(2).any(|outside| outside.contains("touch")), "{text}");
+        assert!(crate::handover::asking("rake0001", "attic", cx).unwrap_err().contains("No computer attic"));
+    });
 }
 
 #[gpui::test]
