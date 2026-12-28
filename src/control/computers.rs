@@ -231,7 +231,7 @@ pub fn link(caller: Option<&str>, key: Key, reads: bool, cx: &mut App) -> Result
         ));
     };
     if link.hello.protocol < NETWORK_PROTOCOL {
-        return Err(format!("{name} runs an older Nucli that cannot do this: ask the user to update it."));
+        return Err(format!("{name} runs an older Nucli that cannot do this. It needs Nucli 2.42 or newer."));
     }
     let catalog = link.catalog.as_ref().ok_or(format!("{name} is still connecting."))?;
     if !catalog.control && !reads {
