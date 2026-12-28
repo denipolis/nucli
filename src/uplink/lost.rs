@@ -25,7 +25,7 @@ pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
             });
         }));
     let ends = link.clone();
-    let remove = settings_button("uplink-remove-for-good", "Remove for good", &theme)
+    let remove = settings_button("uplink-remove-for-good", "Remove", &theme)
         .on_click(move |_, _, cx| ends.update(cx, |uplink, cx| uplink.remove_for_good(cx)));
     let close = div()
         .id("uplink-lost-close")

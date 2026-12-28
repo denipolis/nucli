@@ -11,7 +11,7 @@ use super::wire::Key;
 const FORMER: usize = 256;
 const GUESTS: usize = 64;
 const CHOICE: Duration = Duration::from_secs(120);
-pub const DOUBT: &str = "If that was not you, remove it for good.";
+pub const DOUBT: &str = "If that was not you, remove it.";
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]

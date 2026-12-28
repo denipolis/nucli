@@ -382,7 +382,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     }
     if let Some(doubt) = doubt {
         sheet.text(format!("{doubt} {DOUBT}"), theme.orange);
-        let button = button("network-doubt-remove", "Remove for good", &theme)
+        let button = button("network-doubt-remove", "Remove", &theme)
             .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.remove_for_good(cx)));
         let row = Row::new("network-doubt", "Left open", button).act(act(|press, _, _, cx| {
             if press == Press::Open {

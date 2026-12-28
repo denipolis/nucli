@@ -238,7 +238,7 @@ impl Home {
             .flex()
             .gap(px(8.0))
             .children(doubts.then(|| {
-                ui::secondary("lost-remove", icons::UPLINK, "Remove for good", theme)
+                ui::secondary("lost-remove", icons::UPLINK, "Remove", theme)
                     .flex_1()
                     .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.remove_for_good(cx))))
             }))
@@ -263,7 +263,7 @@ impl Home {
     pub fn doubt_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doubt = self.link.read(cx).roster.doubt()?;
         let note = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(12.0));
-        let remove = ui::secondary("doubt-remove", icons::UPLINK, "Remove for good", theme)
+        let remove = ui::secondary("doubt-remove", icons::UPLINK, "Remove", theme)
             .on_click(cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.remove_for_good(cx))));
         let text = div().text_color(theme.orange).child(format!("{doubt} {DOUBT}"));
         Some(note.child(text).child(remove).into_any_element())
