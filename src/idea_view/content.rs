@@ -209,7 +209,7 @@ fn targets(
             Some((range.clone(), target))
         })
         .collect();
-    let urls = links::tokens(text).into_iter().filter_map(|(range, token)| Some((range, links::url(token)?)));
+    let urls = links::located(text, None, &links::url).into_iter().map(|(range, _, target)| (range, target));
     let plain: Vec<_> = urls
         .chain(find(text).iter().cloned())
         .filter(|(range, _)| !named.iter().any(|(other, _)| range.start < other.end && other.start < range.end))

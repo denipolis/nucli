@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::index::Point;
-pub use nucli_core::links::{has_target, located, split_position, tokens};
+pub use nucli_core::links::{has_target, is_address, located, split_position, tokens};
 use nucli_core::quoted::unquote;
 use serde::{Deserialize, Serialize};
 
@@ -60,8 +60,7 @@ pub fn listed(root: &Path, files: &HashSet<String>, path: &Path) -> Option<Kind>
 }
 
 pub fn url(token: &str) -> Option<Target> {
-    let known = ["http://", "https://", "ftp://", "mailto:"].iter().any(|scheme| token.starts_with(scheme));
-    known.then(|| Target::Url(token.to_string()))
+    is_address(token).then(|| Target::Url(token.to_string()))
 }
 
 pub fn classify(token: &str, cwd: &Path, project: &Path) -> Option<Target> {
@@ -112,6 +111,7 @@ mod tests {
         let cwd = dir.as_path();
         let other = Path::new("/nonexistent");
         assert_eq!(classify("https://a.io", cwd, other), Some(Target::Url("https://a.io".into())));
+        assert_eq!(classify("ftp://192.0.2.10/a.png and b.png", cwd, other), None);
         assert_eq!(classify("a.rs:12:4", cwd, other), Some(Target::File(dir.join("a.rs"), Some(12))));
         assert_eq!(classify("a.rs", other, cwd), Some(Target::File(dir.join("a.rs"), None)));
         assert_eq!(classify("@a.rs:3", cwd, other), Some(Target::File(dir.join("a.rs"), Some(3))));

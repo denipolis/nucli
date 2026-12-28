@@ -40,8 +40,9 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, &str)> {
     found
 }
 
-fn is_url(token: &str) -> bool {
-    ["http://", "https://", "file://"].iter().any(|scheme| token.starts_with(scheme))
+pub fn is_address(token: &str) -> bool {
+    ["http://", "https://", "ftp://", "mailto:"].iter().any(|scheme| token.starts_with(scheme))
+        && !token.contains(char::is_whitespace)
 }
 
 fn is_rooted(token: &str) -> bool {
@@ -54,7 +55,7 @@ fn is_rooted(token: &str) -> bool {
 }
 
 pub fn might_be_target(token: &str) -> bool {
-    if is_url(token) {
+    if is_address(token) || token.starts_with("file://") {
         return true;
     }
     let (path, _) = split_position(token);
@@ -94,7 +95,7 @@ pub fn split_position(token: &str) -> (&str, Option<usize>) {
 }
 
 fn reach(text: &str, words: &[(Range<usize>, &str)], index: usize) -> (usize, usize) {
-    let alone = |at: usize| is_url(words[at].1) || words[at].1.starts_with('\'');
+    let alone = |at: usize| is_address(words[at].1) || words[at].1.contains("://") || words[at].1.starts_with('\'');
     let joined = |left: usize| {
         let gap = &text[words[left].0.end..words[left + 1].0.start];
         let spaces = gap.chars().filter(|character| is_boundary(*character)).collect::<Vec<_>>();
@@ -138,7 +139,10 @@ pub fn located<'a, T>(
         }
         let ends = |to: usize| {
             let end = words[to].0.end;
-            text[end..].starts_with([')', ']', '}']).then_some(end + 1).into_iter().chain([end])
+            let bracket =
+                [('(', ')'), ('[', ']'), ('{', '}')].into_iter().find(|(_, close)| text[end..].starts_with(*close));
+            let inside = bracket.filter(|(open, _)| !is_address(words[to].1) || words[to].1.contains(*open));
+            inside.map(|_| end + 1).into_iter().chain([end])
         };
         let starts = (first..=index).map(|from| words[from].0.start).filter(|start| *start >= done);
         found.extend(starts.flat_map(|start| (index..=last).rev().flat_map(ends).map(move |end| start..end)).find_map(
@@ -218,6 +222,27 @@ mod tests {
         assert_eq!(found("/a/b\nc", &known), ["/a/b"]);
         assert_eq!(found("/a/b\tc", &known), ["/a/b"]);
         assert_eq!(found("/a/b /a/b", &known), ["/a/b", "/a/b"]);
+    }
+
+    #[test]
+    fn ends_an_address_at_the_first_space() {
+        let addresses = |text: &str| {
+            let found = located(text, None, &|token| is_address(token).then_some(()));
+            found.into_iter().map(|(_, token, _)| token.to_string()).collect::<Vec<_>>()
+        };
+        let plan = "ftp://192.0.2.10/plans/tulip-beds.png";
+        assert_eq!(addresses(&format!("Plans: {plan} and tulip-path.png")), [plan]);
+        assert_eq!(addresses(&format!("old notes.md {plan}, {plan}.")), [plan, plan]);
+        assert_eq!(
+            addresses("mailto:sam@garden.example or ftp://192.0.2.10/plans"),
+            ["mailto:sam@garden.example", "ftp://192.0.2.10/plans"]
+        );
+        assert_eq!(addresses("(https://x.io/y) [https://x.io/a_(b)]"), ["https://x.io/y", "https://x.io/a_(b)"]);
+        let line = format!("{plan} and tulip-path.png");
+        let both = located(&line, None, &|token| Some(token.to_string()));
+        assert!(both.iter().all(|(_, token, _)| !token.contains("://") || *token == plan));
+        let sftp = "sftp://192.0.2.10/a.png and b.png";
+        assert_eq!(found(sftp, &[sftp, "b.png"]), ["b.png"]);
     }
 
     #[test]

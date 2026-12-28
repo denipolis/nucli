@@ -613,6 +613,24 @@ mod tests {
     }
 
     #[test]
+    fn an_address_ends_at_the_first_space() {
+        let plan = "ftp://192.0.2.10/plans/tulip-beds.png";
+        let line = format!("Plans: {plan} and tulip-path.png");
+        let known = |tokens: &[&str]| {
+            let link = |token: &str| ChatLink { token: token.into(), url: Some(token.into()), ..Default::default() };
+            tokens.iter().map(|token| (token.to_string(), link(token))).collect::<HashMap<_, _>>()
+        };
+        let found = |tokens_known: &[&str]| {
+            tokens(&line, &known(tokens_known))
+                .into_iter()
+                .map(|(range, _)| line[range].to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&[plan]), [plan]);
+        assert!(found(&[&line["Plans: ".len()..]]).is_empty());
+    }
+
+    #[test]
     fn a_long_quote_shows_its_first_line() {
         assert_eq!(brief("> a\n> b\n\nyes"), "> a\n> b\n\nyes");
         assert_eq!(brief("> ```\n> a\n> b\n> c\n\nyes\n> no"), "> a\n> +3 lines\n\nyes\n> no");

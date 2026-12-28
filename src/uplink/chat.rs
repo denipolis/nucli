@@ -395,7 +395,7 @@ fn links_in(links: Vec<ChatLink>) -> HashMap<String, Target> {
         .into_iter()
         .filter_map(|link| {
             let target = match (link.url, link.path, link.folder) {
-                (Some(url), ..) if url.starts_with("http://") || url.starts_with("https://") => Target::Url(url),
+                (Some(url), ..) => crate::terminal::links::url(&url)?,
                 (_, Some(path), _) => Target::File(PathBuf::from(path), link.line),
                 (.., Some(folder)) => Target::Folder(PathBuf::from(folder)),
                 _ => return None,
@@ -785,6 +785,14 @@ mod tests {
 
     fn said(text: &str) -> Message {
         Message::new(Role::User, text)
+    }
+
+    #[test]
+    fn takes_only_whole_addresses_from_a_computer() {
+        let link = |url: &str| ChatLink { token: url.into(), url: Some(url.into()), ..Default::default() };
+        let plan = "ftp://192.0.2.10/plans/tulip-beds.png";
+        let links = links_in(vec![link(plan), link(&format!("{plan} and tulip-path.png")), link("odd://x")]);
+        assert_eq!(links, HashMap::from([(plan.to_string(), Target::Url(plan.to_string()))]));
     }
 
     #[test]

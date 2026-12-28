@@ -397,16 +397,19 @@ impl Home {
             let (plain, _, _) = nucli_core::markdown::marked(line);
             for word in plain.split_whitespace() {
                 let token = bubbles::link_word(word);
-                let target = if token.starts_with("https://") || token.starts_with("http://") {
+                let target = if nucli_core::links::is_address(token) {
                     ChatLink { token: token.to_string(), url: Some(token.to_string()), ..Default::default() }
                 } else {
                     let file = nucli_core::markdown::file_link(token).or_else(|| {
                         let root = project?;
-                        if !token.contains('/')
-                            && !token.contains('\\')
-                            && !token.rsplit_once('.').is_some_and(|(stem, ext)| {
-                                !stem.is_empty() && ext.chars().any(|ch| ch.is_ascii_alphabetic()) && ext.len() <= 10
-                            })
+                        if token.contains("://")
+                            || !token.contains('/')
+                                && !token.contains('\\')
+                                && !token.rsplit_once('.').is_some_and(|(stem, ext)| {
+                                    !stem.is_empty()
+                                        && ext.chars().any(|ch| ch.is_ascii_alphabetic())
+                                        && ext.len() <= 10
+                                })
                         {
                             return None;
                         }
