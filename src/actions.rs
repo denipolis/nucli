@@ -595,7 +595,7 @@ pub fn remove_project(workspace: &str, path: &Path, cx: &mut App) {
 }
 
 pub fn begin_rename(view: &mut WorkspaceView, target: Rename, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if matches!(&target, Rename::Tab(id) if crate::uplink::is_mirror(id)) {
+    if matches!(&target, Rename::Tab(id) if !crate::uplink::remote_actions::changes_tab(&view.workspace, id, cx)) {
         return;
     }
     let current = match &target {
@@ -1149,19 +1149,19 @@ pub fn terminal_menu(view: &WorkspaceView, id: &str, target: Option<Target>, cx:
     if view.store(cx).session(id).is_some_and(|session| session.read(cx).terminal.selection_text().is_some()) {
         items.push(menu::command("Copy", "copy", cx));
     }
-    items.push(menu::command("Paste", "paste", cx));
+    items.push(menu::offered(view, "Paste", "paste", cx));
     items.push(menu::command("Select All", "select_all", cx));
     items.push(Item::Separator);
     items.push(menu::command("Find", "find", cx));
-    items.push(menu::command("Clear", "clear", cx));
+    items.push(menu::offered(view, "Clear", "clear", cx));
     if view
         .state(cx)
         .and_then(|state| state.project_of(id))
         .is_some_and(|project| project.tabs.iter().any(|tab| tab == id))
     {
         items.push(Item::Separator);
-        items.push(menu::command("Split Right", "split_right", cx));
-        items.push(menu::command("Split Down", "split_down", cx));
+        items.push(menu::offered(view, "Split Right", "split_right", cx));
+        items.push(menu::offered(view, "Split Down", "split_down", cx));
     }
     items.push(Item::Separator);
     items.extend(tab_menu(view, id, cx));
@@ -1724,8 +1724,10 @@ fn normal(root: Stateful<gpui::Div>, cx: &mut Context<WorkspaceView>) -> Statefu
     root.on_action(cx.listener(|view, _: &MoveOutOfProject, window, cx| {
         let focused = crate::panel::focused_terminal(view, window, cx);
         let selected = view.state(cx).and_then(|state| state.selected_tab()).map(String::from);
-        if let Some(id) = focused.or(selected) {
-            move_tab(view, &id, Path::new(""), None, window, cx);
+        match focused.or(selected) {
+            Some(id) if crate::uplink::is_mirror(&id) => crate::uplink::remote_actions::move_out(view, &id, cx),
+            Some(id) => move_tab(view, &id, Path::new(""), None, window, cx),
+            None => {}
         }
     }))
     .on_action(cx.listener(|view, _: &Close, window, cx| close(view, window, cx)))

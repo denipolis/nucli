@@ -115,7 +115,7 @@ fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
                 items.push(Item::Separator);
                 items.push(menu::command("New Conversation", "new_nucleus_conversation", cx));
                 if view.state(cx).is_some_and(|state| !state.nucleus.earlier.is_empty()) {
-                    items.push(menu::command("Previous Conversation", "previous_nucleus_conversation", cx));
+                    items.push(menu::offered(view, "Previous Conversation", "previous_nucleus_conversation", cx));
                 }
                 items.push(menu::command("Restart Nucleus", "restart_nucleus", cx));
                 items.push(menu::command("Choose Agent…", "choose_nucleus_agent", cx));

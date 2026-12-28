@@ -721,11 +721,12 @@ fn agent_chips(
             element = element.child(div().text_color(theme.muted).child(format!("compacted {}x", info.compactions)));
         }
         let context = info.clone();
+        let controls = session.upgrade().is_some_and(|session| session.read(cx).controls());
         let menu = move |view: &mut WorkspaceView,
                          event: &gpui::ClickEvent,
                          _: &mut Window,
                          cx: &mut Context<WorkspaceView>| {
-            view.open_menu(event.position(), context_menu(&context, session.clone()), cx)
+            view.open_menu(event.position(), context_menu(&context, session.clone(), controls), cx)
         };
         chips.push((Chip::Context, element.on_click(cx.listener(menu)).into_any_element()));
     }
@@ -787,7 +788,7 @@ pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
     items
 }
 
-pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu::Item> {
+pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>, controls: bool) -> Vec<menu::Item> {
     let mut items = vec![menu::Item::Header(match &info.model {
         Some(model) => format!("context · {model}").into(),
         None => "context".into(),
@@ -812,9 +813,12 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>) -> Vec<menu:
     let compact = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().compact);
     if let Some(command) = compact.filter(|_| !info.compacting) {
         items.push(menu::Item::Separator);
-        items.push(menu::action("Compact", move |_, _, cx| {
-            let _ = session.update(cx, |session, cx| session.say(command, cx));
-        }));
+        items.push(match controls {
+            true => menu::action("Compact", move |_, _, cx| {
+                let _ = session.update(cx, |session, cx| session.say(command, cx));
+            }),
+            false => menu::Item::Off { label: "Compact".into(), detail: "view only".into() },
+        });
     }
     items.extend(transcript_items(info));
     items

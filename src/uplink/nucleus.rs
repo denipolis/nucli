@@ -369,7 +369,8 @@ fn pick_item(workspace: &str, note: &str, item: &str, pick: Pick, cx: &mut App) 
         let ideas = &state.nucleus.ideas;
         let card = crate::ideas::of_note(ideas, note)?;
         let members = crate::ideas::family(ideas, card);
-        members.into_iter().skip(1).find(|idea| idea.title() == item).map(|idea| idea.id.clone())
+        let named = |idea: &&crate::ideas::Idea| idea.title() == item;
+        members.into_iter().skip(1).find(named).or(Some(card).filter(named)).map(|idea| idea.id.clone())
     });
     match found {
         Some(idea) => crate::nucleus_actions::pick_idea_in(workspace, &idea, pick, cx),

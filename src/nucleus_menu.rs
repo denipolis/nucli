@@ -79,7 +79,7 @@ pub fn project(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
             }));
         }
     }
-    if state.host.is_none() {
+    if !actions::away(view, path, cx) {
         items.push(reveal(path, path));
     }
     items.push(menu::copy("Copy Path", path.to_string_lossy()));
@@ -87,7 +87,7 @@ pub fn project(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
 }
 
 pub fn file(view: &WorkspaceView, project: &Path, path: &str, deleted: bool, cx: &App) -> Vec<Item> {
-    let local = view.state(cx).is_some_and(|state| state.host.is_none());
+    let local = !actions::away(view, project, cx);
     file_items(project, path, deleted, local, |full| file_view::open_with_menu(view, full, cx))
 }
 

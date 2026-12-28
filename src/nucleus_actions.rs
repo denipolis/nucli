@@ -188,7 +188,10 @@ pub fn pick(view: &mut WorkspaceView, idea: &str, choice: Pick, cx: &mut Context
     let Some(state) = view.state(cx) else { return };
     let Some(found) = find(state, idea) else { return };
     if state.host.is_some() {
-        let Some(note) = crate::ideas::card(&state.nucleus.ideas, &found).map(String::from) else { return };
+        let Some(note) = crate::ideas::card(&state.nucleus.ideas, &found).map(String::from) else {
+            let detail = "It has no card on the other computer. Change it there.";
+            return crate::actions::alert(&view.workspace, "Not done", detail.into(), cx);
+        };
         let pick = match choice {
             Pick::Check => NotePick::Check,
             Pick::Withdraw => NotePick::Withdraw,
@@ -557,7 +560,7 @@ fn as_palette(
 }
 
 pub fn item_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(state) = view.state(cx).filter(|state| state.host.is_none()) else { return };
+    let Some(state) = view.state(cx) else { return };
     let theme = view.theme(cx);
     let ideas = &state.nucleus.ideas;
     let rows: Vec<palette::Item> = ideas
@@ -583,7 +586,7 @@ pub fn item_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
 }
 
 pub fn agent_actions(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some(state) = view.state(cx).filter(|state| state.host.is_none()) else { return };
+    let Some(state) = view.state(cx) else { return };
     let watched = state.nucleus.watching().cloned().filter(|_| state.nucleus.shown);
     if let Some(tab) = watched {
         let items = agent_menu(state, &tab, None, false, cx);

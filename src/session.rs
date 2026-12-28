@@ -289,10 +289,12 @@ impl Session {
         let settings = settings::get(cx);
         let cursor = terminal::cursor_style(settings.cursor, settings.blinks());
         let (terminal, events, feeds) = Terminal::mirror(default_size(settings), cursor, requests);
+        let workspace = crate::store::store(cx).read(cx).workspace_of(&id).map(|workspace| workspace.id.clone());
+        let chat = workspace.map_or(settings.agent_chat, |workspace| settings::of(cx, &workspace).agent_chat);
         let entity = Session::create(id, tab.kind, None, terminal, events, cx, |session| {
             session.remote = Some(remote);
             session.idle_since = SystemTime::UNIX_EPOCH;
-            session.apply_remote(tab);
+            session.apply_remote(tab, chat);
         });
         (entity, feeds)
     }
@@ -440,7 +442,7 @@ impl Session {
         })
     }
 
-    pub fn apply_remote(&mut self, tab: &crate::uplink::protocol::RemoteTab) -> bool {
+    pub fn apply_remote(&mut self, tab: &crate::uplink::protocol::RemoteTab, chat_first: bool) -> bool {
         let before = (
             self.name.clone(),
             self.color,
@@ -481,8 +483,10 @@ impl Session {
             kind: AgentKind::Claude,
         });
         let chat = self.chat.capable;
-        self.chat.capable = tab.chat;
-        self.chat.shown = tab.chat;
+        if chat != tab.chat {
+            self.chat.capable = tab.chat;
+            self.chat.shown = tab.chat && (tab.nucleus || chat_first);
+        }
         if let Some(remote) = &mut self.remote {
             remote.root = tab.project.clone();
             remote.cwd = tab.cwd.clone();
@@ -551,7 +555,11 @@ impl Session {
         }
     }
 
-    fn settings<'a>(&self, cx: &'a App) -> &'a settings::Settings {
+    pub fn controls(&self) -> bool {
+        self.remote.as_ref().is_none_or(|remote| remote.control)
+    }
+
+    pub fn settings<'a>(&self, cx: &'a App) -> &'a settings::Settings {
         let workspace = crate::store::store(cx).read(cx).workspace_of(&self.id);
         workspace.map_or_else(|| settings::get(cx), |workspace| settings::of(cx, &workspace.id))
     }

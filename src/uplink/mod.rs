@@ -1,4 +1,5 @@
 mod act;
+pub mod blocked;
 pub mod chat;
 pub mod computers;
 pub mod files;
@@ -1264,7 +1265,8 @@ impl Uplink {
                 link.outbox.send(&Message::Seen { tab: tab.clone() });
             }
             session.update(cx, |session, cx| {
-                let mut changed = meta.as_ref().is_some_and(|meta| session.apply_remote(meta));
+                let chat = session.settings(cx).agent_chat;
+                let mut changed = meta.as_ref().is_some_and(|meta| session.apply_remote(meta, chat));
                 if !online && session.activity == Activity::Working {
                     session.activity = Activity::Idle;
                     changed = true;

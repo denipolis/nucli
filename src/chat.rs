@@ -1103,7 +1103,7 @@ impl Session {
     }
 
     pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chat.capable || self.remote.is_some() {
+        if !self.chat.capable {
             return;
         }
         self.chat.shown = !self.chat.shown;
@@ -1875,9 +1875,7 @@ impl Session {
     }
 
     fn settle_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.peek != Peek::Off
-            || !self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy)
-            || self.remote.is_some()
+        if self.chat.peek != Peek::Off || !self.agent().is_some_and(|agent| agent.kind == crate::agents::AgentKind::Agy)
         {
             return;
         }
@@ -1925,11 +1923,14 @@ impl Session {
         let waiting = self.activity == Activity::Waiting;
         let is_codex = self.is_codex();
         let watch = self.chat.peek != Peek::Off || (self.chat.shown && (slash || waiting || is_codex));
-        let screen = (self.agent().is_some_and(|agent| agent.screen_menu) || is_codex) && self.remote.is_none();
+        let screen = self.agent().is_some_and(|agent| agent.screen_menu) || is_codex;
         if !watch || !self.is_running() || !screen {
             return;
         }
         let lines = self.terminal.screen_lines();
+        if self.remote.is_some() && lines.iter().all(|line| line.trim().is_empty()) {
+            return;
+        }
         let peek = self.chat.peek;
         let resume = is_codex && lines.iter().any(|line| codex::resume_panel(line));
         if is_codex && peek == Peek::Off && !resume {
@@ -1963,6 +1964,9 @@ impl Session {
     }
 
     fn take_restored(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return;
+        }
         cx.spawn(async move |session, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             let _ = session.update(cx, |session, cx| {
@@ -2202,7 +2206,8 @@ impl Session {
 
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let sent = Sent::new(text);
-        match self.remote {
+        match &self.remote {
+            Some(remote) if !remote.control => {}
             Some(_) => self.send_remote(sent, Vec::new(), cx),
             None => self.send(sent, cx),
         }
@@ -4262,10 +4267,8 @@ fn exited(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Sessi
         hover: None,
     };
     let reason = failure.map(|failure| crate::chat_text::run(&failure.text, Some((0, 0, 0)), false, &paint));
-    let terminal = session.remote.is_none().then(|| {
-        exit_action(format!("chat-exit-terminal-{}", session.id), (icons::TERMINAL, "terminal"), theme)
-            .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx)))
-    });
+    let terminal = exit_action(format!("chat-exit-terminal-{}", session.id), (icons::TERMINAL, "terminal"), theme)
+        .on_click(cx.listener(|session, _, window, cx| session.toggle_chat(window, cx)));
     div()
         .flex()
         .flex_col()
@@ -4274,7 +4277,7 @@ fn exited(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Sessi
         .max_w_full()
         .child(div().text_color(if failure.is_some() { theme.red } else { theme.faint }).child(session.exit_title()))
         .children(reason.map(|reason| div().max_w(px(REASON_WIDTH)).child(reason)))
-        .child(div().flex().gap(px(10.0)).pt(px(8.0)).children(again(session, theme)).children(terminal))
+        .child(div().flex().gap(px(10.0)).pt(px(8.0)).children(again(session, theme)).child(terminal))
 }
 
 const REASON_WIDTH: f32 = 560.0;
@@ -4774,11 +4777,7 @@ fn completion_list(session: &Session, theme: &crate::theme::Theme, cx: &mut Cont
     )
 }
 
-pub fn model_menu(
-    info: &crate::agent_info::AgentInfo,
-    session: gpui::WeakEntity<Session>,
-    picker: bool,
-) -> Vec<crate::menu::Item> {
+pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity<Session>) -> Vec<crate::menu::Item> {
     let mut items: Vec<crate::menu::Item> = info
         .models
         .iter()
@@ -4838,10 +4837,6 @@ pub fn model_menu(
             ));
         }
         items.push(crate::menu::Item::Separator);
-    }
-    if !picker {
-        items.pop_if(|item| matches!(item, crate::menu::Item::Separator));
-        return items;
     }
     items.push(crate::menu::action("All Models…", move |_, window, cx| {
         let _ = session.update(cx, |session, cx| {

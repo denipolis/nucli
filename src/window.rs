@@ -613,6 +613,10 @@ impl Render for WorkspaceView {
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                let id = view.workspace.clone();
+                store::store(cx).update(cx, |store, _| store.last_workspace = Some(id));
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -669,7 +673,7 @@ impl Render for WorkspaceView {
                     .children(markup),
             )
             .children(crate::resize::capture(self, cx));
-        root = crate::actions::register(root, nucleus, cx);
+        root = crate::actions::register(crate::uplink::blocked::guard(root, cx), nucleus, cx);
         if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {
             root = root.children(resize_edges());
         }

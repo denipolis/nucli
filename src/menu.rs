@@ -53,11 +53,26 @@ pub fn command(label: impl Into<SharedString>, name: &str, cx: &App) -> Item {
     }
 }
 
-pub fn from_commands(names: &[&str], cx: &App) -> Vec<Item> {
+pub fn offered(view: &WorkspaceView, label: &'static str, name: &str, cx: &App) -> Item {
+    match crate::uplink::blocked::reason(view, name, cx) {
+        Some(reason) => Item::Off { label: label.into(), detail: reason.into() },
+        None => command(label, name, cx),
+    }
+}
+
+pub fn view_only(items: Vec<Item>) -> Vec<Item> {
+    let off = |item| match item {
+        Item::Action { label, .. } => Item::Off { label, detail: "view only".into() },
+        item => item,
+    };
+    items.into_iter().map(off).collect()
+}
+
+pub fn from_commands(view: &WorkspaceView, names: &[&str], cx: &App) -> Vec<Item> {
     names
         .iter()
         .map(|name| match crate::commands::find(name) {
-            Some(found) => command(found.title, name, cx),
+            Some(found) => offered(view, found.title, name, cx),
             None => Item::Separator,
         })
         .collect()

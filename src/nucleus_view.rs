@@ -1142,7 +1142,7 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
     div().flex().flex_col().flex_1().min_h_0().w_full().child(canvas_row).children(terminal).into_any_element()
 }
 
-fn shown_session(view: &WorkspaceView, cx: &App) -> Option<Entity<Session>> {
+pub fn shown_session(view: &WorkspaceView, cx: &App) -> Option<Entity<Session>> {
     if nucleus::shown(view, cx) {
         let tab = view.state(cx).and_then(|state| state.nucleus.shown_tab().cloned());
         tab.and_then(|id| view.store(cx).session(&id).cloned())

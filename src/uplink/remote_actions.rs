@@ -331,14 +331,23 @@ pub fn rename(workspace: &str, target: &crate::window::Rename, text: &str, cx: &
     }
 }
 
+pub fn changes_tab(workspace: &str, id: &str, cx: &App) -> bool {
+    !super::is_mirror(id)
+        || tab_key(workspace, id, cx).and_then(|key| catalog(&key, cx)).is_some_and(|catalog| catalog.control)
+}
+
+pub fn move_out(view: &WorkspaceView, id: &str, cx: &mut App) {
+    if view.state(cx).and_then(|state| state.project_of(id)).is_some_and(|project| !project.is_scratch()) {
+        tab_action(&view.workspace, id, TabAction::MoveOut, cx);
+    }
+}
+
 pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
     let session = view.store(cx).session(id).map(|session| session.read(cx));
     let title = session.map(|session| session.display_title()).unwrap_or_default();
     let color = session.and_then(|session| session.color);
     let mut items = Vec::new();
-    let controlled =
-        tab_key(&view.workspace, id, cx).and_then(|key| catalog(&key, cx)).is_some_and(|catalog| catalog.control);
-    if controlled {
+    if changes_tab(&view.workspace, id, cx) {
         let rename = id.to_string();
         items.push(menu::action("Rename…", move |view, window, cx| {
             actions::begin_rename(view, crate::window::Rename::Tab(rename.clone()), window, cx)
@@ -353,9 +362,7 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
         items.push(Item::Separator);
         if view.state(cx).and_then(|state| state.project_of(id)).is_some_and(|project| !project.is_scratch()) {
             let moved = id.to_string();
-            items.push(menu::action("Move Out of Project", move |view, _, cx| {
-                tab_action(&view.workspace.clone(), &moved, TabAction::MoveOut, cx)
-            }));
+            items.push(menu::action("Move Out of Project", move |view, _, cx| move_out(view, &moved, cx)));
         }
         if super::computers::hands_over(view, id, cx) {
             let moved = id.to_string();

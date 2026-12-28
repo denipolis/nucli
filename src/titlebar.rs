@@ -569,7 +569,7 @@ fn keep_awake(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
 
 fn open_menu(view: &mut WorkspaceView, index: usize, cx: &mut Context<WorkspaceView>) {
     let Some(bounds) = view.title_menu_bounds.borrow().get(index).copied() else { return };
-    let items = crate::menu::from_commands(&commands::window_menu(index), cx);
+    let items = crate::menu::from_commands(view, &commands::window_menu(index), cx);
     view.open_menu(point(bounds.left(), bounds.bottom()), items, cx);
     view.title_menu = Some(index);
 }

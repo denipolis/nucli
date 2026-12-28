@@ -36,6 +36,7 @@ pub struct Item {
     pub preview: Option<Run>,
     pub star: Option<bool>,
     pub stays: bool,
+    pub off: Option<SharedString>,
 }
 
 impl Item {
@@ -63,6 +64,7 @@ impl Item {
             preview: None,
             star: None,
             stays: false,
+            off: None,
         }
     }
 
@@ -859,11 +861,17 @@ impl Render for Palette {
                             let active = row_index == selected;
                             let (text, faint) =
                                 if active { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.muted) };
-                            let mark = if active { theme.on_accent } else { theme.accent };
-                            let subtitle = if item.id.is_empty() {
-                                div().child(item.subtitle.clone())
-                            } else {
-                                highlighted(&item.id, &found.id, mark, active)
+                            let off = item.off.is_some() && !active;
+                            let (text, faint) = if off { (theme.faint, theme.faint) } else { (text, faint) };
+                            let mark = match (active, off) {
+                                (true, _) => theme.on_accent,
+                                (_, true) => theme.muted,
+                                _ => theme.accent,
+                            };
+                            let subtitle = match &item.off {
+                                Some(reason) => div().child(reason.clone()),
+                                None if item.id.is_empty() => div().child(item.subtitle.clone()),
+                                None => highlighted(&item.id, &found.id, mark, active),
                             };
                             let keyword = found.keyword.and_then(|index| item.keyword(index)).cloned();
                             div()

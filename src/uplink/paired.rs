@@ -1684,3 +1684,166 @@ fn a_reaction_of_another_device_leaves_with_what_the_agent_gets_next(cx: &mut Te
         assert_eq!(session.with_reactions(line, cx), line);
     });
 }
+
+#[gpui::test]
+fn a_tab_of_another_computer_keeps_the_choice_between_chat_and_terminal(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let shown = |cx: &mut TestAppContext| pair.nucleus.read_with(cx, |session, _| session.chat.shown);
+    let news = |running: bool, chat: bool, cx: &mut TestAppContext| {
+        let mut news = catalog("nucleus", running);
+        let nucleus = news.workspaces[0].nucleus.as_mut().unwrap();
+        nucleus.tab.as_mut().unwrap().chat = chat;
+        pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, news, cx));
+    };
+    let (_, window) = cx.add_window_view(|_, _| gpui::Empty);
+    let switch = |window: &mut gpui::VisualTestContext| {
+        window.update(|window, cx| pair.nucleus.update(cx, |session, cx| session.toggle_chat(window, cx)));
+    };
+    assert!(shown(window));
+    switch(window);
+    assert!(!shown(window));
+    for running in [true, false, true] {
+        news(running, true, window);
+        assert!(!shown(window));
+    }
+    switch(window);
+    news(false, true, window);
+    assert!(shown(window));
+    pair.uplink.update(window, |uplink, _| uplink.links.get_mut(&pair.key).unwrap().catalog = None);
+    switch(window);
+    assert!(!shown(window));
+    news(true, false, window);
+    switch(window);
+    assert!(!shown(window));
+    news(true, true, window);
+    assert!(shown(window));
+}
+
+#[gpui::test]
+fn a_tab_of_another_computer_opens_as_the_settings_here_say(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let opens = |chat: bool, nucleus: bool, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            cx.update_global::<Settings, _>(|settings, _| settings.agent_chat = chat);
+            let remote = pair.nucleus.read(cx).remote.clone().unwrap();
+            let tab = RemoteTab { kind: Kind::Agent, running: true, chat: true, nucleus, ..Default::default() };
+            let (session, _) = Session::mirror("rake0002".into(), remote, &tab, Box::new(|_| true), cx);
+            session.read(cx).chat.shown
+        })
+    };
+    assert!(opens(true, false, cx));
+    assert!(!opens(false, false, cx));
+    assert!(opens(false, true, cx));
+}
+
+#[gpui::test]
+fn a_command_that_cannot_reach_another_computer_says_why(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    shed(cx, &pair);
+    let garden = cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let far = store.remotes.iter_mut().find(|state| state.host.is_some()).unwrap();
+            far.nucleus.shown = true;
+            far.id.clone()
+        })
+    });
+    let home = cx.update(|cx| store::store(cx).read(cx).workspaces[0].id.clone());
+    let view = |workspace: String, cx: &mut TestAppContext| {
+        let (view, _) = cx.add_window_view(|window, cx| crate::window::WorkspaceView::new(workspace, window, cx));
+        view
+    };
+    let (far, near) = (view(garden, cx), view(home, cx));
+    let reasons = |view: &Entity<crate::window::WorkspaceView>, cx: &mut TestAppContext| {
+        view.read_with(cx, |view, cx| {
+            let command = |command: &crate::commands::Command| {
+                Some((command.name, super::blocked::reason(view, command.name, cx)?))
+            };
+            crate::commands::COMMANDS.iter().filter_map(command).collect::<HashMap<_, _>>()
+        })
+    };
+    let control = |control: Option<bool>, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, _| {
+            let link = uplink.links.get_mut(&pair.key).unwrap();
+            link.catalog = control.map(|control| Catalog { control, ..catalog("nucleus", true) }.into());
+        })
+    };
+    assert_eq!(reasons(&near, cx), HashMap::new());
+    control(Some(true), cx);
+    let own = reasons(&far, cx);
+    assert_eq!(own["delete_workspace"], "only in Nucli on Shed");
+    assert_eq!(own["toggle_keep_awake"], "Shed does not offer it");
+    assert!(!own.contains_key("new_shell") && !own.contains_key("restart_nucleus") && !own.contains_key("rename_tab"));
+    control(Some(false), cx);
+    let watches = reasons(&far, cx);
+    for command in ["new_shell", "new_agent", "restart_nucleus", "rename_tab", "clear", "rename_workspace"] {
+        assert_eq!(watches[command], "this computer only watches Shed", "{command}");
+    }
+    assert!(!watches.contains_key("toggle_chat") && !watches.contains_key("find"));
+    control(None, cx);
+    assert_eq!(reasons(&far, cx)["new_agent"], "Shed is offline");
+    assert_eq!(reasons(&near, cx), HashMap::new());
+}
+
+#[gpui::test]
+fn a_task_is_picked_from_another_computer_by_its_card(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let idea = |id: &str, title: &str, parent: Option<&str>, note: Option<&str>| crate::ideas::Idea {
+                id: id.into(),
+                title: title.into(),
+                parent: parent.map(String::from),
+                note: note.map(String::from),
+                ..Default::default()
+            };
+            store.workspace_mut(&home).unwrap().nucleus.ideas = vec![
+                idea("beds", "Water the beds", None, Some("beds")),
+                idea("rose", "Water the roses", Some("beds"), None),
+            ];
+        })
+    });
+    let mut pick = |item: &str, pick: &str, cx: &mut TestAppContext| {
+        let action = json!({ "do": "pick", "note": "beds", "item": item, "pick": pick });
+        let request = json!({ "kind": "nucleus", "workspace": "Personal", "action": action });
+        assert_eq!(ask(&mut pair, request, cx), Response::Done);
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.workspace(&home).unwrap().nucleus.ideas.iter().map(|idea| idea.status).collect::<Vec<_>>()
+        })
+    };
+    use crate::ideas::Status::{Dropped, Todo};
+    assert_eq!(pick("Water the roses", "close", cx), [Todo, Dropped]);
+    assert_eq!(pick("Water the beds", "close", cx), [Dropped, Dropped]);
+    assert_eq!(pick("Water the beds", "reopen", cx), [Todo, Dropped]);
+}
+
+#[gpui::test]
+fn a_tab_in_two_windows_answers_in_the_one_used_last(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let away = shed(cx, &pair);
+    let shower = |last: Option<&str>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            store::store(cx).update(cx, |store, _| {
+                store.last_workspace = last.map(String::from);
+                store.shower_of(&away).map(|workspace| workspace.id.clone())
+            })
+        })
+    };
+    let (home, garden) = cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let mut project = store::Project::new(super::place::path(&pair.key, "/work/beds"));
+            project.tabs = vec![away.clone()];
+            store.workspaces[0].projects = vec![project.clone()];
+            let garden = store.remotes.iter_mut().find(|state| state.host.is_some()).unwrap();
+            garden.projects = vec![project];
+            let garden = garden.id.clone();
+            (store.workspaces[0].id.clone(), garden)
+        })
+    });
+    assert_eq!(shower(None, cx), Some(home.clone()));
+    assert_eq!(shower(Some(&garden), cx), Some(garden));
+    assert_eq!(shower(Some(&home), cx), Some(home.clone()));
+    assert_eq!(shower(Some("elsewhere"), cx), Some(home));
+}

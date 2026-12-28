@@ -211,7 +211,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
     let target = view.current_project_path(cx).unwrap_or_default();
     if crate::actions::away(view, &target, cx) {
         items.extend(crate::uplink::remote_actions::palette_items(view, &target, cx));
-        items.extend(commands(&theme, cx));
+        items.extend(commands(view, &theme, cx));
         items.extend(setting_items(view, &theme, cx));
         items.extend(reopen_items(view.store(cx)));
         return items;
@@ -265,7 +265,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
             );
         }
     }
-    items.extend(commands(&theme, cx));
+    items.extend(commands(view, &theme, cx));
     items.extend(setting_items(view, &theme, cx));
     items.extend(reopen_items(store));
     items
@@ -310,21 +310,22 @@ fn setting_items(view: &WorkspaceView, theme: &crate::theme::Theme, cx: &App) ->
     items
 }
 
-fn commands(theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
+fn commands(view: &WorkspaceView, theme: &crate::theme::Theme, cx: &App) -> Vec<Item> {
     let mut items = Vec::new();
     for command in COMMANDS.iter().filter(|command| !matches!(command.name, "command_palette" | "show_commands")) {
         if !cfg!(target_os = "macos") && matches!(command.name, "hide" | "hide_others" | "show_all") {
             continue;
         }
         let action = command.action;
-        items.push(
-            Item::new(command.title, move |_, window, cx| window.dispatch_action(action(), cx))
-                .id(command.name)
-                .glyph(icons::COMMAND, Some(theme.faint))
-                .kind(Kind::Command, format!("command:{}", command.name))
-                .keywords(crate::commands::keywords(command))
-                .detail(crate::commands::key_for(command.name, cx)),
-        );
+        let mut item = Item::new(command.title, move |_, window, cx| window.dispatch_action(action(), cx))
+            .id(command.name)
+            .glyph(icons::COMMAND, Some(theme.faint))
+            .kind(Kind::Command, format!("command:{}", command.name))
+            .keywords(crate::commands::keywords(command))
+            .detail(crate::commands::key_for(command.name, cx));
+        item.off = crate::uplink::blocked::reason(view, command.name, cx).map(Into::into);
+        item.rank = if item.off.is_some() { -40 } else { 0 };
+        items.push(item);
     }
     items
 }

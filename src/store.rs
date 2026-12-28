@@ -510,6 +510,10 @@ impl Workspace {
         }
     }
 
+    fn holds(&self, id: &str) -> bool {
+        self.project_of(id).is_some() || self.nucleus.tab.as_deref() == Some(id)
+    }
+
     pub fn shows(&self, id: &str) -> bool {
         self.visible_tabs().iter().any(|tab| tab == id) && (self.nucleus.shown || !self.file_shown())
     }
@@ -678,8 +682,7 @@ impl Store {
     }
 
     pub fn workspace_of(&self, tab: &str) -> Option<&Workspace> {
-        self.every_workspace()
-            .find(|workspace| workspace.project_of(tab).is_some() || workspace.nucleus.tab.as_deref() == Some(tab))
+        self.every_workspace().find(|workspace| workspace.holds(tab))
     }
 
     pub fn workspace_of_project(&self, path: &Path) -> Option<&Workspace> {
@@ -914,10 +917,11 @@ impl Store {
     }
 
     pub fn shower_of(&self, id: &str) -> Option<&Workspace> {
-        self.workspace_of(id).or_else(|| {
-            self.every_workspace()
-                .find(|workspace| matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id))
-        })
+        let selects = |workspace: &&Workspace| matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id);
+        let used = self.every_workspace().find(|workspace| Some(&workspace.id) == self.last_workspace.as_ref());
+        used.filter(|workspace| workspace.holds(id) || selects(workspace))
+            .or_else(|| self.workspace_of(id))
+            .or_else(|| self.every_workspace().find(selects))
     }
 
     fn window_of(&self, id: &str) -> Option<WindowHandle<WorkspaceView>> {
@@ -1007,7 +1011,9 @@ impl Store {
             SessionEvent::ContextMenu(field) | SessionEvent::LimitsMenu(field) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
                     let items = match event {
-                        SessionEvent::ContextMenu(_) => crate::statusbar::context_menu(&info, entity.downgrade()),
+                        SessionEvent::ContextMenu(_) => {
+                            crate::statusbar::context_menu(&info, entity.downgrade(), entity.read(cx).controls())
+                        }
                         _ => crate::statusbar::limits_menu(&info, settings::get(cx).limits.high()),
                     };
                     let field = *field;
@@ -1019,14 +1025,10 @@ impl Store {
             SessionEvent::ModelMenu(field) => {
                 if let (Some(window), Some(info)) = (self.window_of(&id), entity.read(cx).agent_info.clone()) {
                     let (field, session) = (*field, entity.downgrade());
-                    let picker = {
-                        let session = entity.read(cx);
-                        session.remote.is_none() || session.agent().is_some_and(|agent| agent.screen_menu)
-                    };
+                    let items = crate::chat::model_menu(&info, session);
+                    let items = if entity.read(cx).controls() { items } else { crate::menu::view_only(items) };
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |view, window, cx| {
-                            view.open_list(field, crate::chat::model_menu(&info, session, picker), window, cx)
-                        });
+                        let _ = window.update(cx, |view, window, cx| view.open_list(field, items, window, cx));
                     });
                 }
             }
