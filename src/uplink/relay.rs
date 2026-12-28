@@ -116,7 +116,7 @@ impl Uplink {
             return reply(&outbox, failed("This computer lets this device view only."));
         }
         if !holds(&owner, &request, control, cx) {
-            return reply(&outbox, failed("This project is not shared."));
+            return reply(&outbox, failed(super::sharing::GONE));
         }
         match request {
             Request::Download { part: Some(_), .. }

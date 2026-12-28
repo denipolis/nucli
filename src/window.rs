@@ -654,7 +654,7 @@ impl Render for WorkspaceView {
                 view.dismiss_popup(window, cx);
             }))
             .child(crate::titlebar::render(self, window, cx))
-            .children(crate::uplink::lost::strip(self, cx))
+            .children(crate::uplink::lost::strips(self, cx))
             .children(tabs)
             .child(
                 div()

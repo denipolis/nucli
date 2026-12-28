@@ -435,6 +435,10 @@ fn send_event(line: &str) {
             let _: () = msg_send![window, makeKeyWindow];
             return;
         }
+        if *kind == "close" {
+            let _: () = msg_send![window, performClose: null];
+            return;
+        }
         if *kind == "paint" {
             let content: *mut Object = msg_send![window, contentView];
             let subviews: *mut Object = msg_send![content, subviews];

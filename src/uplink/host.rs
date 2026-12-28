@@ -10,10 +10,11 @@ use super::protocol::{
     Response, Step, TabAction,
 };
 use super::wire::Key;
-use super::{Uplink, mirror_id, private, project_key};
+use super::{Uplink, mirror_id, project_key, sharing};
 use crate::backend::Query;
 use crate::git::{self, GitRef};
-use crate::{actions, history, paths, settings, store};
+use crate::store::Launcher;
+use crate::{actions, history, settings, store};
 
 const FILE_LIMIT: usize = 1048576;
 const HISTORY_LIMIT: usize = 150;
@@ -62,14 +63,12 @@ pub(super) fn workspace_of(path: &Path, cx: &App) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn landing(path: &Path, wanted: Option<&str>, cx: &App) -> Option<String> {
+pub(crate) fn landing(cx: &App) -> Option<String> {
     let store = store::store(cx).read(cx);
     let shown = |state: &&store::Workspace| !state.closed && super::workspace_shared(state, cx);
     let shown: Vec<&store::Workspace> = store.workspaces.iter().filter(shown).collect();
-    let named = wanted.and_then(|name| shown.iter().find(|state| state.name == name));
-    let holds = || shown.iter().find(|state| state.project(path).is_some());
-    let last = || shown.iter().find(|state| Some(&state.id) == store.last_workspace.as_ref());
-    named.or_else(holds).or_else(last).or(shown.first()).map(|state| state.id.clone())
+    let last = shown.iter().find(|state| Some(&state.id) == store.last_workspace.as_ref());
+    last.or(shown.first()).map(|state| state.id.clone())
 }
 
 pub(crate) fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -99,16 +98,21 @@ fn confined(root: &Path, relative: &str) -> bool {
     }
 }
 
+fn holder<'a>(cwd: &Path, shared: &'a [(PathBuf, String)], withheld: &[PathBuf]) -> Option<&'a PathBuf> {
+    let depth = |root: &Path| root.as_os_str().len();
+    let around = shared.iter().map(|(root, _)| root).filter(|root| cwd.starts_with(root));
+    let root = around.max_by_key(|root| depth(root))?;
+    let nearer = withheld.iter().any(|other| cwd.starts_with(other) && depth(other) > depth(root));
+    (!nearer).then_some(root)
+}
+
 fn conversation(
     item: history::Conversation,
     shared: &[(PathBuf, String)],
+    withheld: &[PathBuf],
     settings: &crate::settings::Settings,
 ) -> Option<RemoteConversation> {
-    if private::inside(&item.cwd, &settings.uplink.private_folders) {
-        return None;
-    }
-    let (root, _) =
-        shared.iter().filter(|(root, _)| item.cwd.starts_with(root)).max_by_key(|(root, _)| root.as_os_str().len())?;
+    let root = holder(&item.cwd, shared, withheld)?;
     Some(RemoteConversation {
         id: item.id,
         title: item.title,
@@ -267,9 +271,9 @@ fn answer_any_file(request: Request) -> Response {
                 Ok(value) => Response::Answer { value },
                 Err(reason) => failed(reason),
             },
-            _ => failed("This project is not shared."),
+            _ => failed(sharing::GONE),
         },
-        _ => failed("This project is not shared."),
+        _ => failed(sharing::GONE),
     }
 }
 
@@ -315,6 +319,10 @@ impl Uplink {
         let Some(key) = owner.filter(|key| self.computers().iter().any(|device| device.public() == Some(*key))) else {
             return failed("This computer is not in the network.");
         };
+        let catalog = self.links.get(&key).and_then(|link| link.catalog.as_ref());
+        if !catalog.is_some_and(|catalog| catalog.offers(&super::place::raw(path))) {
+            return failed(sharing::GONE);
+        }
         let store = store::store(cx);
         let mut shown = store.read(cx).workspaces.iter().filter(|state| !state.closed && super::visible(state, cx));
         let Some(workspace) = shown.find(|state| Some(&state.name) == workspace.as_ref()).map(|state| state.id.clone())
@@ -390,7 +398,7 @@ impl Uplink {
                 return;
             }
         };
-        let shared = shared_projects(cx);
+        let (shared, withheld) = (shared_projects(cx), sharing::withheld_projects(cx));
         let upload_root = std::env::temp_dir().join("nucli-uplink");
         let root_of = |project: &str| {
             if super::place::is_away(Path::new(project)) {
@@ -414,7 +422,7 @@ impl Uplink {
         }
         if let Some(project) = project_of(&request) {
             let Some(root) = root_of(project) else {
-                reply(&outbox, failed("This project is not shared."));
+                reply(&outbox, failed(sharing::GONE));
                 return;
             };
             if let Request::Act { action, .. } = request {
@@ -454,7 +462,7 @@ impl Uplink {
                     .spawn(async move {
                         let mut conversations: Vec<RemoteConversation> = history::all(&sources, HISTORY_LIMIT)
                             .into_iter()
-                            .filter_map(|item| conversation(item, &shared, &settings))
+                            .filter_map(|item| conversation(item, &shared, &withheld, &settings))
                             .collect();
                         for (owner, projects, answered) in elsewhere {
                             if let Ok(response) = answered.await {
@@ -506,8 +514,9 @@ impl Uplink {
                     }
                     step => step,
                 };
+                let by = Some(device.name.clone());
                 cx.spawn(async move |_, cx| {
-                    let answer = cx.update(|cx| crate::handover::step(step, cx)).await;
+                    let answer = cx.update(|cx| crate::handover::step(step, by, cx)).await;
                     reply(&outbox, answer.map_or_else(failed, |value| Response::Answer { value }));
                 })
                 .detach();
@@ -530,50 +539,13 @@ impl Uplink {
                 let tab = self.own_tab(tab, cx);
                 self.accept_attach(key, outbox, id, &tab, name, size, cx)
             }
-            Request::Folders { path } => {
-                let home = dirs::home_dir().unwrap_or_default();
-                let folder = if path.is_empty() { home } else { PathBuf::from(path) };
-                let private = settings::get(cx).uplink.private_folders.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        if private::inside(&folder, &private) {
-                            reply(&outbox, failed(private::HIDDEN));
-                            return;
-                        }
-                        let folders = list_folder(&folder, true).into_iter().map(|entry| entry.name);
-                        let folders = folders.filter(|name| !private::inside(&folder.join(name), &private)).collect();
-                        reply(&outbox, Response::Folders { path: folder.to_string_lossy().into_owned(), folders });
-                    })
-                    .detach();
-            }
+            Request::Folders { .. } => reply(&outbox, failed(sharing::CLOSED)),
             Request::AddProject { path, workspace } if super::place::is_away(Path::new(&path)) => {
                 reply(&outbox, self.add_from(&path, workspace, cx));
             }
-            Request::AddProject { path, workspace } => {
-                let path = paths::home().join(paths::expand(&path));
-                if !path.is_dir() {
-                    reply(&outbox, failed("This folder does not exist."));
-                    return;
-                }
-                let owner = store::store(cx).read(cx).workspace_of_project(&path);
-                let known = owner.and_then(|owner| Some((owner, owner.project(&path)?)));
-                let hidden = known.is_some_and(|(owner, project)| !super::project_on(owner, project, cx));
-                if private::is_private(&path, cx) || hidden {
-                    reply(&outbox, failed(private::HIDDEN));
-                    return;
-                }
-                if let Some(owner) = owner.filter(|owner| owner.closed) {
-                    let reason =
-                        format!("This project is in {}, which is closed there. Open that workspace.", owner.name);
-                    reply(&outbox, failed(&reason));
-                    return;
-                }
-                let Some(workspace) = landing(&path, workspace.as_deref(), cx) else {
-                    reply(&outbox, failed("No workspace of this computer is available to other devices."));
-                    return;
-                };
-                let (_, path) = store::store(cx).update(cx, |store, cx| store.add_project(&workspace, path, cx));
-                reply(&outbox, Response::Answer { value: project_key(&path).into() });
+            Request::AddProject { path, .. } => {
+                let open = shared.iter().any(|(root, _)| project_key(root) == path);
+                reply(&outbox, if open { Response::Answer { value: path.into() } } else { failed(sharing::CLOSED) });
             }
             Request::OpenWorkspace { workspace } => {
                 let store = store::store(cx).read(cx);
@@ -641,17 +613,17 @@ impl Uplink {
                             history::all(&sources, HISTORY_LIMIT).into_iter().find(|item| item.id == conversation)
                         })
                         .await;
-                    let found = found.filter(|item| shared.iter().any(|(root, _)| item.cwd.starts_with(root)));
+                    let root = found.as_ref().and_then(|item| holder(&item.cwd, &shared, &withheld)).cloned();
                     cx.update(|cx| {
-                        let found = found.filter(|item| !private::is_private(&item.cwd, cx));
-                        let place = found.as_ref().and_then(|item| landing(&item.cwd, None, cx));
-                        let Some((found, workspace)) = found.zip(place) else {
+                        let Some((found, root)) = found.zip(root).filter(|(_, root)| super::project_shared(root, cx))
+                        else {
                             reply(&outbox, failed("This conversation is not in a shared project."));
                             return;
                         };
                         let conversation = found.id.clone();
+                        let workspace = workspace_of(&root, cx);
                         actions::in_window(&workspace, cx, move |view, window, cx| {
-                            actions::resume_anywhere(view, found, window, cx);
+                            actions::launch(view, &root, Launcher::Resume(found), window, cx);
                             reply(&outbox, Response::Done);
                             cx.defer(move |cx| announce_resumed(&outbox, &conversation, cx));
                         });

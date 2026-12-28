@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Window};
+use gpui::{App, AppContext, Context, PromptLevel, Task, Window};
 
 use super::devices::Device;
-use super::protocol::{Catalog, RemoteProject, RemoteTab};
+use super::protocol::{ABSENT, Catalog, RemoteTab};
 use super::sidebar::seen;
 use super::wire::Key;
 use super::{Uplink, place, remote_actions};
@@ -84,7 +84,11 @@ pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option
         Some(_) => project.computer.clone()?,
         None => super::uplink(cx)?.read(cx).device_name(&project.away()?),
     };
-    Some(if project.offline { format!("{name}, offline") } else { name })
+    Some(match (project.offline, project.closed) {
+        (true, _) => format!("{name}, offline"),
+        (_, true) => format!("{name}, closed"),
+        _ => name,
+    })
 }
 
 pub fn runs_on(state: &store::Workspace, session: &crate::session::Session) -> Option<String> {
@@ -135,82 +139,74 @@ pub fn hand_over(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &
     view.show_palette(palette, window, cx);
 }
 
+fn passed_on(workspace: &str, tab: &str, computer: &str, ask: bool, cx: &mut App) -> Task<Result<String, String>> {
+    let hosted = store::store(cx).read(cx).workspace(workspace).is_some_and(|state| state.host.is_some());
+    match (hosted, ask) {
+        (true, _) => remote_actions::hand_over(workspace, tab, computer.into(), ask, cx),
+        (false, true) => crate::handover::ask_agent(tab, computer, cx),
+        (false, false) => crate::handover::by_user(tab, computer, cx),
+    }
+}
+
 fn send_over(view: &WorkspaceView, tab: &str, computer: String, cx: &mut Context<WorkspaceView>) {
-    let workspace = view.workspace.clone();
-    let title = view.store(cx).session(tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
+    let (workspace, tab) = (view.workspace.clone(), tab.to_string());
+    let title = view.store(cx).session(&tab).map(|session| session.read(cx).display_title()).unwrap_or_default();
     let progress = store::begin_progress(format!("handing {title} over to {computer}"), cx);
-    let moved = match view.state(cx).is_some_and(|state| state.host.is_some()) {
-        true => remote_actions::hand_over(&workspace, tab, computer, cx),
-        false => crate::handover::by_user(tab, &computer, cx),
-    };
+    let moved = passed_on(&workspace, &tab, &computer, false, cx);
     cx.spawn(async move |_, cx| {
         let moved = moved.await;
         cx.update(|cx| {
             store::finish_progress(progress, cx);
-            if let Err(reason) = moved {
-                crate::actions::alert(&workspace, "The task did not move", reason, cx);
+            match moved {
+                Err(reason) if reason.contains(ABSENT) => offer(workspace, tab, computer, reason, cx),
+                Err(reason) => crate::actions::alert(&workspace, "The task did not move", reason, cx),
+                Ok(_) => {}
             }
         });
     })
     .detach();
 }
 
+fn offer(workspace: String, tab: String, computer: String, reason: String, cx: &mut App) {
+    let Some(handle) = store::store(cx).read(cx).windows.get(&workspace).copied() else { return };
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            let answers = ["Ask the Agent", "Cancel"];
+            let answer = window.prompt(PromptLevel::Info, "The task did not move", Some(&reason), &answers, cx);
+            cx.spawn(async move |_, cx| {
+                if answer.await != Ok(0) {
+                    return;
+                }
+                let asked = cx.update(|cx| passed_on(&workspace, &tab, &computer, true, cx)).await;
+                if let Err(reason) = asked {
+                    cx.update(|cx| crate::actions::alert(&workspace, "The agent did not get the message", reason, cx));
+                }
+            })
+            .detach();
+        });
+    });
+}
+
 pub fn open_project(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).cloned() else { return };
     let me = super::uplink(cx).map(|uplink| *uplink.read(cx).identity());
     let host = state.host.as_ref().and_then(|host| super::wire::decode_key(&host.key));
-    let ready = |key: &Key, catalog: &Option<Arc<Catalog>>| {
-        Some(*key) == me || catalog.as_ref().is_some_and(|catalog| catalog.control)
-    };
-    let others = listed(&state, cx);
-    if !others.iter().any(|(key, _, catalog)| ready(key, catalog)) {
-        return open_here(view, window, cx);
-    }
     let theme = ui::theme(cx);
-    let (name, os, about) = match &state.host {
-        Some(host) => {
-            let known = known(cx).into_iter().find(|(_, device, _)| device.key == host.key);
-            (
-                host.device.clone(),
-                known.map(|(_, device, _)| device.os).unwrap_or_default(),
-                "the computer of this window",
-            )
-        }
-        None => (crate::settings::get(cx).uplink.device_name(), std::env::consts::OS.into(), "this computer"),
-    };
-    let here = palette::Item::new(name, open_here).subtitle(about).glyph(icons::os(&os), Some(theme.accent));
-    let mut items = vec![here];
-    for (key, device, catalog) in &others {
-        let (key, own, ready) = (*key, Some(*key) == me, ready(key, catalog));
-        let about = match (own, ready, catalog) {
-            (true, ..) => "this computer".into(),
-            (_, true, _) => "online".into(),
-            (_, _, Some(_)) => "this computer only watches there".into(),
-            _ => format!("offline, {}", seen(device)),
-        };
-        let open = move |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| match own {
-            true => crate::actions::pick_folder(window, cx, move |path, view, _, cx| {
-                remote_actions::add_here(view, key, path.to_string_lossy().into_owned(), cx)
-            }),
-            false if ready => remote_actions::browse_on(view, key, String::new(), window, cx),
-            false => {}
-        };
-        let glyph = icons::os(&device.os);
-        items.push(
-            palette::Item::new(device.name.clone(), open).subtitle(about).glyph(glyph, ready.then_some(theme.accent)),
-        );
-    }
-    let open: Vec<_> = state.projects.iter().map(|project| project.path.clone()).collect();
-    for (key, device, catalog) in others.iter().filter(|(key, _, catalog)| ready(key, catalog)) {
-        let own = |project: &&RemoteProject| !project.name.is_empty() && project.computer.is_none();
-        for project in catalog.iter().flat_map(|catalog| &catalog.projects).filter(own) {
-            let there = place::path(key, &project.path);
-            let path = host.map_or_else(|| there.clone(), |host| place::path(&host, &there.to_string_lossy()));
-            if open.contains(&path) {
+    let (mut projects, mut others) = (Vec::new(), Vec::new());
+    for (key, device, catalog) in listed(&state, cx) {
+        let own = Some(key) == me;
+        let ready = own || catalog.as_ref().is_some_and(|catalog| catalog.control);
+        let there = catalog.iter().flat_map(|catalog| &catalog.projects);
+        let there = there.filter(|project| ready && !project.name.is_empty() && project.computer.is_none());
+        let before = projects.len();
+        for project in there {
+            let path = place::path(&key, &project.path);
+            let path = host.map_or_else(|| path.clone(), |host| place::path(&host, &path.to_string_lossy()));
+            if state.project(&path).is_some() {
                 continue;
             }
-            let (key, raw) = (*key, project.path.clone());
-            items.push(
+            let raw = project.path.clone();
+            projects.push(
                 palette::Item::new(project.name.clone(), move |view, _, cx| {
                     remote_actions::add_here(view, key, raw.clone(), cx)
                 })
@@ -218,14 +214,42 @@ pub fn open_project(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 .glyph(icons::FOLDER, project.color.map(|color| color.color(theme.dark))),
             );
         }
+        if projects.len() == before {
+            let about = match (ready, catalog) {
+                (true, _) => "no other project is open there".into(),
+                (_, Some(_)) => "this computer only watches there".into(),
+                _ => format!("offline, {}", seen(&device)),
+            };
+            others.push(
+                palette::Item::new(device.name.clone(), |_, _, _| {})
+                    .subtitle(about)
+                    .glyph(icons::os(&device.os), None),
+            );
+        }
     }
-    let palette =
-        cx.new(|cx| Palette::new("open project", "a computer to browse, or one of its projects", items, 0, cx));
+    if host.is_none() && projects.is_empty() {
+        return open_here(view, window, cx);
+    }
+    let mut items = Vec::new();
+    if host.is_none() {
+        let name = crate::settings::get(cx).uplink.device_name();
+        let glyph = icons::os(std::env::consts::OS);
+        items.push(
+            palette::Item::new(name, open_here).subtitle("a folder of this computer").glyph(glyph, Some(theme.accent)),
+        );
+    }
+    items.extend(projects);
+    items.extend(others);
+    let hint = match &state.host {
+        Some(host) => format!("a project open on another computer, folders of {} are opened there", host.device),
+        None => "a folder of this computer, or a project open on another one".into(),
+    };
+    let palette = cx.new(|cx| Palette::new("open project", &hint, items, 0, cx));
     view.show_palette(palette, window, cx);
 }
 
-fn open_here(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    crate::actions::choose_folder(view, window, cx, |path, view, window, cx| {
+fn open_here(_: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    crate::actions::pick_folder(window, cx, |path, view, window, cx| {
         crate::actions::open_folder(view, path, window, cx);
     });
 }

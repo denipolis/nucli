@@ -318,7 +318,7 @@ pub fn choose_folder(
     done: impl FnOnce(PathBuf, &mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
 ) {
     if remote(view, cx) {
-        crate::uplink::remote_actions::browse(view, String::new(), window, cx);
+        crate::uplink::computers::open_project(view, window, cx);
         return;
     }
     pick_folder(window, cx, done);
@@ -582,6 +582,8 @@ pub fn remove_project(workspace: &str, path: &Path, cx: &mut App) {
         for id in ids {
             store.close_tab(&id, cx);
         }
+        let leaving = store.workspace(workspace).and_then(|state| state.project(path)).cloned();
+        store.remember(&leaving);
         if let Some(state) = store.workspace_mut(workspace) {
             state.projects.retain(|project| project.path != path);
             if matches!(&state.selected, Some(Selected::Project(selected)) if *selected == path) {
@@ -896,6 +898,15 @@ pub fn set_workspace_shared(id: &str, on: bool, cx: &mut App) {
     });
 }
 
+pub fn set_project_shared(workspace: &str, path: &Path, on: bool, cx: &mut App) {
+    store::store(cx).update(cx, |store, cx| {
+        if let Some(project) = store.workspace_mut(workspace).and_then(|state| state.project_mut(path)) {
+            project.uplink = Some(on);
+        }
+        store.changed(cx);
+    });
+}
+
 pub fn notifications_label(on: bool) -> String {
     format!("{} Notifications", icons::checkbox(on))
 }
@@ -1010,17 +1021,10 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     if crate::uplink::Uplink::enabled(cx) {
         let shared = crate::uplink::project_shared(path, cx);
         let (workspace, share_target) = (view.workspace.clone(), target.clone());
-        let off = crate::uplink::private::reason(view.state(cx), Some(path), None, cx);
+        let off = crate::uplink::sharing::reason(view.state(cx), None);
         items.push(share_item(shared, off, move |_, _, cx| {
             let (workspace, share_target) = (workspace.clone(), share_target.clone());
-            store::store(cx).update(cx, |store, cx| {
-                if let Some(project) =
-                    store.workspace_mut(&workspace).and_then(|state| state.project_mut(&share_target))
-                {
-                    project.uplink = Some(!shared);
-                }
-                store.changed(cx);
-            });
+            set_project_shared(&workspace, &share_target, !shared, cx);
         }));
     }
     items.push(menu::action("Project Settings…", {
@@ -1103,8 +1107,7 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
         let tab = id.to_string();
         let state = view.store(cx).workspace_of(id);
         let project = state.and_then(|state| state.project_of(id));
-        let path = project.map(|project| project.path.as_path());
-        let off = crate::uplink::private::reason(state, path, project.and_then(|project| project.uplink), cx);
+        let off = crate::uplink::sharing::reason(state, project.and_then(|project| project.uplink));
         items.push(share_item(shared, off, move |_, _, cx| set_tab_shared(&tab, !shared, cx)));
     }
     if crate::uplink::computers::hands_over(view, id, cx) {
@@ -1477,6 +1480,8 @@ fn delete_workspace(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 for tab in ids {
                     store.close_tab(&tab, cx);
                 }
+                let leaving = store.workspace(&id).map(|state| state.projects.clone()).unwrap_or_default();
+                store.remember(&leaving);
                 store.led.retain(|led| led.workspace != id);
                 store.workspaces.retain(|state| state.id != id);
                 store.windows.remove(&id);

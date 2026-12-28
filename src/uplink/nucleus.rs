@@ -7,13 +7,59 @@ use super::mirror_id;
 use super::protocol::{
     NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteIdea, RemoteNote, RemoteNucleus, RemoteReview,
 };
+use super::sharing::withheld;
 use super::wire::Key;
-use crate::ideas::Pick;
+use crate::ideas::{Actor, Event, Idea, Pick};
 use crate::persist::{Check, Hosted, Note, Side};
 use crate::store::{self, Store, Workspace};
 
+fn place(tab: Option<&String>, workspace: &Workspace) -> Option<PathBuf> {
+    workspace.project_of(tab?).filter(|project| !project.is_scratch()).map(|project| project.path.clone())
+}
+
+fn withheld_idea(idea: &Idea, workspace: &Workspace, cx: &App) -> bool {
+    let project = place(idea.tab.as_ref(), workspace).or_else(|| idea.project.clone());
+    project.is_some_and(|project| withheld(&project, cx))
+}
+
+fn withheld_note(note: &Note, workspace: &Workspace, cx: &App) -> bool {
+    let card = crate::ideas::of_note(&workspace.nucleus.ideas, &note.name);
+    card.is_some_and(|idea| withheld_idea(idea, workspace, cx))
+        || note.changes.as_ref().is_some_and(|project| withheld(project, cx))
+        || place(note.tab.as_ref(), workspace).is_some_and(|project| withheld(&project, cx))
+}
+
+pub fn withheld_task(workspace: &Workspace, idea: &str, cx: &App) -> bool {
+    let idea = workspace.nucleus.ideas.iter().find(|known| known.id == idea);
+    idea.is_some_and(|idea| withheld_idea(idea, workspace, cx))
+}
+
+fn open_ideas(workspace: &Workspace, cx: &App) -> Vec<Idea> {
+    let ideas = &workspace.nucleus.ideas;
+    let hidden: Vec<&str> =
+        ideas.iter().filter(|idea| withheld_idea(idea, workspace, cx)).map(|idea| idea.id.as_str()).collect();
+    let mut open: Vec<Idea> = ideas.iter().filter(|idea| !hidden.contains(&idea.id.as_str())).cloned().collect();
+    if hidden.is_empty() {
+        return open;
+    }
+    for idea in &mut open {
+        let above = ideas.iter().find(|known| known.id == idea.id).into_iter();
+        let above = above.flat_map(|known| crate::ideas::ancestors(ideas, known));
+        idea.parent = above.map(|known| &known.id).find(|id| !hidden.contains(&id.as_str())).cloned();
+        idea.log.retain(|entry| match &entry.event {
+            Event::Child { idea, .. } => !hidden.contains(&idea.as_str()),
+            Event::Message { to: Actor::Tab(tab), .. } => {
+                !place(Some(tab), workspace).is_some_and(|project| withheld(&project, cx))
+            }
+            _ => true,
+        });
+    }
+    open
+}
+
 pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
     let nucleus = &workspace.nucleus;
+    let ideas = open_ideas(workspace, cx);
     let tab = nucleus
         .tab
         .as_ref()
@@ -23,28 +69,32 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         tab,
         profile: nucleus.profile.as_deref().map(|id| crate::settings::get(cx).agent_name(id).into()),
         starting: nucleus.starting,
-        ideas: Some(nucleus.ideas.iter().map(idea_out).collect()),
-        notes: nucleus.notes.iter().map(|note| note_out(note, workspace, store, cx)).collect(),
-        hidden: nucleus
-            .ideas
+        ideas: Some(ideas.iter().map(idea_out).collect()),
+        notes: nucleus
+            .notes
+            .iter()
+            .filter(|note| !withheld_note(note, workspace, cx))
+            .map(|note| note_out(note, &ideas, workspace, store, cx))
+            .collect(),
+        hidden: ideas
             .iter()
             .filter(|idea| idea.hidden)
             .map(|idea| {
                 let name = idea.note.clone().unwrap_or_else(|| idea.id.clone());
                 let note = idea.parked_note.clone().unwrap_or_else(|| Note { name, ..Default::default() });
-                note_out(&note, workspace, store, cx)
+                note_out(&note, &ideas, workspace, store, cx)
             })
             .collect(),
         reviews: store
             .reviews
             .iter()
-            .filter(|review| review.workspace == workspace.id)
+            .filter(|review| review.workspace == workspace.id && !withheld(&review.project, cx))
             .map(|review| review_out(review, store, cx))
             .collect(),
     }
 }
 
-fn idea_out(idea: &crate::ideas::Idea) -> RemoteIdea {
+fn idea_out(idea: &Idea) -> RemoteIdea {
     let check = match &idea.check {
         Some(Check::Pending) => Some(RemoteCheck { item: idea.title().to_string(), reason: None }),
         _ => idea
@@ -69,8 +119,7 @@ fn idea_out(idea: &crate::ideas::Idea) -> RemoteIdea {
     }
 }
 
-pub(crate) fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
-    use crate::ideas::{Actor, Event, Idea};
+pub(crate) fn idea_in(idea: &RemoteIdea, key: &Key) -> Idea {
     let mut log = idea.log.clone();
     let actor = |actor: &mut Actor| {
         if let Actor::Tab(tab) = actor {
@@ -106,8 +155,7 @@ pub(crate) fn idea_in(idea: &RemoteIdea, key: &Key) -> crate::ideas::Idea {
     }
 }
 
-fn note_out(note: &Note, workspace: &Workspace, store: &Store, cx: &App) -> RemoteNote {
-    let ideas = &workspace.nucleus.ideas;
+fn note_out(note: &Note, ideas: &[Idea], workspace: &Workspace, store: &Store, cx: &App) -> RemoteNote {
     let card = crate::ideas::of_note(ideas, &note.name);
     let session = note.tab.as_ref().and_then(|tab| store.session(tab)).map(|session| session.read(cx));
     let (files, added, removed) = match &note.changes {
@@ -197,15 +245,52 @@ fn side(left: bool) -> Side {
     if left { Side::Left } else { Side::Right }
 }
 
+fn beyond(action: &NucleusAction, workspace: &Workspace, store: &Store, cx: &App) -> bool {
+    let nucleus = &workspace.nucleus;
+    match action {
+        NucleusAction::Approve { review, .. }
+        | NucleusAction::StageAndApprove { review, .. }
+        | NucleusAction::Decline { review, .. } => {
+            let review = store.reviews.iter().find(|known| known.id == *review && known.workspace == workspace.id);
+            review.is_some_and(|review| withheld(&review.project, cx))
+        }
+        NucleusAction::Finish { idea } | NucleusAction::IdeaEvent { idea, .. } => withheld_task(workspace, idea, cx),
+        NucleusAction::Fold { note, .. }
+        | NucleusAction::Group { note, .. }
+        | NucleusAction::Color { note, .. }
+        | NucleusAction::Title { note, .. }
+        | NucleusAction::Text { note, .. }
+        | NucleusAction::Place { note, .. }
+        | NucleusAction::Dock { note, .. }
+        | NucleusAction::Remove { note } => hidden_note(nucleus, note, workspace, cx),
+        NucleusAction::Pick { note, item, .. } => {
+            let card = crate::ideas::of_note(&nucleus.ideas, note);
+            let members = card.map(|card| crate::ideas::family(&nucleus.ideas, card)).unwrap_or_default();
+            let picked = members.into_iter().skip(1).find(|idea| idea.title() == item);
+            hidden_note(nucleus, note, workspace, cx) || picked.is_some_and(|idea| withheld_idea(idea, workspace, cx))
+        }
+        NucleusAction::Start { .. }
+        | NucleusAction::Restart { .. }
+        | NucleusAction::New { .. }
+        | NucleusAction::Unknown => false,
+    }
+}
+
+fn hidden_note(nucleus: &crate::nucleus::Nucleus, name: &str, workspace: &Workspace, cx: &App) -> bool {
+    let note = nucleus.notes.iter().find(|note| note.name == name);
+    note.is_some_and(|note| withheld_note(note, workspace, cx))
+        || crate::ideas::of_note(&nucleus.ideas, name).is_some_and(|idea| withheld_idea(idea, workspace, cx))
+}
+
 pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), String> {
     let id = {
         let store = store::store(cx).read(cx);
-        store
-            .workspaces
-            .iter()
-            .find(|item| item.name == workspace && !item.closed && super::workspace_shared(item, cx))
-            .map(|item| item.id.clone())
-            .ok_or_else(|| "This workspace is not shared.".to_string())?
+        let shown = |item: &&Workspace| item.name == workspace && !item.closed && super::workspace_shared(item, cx);
+        let state = store.workspaces.iter().find(shown).ok_or("This workspace is not shared.")?;
+        if beyond(&action, state, store, cx) {
+            return Err("This belongs to a project that is not shared.".into());
+        }
+        state.id.clone()
     };
     let edit =
         |note: &str, cx: &mut App, change: &dyn Fn(&mut Note)| crate::nucleus_view::edit_note(&id, note, cx, change);
@@ -247,7 +332,6 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
         }
         NucleusAction::Finish { idea } => return finish(&id, &idea, cx),
         NucleusAction::IdeaEvent { idea, event } => {
-            use crate::ideas::{Actor, Event};
             if !matches!(event, Event::Done { .. } | Event::Unblocked { .. } | Event::Answer { .. }) {
                 return Err("Unsupported idea action.".into());
             }

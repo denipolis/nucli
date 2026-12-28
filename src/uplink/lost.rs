@@ -1,13 +1,59 @@
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::{pairing, uplink};
 use crate::settings_view::button as settings_button;
+use crate::theme::Theme;
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
-pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
+fn line(id: String, text: String, buttons: Vec<AnyElement>, close: Stateful<Div>, theme: &Theme) -> AnyElement {
+    let close = close
+        .px(px(6.0))
+        .text_color(theme.muted)
+        .hover(|style| style.text_color(theme.text))
+        .tooltip(ui::tooltip("Dismiss"))
+        .child(icons::CLOSE);
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(5.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .child(div().flex_none().text_color(theme.orange).child(icons::WARNING))
+        .child(div().flex_1().min_w_0().child(text))
+        .children(buttons)
+        .child(close)
+        .into_any_element()
+}
+
+pub fn strips(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    let Some(link) = uplink(cx) else { return Vec::new() };
+    let theme = ui::theme_of(Some(&view.workspace), cx);
+    let news = link.read(cx).news.clone();
+    let own = news.into_iter().enumerate().filter(|(_, (workspace, _))| *workspace == view.workspace);
+    let own = own.map(|(index, (_, text))| {
+        let (link, told) = (link.clone(), text.clone());
+        let close = div().id(("uplink-news-close", index)).on_click(move |_, _, cx| {
+            link.update(cx, |uplink, cx| {
+                uplink.news.retain(|(_, text)| *text != told);
+                cx.notify();
+            })
+        });
+        line(format!("uplink-news-{index}"), text, Vec::new(), close, &theme)
+    });
+    let own: Vec<AnyElement> = own.collect();
+    strip(view, cx).into_iter().chain(own).collect()
+}
+
+fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {
     let link = uplink(cx)?;
     let roster = &link.read(cx).roster;
     let lost = roster.lost.as_ref()?;
@@ -27,31 +73,9 @@ pub fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<An
     let ends = link.clone();
     let remove = settings_button("uplink-remove-for-good", "Remove", &theme)
         .on_click(move |_, _, cx| ends.update(cx, |uplink, cx| uplink.remove_for_good(cx)));
-    let close = div()
-        .id("uplink-lost-close")
-        .px(px(6.0))
-        .text_color(theme.muted)
-        .hover(|style| style.text_color(theme.text))
-        .tooltip(ui::tooltip("Dismiss"))
-        .child(icons::CLOSE)
-        .on_click(move |_, _, cx| link.update(cx, |uplink, cx| uplink.dismiss_lost(cx)));
-    Some(
-        div()
-            .id("uplink-lost")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(5.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .child(div().flex_none().text_color(theme.orange).child(icons::WARNING))
-            .child(div().flex_1().min_w_0().child(text))
-            .children(doubts.then_some(remove))
-            .children(offers.then_some(again))
-            .child(close)
-            .into_any_element(),
-    )
+    let close =
+        div().id("uplink-lost-close").on_click(move |_, _, cx| link.update(cx, |uplink, cx| uplink.dismiss_lost(cx)));
+    let buttons = doubts.then_some(remove.into_any_element()).into_iter();
+    let buttons = buttons.chain(offers.then_some(again.into_any_element())).collect();
+    Some(line("uplink-lost".into(), text, buttons, close, &theme))
 }

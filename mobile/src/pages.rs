@@ -18,7 +18,6 @@ pub struct Page {
     page: Option<crate::page_view::Page>,
     heading: Option<String>,
     pane: Pane,
-    folders: Option<Response>,
     conversations: Option<Response>,
     notice: Option<String>,
     busy: Option<&'static str>,
@@ -40,7 +39,6 @@ impl Page {
             page: None,
             heading: None,
             pane: Pane::default(),
-            folders: None,
             conversations: None,
             notice: None,
             busy: None,
@@ -76,7 +74,6 @@ impl Home {
         std::mem::swap(&mut self.page, &mut page.page);
         std::mem::swap(&mut self.heading, &mut page.heading);
         std::mem::swap(&mut self.pane, &mut page.pane);
-        std::mem::swap(&mut self.folders, &mut page.folders);
         std::mem::swap(&mut self.conversations, &mut page.conversations);
         std::mem::swap(&mut self.notice, &mut page.notice);
         std::mem::swap(&mut self.busy, &mut page.busy);

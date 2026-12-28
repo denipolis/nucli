@@ -40,7 +40,7 @@ pub enum Item {
 
 pub enum Sheet {
     Menu { title: String, items: Vec<Item> },
-    Confirm { title: String, detail: String, button: String, run: Run },
+    Confirm { title: String, detail: String, button: String, safe: bool, run: Run },
     Ask { title: String, run: Answer },
     Emoji { run: React },
     Read,
@@ -99,7 +99,7 @@ pub fn ask_first(
         (title.into(), detail.into(), button.into(), Rc::new(run));
     Rc::new(move |home, _, cx| {
         let (title, detail, button, run) = (title.clone(), detail.clone(), button.clone(), run.clone());
-        home.show(Sheet::Confirm { title, detail, button, run }, cx);
+        home.show(Sheet::Confirm { title, detail, button, safe: false, run }, cx);
     })
 }
 
@@ -247,12 +247,11 @@ impl Home {
             Sheet::Create => ("New tab".into(), self.create_view(theme, cx)),
             Sheet::Emoji { run } => ("React".into(), self.emoji_view(run, theme, cx)),
             Sheet::Read => ("Select text".into(), self.read_view(theme)),
-            Sheet::Confirm { title, detail, button, run } => {
+            Sheet::Confirm { title, detail, button, safe, run } => {
                 let run = run.clone();
                 let sure = ui::primary("sheet-confirm", "", button.clone(), theme)
                     .flex_1()
-                    .bg(theme.red)
-                    .text_color(theme.background)
+                    .when(!safe, |button| button.bg(theme.red).text_color(theme.background))
                     .on_click(cx.listener(move |home, _, window, cx| {
                         home.dismiss();
                         run(home, window, cx);

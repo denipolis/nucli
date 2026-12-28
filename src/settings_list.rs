@@ -581,10 +581,8 @@ pub static SETTINGS: &[Setting] = &[
         Control::Number { min: 1024.0, max: 65535.0, step: 1.0 },
     )
     .words("tcp listen"),
-    Setting::new(Page::Uplink, "Other devices see", "uplink.private_folders", "Private folders", Control::Custom)
-        .words("hide exclude workspace share work company secret project"),
     Setting::new(Page::Uplink, "Networks", "uplink.excluded_networks", "Networks", Control::Custom)
-        .words("address interface wifi vpn"),
+        .words("address interface wifi vpn hide exclude workspace share work company secret project private"),
     Setting::new(
         Page::Agents,
         "New agent",

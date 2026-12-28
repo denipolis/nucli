@@ -10,10 +10,10 @@ pub mod page;
 #[cfg(test)]
 mod paired;
 pub mod pairing;
-pub mod private;
 mod relay;
 mod remote;
 pub mod remote_actions;
+pub mod sharing;
 pub mod sidebar;
 mod transfers;
 
@@ -157,6 +157,7 @@ pub struct Uplink {
     pub dialog: Option<pairing::Dialog>,
     dialog_left: Option<pairing::Dialog>,
     pub note: Option<String>,
+    pub news: Vec<(String, String)>,
     dialing: HashMap<Key, Dialing>,
     watchers: Vec<Watcher>,
     pub mirrors: HashMap<String, Target>,
@@ -228,6 +229,7 @@ impl Uplink {
             dialog: None,
             dialog_left: None,
             note: None,
+            news: Vec::new(),
             dialing: HashMap::new(),
             watchers: Vec::new(),
             mirrors: HashMap::new(),
@@ -1460,7 +1462,10 @@ impl Uplink {
 }
 
 pub fn shared(tab: &str, cx: &App) -> bool {
-    let store = store::store(cx).read(cx);
+    shares_tab(store::store(cx).read(cx), tab, cx)
+}
+
+pub fn shares_tab(store: &store::Store, tab: &str, cx: &App) -> bool {
     let Some(session) = store.session(tab) else { return false };
     if let Some(workspace) = store.nucleus_of(tab) {
         return !workspace.closed && workspace.host.is_none() && workspace_shared(workspace, cx);
@@ -1473,17 +1478,11 @@ pub fn shared(tab: &str, cx: &App) -> bool {
     let Some((workspace, project)) = found else { return false };
     let session = session.read(cx);
     let marks = [workspace.uplink, project.uplink, session.uplink];
-    available(project, cx)
-        && private::shares(marks, settings::get(cx).uplink.share)
-        && (session.remote.is_some() || !private::is_private(&session.project, cx))
-}
-
-fn available(project: &store::Project, cx: &App) -> bool {
-    !private::unread(cx) && (project.away().is_some() || !private::is_private(&project.path, cx))
+    !sharing::unread(cx) && sharing::shares(marks, settings::get(cx).uplink.share)
 }
 
 fn project_on(workspace: &store::Workspace, project: &store::Project, cx: &App) -> bool {
-    available(project, cx) && private::shares([workspace.uplink, project.uplink], settings::get(cx).uplink.share)
+    !sharing::unread(cx) && sharing::shares([workspace.uplink, project.uplink], settings::get(cx).uplink.share)
 }
 
 pub fn project_shared(path: &Path, cx: &App) -> bool {
@@ -1494,7 +1493,7 @@ pub fn project_shared(path: &Path, cx: &App) -> bool {
 }
 
 pub fn workspace_shared(workspace: &store::Workspace, cx: &App) -> bool {
-    !private::unread(cx) && private::shares([workspace.uplink], settings::get(cx).uplink.share)
+    !sharing::unread(cx) && sharing::shares([workspace.uplink], settings::get(cx).uplink.share)
 }
 
 pub fn visible(workspace: &store::Workspace, cx: &App) -> bool {
@@ -1571,6 +1570,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
     let mut catalog = Catalog {
         control: device.access == Access::Control,
         keep_awake: Some(crate::awake::is_on(cx)),
+        whole: !sharing::unread(cx),
         ..Default::default()
     };
     catalog.workspaces = store
@@ -1586,6 +1586,14 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                 .then(|| nucleus::share(workspace, store, cx)),
             agents: Some(agent_launchers(settings::of(cx, &workspace.id)))
                 .filter(|agents| catalog.control && *agents != agent_launchers(settings::get(cx))),
+            shelved: match workspace.closed {
+                true => {
+                    let own = workspace.projects.iter().filter(|project| project.away().is_none());
+                    let shared = own.filter(|project| project_on(workspace, project, cx));
+                    shared.map(|project| project_key(&project.path)).collect()
+                }
+                false => Vec::new(),
+            },
         })
         .collect();
     catalog.notices = Some(
@@ -1596,8 +1604,18 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
             .filter(|(_, name, notice)| {
                 store.workspaces.iter().any(|workspace| {
                     let reply = settings::of(cx, &workspace.id).notify.alert(Event::Reply);
-                    &workspace.name == name && visible(workspace, cx) && reaches(device, notice.event, reply)
-                }) && (notice.idea.is_some() || store.session(&notice.tab).is_none() || shared(&notice.tab, cx))
+                    let open = |idea: &String| !nucleus::withheld_task(workspace, idea, cx);
+                    &workspace.name == name
+                        && visible(workspace, cx)
+                        && reaches(device, notice.event, reply)
+                        && notice.idea.as_ref().is_none_or(open)
+                }) && match store.session(&notice.tab) {
+                    Some(_) => notice.idea.is_some() || shared(&notice.tab, cx),
+                    None => {
+                        let closed = store.notices.closed.get(&notice.tab);
+                        closed.is_none_or(|(_, project)| !sharing::withheld(project, cx))
+                    }
+                }
             })
             .map(|(_, _, notice)| notice.clone())
             .collect(),
@@ -1632,6 +1650,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     computer: computer_of(project, devices),
                     offline: project.offline,
+                    closed: project.closed,
                 });
             }
         }

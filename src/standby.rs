@@ -120,14 +120,8 @@ impl Uplink {
         cx.spawn(async move |this, cx| {
             let id = tab.clone();
             let known = cx.background_executor().spawn(async move { find(&id).map(|kept| kept.manifest.mark) }).await;
-            let step = Step::Pack {
-                tab: tab.clone(),
-                known: Vec::new(),
-                whole: false,
-                unlike: known,
-                limit: Some(LIMIT),
-                halts: false,
-            };
+            let step =
+                Step::Pack { tab: tab.clone(), known: Vec::new(), unlike: known, limit: Some(LIMIT), halts: false };
             let answered = this.update(cx, |uplink, _| uplink.ask(key, Request::Step { step }));
             let packed = match answered {
                 Ok(answered) => answered.await,

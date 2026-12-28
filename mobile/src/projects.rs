@@ -126,6 +126,7 @@ impl Home {
         let (detail, state) = self.summary(&tabs, theme);
         let detail = match (&project.computer, project.offline) {
             (Some(computer), true) => format!("{computer}, offline"),
+            (Some(computer), _) if project.closed => format!("{computer}, closed"),
             (Some(computer), false) => format!("{computer} · {detail}"),
             (None, _) => detail.to_string(),
         };

@@ -569,7 +569,7 @@ impl Store {
             decides: waiting && !session.asks_trust(),
         };
         let (supervised, guest) = (session.supervised, session.guest.clone());
-        if let Some(home) = guest {
+        if let Some(home) = guest.filter(|_| crate::uplink::shares_tab(self, id, cx)) {
             self.tell_home(&home, news.clone(), cx);
         }
         if !supervised {

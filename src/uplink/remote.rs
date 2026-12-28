@@ -92,7 +92,7 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
             };
             project.name = Some(item.name.clone());
             project.color = item.color;
-            project.offline = item.offline;
+            (project.offline, project.closed) = (item.offline, item.closed);
             project.computer = item.computer.clone();
             arrange(&mut project, catalog, key, Some(&name), &item.path);
             remote.projects.push(project);
@@ -103,14 +103,24 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
     });
 }
 
-fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) {
+fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) -> Vec<Project> {
+    let mut gone = Vec::new();
     keeping(state, key, |state| {
-        for project in state.projects.iter_mut().filter(|project| project.away() == Some(*key)) {
+        let theirs = |project: &Project| project.away() == Some(*key);
+        gone = state
+            .projects
+            .extract_if(.., |project| {
+                let raw = place::raw(&project.path);
+                theirs(project) && catalog.whole && !catalog.offers(&raw) && catalog.shelf_of(&raw).is_none()
+            })
+            .collect();
+        for project in state.projects.iter_mut().filter(|project| theirs(project)) {
             let raw = place::raw(&project.path);
-            project.offline = false;
+            (project.offline, project.closed) = (false, catalog.shelf_of(&raw).is_some());
             arrange(project, catalog, key, None, &raw);
         }
     });
+    gone
 }
 
 impl Uplink {
@@ -190,6 +200,7 @@ impl Uplink {
             self.close_mirror(&id, cx);
         }
         let device = self.device_name(key);
+        let mut gone: Vec<(String, Project)> = Vec::new();
         store::store(cx).update(cx, |store, cx| {
             let mut renamed = false;
             for host in store.remotes.iter_mut().filter_map(|remote| remote.host.as_mut()) {
@@ -206,8 +217,13 @@ impl Uplink {
             }
             for state in store.workspaces.iter_mut().filter(|state| !state.closed) {
                 if state.projects.iter().any(|project| project.away() == Some(*key)) {
-                    mirror_own(state, &catalog, key);
+                    let left = mirror_own(state, &catalog, key);
+                    gone.extend(left.into_iter().map(|project| (state.id.clone(), project)));
                 }
+            }
+            if !gone.is_empty() {
+                store.remember(gone.iter().map(|(_, project)| project));
+                store.changed(cx);
             }
             let shown = |project: &&super::protocol::RemoteProject| {
                 names.contains(&project.workspace) || own.contains(&project.path)
@@ -226,6 +242,21 @@ impl Uplink {
             }
             cx.notify();
         });
+        let left = |project: &Project| {
+            format!("{} is no longer available on {device}, so it left this workspace.", project.display_name())
+        };
+        let open = store::store(cx).read(cx);
+        self.news.retain(|(workspace, text)| {
+            !open.workspace(workspace).is_some_and(|state| state.projects.iter().any(|project| left(project) == *text))
+        });
+        for (workspace, project) in gone {
+            self.tell(workspace, left(&project), cx);
+        }
+    }
+
+    pub(crate) fn tell(&mut self, workspace: String, text: String, cx: &mut Context<Self>) {
+        self.news.push((workspace, text));
+        cx.notify();
     }
 
     pub(super) fn mark_offline(&mut self, key: &Key, cx: &mut Context<Self>) {
@@ -241,7 +272,7 @@ impl Uplink {
 mod tests {
     use super::*;
     use crate::persist::Layout;
-    use crate::uplink::protocol::{RemoteProject, RemoteTab};
+    use crate::uplink::protocol::{RemoteProject, RemoteTab, RemoteWorkspace};
 
     #[test]
     fn mirroring_drops_splits_of_closed_tabs() {
@@ -308,5 +339,27 @@ mod tests {
         own.selected = Some(Selected::Tab(mirror_id(&key, "one")));
         mirror_own(&mut own, &Catalog::default(), &key);
         assert_eq!(own.selected, Some(Selected::Project(place::path(&key, "/work"))));
+    }
+
+    #[test]
+    fn a_project_leaves_when_it_is_gone_there_and_waits_while_its_workspace_is_closed() {
+        let key = [7; 32];
+        let mut own = Workspace::new("Personal");
+        own.projects = vec![Project::new("/work".into()), Project::new(place::path(&key, "/work"))];
+        own.selected = Some(Selected::Project(place::path(&key, "/work")));
+        let open = RemoteProject { path: "/work".into(), name: "work".into(), ..Default::default() };
+        let shelf = RemoteWorkspace { name: "Shop".into(), shelved: vec!["/work".into()], ..Default::default() };
+        let mut heard = |catalog: Catalog| {
+            let gone: Vec<_> = mirror_own(&mut own, &catalog, &key).into_iter().map(|project| project.path).collect();
+            (gone, own.projects.iter().map(|project| project.closed).collect::<Vec<_>>(), own.selected.is_some())
+        };
+        let unsure = Catalog::default();
+        assert_eq!(heard(unsure), (vec![], vec![false, false], true));
+        let closed = Catalog { whole: true, workspaces: vec![shelf], ..Default::default() };
+        assert_eq!(heard(closed), (vec![], vec![false, true], true));
+        let back = Catalog { whole: true, projects: vec![open], ..Default::default() };
+        assert_eq!(heard(back), (vec![], vec![false, false], true));
+        let gone = Catalog { whole: true, ..Default::default() };
+        assert_eq!(heard(gone), (vec![place::path(&key, "/work")], vec![false], false));
     }
 }

@@ -482,7 +482,6 @@ pub struct UplinkSettings {
     pub share: bool,
     pub agents: bool,
     pub standby: bool,
-    pub private_folders: Vec<String>,
     pub excluded_networks: Vec<String>,
 }
 
@@ -497,7 +496,6 @@ impl Default for UplinkSettings {
             share: true,
             agents: true,
             standby: true,
-            private_folders: Vec::new(),
             excluded_networks: Vec::new(),
         }
     }

@@ -66,6 +66,7 @@ pub struct Project {
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
     pub offline: bool,
+    pub closed: bool,
     pub computer: Option<String>,
 }
 
@@ -593,6 +594,7 @@ pub struct Store {
     pub subagent_closed: std::collections::HashSet<String>,
     pub posts: Vec<crate::posts::Waiting>,
     pub led: Vec<crate::posts::Led>,
+    pub marks: BTreeMap<PathBuf, bool>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -656,6 +658,7 @@ impl Store {
             subagent_closed: Default::default(),
             posts: state.posts,
             led: state.led,
+            marks: state.marks,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -720,12 +723,26 @@ impl Store {
         }));
     }
 
+    pub fn remember<'a>(&mut self, leaving: impl IntoIterator<Item = &'a Project>) {
+        let marked = leaving.into_iter().filter_map(|project| Some((project.path.clone(), project.uplink?)));
+        self.marks.extend(marked);
+    }
+
+    fn returning(&mut self, path: PathBuf) -> Project {
+        let same = |known: &&PathBuf| {
+            **known == path || known.canonicalize().is_ok_and(|real| path.canonicalize().is_ok_and(|path| path == real))
+        };
+        let known = self.marks.keys().find(same).cloned();
+        Project { uplink: known.and_then(|known| self.marks.remove(&known)), ..Project::new(path) }
+    }
+
     pub fn add_project(&mut self, workspace: &str, path: PathBuf, cx: &mut Context<Self>) -> (String, PathBuf) {
         if let Some(owner) = self.workspace_of_project(&path) {
             return (owner.id.clone(), path);
         }
+        let project = self.returning(path.clone());
         if let Some(target) = self.workspace_mut(workspace) {
-            target.projects.push(Project::new(path.clone()));
+            target.projects.push(project);
         }
         self.last_folder = Some(path.clone());
         self.changed(cx);
@@ -733,11 +750,13 @@ impl Store {
     }
 
     pub fn add_away(&mut self, workspace: &str, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return false };
-        if target.project(&path).is_some() {
+        let target = self.workspace(workspace).filter(|target| target.host.is_none());
+        if target.is_none_or(|target| target.project(&path).is_some()) {
             return false;
         }
-        target.projects.push(Project::new(path));
+        let project = self.returning(path);
+        let Some(target) = self.workspace_mut(workspace) else { return false };
+        target.projects.push(project);
         self.changed(cx);
         true
     }
@@ -799,7 +818,8 @@ impl Store {
             }
             Launcher::Resume(conversation) => {
                 let profile = profiles.iter().find(|profile| profile.id == conversation.profile).cloned()?;
-                let cwd = worktree.as_ref().map_or(cwd, |worktree| worktree.path.clone());
+                let inside = Some(&conversation.cwd).filter(|own| own.starts_with(project) && own.is_dir()).cloned();
+                let cwd = worktree.as_ref().map(|worktree| worktree.path.clone()).or(inside).unwrap_or(cwd);
                 (spec(Kind::Agent, Some(profile), None, Some(conversation.id.clone()), true, cwd), false)
             }
             Launcher::Shell(shell) => {
@@ -1305,6 +1325,7 @@ impl Store {
             keep_awake: crate::awake::is_on(cx),
             posts: self.posts.clone(),
             led: self.led.clone(),
+            marks: self.marks.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);

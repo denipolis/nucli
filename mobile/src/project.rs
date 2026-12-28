@@ -313,7 +313,7 @@ impl Home {
                                 },
                             );
                             let (title, button) = ("Discard changes?".into(), "Discard".into());
-                            home.show(Sheet::Confirm { title, detail, button, run }, cx)
+                            home.show(Sheet::Confirm { title, detail, button, safe: false, run }, cx)
                         }),
                     ));
                 }

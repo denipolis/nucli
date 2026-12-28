@@ -106,8 +106,6 @@ pub struct Home {
     pub start_in: Option<String>,
     pub scanning: Option<String>,
     pub conversations: Option<Response>,
-    pub folders: Option<Response>,
-    pub first_folder: bool,
     pub view: Option<Response>,
     pub page: Option<crate::page_view::Page>,
     pub heading: Option<String>,
@@ -246,8 +244,6 @@ impl Home {
             start_in: None,
             scanning: None,
             conversations: None,
-            folders: None,
-            first_folder: true,
             view: None,
             page: None,
             heading: None,
@@ -313,7 +309,7 @@ impl Home {
             Screen::History { key, .. } => {
                 self.fetch(key, Request::History, |home, response| home.conversations = Some(response), cx)
             }
-            Screen::Folders { key, .. } => self.browse(key, String::new(), cx),
+            Screen::Folders { .. } => {}
             Screen::File { key, project, path } => {
                 self.fetch(key, Request::File { project, path }, Home::read_code, cx);
                 self.fetch_colors(cx);
@@ -395,13 +391,6 @@ impl Home {
         {
             code.paint(colors);
         }
-    }
-
-    pub fn browse(&mut self, key: Key, path: String, cx: &mut Context<Self>) {
-        self.folders = None;
-        self.first_folder = path.is_empty();
-        self.fetch(key, Request::Folders { path }, |home, response| home.folders = Some(response), cx);
-        cx.notify();
     }
 
     pub fn load_pane(&mut self, key: Key, project: String, cx: &mut Context<Self>) {
@@ -791,13 +780,9 @@ impl Home {
                     self.go(screen, window, cx);
                 }
             }
-            "browse" | "add" => {
+            "add" => {
                 if let Screen::Folders { key, workspace } = self.screen.clone() {
-                    if command == "browse" {
-                        self.browse(key, rest.to_string(), cx);
-                    } else {
-                        self.add_project(key, &workspace, rest.to_string(), window, cx);
-                    }
+                    self.add_project(key, &workspace, rest.to_string(), window, cx);
                 }
             }
             "resume" => {

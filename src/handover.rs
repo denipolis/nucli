@@ -8,7 +8,7 @@ use crate::control::{Aim, Answer, NewTab};
 use crate::pack::{self, Manifest, Wanted};
 use crate::session::{Activity, Kind};
 use crate::store;
-use crate::uplink::protocol::{Post, Request, Response, Step};
+use crate::uplink::protocol::{ABSENT, Post, Request, Response, Step};
 use crate::uplink::transfer::valid_name;
 use crate::uplink::wire::{self, Key};
 use crate::uplink::{self, mirror_id, place};
@@ -20,7 +20,8 @@ const NOTES_TAIL: usize = 180000;
 const PATIENCE: Duration = Duration::from_secs(15);
 const AGAIN: Duration = Duration::from_secs(2);
 const PASSING: Duration = Duration::from_secs(24 * 3600);
-const COPY: &str = "Run `nucli copy <from> <to>`: at least one of them is <computer>:<path>.";
+const COPY: &str = "Run `nucli copy <from> <to> [--open]`: at least one of them is <computer>:<path>.";
+const ONLY_FOLDERS: &str = "Only a folder opens as a project.";
 const MOVE: &str = "Run `nucli move <tab> <computer>[/<project>] [<agent>]`.";
 const ASIDE: &str = "The other computer did not answer.";
 
@@ -245,30 +246,61 @@ async fn halt(session: &gpui::Entity<crate::session::Session>, cx: &mut AsyncApp
     Ok(())
 }
 
-pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
+fn opened(workspace: &str, path: PathBuf, by: Option<String>, cx: &mut App) -> Result<Value, String> {
+    let store = store::store(cx);
+    let (owner, path) = store.update(cx, |store, cx| store.add_project(workspace, path, cx));
+    let kept = by.is_some() && !uplink::project_shared(&path, cx);
+    let (by, name) = (by.unwrap_or_else(|| "An agent".into()), store::Project::new(path.clone()).display_name());
+    let text = format!("{by} brought the project {name} here and opened it: {}.", paths::display(&path));
+    if let Some(uplink) = uplink::uplink(cx) {
+        uplink.update(cx, |uplink, cx| {
+            uplink.tell(owner, text, cx);
+            uplink.push_catalogs(true, cx);
+        });
+    }
+    if kept {
+        return Err(format!("{} is there now, but that computer does not share this folder.", path.display()));
+    }
+    Ok(json!(path))
+}
+
+pub fn step(step: Step, by: Option<String>, cx: &mut App) -> Task<Result<Value, String>> {
     let work = |run: Box<dyn FnOnce() -> Result<Value, String> + Send>, cx: &mut App| {
         cx.background_executor().spawn(async move { run() })
     };
     match step {
         Step::Look { path, base } => work(Box::new(move || look(&full(&path, &base))), cx),
         Step::Box { path } => work(Box::new(move || boxed(Path::new(&path)).map(|path| json!(path))), cx),
-        Step::Put { from, name, folder, path, base } => {
+        Step::Put { from, name, folder, path, base, open } => {
             if !valid_name(&name) {
                 return Task::ready(Err(format!("\"{name}\" is not a valid file name.")));
             }
+            let last = || store::store(cx).read(cx).last_workspace.clone().filter(|_| by.is_none());
+            let workspace = match open {
+                true if !folder => return Task::ready(Err(ONLY_FOLDERS.into())),
+                true => match uplink::landing(cx).or_else(last) {
+                    None => return Task::ready(Err("No workspace of that computer is open to other devices.".into())),
+                    found => found,
+                },
+                false => None,
+            };
             let into = path.is_empty() || path.ends_with(['/', '\\']);
-            work(
-                Box::new(move || {
-                    put_down(Path::new(&from), &name, folder, &full(&path, &base), into).map(|path| json!(path))
-                }),
-                cx,
-            )
+            let put = cx
+                .background_executor()
+                .spawn(async move { put_down(Path::new(&from), &name, folder, &full(&path, &base), into) });
+            cx.spawn(async move |cx| {
+                let path = put.await?;
+                match workspace {
+                    Some(workspace) => cx.update(|cx| opened(&workspace, path, by, cx)),
+                    None => Ok(json!(path)),
+                }
+            })
         }
         Step::Task { tab } => match tab_of(&tab, cx) {
-            Ok(Tab { manifest, folder, .. }) => work(
+            Ok(Tab { manifest, folder, project, .. }) => work(
                 Box::new(move || {
                     let root = root_of(&folder);
-                    Ok(json!({ "manifest": manifest, "root": root }))
+                    Ok(json!({ "manifest": manifest, "root": root, "project": project }))
                 }),
                 cx,
             ),
@@ -278,7 +310,7 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
             let open = projects(cx);
             work(Box::new(move || repository(project.map(PathBuf::from), &root, open)), cx)
         }
-        Step::Pack { tab, known, whole, unlike, limit, halts } => {
+        Step::Pack { tab, known, unlike, limit, halts } => {
             let found = match tab_of(&tab, cx) {
                 Ok(found) => found,
                 Err(error) => return Task::ready(Err(error)),
@@ -293,7 +325,7 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
                         .and_then(|info| Some((info.transcript.clone()?, crate::agent_info::format(&info.agent)?)));
                     (found.manifest.title.clone(), session.task.clone(), transcript, session.terminal.text(400))
                 });
-                let Tab { manifest, folder, project, copy, .. } = found;
+                let Tab { manifest, folder, copy, .. } = found;
                 let run = move || {
                     let talked = transcript.map(|(path, format)| crate::control::told(&messages::read(&path, format)));
                     let talked = talked.filter(|text| !text.trim().is_empty()).unwrap_or(screen);
@@ -302,7 +334,7 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
                         notes_of(crate::control::short(&tab), &title, task.as_deref(), &talked, before.as_deref());
                     let out = passing("task.tar");
                     out.parent().map(std::fs::create_dir_all).transpose().map_err(|error| error.to_string())?;
-                    let wanted = Wanted { folder, project, known, whole, copy, limit: limit.unwrap_or(LIMIT), unlike };
+                    let wanted = Wanted { folder, known, copy, limit: limit.unwrap_or(LIMIT), unlike };
                     match pack::make(&wanted, manifest, &notes, &out) {
                         Ok(Some(manifest)) => Ok(json!({ "path": out, "manifest": manifest })),
                         other => {
@@ -314,32 +346,6 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
                 cx.background_executor().spawn(async move { run() }).await
             })
         }
-        Step::Settle { package } => {
-            let known = projects(cx);
-            let store = store::store(cx);
-            let Some(workspace) = uplink::landing(Path::new(""), None, cx) else {
-                return Task::ready(Err("No workspace of that computer is open to other devices.".into()));
-            };
-            let private = settings::get(cx).uplink.private_folders.clone();
-            cx.spawn(async move |cx| {
-                let settled = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let package = pack::open(Path::new(&package), fresh())?;
-                        let home = paths::home();
-                        let beside = known.iter().filter_map(|project| project.parent()).find(|parent| *parent != home);
-                        let place = beside.map_or_else(|| home.join("Projects"), Path::to_path_buf);
-                        match uplink::private::inside(&place, &private) {
-                            true => Err(uplink::private::HIDDEN.into()),
-                            false => package.settle(&place),
-                        }
-                    })
-                    .await?;
-                let (_, path) =
-                    cx.update(|cx| store.update(cx, |store, cx| store.add_project(&workspace, settled, cx)));
-                Ok(json!(path))
-            })
-        }
         Step::Unknown => Task::ready(Err("That computer does not know this step: update Nucli there.".into())),
     }
 }
@@ -347,6 +353,15 @@ pub fn step(step: Step, cx: &mut App) -> Task<Result<Value, String>> {
 pub fn by_user(tab: &str, computer: &str, cx: &mut App) -> Task<Result<String, String>> {
     let workspace = store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).unwrap_or_default();
     crate::control::user(&workspace, vec!["move".into(), tab.into(), computer.into()], cx)
+}
+
+pub fn ask_agent(tab: &str, computer: &str, cx: &mut App) -> Task<Result<String, String>> {
+    let workspace = store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).unwrap_or_default();
+    let text = format!(
+        "Move your task to {computer}. Its project is not open there: `nucli move {} {computer}` says what you can do about it.",
+        crate::control::short(tab)
+    );
+    crate::control::user(&workspace, vec!["send".into(), tab.into(), text], cx)
 }
 
 pub fn stop(tab: &str, line: &str, cx: &mut App) {
@@ -398,7 +413,7 @@ impl Spot {
 }
 
 async fn at(spot: Spot, wanted: Step, cx: &mut AsyncApp) -> Result<Value, String> {
-    let Spot::There(key) = spot else { return cx.update(|cx| step(wanted, cx)).await };
+    let Spot::There(key) = spot else { return cx.update(|cx| step(wanted, None, cx)).await };
     let answered = cx.update(|cx| {
         let uplink = uplink::uplink(cx)?;
         Some(uplink.update(cx, |uplink, _| uplink.ask(key, Request::Step { step: wanted })))
@@ -451,8 +466,36 @@ fn side(caller: Option<&str>, path: &str, cx: &mut App) -> Result<(Spot, String,
     Ok((Spot::There(key), raw, rest.into()))
 }
 
+fn word(text: &str) -> String {
+    let plain = |letter: char| letter.is_alphanumeric() || "-_./:~+@".contains(letter);
+    if text.chars().all(plain) { text.into() } else { agents::quote(text) }
+}
+
+fn absent(name: &str, from: &str, target: &str, tab: &str, agent: bool) -> String {
+    let nothing = format!("{name} is not open on {target}, so the task did not move and its agent goes on. {ABSENT}");
+    if !agent {
+        return format!(
+            "{nothing} An agent can do it: bring the folder over, set up what the project needs there, then hand the task over. Or open {name} on {target} yourself first."
+        );
+    }
+    let there = word(&format!("{target}/{name}"));
+    format!(
+        "{nothing} You can do it when the task needs it. Ask the user first if they did not ask for this, and before anything is installed outside of the project's folder.\n\
+         1. `nucli copy {} {target}:~/Projects/ --open` brings the whole folder over and opens it there. Any other new folder there works too.\n\
+         2. `nucli new -p {there} '<what to set up>'` starts an agent there that sets up the tools and dependencies the project needs, `nucli run {there} '<command>'` runs one command there.\n\
+         3. `nucli move {tab} {there}` hands the task over then.\n\
+         If the user opens {name} on {target} themselves, only step 3 is left.",
+        word(from)
+    )
+}
+
 pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, String> {
-    let [from, to] = args else { return Err(COPY.into()) };
+    let (flags, places): (Vec<_>, Vec<_>) = args.iter().partition(|word| *word == "--open");
+    let (open, [from, to]) = (!flags.is_empty(), &places[..]) else { return Err(COPY.into()) };
+    if open {
+        crate::control::may_open(caller, cx)?;
+    }
+    let home = crate::control::home(caller, cx);
     let (source, base, path) = side(caller, from, cx)?;
     let (target, into, place) = side(caller, to, cx)?;
     if source == Spot::Here && target == Spot::Here {
@@ -465,6 +508,9 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
         async move |cx| {
             let found = at(source, Step::Look { path: path.clone(), base }, cx).await?;
             let folder = found["folder"] == true;
+            if open && !folder {
+                return Err(ONLY_FOLDERS.into());
+            }
             let name = landing(&path, &text(&found, "name"), folder)?;
             let path = text(&found, "path");
             let sent = match folder {
@@ -473,10 +519,22 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
             };
             let file = fetch(source, &sent, cx).await?;
             let from = carry(target, file, cx).await?;
-            let step = Step::Put { from, name, folder, path: place, base: into };
+            let step = Step::Put { from, name: name.clone(), folder, path: place, base: into, open };
             let landed = at(target, step, cx).await?;
             let landed = landed.as_str().unwrap_or_default();
-            Ok(format!("Copied {path} of {} to {landed} on {}.", names.0, names.1))
+            let copied = format!("Copied {path} of {} to {landed} on {}.", names.0, names.1);
+            if !open {
+                return Ok(copied);
+            }
+            if let (Spot::There(_), Some(home)) = (target, home) {
+                let text = format!("An agent brought the project {name} to {} and opened it there: {landed}.", names.1);
+                cx.update(|cx| {
+                    if let Some(uplink) = uplink::uplink(cx) {
+                        uplink.update(cx, |uplink, cx| uplink.tell(home, text, cx));
+                    }
+                });
+            }
+            Ok(format!("{copied} It is open there as a project: use {}.", word(&format!("{}/{name}", names.1))))
         },
         cx,
     ))
@@ -542,22 +600,39 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
         asker.as_deref(),
         "The task still moves. A [nucli] line tells you when it runs there. Do not move it again.",
         async move |cx| {
-            let root = match (online, &kept) {
-                (false, Some(kept)) => kept.manifest.work.as_ref().map(|work| work.root.clone()).unwrap_or_default(),
-                _ => text(&at(source, Step::Task { tab: id.clone() }, cx).await?, "root"),
+            let task = match (online, &kept) {
+                (false, Some(kept)) => {
+                    let root = kept.manifest.work.as_ref().map(|work| work.root.clone());
+                    json!({ "manifest": kept.manifest, "root": root })
+                }
+                _ => at(source, Step::Task { tab: id.clone() }, cx).await?,
             };
-            if root.is_empty() && project.is_some() {
-                return Err("This folder has no commits, so it moves as a new project: name the computer only.".into());
+            let root = text(&task, "root");
+            if root.is_empty() {
+                return Err(pack::UNCOMMITTED.into());
             }
-            let found = match root.is_empty() {
-                true => Value::Null,
-                false => at(target, Step::Repository { project, root }, cx).await?,
-            };
+            let found = at(target, Step::Repository { project, root }, cx).await?;
+            if found["project"].is_null() {
+                let name = text(&task["manifest"], "name");
+                return Err(match &kept {
+                    Some(kept) if !online => format!(
+                        "{name} is not open on {}, and {}, which has it, is offline. Open it on {} first, for example from its git remote, then move the task again. Its work is kept here: {}.",
+                        names.1,
+                        names.0,
+                        names.1,
+                        kept.file().display()
+                    ),
+                    _ => {
+                        let path = text(&task, "project");
+                        let from = if source == Spot::Here { path } else { format!("{}:{path}", names.0) };
+                        absent(&name, &from, &names.1, crate::control::short(&id), caller.is_some())
+                    }
+                });
+            }
             let (file, manifest) = match online {
                 true => {
                     let known: Vec<String> = serde_json::from_value(found["tips"].clone()).unwrap_or_default();
-                    let whole = found["project"].is_null();
-                    let step = Step::Pack { tab: id.clone(), known, whole, unlike: None, limit: None, halts: true };
+                    let step = Step::Pack { tab: id.clone(), known, unlike: None, limit: None, halts: true };
                     let packed = at(source, step, cx).await?;
                     let manifest: Manifest =
                         serde_json::from_value(packed["manifest"].clone()).map_err(|error| error.to_string())?;
@@ -572,11 +647,7 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                 }
             };
             let package = carry(target, file, cx).await?;
-            let settled = match found["project"].is_null() {
-                true => at(target, Step::Settle { package: package.clone() }, cx).await?,
-                false => found["project"].clone(),
-            };
-            let project = settled.as_str().unwrap_or_default().to_string();
+            let project = text(&found, "project");
             let title = manifest.title.clone();
             let fresh = uuid::Uuid::new_v4().to_string();
             let prompt = format!(
@@ -592,7 +663,7 @@ pub fn hand_over(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<
                 }),
                 title: Some(title.clone()),
                 prompt: Some(prompt),
-                worktree: manifest.work.is_some(),
+                worktree: true,
                 model: manifest.model.clone(),
                 effort: manifest.effort.clone(),
                 idea: idea.as_ref().map(|(_, idea)| idea.clone()),

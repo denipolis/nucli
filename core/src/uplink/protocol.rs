@@ -14,6 +14,7 @@ pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
 pub const NETWORK_PROTOCOL: u32 = 10;
 pub const SAME_PROTOCOL: u32 = 9;
+pub const ABSENT: &str = "Nucli does not bring a project to another computer by itself.";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
@@ -334,6 +335,8 @@ pub struct RemoteProject {
     pub computer: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -347,6 +350,8 @@ pub struct RemoteWorkspace {
     pub nucleus: Option<RemoteNucleus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<RemoteLauncher>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shelved: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -447,6 +452,8 @@ pub struct Catalog {
     pub notices: Option<Vec<RemoteNotice>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<UsageRow>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 trait Listed: Clone + PartialEq {
@@ -506,6 +513,16 @@ fn restore<T: Listed>(list: &mut [T], known: &[T]) {
 }
 
 impl Catalog {
+    pub fn offers(&self, project: &str) -> bool {
+        self.projects.iter().any(|known| known.path == project && known.computer.is_none() && !known.name.is_empty())
+    }
+
+    pub fn shelf_of(&self, project: &str) -> Option<&str> {
+        let holds = |workspace: &&RemoteWorkspace| workspace.shelved.iter().any(|path| path == project);
+        let shelf = self.workspaces.iter().find(holds).filter(|_| !self.offers(project));
+        shelf.map(|workspace| workspace.name.as_str())
+    }
+
     pub fn since(&self, sent: &Catalog) -> Catalog {
         let mut short = self.clone();
         short.each_nucleus(sent, |nucleus, sent| {
@@ -817,6 +834,8 @@ pub enum Step {
         folder: bool,
         path: String,
         base: String,
+        #[serde(default)]
+        open: bool,
     },
     Task {
         tab: String,
@@ -828,13 +847,9 @@ pub enum Step {
     Pack {
         tab: String,
         known: Vec<String>,
-        whole: bool,
         unlike: Option<String>,
         limit: Option<u64>,
         halts: bool,
-    },
-    Settle {
-        package: String,
     },
     #[serde(other)]
     Unknown,
@@ -1119,6 +1134,8 @@ pub enum TabAction {
     MoveOut,
     HandOver {
         computer: String,
+        #[serde(default)]
+        ask: bool,
     },
     Mute {
         muted: bool,
@@ -1136,10 +1153,6 @@ pub enum TabAction {
 pub enum Response {
     History {
         conversations: Vec<RemoteConversation>,
-    },
-    Folders {
-        path: String,
-        folders: Vec<String>,
     },
     Files {
         entries: Vec<RemoteEntry>,

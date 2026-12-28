@@ -91,6 +91,10 @@ fn accepted(workspace: String, key: Key, request: Request, cx: &mut App) -> Task
     })
 }
 
+pub fn open_there(window: String, key: Key, workspace: String, cx: &mut App) -> Task<bool> {
+    accepted(window, key, Request::OpenWorkspace { workspace }, cx)
+}
+
 pub fn nucleus_action(workspace: &str, action: NucleusAction, cx: &mut App) {
     nucleus_accepted(workspace, action, cx).detach();
 }
@@ -116,11 +120,11 @@ pub fn tab_action(workspace: &str, id: &str, action: TabAction, cx: &mut App) {
     }
 }
 
-pub fn hand_over(workspace: &str, id: &str, computer: String, cx: &mut App) -> Task<Result<String, String>> {
+pub fn hand_over(workspace: &str, id: &str, computer: String, ask: bool, cx: &mut App) -> Task<Result<String, String>> {
     let Some((key, uplink)) = tab_key(workspace, id, cx).zip(super::uplink(cx)) else {
         return Task::ready(Err("This tab is gone.".into()));
     };
-    let request = Request::Tab { tab: tab_of(id), action: TabAction::HandOver { computer } };
+    let request = Request::Tab { tab: tab_of(id), action: TabAction::HandOver { computer, ask } };
     let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
     cx.background_executor().spawn(async move {
         match answered.await {
@@ -201,24 +205,33 @@ fn open(view: &WorkspaceView, project: &Path, launcher: &str, panel: bool, cx: &
             store.changed(cx);
         }
     });
-    let known = catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
-    let ready = match known {
-        true => Task::ready(true),
-        false => accepted(workspace.clone(), key, Request::AddProject { path: raw.clone(), workspace: None }, cx),
-    };
-    cx.spawn(async move |_, cx| {
-        if ready.await {
-            cx.update(|cx| {
-                let name = there(&workspace, &key, &raw, cx);
-                if let Some(uplink) = super::uplink(cx) {
-                    uplink.update(cx, |uplink, cx| {
-                        uplink.request_open(key, &raw, &launcher, &name, panel, &workspace, cx)
-                    });
+    let shelf = catalog(&key, cx).and_then(|catalog| catalog.shelf_of(&raw).map(String::from));
+    if let Some(shelf) = shelf {
+        return reopen(&workspace, key, shelf, cx);
+    }
+    let name = there(&workspace, &key, &raw, cx);
+    if let Some(uplink) = super::uplink(cx) {
+        uplink.update(cx, |uplink, cx| uplink.request_open(key, &raw, &launcher, &name, panel, &workspace, cx));
+    }
+}
+
+fn reopen(workspace: &str, key: Key, shelf: String, cx: &mut App) {
+    let Some(handle) = store::store(cx).read(cx).windows.get(workspace).copied() else { return };
+    let device = super::uplink(cx).map(|uplink| uplink.read(cx).device_name(&key)).unwrap_or_default();
+    let workspace = workspace.to_string();
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            let title = format!("This project is in the workspace {shelf}, which is closed on {device}");
+            let detail = "Open the workspace there, with all of its projects? Here you keep only this one.";
+            let answer = window.prompt(PromptLevel::Info, &title, Some(detail), &["Open Workspace", "Cancel"], cx);
+            cx.spawn(async move |_, cx| {
+                if answer.await == Ok(0) {
+                    cx.update(|cx| open_there(workspace, key, shelf, cx)).await;
                 }
-            });
-        }
-    })
-    .detach();
+            })
+            .detach();
+        });
+    });
 }
 
 pub fn launch(
@@ -550,30 +563,10 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
     items
 }
 
-fn separator(path: &str) -> char {
-    if path.contains('\\') && !path.contains('/') { '\\' } else { '/' }
-}
-
-pub fn browse(view: &mut WorkspaceView, path: String, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if let Some(key) = host(&view.workspace, cx) {
-        browse_on(view, key, path, window, cx);
-    }
-}
-
 pub fn add_here(view: &mut WorkspaceView, key: Key, raw: String, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
     let hosted = host(&workspace, cx).zip(view.state(cx).map(|state| state.name.clone()));
-    let own = super::uplink(cx).is_some_and(|uplink| *uplink.read(cx).identity() == key);
-    let known =
-        own || catalog(&key, cx).is_some_and(|catalog| catalog.projects.iter().any(|project| project.path == raw));
-    let ready = match known {
-        true => Task::ready(true),
-        false => accepted(workspace.clone(), key, Request::AddProject { path: raw.clone(), workspace: None }, cx),
-    };
     cx.spawn(async move |view, cx| {
-        if !ready.await {
-            return;
-        }
         let mut path = super::place::path(&key, &raw);
         if let Some((host, name)) = hosted {
             let request = Request::AddProject { path: path.to_string_lossy().into_owned(), workspace: Some(name) };
@@ -592,74 +585,6 @@ pub fn add_here(view: &mut WorkspaceView, key: Key, raw: String, cx: &mut Contex
             store::store(cx).update(cx, |store, cx| {
                 store.select(&view.workspace, Some(crate::persist::Selected::Project(path)), cx)
             })
-        });
-    })
-    .detach();
-}
-
-pub fn browse_on(
-    view: &mut WorkspaceView,
-    key: Key,
-    path: String,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) {
-    let Some(uplink) = super::uplink(cx) else { return };
-    let elsewhere = host(&view.workspace, cx) != Some(key);
-    let control = catalog(&key, cx).is_some_and(|catalog| catalog.control);
-    let name = view.state(cx).map(|state| state.name.clone()).unwrap_or_default();
-    let device = uplink.read(cx).device_name(&key);
-    let asked = uplink.update(cx, |uplink, _| uplink.ask(key, Request::Folders { path }));
-    cx.spawn_in(window, async move |this, cx| {
-        let answer = asked.await;
-        let _ = this.update_in(cx, |view, window, cx| {
-            let (path, folders) = match answer {
-                Ok(Response::Folders { path, folders }) => (path, folders),
-                Ok(Response::Failed { reason }) => {
-                    return actions::alert(&view.workspace.clone(), "The folder did not open", reason, cx);
-                }
-                _ => return,
-            };
-            let slash = separator(&path);
-            let trimmed = path.trim_end_matches(slash).to_string();
-            let mut items = Vec::new();
-            if control {
-                let (target, workspace) = (path.clone(), name.clone());
-                let folder = trimmed.rsplit(slash).next().unwrap_or(&trimmed).to_string();
-                items.push(
-                    palette::Item::new(format!("open {folder}"), move |view, _, cx| {
-                        if elsewhere {
-                            return add_here(view, key, target.clone(), cx);
-                        }
-                        let workspace_id = view.workspace.clone();
-                        let request = Request::AddProject { path: target.clone(), workspace: Some(workspace.clone()) };
-                        send(workspace_id, key, request, cx);
-                    })
-                    .glyph(icons::ADD, None),
-                );
-            }
-            if let Some((parent, _)) = trimmed.rsplit_once(slash) {
-                let parent = if parent.is_empty() || parent.ends_with(':') {
-                    format!("{parent}{slash}")
-                } else {
-                    parent.to_string()
-                };
-                items.push(
-                    palette::Item::new("..", move |view, window, cx| browse_on(view, key, parent.clone(), window, cx))
-                        .glyph(icons::CHEVRON_UP, None),
-                );
-            }
-            for folder in folders {
-                let target = format!("{trimmed}{slash}{folder}");
-                items.push(
-                    palette::Item::new(folder, move |view, window, cx| {
-                        browse_on(view, key, target.clone(), window, cx)
-                    })
-                    .glyph(icons::FOLDER, None),
-                );
-            }
-            let palette = cx.new(|cx| Palette::new("folders", &format!("{device}: {path}"), items, 0, cx));
-            view.show_palette(palette, window, cx);
         });
     })
     .detach();

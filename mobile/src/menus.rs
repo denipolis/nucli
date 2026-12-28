@@ -1,12 +1,13 @@
+use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{App, Context};
+use gpui::{App, Context, Window};
 use nucli_core::icons;
 use nucli_core::session::Kind;
 use nucli_core::uplink::devices::{self, Device};
 use nucli_core::uplink::place;
 use nucli_core::uplink::protocol::{
-    Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteProject, RemoteTab, Request, Reset, Response,
+    ABSENT, Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteProject, RemoteTab, Request, Reset, Response,
     TabAction,
 };
 use nucli_core::uplink::wire::Key;
@@ -229,12 +230,6 @@ impl Home {
         let folder = if is_folder { path.to_string() } else { parent(path) };
         let mut items = self.create_items(key, project, &folder);
         if is_folder {
-            let absolute = full(project, path);
-            items.push(action("Open as project", move |home, _, cx| {
-                home.send(key, Request::AddProject { path: absolute.clone(), workspace: None }, cx)
-            }));
-        }
-        if is_folder {
             items.push(self.upload_item(key, project, path));
         } else {
             let (root, file) = (project.to_string(), path.to_string());
@@ -443,6 +438,32 @@ impl Home {
         Sheet::Menu { title: format!("On {current}"), items }
     }
 
+    fn hand_over(&mut self, key: Key, tab: String, computer: String, cx: &mut Context<Self>) {
+        let passed =
+            |ask| Request::Tab { tab: tab.clone(), action: TabAction::HandOver { computer: computer.clone(), ask } };
+        let (move_it, ask) = (passed(false), passed(true));
+        let answered = self.link.update(cx, |link, cx| link.ask(key, move_it, cx));
+        cx.spawn(async move |this, cx| {
+            let response = answered.await.unwrap_or(Response::Failed { reason: "No answer.".into() });
+            let _ = this.update(cx, |home, cx| {
+                match response {
+                    Response::Failed { reason } if reason.contains(ABSENT) => {
+                        let run = Rc::new(move |home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
+                            home.send_then(key, ask.clone(), |home, _| home.say("The agent has the message"), cx)
+                        });
+                        let title = "The task did not move".into();
+                        let button = "Ask the agent".into();
+                        home.show(Sheet::Confirm { title, detail: reason, button, safe: true, run }, cx);
+                    }
+                    Response::Failed { reason } => home.say(reason),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn hand_over_menu(&self, key: Key, tab: &str, owner: Option<&str>, cx: &App) -> Sheet {
         let link = self.link.read(cx);
         let here = |device: &&Device| match owner {
@@ -453,9 +474,7 @@ impl Home {
         let items: Vec<Item> = others
             .map(|device| {
                 let (tab, computer) = (tab.to_string(), devices::slug(&device.name));
-                action(device.name.clone(), move |home, _, cx| {
-                    home.tab_act(key, &tab, TabAction::HandOver { computer: computer.clone() }, cx)
-                })
+                action(device.name.clone(), move |home, _, cx| home.hand_over(key, tab.clone(), computer.clone(), cx))
             })
             .collect();
         let title = if items.is_empty() { "No other computer in the network" } else { "The task goes on at" };

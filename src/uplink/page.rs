@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -11,7 +12,7 @@ use super::devices::{Access, Device};
 use super::network::Role;
 use super::roster::DOUBT;
 use super::wire::{self, Key};
-use super::{Uplink, invite};
+use super::{Uplink, invite, sharing};
 use crate::icons;
 use crate::menu;
 use crate::settings;
@@ -421,24 +422,20 @@ fn fingerprint(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
     sheet.push(row, cx);
 }
 
-pub fn private_folders(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<WorkspaceView>) {
-    let theme = sheet.theme.clone();
-    let workspaces: Vec<(String, String, bool)> = {
-        let store = crate::store::store(cx).read(cx);
-        let own = store.workspaces.iter();
-        own.map(|state| (state.id.clone(), state.name.clone(), super::workspace_shared(state, cx))).collect()
-    };
-    if !sheet.searching {
-        fingerprint(sheet, cx);
-    }
-    sheet.heading("Workspaces that other devices see", Vec::new());
-    for (id, name, on) in workspaces {
-        let set: Toggle = Rc::new(move |on, cx| crate::actions::set_workspace_shared(&id, on, cx));
-        let (click, keys) = (set.clone(), set);
-        let row = SharedString::from(format!("shown-{name}"));
-        let control =
-            switch(format!("{row}-switch"), on, !on, sheet.grid, &theme).on_click(move |_, _, cx| click(!on, cx));
-        let row = Row::new(row, name, control).act(act(move |press, _, _, cx| {
+fn share_row(
+    sheet: &mut Sheet,
+    id: String,
+    name: String,
+    (glyph, color): (&'static str, gpui::Hsla),
+    on: bool,
+    set: Toggle,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let (click, keys) = (set.clone(), set);
+    let control = switch(format!("{id}-switch"), on, !on, sheet.grid, &sheet.theme.clone())
+        .on_click(move |_, _, cx| click(!on, cx));
+    let row = Row::new(SharedString::from(id), name, control).glyph(glyph, color).inset(glyph == icons::FOLDER).act(
+        act(move |press, _, _, cx| {
             keys(
                 match press {
                     Press::Less => false,
@@ -447,50 +444,54 @@ pub fn private_folders(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Co
                 },
                 cx,
             )
-        }));
-        sheet.push(row, cx);
-    }
-    let folders = settings::get(cx).uplink.private_folders.clone();
-    let save = move |folders: Vec<String>, cx: &mut App| {
-        settings::set(None, &setting.path(), Value::from(folders), cx);
+        }),
+    );
+    sheet.push(row, cx);
+}
+
+type Shown = (String, String, Option<bool>, Vec<(PathBuf, String, Option<gpui::Hsla>, bool)>);
+
+fn shown(sheet: &mut Sheet, cx: &mut Context<WorkspaceView>) {
+    let theme = sheet.theme.clone();
+    let default = settings::get(cx).uplink.share;
+    let workspaces: Vec<Shown> = {
+        let store = crate::store::store(cx).read(cx);
+        let project = |state: &crate::store::Workspace, project: &crate::store::Project| {
+            let color = project.color.map(|color| color.color(theme.dark));
+            let on = sharing::shares([state.uplink, project.uplink], default);
+            (project.path.clone(), project.display_name(), color, on)
+        };
+        let own = store.workspaces.iter();
+        own.map(|state| {
+            let projects = state.projects.iter().map(|item| project(state, item)).collect();
+            (state.id.clone(), state.name.clone(), state.uplink, projects)
+        })
+        .collect()
     };
-    let add = icon("private-add", icons::ADD, "Add a folder", &theme).on_click(cx.listener(move |_, _, window, cx| {
-        crate::actions::pick_folder(window, cx, move |path, _, _, cx| {
-            settings::refresh(cx);
-            let mut folders = settings::get(cx).uplink.private_folders.clone();
-            let folder = crate::paths::display(&path);
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-            save(folders, cx);
-        });
-    }));
-    sheet.heading(setting.name, vec![add.into_any_element()]);
+    sheet.heading("What your other devices see", Vec::new());
     sheet.text(
-        "Other devices do not see the projects in these folders and cannot open one there. This hides them, it does not protect them: a device that controls this computer still reads the files, for example in a terminal.",
+        "They open only what is open here: a workspace with its projects, or one project of it. What is off does not show up there, but this hides it and does not protect it: a device that controls this computer still reads the files, for example in a terminal.",
         theme.muted,
     );
-    for (index, folder) in folders.iter().enumerate() {
-        let rest: Vec<String> = folders.iter().filter(|other| *other != folder).cloned().collect();
-        let (click, keys) = (rest.clone(), rest);
-        let id = format!("private-{index}");
-        let remove = icon(format!("{id}-remove"), icons::CLOSE, "Take it off the list", &theme)
-            .on_click(move |_, _, cx| save(click.clone(), cx));
-        let mut row = Row::new(id, folder.clone(), remove).act(act(move |press, _, _, cx| {
-            if press == Press::Less {
-                save(keys.clone(), cx);
-            }
-        }));
-        if !crate::paths::expand(folder).is_dir() {
-            row = row.warn("Not found", theme.orange);
+    for (id, name, mark, projects) in workspaces {
+        let (workspace, on) = (id.clone(), sharing::shares([mark], default));
+        let set: Toggle = Rc::new(move |on, cx| crate::actions::set_workspace_shared(&workspace, on, cx));
+        share_row(sheet, format!("shown-{id}"), name, (icons::WINDOW, theme.muted), on, set, cx);
+        for (path, name, color, on) in projects.into_iter().filter(|_| mark != Some(false)) {
+            let (row, workspace) = (format!("shown-{id}-{}", path.display()), id.clone());
+            let set: Toggle = Rc::new(move |on, cx| crate::actions::set_project_shared(&workspace, &path, on, cx));
+            share_row(sheet, row, name, (icons::FOLDER, color.unwrap_or(theme.accent)), on, set, cx);
         }
-        sheet.push(row, cx);
     }
 }
 
 pub fn networks(sheet: &mut Sheet, setting: &'static Setting, cx: &mut Context<WorkspaceView>) {
     let theme = sheet.theme.clone();
     let Some(entity) = super::uplink(cx) else { return };
+    if !sheet.searching {
+        fingerprint(sheet, cx);
+    }
+    shown(sheet, cx);
     let uplink = entity.read(cx);
     let excluded = settings::get(cx).uplink.excluded_networks.clone();
     let networks = uplink.port().map(invite::networks).unwrap_or_default();

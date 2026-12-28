@@ -301,7 +301,14 @@ pub fn open_workspace(key: Key, name: String, cx: &mut App) {
             }
             return;
         }
+        let catalog = uplink.read(cx).links.get(&key).and_then(|link| link.catalog.as_ref());
+        let closed = catalog.is_some_and(|catalog| {
+            catalog.control && catalog.workspaces.iter().any(|state| state.name == name && !state.open)
+        });
         let id = uplink.update(cx, |uplink, cx| uplink.open_remote(key, &name, cx));
         crate::window::open(&id, cx);
+        if closed {
+            super::remote_actions::open_there(id, key, name, cx).detach();
+        }
     });
 }

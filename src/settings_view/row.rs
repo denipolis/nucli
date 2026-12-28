@@ -159,6 +159,7 @@ pub struct Row {
     id: SharedString,
     name: SharedString,
     glyph: Option<(&'static str, Hsla)>,
+    inset: bool,
     note: SharedString,
     note_color: Option<Hsla>,
     help: SharedString,
@@ -181,6 +182,7 @@ impl Row {
             id: id.into(),
             name: name.into(),
             glyph: None,
+            inset: false,
             note: SharedString::default(),
             note_color: None,
             help: SharedString::default(),
@@ -198,6 +200,11 @@ impl Row {
 
     pub fn glyph(mut self, glyph: &'static str, color: Hsla) -> Row {
         self.glyph = Some((glyph, color));
+        self
+    }
+
+    pub fn inset(mut self, inset: bool) -> Row {
+        self.inset = inset;
         self
     }
 
@@ -303,7 +310,7 @@ impl Row {
                     .flex_none()
                     .gap(px(8.0))
                     .w(px(grid.name))
-                    .pl(px(12.0))
+                    .pl(px(12.0) + if self.inset { px(grid.char * 2.0) } else { px(0.0) })
                     .pr(px(8.0))
                     .when_some(self.glyph, |this, (glyph, color)| {
                         this.child(div().flex_none().w(px(grid.char * 2.0)).text_color(color).child(glyph))

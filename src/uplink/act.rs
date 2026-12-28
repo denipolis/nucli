@@ -287,10 +287,13 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
                 actions::move_tab(view, &tab, Path::new(""), None, window, cx)
             });
         }
-        TabAction::HandOver { computer } => {
+        TabAction::HandOver { computer, ask } => {
             let outbox = outbox.clone();
             cx.spawn(async move |cx| {
-                let done = cx.update(|cx| crate::handover::by_user(&tab, &computer, cx));
+                let done = cx.update(|cx| match ask {
+                    true => crate::handover::ask_agent(&tab, &computer, cx),
+                    false => crate::handover::by_user(&tab, &computer, cx),
+                });
                 reply(&outbox, id, done.await.map(drop))
             })
             .detach();

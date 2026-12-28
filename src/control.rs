@@ -26,8 +26,8 @@ mod computers;
 mod ideas;
 
 pub use computers::{
-    Aim, Guest, OFF, aim, answer as guest, brief as computers_brief, from_guest, holder_of, link, locate,
-    reads as guest_reads, run_here, slug,
+    Aim, Guest, OFF, aim, answer as guest, brief as computers_brief, from_guest, holder_of, home, homeward, link,
+    locate, reads as guest_reads, run_here, slug,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -255,7 +255,7 @@ fn handle(request: Request, cx: &mut App) -> Answer {
             _ => Err("Idea chat can only use scoped idea commands.".into()),
         });
     }
-    if let Some(answer) = caller.and_then(|tab| computers::homeward(tab, &command, &args, cx)) {
+    if let Some(answer) = caller.and_then(|tab| homeward(tab, &command, &args, cx)) {
         return answer;
     }
     seen(caller, &command, &args, cx);
@@ -318,6 +318,11 @@ fn help(caller: Option<&str>, args: &[String], cx: &App) -> Result<String, Strin
 fn nucleus_settings(caller: Option<&str>, cx: &App) -> Option<NucleusSettings> {
     let workspace = store::store(cx).read(cx).nucleus_of(caller?)?.id.clone();
     Some(settings::of(cx, &workspace).nucleus.clone())
+}
+
+pub fn may_open(caller: Option<&str>, cx: &App) -> Result<(), String> {
+    let off = nucleus_settings(caller, cx).and_then(|nucleus| switched_off("open", &nucleus));
+    off.map_or(Ok(()), |reason| Err(reason.into()))
 }
 
 fn switched_off(command: &str, nucleus: &NucleusSettings) -> Option<&'static str> {
@@ -998,7 +1003,7 @@ pub fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) 
         .map(|place| place.workspace)
         .or_else(scope)
         .or_else(|| match computers::is_guest(caller) {
-            true => crate::uplink::landing(Path::new(""), None, cx),
+            true => crate::uplink::landing(cx),
             false => store.read(cx).last_workspace.clone().filter(|id| store.read(cx).windows.contains_key(id)),
         })
         .or_else(|| places.first().filter(|_| !computers::is_guest(caller)).map(|place| place.workspace.clone()))

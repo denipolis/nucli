@@ -128,6 +128,9 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                             send(protocol::chunk(id, &vec![*from as u8; *count as usize]));
                             Response::Done
                         }
+                        Request::Step { step: Step::Task { .. } } => Response::Answer {
+                            value: json!({ "manifest": { "name": "beds" }, "root": "a".repeat(40), "project": "/work/beds" }),
+                        },
                         Request::Step { step: Step::Look { .. } } => Response::Answer {
                             value: json!({ "path": "/there/a", "name": ".profile", "folder": false }),
                         },
@@ -938,13 +941,24 @@ fn an_agent_led_from_another_computer_reports_there_and_not_here(cx: &mut TestAp
     let computer = wire::encode_key(&pair.key);
     let agent = pair.nucleus.update(cx, |session, _| {
         session.guest = Some(crate::posts::End { computer: computer.clone(), id: "garden".into() });
+        session.nucleus = false;
         session.id.clone()
     });
     let link = pair.uplink.update(cx, |uplink, _| uplink.links.remove(&pair.key).unwrap());
-    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.report(&agent, "Claude finished", cx)));
-    cx.run_until_parked();
     let kept = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).posts.len());
-    assert_eq!(kept(cx), 1);
+    cx.update(|cx| {
+        for (on, count) in [(false, 0), (true, 1)] {
+            store::store(cx).update(cx, |store, cx| {
+                store.remotes.iter_mut().chain(&mut store.workspaces).for_each(|state| state.nucleus.tab = None);
+                store.workspaces[0].scratch.tabs = vec![agent.clone()];
+                store.workspaces[0].scratch.uplink = Some(on);
+                store.report(&agent, "Claude finished", cx)
+            });
+            let asks = crate::control::homeward(&agent, "idea", &["list".into()], cx).unwrap()().unwrap_err();
+            assert_eq!(asks.contains("does not share this project"), !on, "{asks}");
+            assert_eq!(store::store(cx).read(cx).posts.len(), count);
+        }
+    });
     assert!(pair.told(cx).is_empty() && pair.heard.try_recv().is_err());
     pair.uplink.update(cx, |uplink, cx| {
         uplink.links.insert(pair.key, link);
@@ -1001,71 +1015,87 @@ fn a_guest_reaches_what_is_shared_and_only_works_where_it_may(cx: &mut TestAppCo
     });
 }
 
+fn ask(pair: &mut Pair, request: serde_json::Value, cx: &mut TestAppContext) -> Response {
+    let request: Request = serde_json::from_value(request).unwrap();
+    pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+    wait("answer", || {
+        pair.pump(cx);
+        match pair.heard.try_recv() {
+            Ok(Heard::Answered(response)) => Some(response),
+            _ => None,
+        }
+    })
+}
+
+fn refused(response: Response) -> bool {
+    matches!(response, Response::Failed { .. })
+}
+
+fn offered(pair: &Pair, cx: &mut TestAppContext) -> Catalog {
+    pair.uplink.update(cx, |uplink, cx| super::catalog(&uplink.device(&pair.key).unwrap().clone(), &[], cx))
+}
+
+fn knows(pair: &Pair, cx: &mut TestAppContext) {
+    pair.uplink.update(cx, |uplink, _| {
+        uplink.roster.devices = vec![Device {
+            key: wire::encode_key(&pair.key),
+            name: "Shed".into(),
+            access: super::Access::Control,
+            ..Default::default()
+        }];
+    });
+}
+
 #[gpui::test]
-fn a_private_folder_and_a_workspace_that_is_off_are_not_offered_to_others(cx: &mut TestAppContext) {
+fn only_open_and_shared_projects_open_on_another_computer(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
     let base = pair.folder.clone();
     let text = |path: &str| base.join(path).to_string_lossy().into_owned();
-    ["work/shop", "garden/beds", "garden/shed"]
-        .iter()
-        .for_each(|path| std::fs::create_dir_all(base.join(path)).unwrap());
-    let project = |path: &str| store::Project::new(base.join(path));
-    let marked = |path: &str| store::Project { uplink: Some(true), ..project(path) };
-    let office = cx.update(|cx| {
-        store::store(cx).update(cx, |store, _| {
-            store.workspaces[0].projects = vec![project("garden/beds"), marked("work/shop")];
-            let mut office = store::Workspace::new("Office");
-            (office.uplink, office.projects) = (Some(false), vec![marked("garden/shed")]);
-            store.workspaces.push(office);
-            store.last_workspace = Some(store.workspaces[1].id.clone());
-            store.workspaces[1].id.clone()
-        })
-    });
-    pair.uplink.update(cx, |uplink, _| {
-        uplink.roster.devices.push(Device { key: wire::encode_key(&pair.key), ..Default::default() });
-    });
-    cx.update_global(|settings: &mut Settings, _| settings.uplink.private_folders = vec![text("work")]);
-    let seen = |pair: &Pair, cx: &mut TestAppContext| {
-        pair.uplink.update(cx, |uplink, cx| {
-            let device = uplink.device(&pair.key).unwrap().clone();
-            let seen = super::catalog(&device, &[], cx);
-            let names = seen.workspaces.iter().map(|state| state.name.clone());
-            let paths = seen.projects.iter().filter(|project| !project.name.is_empty()).map(|item| item.path.clone());
-            (names.collect::<Vec<_>>(), paths.collect::<Vec<_>>())
-        })
-    };
-    assert_eq!(seen(&pair, cx), (vec!["Personal".to_string()], vec![text("garden/beds")]));
-
-    let mut ask = |request: serde_json::Value, cx: &mut TestAppContext| {
-        let request: Request = serde_json::from_value(request).unwrap();
-        pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
-        wait("answer", || {
-            pair.pump(cx);
-            match pair.heard.try_recv() {
-                Ok(Heard::Answered(response)) => Some(response),
-                _ => None,
-            }
-        })
-    };
-    let refused = |response: Response| matches!(response, Response::Failed { .. });
-    for path in ["work", "work/shop", "work/later"] {
-        assert!(refused(ask(json!({ "kind": "folders", "path": text(path) }), cx)), "{path}");
-        assert!(refused(ask(json!({ "kind": "add_project", "path": text(path) }), cx)), "{path}");
-        assert!(refused(ask(json!({ "kind": "files", "project": text(path), "folder": "" }), cx)), "{path}");
-        assert!(refused(ask(json!({ "kind": "run", "project": text(path), "command": "ls" }), cx)), "{path}");
+    for path in ["beds", "shed", "gate", "pond", "later"] {
+        std::fs::create_dir_all(base.join(path)).unwrap();
     }
-    let Response::Folders { folders, .. } = ask(json!({ "kind": "folders", "path": text("") }), cx) else { panic!() };
-    assert_eq!(folders, ["garden"]);
-    assert!(refused(ask(json!({ "kind": "open_workspace", "workspace": "Office" }), cx)));
-    assert!(refused(ask(json!({ "kind": "add_project", "path": text("garden/shed") }), cx)));
-    let added = ask(json!({ "kind": "add_project", "path": text("garden"), "workspace": "Office" }), cx);
-    assert!(matches!(added, Response::Answer { .. }), "{added:?}");
+    let project = |path: &str, uplink| store::Project { uplink, ..store::Project::new(base.join(path)) };
+    let places = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.workspaces.iter().map(|state| (state.closed, state.projects.len())).collect::<Vec<_>>()
+        })
+    };
     cx.update(|cx| {
-        let store = store::store(cx).read(cx);
-        let projects = |id: &str| store.workspace(id).unwrap().projects.len();
-        assert_eq!((projects(&home), projects(&office)), (3, 1));
-        let words = ["new", "claude", "-p", "shop", "hello"].map(String::from);
+        store::store(cx).update(cx, |store, _| {
+            store.workspaces.truncate(1);
+            store.workspaces[0].projects = vec![project("beds", None), project("shed", Some(false))];
+            let (mut office, mut pool) = (store::Workspace::new("Office"), store::Workspace::new("Pool"));
+            (office.uplink, office.projects) = (Some(false), vec![project("gate", Some(true))]);
+            (pool.closed, pool.projects) = (true, vec![project("pond", None)]);
+            store.workspaces.extend([office, pool]);
+        })
+    });
+    knows(&pair, cx);
+    let seen = offered(&pair, cx);
+    let paths: Vec<_> = seen.projects.iter().filter(|item| !item.name.is_empty()).map(|item| &item.path).collect();
+    let names: Vec<_> = seen.workspaces.iter().map(|state| state.name.as_str()).collect();
+    assert_eq!((paths, names), (vec![&text("beds")], vec!["Personal", "Pool"]));
+    assert!(seen.whole && seen.offers(&text("beds")) && !seen.offers(&text("pond")));
+    assert_eq!((seen.shelf_of(&text("pond")), seen.shelf_of(&text("shed"))), (Some("Pool"), None));
+
+    let before = places(cx);
+    for path in ["shed", "gate", "pond", "later", "beds/deep", "nothing"] {
+        assert!(refused(ask(&mut pair, json!({ "kind": "add_project", "path": text(path) }), cx)), "{path}");
+        assert!(refused(ask(&mut pair, json!({ "kind": "files", "project": text(path), "folder": "" }), cx)), "{path}");
+        let run = json!({ "kind": "run", "project": text(path), "command": "ls" });
+        assert!(refused(ask(&mut pair, run, cx)), "{path}");
+    }
+    for path in ["", &text(""), &text("beds")] {
+        assert!(refused(ask(&mut pair, json!({ "kind": "folders", "path": path }), cx)), "{path}");
+    }
+    assert!(refused(ask(&mut pair, json!({ "kind": "open_workspace", "workspace": "Office" }), cx)));
+    let added = ask(&mut pair, json!({ "kind": "add_project", "path": text("beds"), "workspace": "Office" }), cx);
+    assert!(matches!(added, Response::Answer { .. }), "{added:?}");
+    assert_eq!(places(cx), before);
+    cx.update(|cx| {
+        let words = ["new", "claude", "-p", "shed", "hello"].map(String::from);
         let guest = crate::control::Guest {
             home: crate::posts::End { computer: wire::encode_key(&pair.key), id: "garden".into() },
             led: true,
@@ -1074,7 +1104,184 @@ fn a_private_folder_and_a_workspace_that_is_off_are_not_offered_to_others(cx: &m
         assert_eq!(crate::control::target_project(Some("guest:KEY//garden"), None, cx).unwrap().0, home);
         cx.set_global(SettingsError { unreadable: Some("broken".into()), faults: Vec::new() });
     });
-    assert_eq!(seen(&pair, cx), (Vec::new(), Vec::new()));
+    assert_eq!(offered(&pair, cx), Catalog { control: true, ..offered(&pair, cx) });
+    let seen = offered(&pair, cx);
+    assert!(!seen.whole && seen.projects.is_empty() && seen.workspaces.is_empty());
+}
+
+#[gpui::test]
+fn a_project_that_is_off_stays_off_when_it_comes_back(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let path = pair.folder.join("shed");
+    std::fs::create_dir_all(&path).unwrap();
+    let open = |cx: &mut gpui::App| store::store(cx).update(cx, |store, cx| store.add_project(&home, path.clone(), cx));
+    cx.update(|cx| {
+        open(cx);
+        assert!(super::project_shared(&path, cx));
+        crate::actions::set_project_shared(&home, &path, false, cx);
+        for _ in 0..2 {
+            crate::actions::remove_project(&home, &path, cx);
+            assert!(super::sharing::withheld(&path, cx));
+            open(cx);
+            assert!(!super::project_shared(&path, cx) && super::sharing::withheld(&path, cx));
+        }
+        crate::actions::set_project_shared(&home, &path, true, cx);
+        crate::actions::remove_project(&home, &path, cx);
+        assert!(!super::sharing::withheld(&path, cx));
+    });
+}
+
+#[gpui::test]
+fn the_work_on_a_project_that_is_off_stays_here(cx: &mut TestAppContext) {
+    use crate::ideas::{Idea, PLAN};
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let (beds, shed) = (pair.folder.join("beds"), pair.folder.join("shed"));
+    let idea = |id: &str, parent: Option<&str>, project: Option<&PathBuf>| Idea {
+        id: id.into(),
+        title: id.into(),
+        parent: parent.map(String::from),
+        project: project.cloned(),
+        note: Some(format!("{id}-card")),
+        ..Default::default()
+    };
+    let note = |name: &str, changes: Option<&PathBuf>| crate::persist::Note {
+        name: name.into(),
+        changes: changes.cloned(),
+        ..Default::default()
+    };
+    let review = |id, project: &PathBuf| crate::review::Review {
+        id,
+        workspace: home.clone(),
+        project: project.clone(),
+        requester: None,
+        note: String::new(),
+        checks: Vec::new(),
+        options: Vec::new(),
+        wanted: Vec::new(),
+        files: None,
+    };
+    let notice = |idea: &str| protocol::RemoteNotice {
+        id: format!("idea:{idea}"),
+        idea: Some(idea.into()),
+        event: Some(nucli_core::notice::Event::Review),
+        ..Default::default()
+    };
+    knows(&pair, cx);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let off = store::Project { uplink: Some(false), ..store::Project::new(shed.clone()) };
+            store.workspaces.truncate(1);
+            store.workspaces[0].projects = vec![store::Project::new(beds.clone()), off];
+            store.workspaces[0].nucleus.ideas = vec![
+                idea(PLAN, None, None),
+                idea("rake", Some(PLAN), Some(&beds)),
+                idea("paint", Some(PLAN), Some(&shed)),
+                idea("sweep", Some("paint"), Some(&beds)),
+            ];
+            let notes = [("rake-card", None), ("paint-card", None), ("diff", Some(&shed)), ("list", None)];
+            store.workspaces[0].nucleus.notes = notes.map(|(name, changes)| note(name, changes)).into();
+            store.reviews = vec![review(1, &beds), review(2, &shed)];
+            let name = store.workspaces[0].name.clone();
+            let now = Instant::now();
+            store.notices.recent = ["rake", "paint"].map(|idea| (now, name.clone(), notice(idea))).into();
+        })
+    });
+    let seen = offered(&pair, cx);
+    let nucleus = seen.workspaces[0].nucleus.clone().unwrap();
+    let ideas: Vec<_> = nucleus.ideas.iter().flatten().map(|idea| (idea.id.as_str(), idea.parent.as_deref())).collect();
+    assert_eq!(ideas, [(PLAN, None), ("rake", Some(PLAN)), ("sweep", Some(PLAN))]);
+    assert_eq!(nucleus.notes.iter().map(|note| note.name.as_str()).collect::<Vec<_>>(), ["rake-card", "list"]);
+    assert_eq!(nucleus.reviews.iter().map(|review| review.id).collect::<Vec<_>>(), [1]);
+    assert_eq!(seen.notices.unwrap().iter().filter_map(|item| item.idea.as_deref()).collect::<Vec<_>>(), ["rake"]);
+    assert!(!serde_json::to_string(&(nucleus.ideas, nucleus.notes, nucleus.reviews)).unwrap().contains("paint"));
+    let name = seen.workspaces[0].name.clone();
+    for action in [
+        json!({ "do": "decline", "review": 2, "reason": "no" }),
+        json!({ "do": "finish", "idea": "paint" }),
+        json!({ "do": "remove", "note": "paint-card" }),
+        json!({ "do": "remove", "note": "diff" }),
+        json!({ "do": "title", "note": "paint-card", "title": "x" }),
+    ] {
+        let request = json!({ "kind": "nucleus", "workspace": name, "action": action });
+        assert!(refused(ask(&mut pair, request, cx)), "{action}");
+    }
+    let kept = cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        (store.workspaces[0].nucleus.notes.len(), store.reviews.len())
+    });
+    assert_eq!(kept, (4, 2));
+}
+
+#[gpui::test]
+fn a_folder_opens_from_another_computer_only_as_it_is_brought(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    knows(&pair, cx);
+    let base = pair.folder.clone();
+    std::fs::create_dir_all(base.join("from/shop")).unwrap();
+    std::fs::write(base.join("from/shop/plan.md"), "Plan").unwrap();
+    std::fs::create_dir_all(base.join("there/own")).unwrap();
+    let put = |name: &str, folder: bool, path: &str| {
+        let from = crate::handover::passing("folder.tar");
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        crate::pack::archive(&base.join("from/shop"), &from).unwrap();
+        let path = base.join(path).to_string_lossy().into_owned();
+        let step = json!({ "do": "put", "from": from, "name": name, "folder": folder, "path": path, "base": "", "open": true });
+        json!({ "kind": "step", "step": step })
+    };
+    let projects = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            store::store(cx).read(cx).workspaces[0].projects.iter().map(|item| item.path.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert!(refused(ask(&mut pair, put("plan.md", false, "there/plan.md"), cx)));
+    assert!(refused(ask(&mut pair, put("own", true, "there/"), cx)));
+    pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = super::Access::View);
+    assert!(refused(ask(&mut pair, put("shop", true, "there/"), cx)));
+    pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = super::Access::Control);
+    cx.update_global(|settings: &mut Settings, _| settings.uplink.agents = false);
+    assert!(refused(ask(&mut pair, put("shop", true, "there/"), cx)));
+    cx.update_global(|settings: &mut Settings, _| settings.uplink.agents = true);
+    assert_eq!((projects(cx), base.join("there/shop").exists()), (Vec::new(), false));
+
+    let answer = ask(&mut pair, put("shop", true, "there/"), cx);
+    assert!(matches!(answer, Response::Answer { .. }), "{answer:?}");
+    assert_eq!(projects(cx), [base.join("there/shop")]);
+    assert!(base.join("there/shop/plan.md").is_file());
+    let news = pair.uplink.read_with(cx, |uplink, _| uplink.news.clone());
+    assert!(news.len() == 1 && news[0].1.starts_with("Shed brought the project shop here"), "{news:?}");
+    assert!(refused(ask(&mut pair, put("shop", true, "there/"), cx)));
+}
+
+#[gpui::test]
+fn a_task_does_not_move_to_a_computer_without_its_project(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let here = cx.update(|cx| crate::control::slug(&crate::settings::get(cx).uplink.device_name()));
+    let words = ["move", "rake", &here].map(String::from).to_vec();
+    let mut moved = Box::pin(cx.update(|cx| crate::control::user(&home, words, cx)));
+    let error = wait("answer", || {
+        pair.pump(cx);
+        futures::FutureExt::now_or_never(&mut moved)
+    })
+    .unwrap_err();
+    assert!(error.contains(protocol::ABSENT) && error.contains("beds is not open on"), "{error}");
+    assert!(!error.contains("nucli copy"), "{error}");
+    let error = pair.run(&format!("move rake {here}"), cx).unwrap().unwrap_err();
+    let steps = [
+        format!("`nucli copy shed:/work/beds {here}:~/Projects/ --open`"),
+        format!("`nucli new -p {here}/beds "),
+        format!("`nucli move rake0001 {here}/beds`"),
+    ];
+    assert!(steps.iter().all(|step| error.contains(step)), "{error}");
+    let asked: Vec<Heard> = pair.heard.try_iter().collect();
+    let looks = |heard: &Heard| matches!(heard, Heard::Asked(Request::Step { step: Step::Task { .. } }));
+    assert!(asked.len() == 2 && asked.iter().all(looks), "{asked:?}");
+    assert!(pair.run("open shed:/work/other", cx).unwrap().unwrap_err().contains("not open on Shed"));
+    assert!(pair.run("open shed:beds", cx).unwrap().is_ok());
 }
 
 #[gpui::test]
@@ -1098,7 +1305,8 @@ fn a_project_of_a_third_computer_comes_and_goes_without_closing_there(cx: &mut T
         path: path.to_string_lossy().into_owned(),
         workspace: Some(name.clone()),
     };
-    assert_eq!(ask(add(&stranger), cx), []);
+    let shut = super::place::path(&pair.key, "/work/shut");
+    assert_eq!((ask(add(&stranger), cx), ask(add(&shut), cx)), (Vec::new(), Vec::new()));
     assert_eq!(ask(add(&path), cx), [(path.clone(), 1)]);
     let close = Request::Act { project: path.to_string_lossy().into_owned(), action: Action::CloseProject };
     assert_eq!(ask(close, cx), []);
@@ -1205,8 +1413,8 @@ fn no_request_of_another_computer_stops_this_one(cx: &mut TestAppContext) {
             let action = json!({ "do": action, "title": "Rake", "muted": true, "mode": "plan", "computer": "shed" });
             requests.push(json!({ "kind": "tab", "tab": tab, "action": action }));
         }
-        for step in ["task", "pack", "look", "box", "repository", "settle", "later"] {
-            let step = json!({ "do": step, "tab": tab, "known": [], "whole": false, "halts": false, "path": "/elsewhere", "base": "", "root": "abc", "package": "/elsewhere" });
+        for step in ["task", "pack", "look", "box", "repository", "later"] {
+            let step = json!({ "do": step, "tab": tab, "known": [], "halts": false, "path": "/elsewhere", "base": "", "root": "abc", "package": "/elsewhere" });
             requests.push(json!({ "kind": "step", "step": step }));
         }
         for post in ["tell", "stop", "idea", "news", "later"] {
