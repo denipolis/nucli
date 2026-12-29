@@ -165,7 +165,7 @@ fn preview(line: &str, start: usize, end: usize) -> (String, Range<usize>) {
 }
 
 fn read(full: &Path, largest: u64) -> Option<String> {
-    let meta = std::fs::metadata(full).ok()?;
+    let meta = std::fs::symlink_metadata(full).ok()?;
     if !meta.is_file() || meta.len() > largest {
         return None;
     }
@@ -319,6 +319,18 @@ mod tests {
         let (text, range) = preview(&long, 100, 106);
         assert!(text.starts_with('…'));
         assert_eq!(&text[range], "needle");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_not_read() {
+        let folder = std::env::temp_dir().join(format!("nucli-search-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("beds.txt"), "beds").unwrap();
+        std::os::unix::fs::symlink(folder.join("beds.txt"), folder.join("link.txt")).unwrap();
+        assert_eq!(read(&folder.join("beds.txt"), 99).as_deref(), Some("beds"));
+        assert_eq!(read(&folder.join("link.txt"), 99), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
