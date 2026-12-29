@@ -378,7 +378,11 @@ fn run(line: &str, cx: &mut App) {
             let [x, y] = numbers[..] else { return };
             let kind = parts.next().unwrap_or("left");
             let position = gpui::point(gpui::px(x), gpui::px(y));
-            let button = if kind == "right" { gpui::MouseButton::Right } else { gpui::MouseButton::Left };
+            let button = match kind {
+                "right" => gpui::MouseButton::Right,
+                "middle" => gpui::MouseButton::Middle,
+                _ => gpui::MouseButton::Left,
+            };
             let modifiers = match kind {
                 "cmd" => Modifiers { platform: true, ..Default::default() },
                 _ => Modifiers::default(),

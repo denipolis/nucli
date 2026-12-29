@@ -106,7 +106,7 @@ pub fn terminal_panel(
         };
         let tint = data.color.map(|color| color.color(theme.dark));
         let title = data.terminal_title();
-        let (select_id, menu_id, close_id) = (id.clone(), id.clone(), id.clone());
+        let (select_id, menu_id, close_id, middle_id) = (id.clone(), id.clone(), id.clone(), id.clone());
         let dragged = crate::sidebar::DraggedTab { id: id.clone(), title: title.clone() };
         let path = project.path.clone();
         let group = SharedString::from(format!("terminal-tab-{id}"));
@@ -137,12 +137,7 @@ pub fn terminal_panel(
                             .child(icons::CLOSE)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 cx.stop_propagation();
-                                if crate::actions::asks_for_terminal(view, &close_id, cx) {
-                                    crate::actions::close_tab(view, &close_id, window, cx);
-                                    return;
-                                }
-                                store::store(cx).update(cx, |store, cx| store.close_tab(&close_id, cx));
-                                view.focus_current(window, cx);
+                                close_terminal(view, &close_id, window, cx);
                             })),
                     )
                     .on_drag(dragged, |drag: &crate::sidebar::DraggedTab, _, _, cx| {
@@ -152,6 +147,10 @@ pub fn terminal_panel(
                         cx.stop_propagation();
                         select_terminal(view, &path, &select_id, window, cx)
                     }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |view, _, window, cx| close_terminal(view, &middle_id, window, cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -209,6 +208,15 @@ pub fn terminal_panel(
         None => panel.child(strip),
     };
     Some(panel.into_any_element())
+}
+
+fn close_terminal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if crate::actions::asks_for_terminal(view, id, cx) {
+        crate::actions::close_tab(view, id, window, cx);
+        return;
+    }
+    store::store(cx).update(cx, |store, cx| store.close_tab(id, cx));
+    view.focus_current(window, cx);
 }
 
 fn toggle_terminal_panel(view: &mut WorkspaceView, shown: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {

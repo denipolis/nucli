@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::menu::{self, Item};
@@ -190,7 +190,7 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
             Tab::View(kind, _) => (kind.glyph(), theme.muted, kind.title().into()),
         };
         let active = tab == tabs.active();
-        let close = tab.clone();
+        let (close, middle) = (tab.clone(), tab.clone());
         let target = tab.clone();
         let menu_tab = tab.clone();
         ui::tab(
@@ -214,6 +214,10 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
                     nucleus::close_tab(view, &close, window, cx);
                 },
             )))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |view, _, window, cx| nucleus::close_tab(view, &middle, window, cx)),
+            )
         })
     };
     let keys = tabs.open.iter().map(|tab| format!("{tab:?}").into()).collect();
