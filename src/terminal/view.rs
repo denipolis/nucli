@@ -367,6 +367,9 @@ impl Session {
     }
 
     fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(paths) = cx.read_from_clipboard().as_ref().and_then(crate::text_input::copied_files) {
+            return self.type_paths(&paths, cx);
+        }
         if self.remote.is_some() && self.attach_clipboard(cx) {
             return;
         }
@@ -403,14 +406,6 @@ impl Session {
             return false;
         }
         let session = cx.entity();
-        let paths = entries.iter().find_map(|entry| match entry {
-            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
-            _ => None,
-        });
-        if let Some(paths) = paths {
-            cx.defer(move |cx| crate::uplink::files::attach(session, paths, cx));
-            return true;
-        }
         let image = entries.iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(image.clone()),
             _ => None,

@@ -1,6 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use gpui::{ClipboardItem, ExternalPaths, FileDropEvent, MouseButton, Pixels, Point, VisualTestContext, point, px};
+use gpui::{
+    ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, MouseButton, Pixels, Point, VisualTestContext, point,
+    px,
+};
 
 use super::*;
 use crate::session::{Activity, Session, SessionEvent};
@@ -247,7 +250,7 @@ impl Talk {
         point(size.width / 2.0, size.height / 3.0)
     }
 
-    fn drop(&self, paths: &[&str]) {
+    fn downloads(&self, paths: &[&str]) -> ExternalPaths {
         let folder = self.scene.home().folder.parent().unwrap().join("downloads");
         std::fs::create_dir_all(folder.join("seeds")).unwrap();
         let paths = paths.iter().map(|name| folder.join(name)).collect::<Vec<_>>();
@@ -258,9 +261,19 @@ impl Talk {
             )
             .unwrap();
         }
+        ExternalPaths(paths.into())
+    }
+
+    fn copies(&self, paths: &[&str]) {
+        let entries = vec![ClipboardEntry::ExternalPaths(self.downloads(paths))];
+        self.scene.home().cx.write_to_clipboard(ClipboardItem { entries });
+    }
+
+    fn drop(&self, paths: &[&str]) {
+        let paths = self.downloads(paths);
         let position = self.middle();
         let mut keys = self.keys();
-        keys.simulate_event(FileDropEvent::Entered { position, paths: ExternalPaths(paths.into()) });
+        keys.simulate_event(FileDropEvent::Entered { position, paths });
         keys.simulate_event(FileDropEvent::Pending { position });
         keys.simulate_event(FileDropEvent::Submit { position });
         self.rest();
@@ -505,6 +518,13 @@ const SENDING: &[Step] = &[
         talk.rest();
         talk.enter();
     }),
+    ("pasted files", |talk| {
+        talk.copies(&["one.png", "two.png", "list.txt"]);
+        talk.write("Sort ");
+        talk.keys().dispatch_action(crate::text_input::Paste);
+        talk.rest();
+        talk.enter();
+    }),
     ("a file of the project", |talk| {
         talk.carry("README.md");
         talk.write("Read it");
@@ -562,6 +582,14 @@ const TYPING: &[Step] = &[
     }),
     ("two files dropped into the terminal", |talk| {
         talk.drop(&["one.png", "my list.txt"]);
+        talk.keys().simulate_keystrokes("enter");
+        talk.rest();
+    }),
+    ("two files pasted into the terminal", |talk| {
+        talk.copies(&["one.png", "my list.txt"]);
+        talk.here(|session, window, cx| session.focus_view(window, cx));
+        talk.keys().dispatch_action(crate::commands::Paste);
+        talk.rest();
         talk.keys().simulate_keystrokes("enter");
         talk.rest();
     }),

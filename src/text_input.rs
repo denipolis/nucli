@@ -138,6 +138,13 @@ pub enum InputEvent {
     NextField,
 }
 
+pub(crate) fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
+    item.entries().iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+        _ => None,
+    })
+}
+
 #[derive(Clone)]
 pub struct Atom {
     pub range: Range<usize>,

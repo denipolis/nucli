@@ -1358,24 +1358,24 @@ impl Session {
         .detach();
     }
 
+    fn paste_files(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = cx.read_from_clipboard().as_ref().and_then(crate::text_input::copied_files) else { return };
+        self.attach(paths, cx);
+        cx.stop_propagation();
+    }
+
     fn paste_attachment(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         for entry in item.entries() {
-            match entry {
-                gpui::ClipboardEntry::ExternalPaths(paths) => self.attach(paths.paths().to_vec(), cx),
-                gpui::ClipboardEntry::Image(image) => {
-                    let (name, bytes) = (format!("image.{}", image.format.extension()), image.bytes.clone());
-                    cx.spawn(async move |session, cx| {
-                        let written =
-                            cx.background_executor().spawn(async move { crate::kept::write(&name, &bytes) }).await;
-                        if let Ok(file) = written {
-                            let _ = session.update(cx, |session, cx| session.attach(vec![file], cx));
-                        }
-                    })
-                    .detach();
+            let gpui::ClipboardEntry::Image(image) = entry else { continue };
+            let (name, bytes) = (format!("image.{}", image.format.extension()), image.bytes.clone());
+            cx.spawn(async move |session, cx| {
+                let written = cx.background_executor().spawn(async move { crate::kept::write(&name, &bytes) }).await;
+                if let Ok(file) = written {
+                    let _ = session.update(cx, |session, cx| session.attach(vec![file], cx));
                 }
-                _ => {}
-            }
+            })
+            .detach();
         }
     }
 
@@ -5042,7 +5042,10 @@ fn composer_box(
         .border_color(theme.border)
         .bg(theme.surface)
         .when(compact, |this| this.occlude())
+        .capture_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_files(cx)))
+        .capture_action(cx.listener(|session, _: &crate::commands::Paste, _, cx| session.paste_files(cx)))
         .on_action(cx.listener(|session, _: &crate::text_input::Paste, _, cx| session.paste_attachment(cx)))
+        .on_action(cx.listener(|session, _: &crate::commands::Paste, _, cx| session.paste_attachment(cx)))
         .on_action(cx.listener(|session, _: &Send, _, cx| match session.chat_settings(cx).send {
             ChatSend::Enter => session.send_now(cx),
             ChatSend::ModifierEnter => session.send_chat(cx),
