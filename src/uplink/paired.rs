@@ -3728,6 +3728,8 @@ fn the_history_shows_conversations_of_every_computer_in_the_workspace(cx: &mut T
     let found: Vec<_> = found.into_iter().map(|(key, item, device)| (key, item.title, device)).collect();
     assert_eq!(found, [(pair.key, "Plan /work/beds".to_string(), "Shed".to_string())]);
     assert!(view.update(cx, |view, cx| super::remote_actions::history_elsewhere(view, "roses", cx)).is_empty());
+    let gaps = view.update(cx, |view, cx| super::remote_actions::history_gaps(view, cx));
+    assert!(matches!(gaps.as_slice(), [gap] if gap.ends_with("is offline")), "{gaps:?}");
 }
 
 #[gpui::test]

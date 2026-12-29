@@ -942,6 +942,19 @@ pub fn history_elsewhere(
     found
 }
 
+pub fn history_gaps(view: &WorkspaceView, cx: &App) -> Vec<String> {
+    let mut gaps = Vec::new();
+    for project in view.state(cx).into_iter().flat_map(|state| &state.projects) {
+        let Some(key) = project.away().filter(|key| cached_conversations(view, key, cx).is_none()) else { continue };
+        if let Some(reason) = super::computers::absent(&view.workspace, &project.path, cx)
+            && !gaps.contains(&(key, reason.clone()))
+        {
+            gaps.push((key, reason));
+        }
+    }
+    gaps.into_iter().map(|(_, reason)| reason).collect()
+}
+
 pub fn history_row(
     view: &WorkspaceView,
     key: Key,

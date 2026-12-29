@@ -749,7 +749,11 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
     let mut elsewhere = crate::uplink::remote_actions::history_elsewhere(view, query, cx);
     elsewhere.sort_by_key(|(_, item, _)| std::cmp::Reverse(item.modified));
     let mut elsewhere = elsewhere.into_iter().peekable();
-    let mut rows = Vec::new();
+    let gap = |reason: String| {
+        let row = div().px(px(8.0)).py(px(3.0)).text_color(theme.muted).child(reason.clone());
+        (SharedString::from(reason), row.into_any_element())
+    };
+    let mut rows: Rows = crate::uplink::remote_actions::history_gaps(view, cx).into_iter().map(gap).collect();
     let there = |(owner, item, device): (_, crate::uplink::protocol::RemoteConversation, String), cx: &mut _| {
         let key = SharedString::from(format!("{device}-{}", item.id));
         (key, crate::uplink::remote_actions::history_row(view, owner, item, Some(device), cx))
