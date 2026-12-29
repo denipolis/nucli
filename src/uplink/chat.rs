@@ -648,6 +648,9 @@ impl Uplink {
             apply(session, chat, origin);
             cx.notify();
         });
+        if self.watchers.iter().any(|watcher| watcher.tab == id) {
+            self.schedule_push(cx);
+        }
     }
 }
 
