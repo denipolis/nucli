@@ -34,6 +34,7 @@ pub type Paint = Rc<dyn Fn(Option<ItemColor>, &mut Home, &mut Window, &mut Conte
 pub enum Item {
     Action { label: String, danger: bool, run: Run },
     Header(String),
+    Note(String),
     Colors { current: Option<ItemColor>, run: Paint },
     Reactions { current: Option<&'static str>, run: React },
 }
@@ -374,6 +375,9 @@ impl Home {
         for (index, item) in items.iter().enumerate() {
             list = match item {
                 Item::Header(text) => list.child(ui::section(text.clone(), theme)),
+                Item::Note(text) => list.child(
+                    div().px(px(16.0)).pt(px(10.0)).text_size(ui::small()).text_color(theme.muted).child(text.clone()),
+                ),
                 Item::Reactions { current, run } => list.child(self.reactions_row(*current, run, theme, cx)),
                 Item::Action { label, danger, run } => {
                     let run = run.clone();

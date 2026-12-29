@@ -126,10 +126,7 @@ fn role_menu(key: String, os: String, current: Role) -> impl Fn(&App) -> Vec<men
         };
         let mut items: Vec<menu::Item> = choices.iter().map(item).collect();
         if choices.len() < Role::choices(&os).len() {
-            let own = key == uplink.read(cx).me();
-            let hint =
-                if own { "A computer that controls gives more rights" } else { "Only it can open itself to others" };
-            items.push(menu::Item::Header(hint.into()));
+            items.extend(uplink.read(cx).roster.steps(&key).into_iter().map(|step| menu::Item::Header(step.into())));
         }
         items
     }

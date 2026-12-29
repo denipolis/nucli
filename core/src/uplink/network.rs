@@ -456,6 +456,10 @@ impl Network {
 
     pub fn set_role(&mut self, signer: &Signer, key: &str, role: Role, met: &Met) -> bool {
         let Some(member) = self.member(key).cloned() else { return false };
+        if key == signer.key && !member.role.within(role) && !role.within(member.role) {
+            let both = Member { role: role.best(member.role), ..member };
+            return self.enter(signer, both, Vec::new()) && self.set_role(signer, key, role, met);
+        }
         let knows = self.knows(key);
         if !member.role.within(role) {
             self.limit(signer, key, Some(role.least(member.role)), met);
@@ -1850,6 +1854,35 @@ mod tests {
         assert!(all[phone].remove(&gone).is_ok() && has(&all, studio, laptop));
         assert!(meet(&mut all, phone, macbook) && meet(&mut all, macbook, studio));
         assert!(!has(&all, studio, laptop) && !meet(&mut all, macbook, studio));
+    }
+
+    #[test]
+    fn the_way_back_from_only_watching_names_both_steps() {
+        for (goal, label) in [(Role::Both, "Controls and is controlled"), (Role::Controlled, "Only is controlled")] {
+            let mut all = four();
+            let (desk, shed) = (0, 1);
+            let key = |all: &[Roster], at: usize| all[at].signer.key.clone();
+            let (host, own) = (key(&all, desk), key(&all, shed));
+            assert!(all[shed].set_role(&own, Role::Watcher).is_ok() && !all[shed].open);
+            assert!(meet(&mut all, desk, shed) && meet(&mut all, desk, 2) && meet(&mut all, desk, 3));
+            let first = ["First here: set 1 to Only controls", "Then on 1 itself: choose Controls and is controlled"];
+            assert_eq!(all[desk].steps(&own), first);
+            let reason = all[desk].set_role(&own, goal).err().unwrap();
+            assert_eq!(reason, format!("Only 1 itself decides that others work on it. {}. {}.", first[0], first[1]));
+            let there = "First on 0 or another device that controls: set 1 to Only controls";
+            assert_eq!(all[shed].steps(&own), [there, "Then here: choose Controls and is controlled"]);
+            let reason = all[shed].set_role(&own, goal).err().unwrap();
+            assert!(reason.starts_with("Only a device that controls the network gives more rights. First on 0"));
+            assert_eq!(all[shed].steps(&host), ["On 2 or 3: change the role of 0"]);
+            assert_eq!(all[shed].role(), Some(Role::Watcher));
+
+            assert!(all[desk].set_role(&own, Role::Controller).is_ok() && meet(&mut all, desk, shed));
+            assert_eq!(all[desk].steps(&own), ["On 1 itself: choose Controls and is controlled"]);
+            assert!(all[shed].steps(&own).is_empty());
+            assert!(all[shed].set_role(&own, goal).is_ok(), "{label}");
+            assert!(meet(&mut all, desk, shed) && all[shed].role() == Some(goal), "{label}");
+            assert_eq!(all[desk].role_of(&all[desk].devices[0]), Some(goal));
+        }
     }
 
     #[test]

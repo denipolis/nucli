@@ -192,9 +192,9 @@ pub(crate) fn close_after(outbox: Outbox, wait: Duration, cx: &gpui::App) {
 impl Home {
     pub fn role_menu(&self, key: String, os: String, name: &str, cx: &Context<Self>) -> Sheet {
         let link = self.link.read(cx);
-        let current = link.listed(&key);
-        let items = link
-            .role_choices(&key, &os)
+        let (current, choices) = (link.listed(&key), link.role_choices(&key, &os));
+        let steps = if choices.len() < Role::choices(&os).len() { link.roster.steps(&key) } else { Vec::new() };
+        let items = choices
             .into_iter()
             .map(|role| {
                 let key = key.clone();
@@ -204,6 +204,7 @@ impl Home {
                     }
                 })
             })
+            .chain(steps.into_iter().map(Item::Note))
             .chain([Item::Header("It counts for the whole network".into())])
             .collect();
         Sheet::Menu { title: format!("What does {name} do?"), items }

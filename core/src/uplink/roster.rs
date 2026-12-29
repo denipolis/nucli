@@ -534,6 +534,46 @@ impl Roster {
         }
     }
 
+    pub fn steps(&self, key: &str) -> Vec<String> {
+        let own = key == self.me();
+        let Some((network, member)) = self.network.as_ref().and_then(|network| Some((network, network.member(key)?)))
+        else {
+            return Vec::new();
+        };
+        if network.last_controller(key) {
+            return vec!["Nothing else controls the network yet".into()];
+        }
+        let (both, controller) = (Role::Both.label(), Role::Controller.label());
+        let (name, controls) = (&member.name, self.listed(self.me()).is_some_and(Role::controls));
+        let closed = if own { !self.open } else { self.device(key).is_some_and(|device| device.closed) };
+        let closed = closed && !phone(&member.os);
+        if controls {
+            return match (own || !closed, member.role.controls()) {
+                (true, _) => Vec::new(),
+                (_, true) => vec![format!("On {name} itself: choose {both}")],
+                _ => vec![
+                    format!("First here: set {name} to {controller}"),
+                    format!("Then on {name} itself: choose {both}"),
+                ],
+            };
+        }
+        let others = network.members().filter(|other| other.role.controls() && other.key != member.key);
+        let mut others: Vec<&str> = others.map(|other| other.name.as_str()).collect();
+        others.sort_by_key(|name| name.to_lowercase());
+        let there = match others.as_slice() {
+            [] => "another device".to_string(),
+            [one] => one.to_string(),
+            [first, second] => format!("{first} or {second}"),
+            [first, ..] => format!("{first} or another device that controls"),
+        };
+        match (own && closed, closed) {
+            (true, _) => {
+                vec![format!("First on {there}: set {name} to {controller}"), format!("Then here: choose {both}")]
+            }
+            _ => vec![format!("On {there}: change the role of {name}")],
+        }
+    }
+
     pub fn set_role(&mut self, key: &str, role: Role) -> Result<Turn, String> {
         let (own, asked) = (key == self.me(), self.asked(key, role));
         let name = self.device(key).map_or("This device", |device| &device.name).to_string();
@@ -544,12 +584,14 @@ impl Roster {
             return Err("At least one computer or phone has to control the network.".into());
         }
         if !own && role.open() && closed {
-            return Err(format!("{name} does not let others work on it. Change this on {name} itself."));
+            return Err(told(format!("Only {name} itself decides that others work on it."), self.steps(key)));
         }
         if !network.set_role(&self.signer, key, asked, &self.met) {
-            return Err(match network.member(key).is_some() && !own && !self.met.contains_key(key) {
-                true => format!("{name} was not online with {} yet. Try again when it is.", self.this()),
-                false => "Only a device that controls the network can change this.".into(),
+            let known = own || self.met.contains_key(key);
+            self.network = Some(old);
+            return Err(match (known, self.listed(self.me()).is_some_and(Role::controls)) {
+                (false, true) => format!("{name} was not online with {} yet. Try again when it is.", self.this()),
+                _ => told("Only a device that controls the network gives more rights.".into(), self.steps(key)),
             });
         }
         let turn = self.done(old, key);
@@ -590,6 +632,11 @@ impl Roster {
     pub fn dismiss_lost(&mut self) {
         self.lost = None;
     }
+}
+
+fn told(reason: String, steps: Vec<String>) -> String {
+    let steps = steps.into_iter().map(|step| format!("{step}."));
+    std::iter::once(reason).chain(steps).collect::<Vec<_>>().join(" ")
 }
 
 fn asking(mut news: News) -> News {
