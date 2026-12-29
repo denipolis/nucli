@@ -859,14 +859,17 @@ fn fetch_history(
     cx: &mut Context<WorkspaceView>,
     then: impl FnOnce(&mut WorkspaceView, &mut Context<WorkspaceView>) + 'static,
 ) {
-    let Some(uplink) = super::uplink(cx) else { return };
+    let Some(uplink) = super::uplink(cx).filter(|uplink| uplink.read(cx).links.contains_key(&key)) else { return };
     let answered = uplink.update(cx, |uplink, _| {
         let list = uplink.histories.get(&key).and_then(|(_, list)| list.clone());
         uplink.histories.insert(key, (std::time::Instant::now(), list));
         uplink.ask(key, Request::History)
     });
     cx.spawn(async move |view, cx| {
-        let Ok(Response::History { conversations }) = answered.await else { return };
+        let Ok(Response::History { conversations }) = answered.await else {
+            uplink.update(cx, |uplink, _| uplink.histories.retain(|other, (_, list)| *other != key || list.is_some()));
+            return;
+        };
         cx.update(|cx| {
             if let Some(uplink) = super::uplink(cx) {
                 uplink.update(cx, |uplink, _| {
@@ -994,9 +997,12 @@ pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<Workspac
     let theme = crate::ui::theme(cx);
     let Some(key) = host(&view.workspace, cx) else { return Vec::new() };
     let Some(list) = conversations(view, key, cx) else {
-        return vec![
-            div().p(px(10.0)).child(crate::ui::loading("history-loading", "Loading", &theme)).into_any_element(),
-        ];
+        let place = div().p(px(10.0)).text_color(theme.muted);
+        let place = match super::computers::missing(&view.workspace, cx) {
+            Some((reason, _)) => place.child(reason),
+            None => place.child(crate::ui::loading("history-loading", "Loading", &theme)),
+        };
+        return vec![place.into_any_element()];
     };
     let matching = list.into_iter().filter(|item| crate::sidebar::matches(query, &[&item.title, &item.cwd]));
     let mut rows: Vec<_> = matching.map(|item| history_row(view, key, item, None, cx)).collect();
