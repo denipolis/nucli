@@ -165,10 +165,14 @@ pub fn answer(root: &Path, query: Value) -> Result<Value, String> {
 
 impl Backend {
     pub fn of(workspace: &str, root: &Path, cx: &App) -> Backend {
+        Backend::within(crate::store::store(cx).read(cx), workspace, root)
+    }
+
+    pub fn within(store: &crate::store::Store, workspace: &str, root: &Path) -> Backend {
         if let Some((key, raw)) = crate::uplink::place::split(root) {
             return Backend::Remote { key, root: PathBuf::from(raw) };
         }
-        match crate::uplink::remote_actions::host(workspace, cx) {
+        match crate::uplink::remote_actions::host_in(store, workspace) {
             Some(key) => Backend::Remote { key, root: root.to_path_buf() },
             None => Backend::Local(root.to_path_buf()),
         }

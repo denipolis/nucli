@@ -96,7 +96,7 @@ impl Store {
             let (id, dir, wanted) = (review.id, review.project.clone(), review.wanted.clone());
             let revision = self.revision(&dir);
             let root = dir.clone();
-            let away = Backend::of(&review.workspace, &dir, cx);
+            let away = Backend::within(self, &review.workspace, &dir);
             let away = away.is_remote().then(|| away.ask::<Option<Status>>(Query::Status, cx));
             cx.spawn(async move |this, cx| {
                 let files = match away {

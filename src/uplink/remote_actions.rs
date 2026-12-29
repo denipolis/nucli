@@ -13,7 +13,10 @@ use crate::window::WorkspaceView;
 use crate::{actions, icons, store};
 
 pub fn host(workspace: &str, cx: &App) -> Option<Key> {
-    let store = store::store(cx).read(cx);
+    host_in(store::store(cx).read(cx), workspace)
+}
+
+pub fn host_in(store: &store::Store, workspace: &str) -> Option<Key> {
     store.workspace(workspace)?.host.as_ref().and_then(|host| wire::decode_key(&host.key))
 }
 

@@ -1861,3 +1861,28 @@ fn a_tab_in_two_windows_answers_in_the_one_used_last(cx: &mut TestAppContext) {
     assert_eq!(shower(Some(&home), cx), Some(home.clone()));
     assert_eq!(shower(Some("elsewhere"), cx), Some(home));
 }
+
+#[gpui::test]
+fn a_review_of_a_project_of_this_computer_opens_and_follows_its_files(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    let root = pair.folder.join("orchard");
+    std::fs::create_dir_all(&root).unwrap();
+    crate::git::run_checked(&root, &["init", "-q"]).unwrap();
+    std::fs::write(root.join("trees.md"), "apple\n").unwrap();
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    cx.update(|cx| {
+        let project = store::Project::new(root.clone());
+        store::store(cx).update(cx, |store, _| store.workspaces[0].projects.push(project));
+        let words = ["-p", "orchard", "look"].map(String::from);
+        crate::control::as_caller(&nucleus, "review", &words, cx)().unwrap();
+    });
+    let files = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update(|cx| store::store(cx).read(cx).reviews[0].files.as_ref().map_or(0, Vec::len))
+    };
+    assert_eq!(files(cx), 1);
+    std::fs::write(root.join("beds.md"), "six rows\n").unwrap();
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.refresh_reviews(&[root], cx)));
+    assert_eq!(files(cx), 2);
+}
