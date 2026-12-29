@@ -205,7 +205,16 @@ impl Uplink {
         };
         store::store(cx).update(cx, |store, cx| {
             let theirs = store.remotes.iter_mut().filter(|remote| host_of(remote, &encoded));
-            if theirs.map(|remote| rename(remote, &catalog)).fold(false, |any, one| any | one) {
+            let renamed: Vec<_> = theirs
+                .filter_map(|remote| rename(remote, &catalog).then(|| (remote.id.clone(), remote.title())))
+                .collect();
+            for (id, title) in &renamed {
+                let (Some(handle), title) = (store.windows.get(id).copied(), title.clone()) else { continue };
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.set_window_title(&title));
+                });
+            }
+            if !renamed.is_empty() {
                 store.changed(cx);
             }
         });
