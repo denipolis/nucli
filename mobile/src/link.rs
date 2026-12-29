@@ -792,6 +792,7 @@ impl Link {
             NetEvent::Input(..)
             | NetEvent::Older
             | NetEvent::PairingFailed { .. }
+            | NetEvent::CaughtUp(..)
             | NetEvent::Approve { .. }
             | NetEvent::Declined { .. } => {
                 return;

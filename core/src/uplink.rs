@@ -3,6 +3,7 @@ pub mod history;
 pub mod invite;
 pub mod net;
 pub mod network;
+pub mod pace;
 pub mod place;
 pub mod protocol;
 pub mod roster;

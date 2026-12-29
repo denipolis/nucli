@@ -431,9 +431,10 @@ impl Uplink {
         let mut later = false;
         let store = store::store(cx).read(cx);
         for ((conn, tab), synced) in &mut self.chats {
-            let alive = self.watchers.iter().find(|watcher| {
-                watcher.conn == *conn && watcher.tab == *tab && watcher.alive.load(std::sync::atomic::Ordering::Acquire)
-            });
+            let alive = self
+                .watchers
+                .iter()
+                .find(|watcher| watcher.conn == *conn && watcher.tab == *tab && watcher.stream.is_live());
             let Some(watcher) = alive else { continue };
             let Some(link) = self.links.get(&watcher.key).filter(|link| link.conn == *conn) else { continue };
             let Some(session) = store.session(tab).map(|session| session.read(cx)) else { continue };

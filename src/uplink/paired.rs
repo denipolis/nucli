@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -15,15 +16,17 @@ use super::network::{Member, Met, Network, Role, Signer};
 use super::protocol::{
     self, Action, Catalog, ChatMessage, ChatRole, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteChat,
     RemoteConversation, RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response,
-    Step, TabAction,
+    Step, Stop, TabAction,
 };
 use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
+use crate::agents::ShellProfile;
 use crate::persist::View;
 use crate::session::{Kind, Session};
 use crate::settings::{Settings, SettingsError};
 use crate::store;
+use crate::terminal::{GridSize, Terminal};
 
 #[derive(Debug, PartialEq)]
 enum Heard {
@@ -1883,6 +1886,7 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
                 "resize",
                 "clear",
                 "seen",
+                "read",
                 "waiting",
                 "chat_watch",
                 "chat",
@@ -1897,7 +1901,7 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
                 "later",
             ],
             json!({
-                "id": 1, "size": 1, "tab": tab, "reason": "Gone", "cols": 80, "rows": 24, "used": true, "texts": ["Dig"],
+                "id": 1, "size": 1, "bytes": 1, "tab": tab, "reason": "Gone", "cols": 80, "rows": 24, "used": true, "texts": ["Dig"],
                 "chat": { "start": 0, "messages": [], "total": 0, "waiting": ["Dig"], "reactions": [] }
             }),
         ));
@@ -3721,4 +3725,98 @@ fn a_message_cut_off_by_an_outage_comes_back_when_the_nucleus_started_again_mean
     assert_eq!(input(cx), "");
     restarts("third", "Rake the paths", u64::MAX, cx);
     assert_eq!(input(cx), "Rake the paths");
+}
+
+fn slow_line(port: u16, speed: usize) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let own = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (viewer, _) = listener.accept().unwrap();
+        let host = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let pass = |mut from: TcpStream, mut to: TcpStream, pause: Duration| {
+            let mut buffer = [0; 8192];
+            while let Ok(count @ 1..) = from.read(&mut buffer) {
+                std::thread::sleep(pause.mul_f64(count as f64 / buffer.len() as f64));
+                if to.write_all(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+        };
+        let (back, forth) = (viewer.try_clone().unwrap(), host.try_clone().unwrap());
+        std::thread::spawn(move || pass(back, forth, Duration::ZERO));
+        pass(host, viewer, Duration::from_secs_f64(8192.0 / speed as f64));
+    });
+    own
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_flooding_terminal_stops_at_once_on_a_slow_line_and_keeps_its_history(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let (project, home) = (pair.folder.clone(), pair.home(cx));
+    let tab = cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            store.add_project(&home, project.clone(), cx);
+            let shell = ShellProfile { name: "sh".into(), path: "/bin/sh".into(), ..Default::default() };
+            store.open_tab(&home, &project, store::Launcher::Shell(shell), None, cx).unwrap()
+        })
+    });
+    let (tell, mut events) = futures::channel::mpsc::unbounded();
+    let hello = Hello { name: "desk".into(), protocol: PROTOCOL, ..Default::default() };
+    let desk = Shared::new(Identity::generate(), hello, tell);
+    let (server, host) = pair.uplink.update(cx, |uplink, _| {
+        let access = super::Access::Control;
+        uplink.roster.devices =
+            vec![Device { key: wire::encode_key(&desk.identity.public), access, ..Default::default() }];
+        uplink.shared.trusted.lock().unwrap().insert(desk.identity.public);
+        (listen(&uplink.shared), uplink.shared.identity.public)
+    });
+    let port = slow_line(server.port, 200000);
+    assert!(net::dial(host, vec![format!("127.0.0.1:{port}")], port, &desk));
+    let link = wait("connection", || {
+        pair.pump(cx);
+        match events.try_recv() {
+            Ok(NetEvent::Connected(connection)) => Some(connection),
+            _ => None,
+        }
+    });
+    let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
+    let (mirror, _mirror_events, feeds) = Terminal::mirror(size, Default::default(), Box::new(|_| true));
+    let follow = |stop: Stop| {
+        if stop == Stop::Behind {
+            link.outbox.send(&Message::Watch { tab: tab.clone() });
+        }
+    };
+    link.routes.lock().unwrap().insert(tab.clone(), feeds);
+    follow(Stop::Behind);
+    let mut until = |time: Duration, pair: &mut Pair, cx: &mut TestAppContext, done: &dyn Fn(&str) -> bool| {
+        let start = Instant::now();
+        while start.elapsed() < time && !done(&mirror.text(10000)) {
+            pair.pump(cx);
+            while let Ok(event) = events.try_recv() {
+                if let NetEvent::Message(_, Message::Stop { reason, .. }) = event {
+                    follow(reason);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        start.elapsed()
+    };
+    let flood = "seq 1 200 | sed 's/^/early /'; while :; do seq -f 'flood line %g of the test' 1 100000; done\r";
+    link.outbox.input(&tab, flood.as_bytes());
+    until(Duration::from_secs(3), &mut pair, cx, &|_| false);
+    link.outbox.input(&tab, b"\x03");
+    link.outbox.input(&tab, b"echo calm $((40 + 2))\r");
+    let took = until(Duration::from_secs(30), &mut pair, cx, &|text| text.contains("calm 42"));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let session = cx.update(|cx| store::store(cx).read(cx).session(&tab).unwrap().clone());
+    let whole = session.read_with(cx, |session, _| session.terminal.text(10000));
+    let known = mirror.text(10000).lines().count();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    until(Duration::from_secs(10), &mut pair, cx, &|text| text.lines().count() > 4 * known);
+    let copied = mirror.text(10000);
+    assert!(whole.ends_with(&copied) && copied.lines().count() > 4 * known, "{known}");
+    session.update(cx, |session, _| session.terminal.kill());
+    link.outbox.close();
 }

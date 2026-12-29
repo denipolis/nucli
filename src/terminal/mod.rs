@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -188,10 +188,14 @@ pub enum Request {
 enum Work {
     Output(Vec<u8>),
     Eof,
-    Watch(Tap),
+    Watch(Tap, usize),
 }
 
 type Taps = Arc<Mutex<Vec<(Tap, bool)>>>;
+type Copies = Arc<Mutex<Vec<(Tap, usize)>>>;
+
+const COPY: usize = 1048576;
+const QUEUE: usize = 16;
 
 fn tee(taps: &Taps, feed: Feed) {
     if let Ok(mut taps) = taps.lock()
@@ -201,7 +205,7 @@ fn tee(taps: &Taps, feed: Feed) {
     }
 }
 
-fn reattach_after_alternate(term: &Term<Listener>, taps: &Taps, waiting: &mut Vec<Tap>) {
+fn reattach_after_alternate(term: &Term<Listener>, taps: &Taps, waiting: &mut Vec<(Tap, usize)>) {
     if term.mode().contains(TermMode::ALT_SCREEN) {
         return;
     }
@@ -209,7 +213,7 @@ fn reattach_after_alternate(term: &Term<Listener>, taps: &Taps, waiting: &mut Ve
     if taps.iter().any(|(_, partial)| *partial) {
         let (partial, full): (Vec<_>, Vec<_>) = taps.drain(..).partition(|(_, partial)| *partial);
         *taps = full;
-        waiting.extend(partial.into_iter().map(|(tap, _)| tap));
+        waiting.extend(partial.into_iter().map(|(tap, _)| (tap, COPY)));
     }
 }
 
@@ -217,7 +221,7 @@ enum Backend {
     Pty {
         master: Box<dyn MasterPty + Send>,
         killer: Box<dyn ChildKiller + Send + Sync>,
-        work: std::sync::mpsc::Sender<Work>,
+        work: std::sync::mpsc::SyncSender<Work>,
         taps: Taps,
         local: Option<GridSize>,
         votes: Vec<(Key, (usize, usize))>,
@@ -228,12 +232,19 @@ enum Backend {
         requested: Option<(usize, usize)>,
         claimed: bool,
         taps: Taps,
+        copies: Copies,
         votes: Vec<(Key, (usize, usize))>,
     },
 }
 
 fn smallest(votes: &[(Key, (usize, usize))]) -> Option<(usize, usize)> {
     votes.iter().map(|(_, size)| *size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+}
+
+fn copy_to(mut tap: Tap, term: &Term<Listener>, budget: usize) -> Option<Tap> {
+    let (cols, rows) = (term.columns(), term.screen_lines());
+    let data = snapshot::snapshot(term, budget);
+    (tap(&Feed::Start { cols, rows }) && tap(&Feed::Bytes { local: false, data })).then_some(tap)
 }
 
 fn relay(taps: &Taps, feed: &Feed) {
@@ -345,11 +356,12 @@ impl Terminal {
         let term = Arc::new(FairMutex::new(Term::new(config(HISTORY, cursor), &size, listener.clone())));
         let activity = Arc::new(Activity { last_output: AtomicU64::new(0), busy_since: AtomicU64::new(0) });
         let taps: Taps = Default::default();
-        let feeds = spawn_mirror(term.clone(), listener.clone(), activity.clone(), taps.clone());
+        let copies: Copies = Default::default();
+        let feeds = spawn_mirror(term.clone(), listener.clone(), activity.clone(), taps.clone(), copies.clone());
         let terminal = Terminal {
             term,
             listener,
-            backend: Backend::Mirror { requests, requested: None, claimed: false, taps, votes: Vec::new() },
+            backend: Backend::Mirror { requests, requested: None, claimed: false, taps, copies, votes: Vec::new() },
             pid: None,
             anchor: Arc::new(AtomicBool::new(false)),
             at_bottom: true,
@@ -417,10 +429,21 @@ impl Terminal {
         }
     }
 
-    pub fn watch(&self, tap: Tap) {
+    pub fn copy(&self, tap: Tap, budget: usize) {
+        match &self.backend {
+            Backend::Pty { .. } => self.watch(tap, budget),
+            Backend::Mirror { copies, .. } => {
+                if let Ok(mut copies) = copies.lock() {
+                    copies.push((tap, budget));
+                }
+            }
+        }
+    }
+
+    pub fn watch(&self, tap: Tap, budget: usize) {
         match &self.backend {
             Backend::Pty { work, .. } => {
-                let _ = work.send(Work::Watch(tap));
+                let _ = work.send(Work::Watch(tap, budget));
             }
             Backend::Mirror { taps, .. } => {
                 if let Ok(mut taps) = taps.lock() {
@@ -718,8 +741,8 @@ fn spawn_reader(
     anchor: Arc<AtomicBool>,
     activity: Arc<Activity>,
     taps: Taps,
-) -> std::sync::mpsc::Sender<Work> {
-    let (work, received) = channel::<Work>();
+) -> std::sync::mpsc::SyncSender<Work> {
+    let (work, received) = sync_channel::<Work>(QUEUE);
     let output = work.clone();
     std::thread::spawn(move || {
         let mut buffer = vec![0u8; 65536];
@@ -734,7 +757,7 @@ fn spawn_reader(
         let mut processor: Processor = Processor::new();
         let mut first = true;
         let mut scanner = Scanner::default();
-        let mut waiting: Vec<Tap> = Vec::new();
+        let mut waiting: Vec<(Tap, usize)> = Vec::new();
         loop {
             let next = match processor.sync_timeout().sync_timeout() {
                 Some(deadline) => received.recv_timeout(deadline.saturating_duration_since(Instant::now())),
@@ -763,7 +786,7 @@ fn spawn_reader(
                     drop(term);
                     listener.wakeup();
                 }
-                Ok(Work::Watch(tap)) => waiting.push(tap),
+                Ok(Work::Watch(tap, budget)) => waiting.push((tap, budget)),
                 Ok(Work::Eof) | Err(RecvTimeoutError::Timeout) => {
                     let mut term = term.lock();
                     processor.stop_sync(&mut *term);
@@ -776,13 +799,9 @@ fn spawn_reader(
             }
             if !waiting.is_empty() && processor.sync_timeout().sync_timeout().is_none() {
                 let term = term.lock();
-                let (cols, rows) = (term.columns(), term.screen_lines());
                 let alternate = term.mode().contains(TermMode::ALT_SCREEN);
-                let data = snapshot::snapshot(&term);
-                for mut tap in waiting.drain(..) {
-                    let start = Feed::Start { cols, rows };
-                    if tap(&start)
-                        && tap(&Feed::Bytes { local: false, data: data.clone() })
+                for (tap, budget) in waiting.drain(..) {
+                    if let Some(tap) = copy_to(tap, &term, budget)
                         && let Ok(mut taps) = taps.lock()
                     {
                         taps.push((tap, alternate));
@@ -799,8 +818,9 @@ fn spawn_mirror(
     listener: Listener,
     activity: Arc<Activity>,
     taps: Taps,
+    copies: Copies,
 ) -> std::sync::mpsc::Sender<Feed> {
-    let sizing = listener.clone();
+    let (sizing, own) = (listener.clone(), term.clone());
     nucli_core::terminal::spawn_mirror(
         term,
         move |term, cols, rows| resize_mirror(term, &sizing, cols, rows),
@@ -809,6 +829,15 @@ fn spawn_mirror(
                 activity.last_output.store(now_ms(), Ordering::Release);
             }
             relay(&taps, feed);
+            if matches!(feed, Feed::Flush)
+                && let Ok(mut copies) = copies.lock()
+            {
+                let copied = copies.drain(..).filter_map(|(tap, budget)| copy_to(tap, &own.lock(), budget));
+                let copied: Vec<(Tap, bool)> = copied.map(|tap| (tap, true)).collect();
+                if let Ok(mut taps) = taps.lock() {
+                    taps.extend(copied);
+                }
+            }
             listener.wakeup();
         },
     )
@@ -916,6 +945,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
 
     fn run(program: &str, args: &[&str]) -> (Terminal, UnboundedReceiver<Event>) {
         let launch = Launch {
@@ -986,7 +1016,7 @@ mod tests {
         terminal.feed(&b"scrollback\r\n".repeat(100));
         terminal.scroll(Scroll::Delta(10));
         let (sent, received) = channel();
-        terminal.watch(Box::new(move |feed| sent.send(feed.clone()).is_ok()));
+        terminal.watch(Box::new(move |feed| sent.send(feed.clone()).is_ok()), COPY);
         assert!(matches!(
             received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
             Feed::Start { cols: 120, rows: 40 }
@@ -1111,7 +1141,7 @@ mod tests {
         wait_for(&terminal, "nucli-before");
         let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
         let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
-        terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()));
+        terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()), COPY);
         terminal.write(b"printf '\\033[31mnucli-after\\033[0m\\n'\r");
         wait_for(&terminal, "nucli-after");
         terminal.resize(GridSize { cols: 50, rows: 12, cell_width: 8.0, cell_height: 16.0 }, true);
@@ -1127,6 +1157,22 @@ mod tests {
         terminal.kill();
     }
 
+    #[test]
+    fn a_mirror_hands_its_own_copy_on_without_asking_the_owner() {
+        let size = GridSize { cols: 20, rows: 4, cell_width: 8.0, cell_height: 16.0 };
+        let mirror = || Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
+        let ((near, _near_events, feeds), (far, _far_events, passed)) = (mirror(), mirror());
+        let output = |text: &str| Feed::Bytes { local: false, data: text.as_bytes().to_vec() };
+        feeds.send(Feed::Start { cols: 20, rows: 4 }).unwrap();
+        feeds.send(output("one\r\ntwo\r\n\x1b[31mthree")).unwrap();
+        near.copy(Box::new(move |feed| passed.send(feed.clone()).is_ok()), COPY);
+        feeds.send(Feed::Flush).unwrap();
+        feeds.send(output("\x1b[0m\r\nfour\r\nfive")).unwrap();
+        wait_for(&far, "five");
+        assert_eq!((far.text(10), far.cursor_line()), (near.text(10), near.cursor_line()));
+        assert_eq!(far.text(10), "one\ntwo\nthree\nfour");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_mirror_attached_during_a_full_screen_program_gets_the_shell_back() {
@@ -1136,7 +1182,7 @@ mod tests {
         wait_for(&terminal, "full");
         let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
         let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
-        terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()));
+        terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()), COPY);
         let start = std::time::Instant::now();
         while !screen(&mirror).contains("nucli-history") || mirror.screen_lines() != terminal.screen_lines() {
             assert!(

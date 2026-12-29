@@ -1,10 +1,11 @@
 use std::fmt::Write;
 
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use nucli_core::terminal::{HOLD, SHOW};
 
 #[derive(Clone, PartialEq)]
 struct Pen {
@@ -134,22 +135,19 @@ const KITTY: [(TermMode, u8); 5] = [
     (TermMode::REPORT_ASSOCIATED_TEXT, 16),
 ];
 
-const BUDGET: usize = 8388608;
+fn wraps(grid: &Grid<Cell>, line: i32) -> bool {
+    grid[Line(line)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE)
+}
 
-pub fn snapshot<T>(term: &Term<T>) -> Vec<u8> {
-    let mode = *term.mode();
-    let alternate = mode.contains(TermMode::ALT_SCREEN);
-    let grid = term.grid();
+fn lines(grid: &Grid<Cell>, start: i32, end: i32) -> String {
     let (rows, cols) = (grid.screen_lines() as i32, grid.columns());
-    let top = if alternate { 0 } else { -(grid.history_size() as i32) };
-    let mut lines: Vec<(String, bool)> = Vec::with_capacity((rows - top) as usize);
+    let mut out = String::new();
     let mut pen = Pen::plain();
     let mut current_link: Option<Hyperlink> = None;
-    let mut continued = false;
-    for line in top..rows {
-        let mut out = String::new();
+    let mut continued = start > -(grid.history_size() as i32) && wraps(grid, start - 1);
+    for line in start..end {
         let row = &grid[Line(line)];
-        let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let wrapped = wraps(grid, line);
         let end = if wrapped {
             cols
         } else {
@@ -186,29 +184,41 @@ pub fn snapshot<T>(term: &Term<T>) -> Vec<u8> {
             }
             out.push_str("\r\n");
         }
-        lines.push((out, continued));
         continued = wrapped;
-    }
-    let history = (-top) as usize;
-    let mut size = 0;
-    let mut start = lines.len();
-    while start > 0 && (start > history || size + lines[start - 1].0.len() <= BUDGET) {
-        start -= 1;
-        size += lines[start].0.len();
-    }
-    while start < history && lines[start].1 {
-        start += 1;
-    }
-    let mut out = String::with_capacity(size + 256);
-    if alternate {
-        out.push_str("\x1b[?1049h");
-    }
-    for (line, _) in &lines[start..] {
-        out.push_str(line);
     }
     if current_link.is_some() {
         link(&mut out, None);
     }
+    out
+}
+
+pub fn snapshot<T>(term: &Term<T>, budget: usize) -> Vec<u8> {
+    let mode = *term.mode();
+    let alternate = mode.contains(TermMode::ALT_SCREEN);
+    let grid = term.grid();
+    let rows = grid.screen_lines() as i32;
+    let top = if alternate { 0 } else { -(grid.history_size() as i32) };
+    let mut parts: Vec<String> = Vec::new();
+    let (mut size, mut end) = (0, rows);
+    while end > top {
+        let start = (top + 1..end).rev().find(|line| !wraps(grid, line - 1)).unwrap_or(top);
+        let part = lines(grid, start, end);
+        if start < 0 && size + part.len() > budget {
+            if end > 0 {
+                parts.push(lines(grid, 0, end));
+            }
+            break;
+        }
+        size += part.len();
+        parts.push(part);
+        end = start;
+    }
+    let mut out = String::with_capacity(size + 256);
+    out.push_str(HOLD);
+    if alternate {
+        out.push_str("\x1b[?1049h");
+    }
+    out.extend(parts.into_iter().rev());
     for (flag, sequence) in MODES {
         if mode.contains(flag) {
             out.push_str(sequence);
@@ -226,6 +236,7 @@ pub fn snapshot<T>(term: &Term<T>) -> Vec<u8> {
     let cursor = &grid.cursor;
     let _ = write!(out, "\x1b[{};{}H", cursor.point.line.0 + 1, cursor.point.column.0 + 1);
     Pen::of(&cursor.template).sgr(&mut out);
+    out.push_str(SHOW);
     out.into_bytes()
 }
 
@@ -235,6 +246,8 @@ mod tests {
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+    const BUDGET: usize = 1048576;
 
     struct Size(usize, usize);
 
@@ -285,7 +298,7 @@ mod tests {
 
     fn clone(term: &Term<VoidListener>) -> Term<VoidListener> {
         let mut copy = self::term(term.columns(), term.screen_lines());
-        feed(&mut copy, &snapshot(term));
+        feed(&mut copy, &snapshot(term, BUDGET));
         copy
     }
 
@@ -342,7 +355,7 @@ mod tests {
             feed(&mut source, wide.as_bytes());
         }
         feed(&mut source, b"last line");
-        let bytes = snapshot(&source);
+        let bytes = snapshot(&source, BUDGET);
         assert!(bytes.len() <= BUDGET + 4096);
         let copy = clone(&source);
         assert!(copy.grid().history_size() < source.grid().history_size());
@@ -355,6 +368,26 @@ mod tests {
         };
         assert_eq!(bottom(&copy), "last line");
         assert_eq!(copy.grid().cursor.point, source.grid().cursor.point);
+    }
+
+    #[test]
+    fn a_small_copy_starts_at_a_whole_line_and_always_has_the_screen() {
+        let mut source = term(10, 4);
+        feed(
+            &mut source,
+            "first\r\nabcdefghijklmnopqrstuvwxyz\r\nx\r\n0123456789012345678901234567890123456789".as_bytes(),
+        );
+        let copied = |budget: usize| {
+            let mut copy = term(10, 4);
+            feed(&mut copy, &snapshot(&source, budget));
+            let row = |line: i32| (0..10).map(|col| copy.grid()[Line(line)][Column(col)].c).collect::<String>();
+            let history = copy.grid().history_size() as i32;
+            (history, row(-history), row(3), copy.grid().cursor.point)
+        };
+        let point = source.grid().cursor.point;
+        assert_eq!(copied(0), (0, "0123456789".into(), "0123456789".into(), point));
+        assert_eq!(copied(50), (1, "x         ".into(), "0123456789".into(), point));
+        assert_eq!(copied(1000), (5, "first     ".into(), "0123456789".into(), point));
     }
 
     #[test]

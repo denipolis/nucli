@@ -24,7 +24,7 @@ mod twins;
 
 pub(crate) use host::landing;
 pub use nucli_core::uplink::place::MIRROR;
-pub use nucli_core::uplink::{devices, history, invite, net, network, place, protocol, roster, transfer, wire};
+pub use nucli_core::uplink::{devices, history, invite, net, network, pace, place, protocol, roster, transfer, wire};
 pub use transfers::{LOST, OFFLINE};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -44,11 +44,13 @@ use crate::store::{self, Launcher};
 use crate::terminal::{Feed, Request};
 use devices::{Access, Device};
 use net::{Connection, Discovery, Nearby, NetEvent, Outbox, Pairing, Routes, Server, Shared};
+use pace::{SCREEN, Stream};
 use protocol::{Catalog, Hello, Message, RemoteLauncher, RemoteProject, RemoteTab, RemoteWorkspace, Stop};
 use roster::Roster;
 use wire::Key;
 
 const NEARBY: usize = 64;
+const CALM: Duration = Duration::from_secs(1);
 const NOT_OPENED: &str = "The tab did not open";
 const NOT_THERE: &str = "This project is not open on that computer any more.";
 
@@ -80,6 +82,26 @@ pub fn is_mirror(id: &str) -> bool {
 
 pub fn mirror_id(key: &Key, tab: &str) -> String {
     format!("{MIRROR}{}:{tab}", &wire::encode_key(key)[..12])
+}
+
+fn tap(outbox: &Outbox, stream: &Arc<Stream>) -> crate::terminal::Tap {
+    let (outbox, stream, id) = (outbox.clone(), stream.clone(), plain_id(&stream.tab).to_string());
+    let mut copied = false;
+    Box::new(move |feed| {
+        if !stream.is_live() || outbox.is_closed() {
+            return false;
+        }
+        match feed {
+            Feed::Start { .. } => {
+                copied = false;
+                outbox.copy(&id, feed, &stream)
+            }
+            Feed::Bytes { local: false, .. } if !std::mem::replace(&mut copied, true) => {
+                outbox.copy(&id, feed, &stream)
+            }
+            _ => outbox.feed(&id, feed, &stream),
+        }
+    })
 }
 
 pub fn sibling_id(id: &str, tab: &str) -> String {
@@ -125,7 +147,7 @@ struct Watcher {
     conn: u64,
     key: Key,
     tab: String,
-    alive: Arc<AtomicBool>,
+    stream: Arc<Stream>,
     size: Option<(usize, usize)>,
 }
 
@@ -434,7 +456,7 @@ impl Uplink {
             .watchers
             .drain(..)
             .map(|watcher| {
-                watcher.alive.store(false, Ordering::Release);
+                watcher.stream.end();
                 watcher.tab
             })
             .collect();
@@ -463,7 +485,7 @@ impl Uplink {
         self.keep_code(cx);
         self.announce();
         self.dial(cx);
-        self.watchers.retain(|watcher| watcher.alive.load(Ordering::Acquire));
+        self.watchers.retain(|watcher| watcher.stream.is_live());
         self.tick_chats(cx);
     }
 
@@ -521,6 +543,7 @@ impl Uplink {
                     self.chunk(key, id, data);
                 }
             }
+            NetEvent::CaughtUp(conn, stream) => self.copy_again(conn, &stream, SCREEN, cx),
             NetEvent::Closed(conn) => self.closed(conn, cx),
             NetEvent::DialFailed(key, error) => {
                 if !self.links.contains_key(&key)
@@ -671,7 +694,7 @@ impl Uplink {
             if watcher.conn != conn {
                 return true;
             }
-            watcher.alive.store(false, Ordering::Release);
+            watcher.stream.end();
             released.push(watcher.tab.clone());
             false
         });
@@ -684,7 +707,7 @@ impl Uplink {
         let votes: Vec<(Key, (usize, usize))> = self
             .watchers
             .iter()
-            .filter(|watcher| watcher.tab == tab && watcher.alive.load(Ordering::Acquire))
+            .filter(|watcher| watcher.tab == tab && watcher.stream.is_live())
             .filter(|watcher| self.device(&watcher.key).is_some_and(Device::controls))
             .filter_map(|watcher| Some((watcher.key, watcher.size?)))
             .collect();
@@ -898,7 +921,7 @@ impl Uplink {
         let mut keys: Vec<Key> = self
             .watchers
             .iter()
-            .filter(|watcher| watcher.tab == tab && watcher.alive.load(Ordering::Acquire))
+            .filter(|watcher| watcher.tab == tab && watcher.stream.is_live())
             .map(|watcher| watcher.key)
             .collect();
         keys.dedup();
@@ -906,7 +929,7 @@ impl Uplink {
     }
 
     pub fn watched_count(&self, key: &Key) -> usize {
-        self.watchers.iter().filter(|watcher| watcher.key == *key && watcher.alive.load(Ordering::Acquire)).count()
+        self.watchers.iter().filter(|watcher| watcher.key == *key && watcher.stream.is_live()).count()
     }
 
     fn schedule_push(&mut self, cx: &mut Context<Self>) {
@@ -926,7 +949,7 @@ impl Uplink {
         let store = store::store(cx).read(cx);
         let mut stopped = Vec::new();
         for watcher in &self.watchers {
-            if !watcher.alive.load(Ordering::Acquire) {
+            if !watcher.stream.is_live() {
                 continue;
             }
             let reason = match store.session(&watcher.tab) {
@@ -937,7 +960,7 @@ impl Uplink {
             };
             if let Some(reason) = reason {
                 self.chats.remove(&(watcher.conn, watcher.tab.clone()));
-                watcher.alive.store(false, Ordering::Release);
+                watcher.stream.end();
                 if let Some(link) = self.links.get(&watcher.key) {
                     link.outbox.send(&Message::Stop { tab: plain_id(&watcher.tab).to_string(), reason });
                 }
@@ -1034,7 +1057,7 @@ impl Uplink {
                 self.watchers.retain(|watcher| {
                     let gone = watcher.conn == conn && watcher.tab == tab;
                     if gone {
-                        watcher.alive.store(false, Ordering::Release);
+                        watcher.stream.end();
                     }
                     !gone
                 });
@@ -1126,7 +1149,7 @@ impl Uplink {
             }
             Message::Response { id, response } => self.answered(key, id, response),
             Message::Sent { id } => self.sent(key, id),
-            Message::Sending { .. } | Message::Approved | Message::Ping | Message::Unknown => {}
+            Message::Sending { .. } | Message::Read { .. } | Message::Approved | Message::Ping | Message::Unknown => {}
         }
     }
 
@@ -1135,10 +1158,8 @@ impl Uplink {
         if !device.controls() {
             return None;
         }
-        let watching = self
-            .watchers
-            .iter()
-            .any(|watcher| watcher.conn == conn && watcher.tab == tab && watcher.alive.load(Ordering::Acquire));
+        let watching =
+            self.watchers.iter().any(|watcher| watcher.conn == conn && watcher.tab == tab && watcher.stream.is_live());
         if !watching || !shared(tab, cx) {
             return None;
         }
@@ -1147,11 +1168,7 @@ impl Uplink {
 
     fn host_watch(&mut self, conn: u64, key: Key, tab: String, cx: &mut Context<Self>) {
         let Some(link) = self.links.get(&key) else { return };
-        if self
-            .watchers
-            .iter()
-            .any(|watcher| watcher.conn == conn && watcher.tab == tab && watcher.alive.load(Ordering::Acquire))
-        {
+        if self.watchers.iter().any(|watcher| watcher.conn == conn && watcher.tab == tab && watcher.stream.is_live()) {
             return;
         }
         let session = store::store(cx).read(cx).session(&tab).cloned();
@@ -1163,28 +1180,48 @@ impl Uplink {
         self.watchers.retain(|watcher| {
             let same = watcher.conn == conn && watcher.tab == tab;
             if same {
-                watcher.alive.store(false, Ordering::Release);
+                watcher.stream.end();
             }
             !same
         });
-        let alive = Arc::new(AtomicBool::new(true));
-        let (outbox, id, flag) = (link.outbox.clone(), plain_id(&tab).to_string(), alive.clone());
-        let tap: crate::terminal::Tap = Box::new(move |feed| {
-            if !flag.load(Ordering::Acquire) || outbox.is_closed() {
-                return false;
-            }
-            if outbox.feed(&id, feed, &flag) {
-                return true;
-            }
-            flag.store(false, Ordering::Release);
-            outbox.send(&Message::Stop { tab: id.clone(), reason: Stop::Behind });
-            false
-        });
-        session.read(cx).terminal.watch(tap);
-        self.watchers.push(Watcher { conn, key, tab: tab.clone(), alive, size: None });
+        let stream = Arc::new(Stream::new(&tab));
+        session.read(cx).terminal.watch(tap(&link.outbox, &stream), link.outbox.copy_size());
+        self.watchers.push(Watcher { conn, key, tab: tab.clone(), stream, size: None });
         self.watch_again(&tab, cx);
         cx.notify();
         store::store(cx).update(cx, |_, cx| cx.notify());
+    }
+
+    fn copy_again(&mut self, conn: u64, old: &Arc<Stream>, budget: usize, cx: &mut Context<Self>) {
+        let Some((_, link)) = self.link_of(conn) else { return };
+        let outbox = link.outbox.clone();
+        let Some(watcher) = self.watchers.iter_mut().find(|watcher| Arc::ptr_eq(&watcher.stream, old)) else { return };
+        let Some(session) = store::store(cx).read(cx).session(&old.tab).cloned().filter(|_| old.is_live()) else {
+            return;
+        };
+        old.end();
+        let stream = Arc::new(Stream::new(&old.tab));
+        watcher.stream = stream.clone();
+        session.read(cx).terminal.copy(tap(&outbox, &stream), budget);
+        if let Some(target) = self.mirrors.get(&old.tab) {
+            let _ = target.feeds.send(Feed::Flush);
+        }
+        if budget > SCREEN {
+            return;
+        }
+        cx.spawn(async move |uplink, cx| {
+            loop {
+                cx.background_executor().timer(CALM).await;
+                if !stream.is_live() || stream.is_behind() {
+                    return;
+                }
+                if stream.calms_down() {
+                    let _ = uplink.update(cx, |uplink, cx| uplink.copy_again(conn, &stream, outbox.copy_size(), cx));
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn host_input(&mut self, conn: u64, tab: &str, data: &[u8], cx: &mut Context<Self>) {

@@ -14,6 +14,7 @@ pub const BOARD_PROTOCOL: u32 = 13;
 pub const NUCLEUS_OFF_PROTOCOL: u32 = 13;
 pub const STOP_SUBAGENT_PROTOCOL: u32 = 13;
 pub const QUESTION_FILES_PROTOCOL: u32 = 13;
+pub const PACE_PROTOCOL: u32 = 13;
 pub const REACT_PROTOCOL: u32 = 12;
 pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
@@ -686,6 +687,9 @@ pub enum Message {
     },
     Seen {
         tab: String,
+    },
+    Read {
+        bytes: usize,
     },
     Request {
         id: u64,
@@ -1428,7 +1432,7 @@ pub fn feed(tab: &str, feed: &Feed) -> Vec<u8> {
             frame.extend_from_slice(data);
             frame
         }
-        Feed::Flush => tagged(FLUSH, tab, 0),
+        Feed::Flush | Feed::Receipt(_) => tagged(FLUSH, tab, 0),
     }
 }
 
