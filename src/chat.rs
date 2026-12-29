@@ -368,6 +368,7 @@ pub struct Chat {
     releasing: bool,
     pub told: Vec<String>,
     pub reached: Option<(u64, Option<u64>)>,
+    pub cut: u64,
     codex_screen: Vec<String>,
     codex_queue: Vec<String>,
     codex_error: Option<String>,

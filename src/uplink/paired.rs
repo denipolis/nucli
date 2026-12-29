@@ -3617,3 +3617,32 @@ fn unsent_words_for_a_nucleus_survive_its_restart(cx: &mut TestAppContext) {
     assert!(session.read_with(cx, |session, _| session.id.ends_with("later")));
     assert_eq!(session.update(cx, |session, cx| session.composer(cx).read(cx).text.clone()), "Rake");
 }
+
+#[gpui::test]
+fn a_message_cut_off_by_an_outage_comes_back_when_the_nucleus_started_again_meanwhile(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let garden = pair.garden(cx);
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, catalog("nucleus", true), cx));
+    let input = |cx: &mut TestAppContext| {
+        let session = cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.session(store.workspace(&garden).unwrap().nucleus.tab.as_ref().unwrap()).unwrap().clone()
+        });
+        session.update(cx, |session, cx| session.composer(cx).read(cx).text.clone())
+    };
+    let restarts = |tab: &str, sent: &str, cut: u64, cx: &mut TestAppContext| {
+        let tab_now = cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.session(store.workspace(&garden).unwrap().nucleus.tab.as_ref().unwrap()).unwrap().clone()
+        });
+        tab_now.update(cx, |session, _| {
+            session.chat.outgoing = vec![crate::chat::Sent::new(sent)];
+            session.chat.cut = cut;
+        });
+        pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, catalog(tab, true), cx));
+    };
+    restarts("second", "Rake the beds", 0, cx);
+    assert_eq!(input(cx), "");
+    restarts("third", "Rake the paths", u64::MAX, cx);
+    assert_eq!(input(cx), "Rake the paths");
+}

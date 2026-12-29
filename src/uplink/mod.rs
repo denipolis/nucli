@@ -1314,6 +1314,9 @@ impl Uplink {
                     session.idle_since = SystemTime::now();
                     changed = true;
                 }
+                if !online {
+                    session.chat.cut = crate::terminal::now_ms();
+                }
                 if let Some(remote) = &mut session.remote {
                     let next = Remote {
                         device: device.clone(),

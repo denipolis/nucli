@@ -951,7 +951,7 @@ impl Store {
 
     pub fn remove_mirror(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.remove(id) else { return };
-        if let Some(draft) = session.read(cx).unsent_there() {
+        if let Some(draft) = session.read(cx).lost_there() {
             self.drafts.push((self.draft_key(id), draft));
             self.drafts.drain(..self.drafts.len().saturating_sub(DRAFTS));
         }

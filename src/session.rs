@@ -761,6 +761,13 @@ impl Session {
         }
     }
 
+    pub fn lost_there(&self) -> Option<String> {
+        let mut waiting = self.chat.waiting(false);
+        let held = self.chat.held_texts();
+        waiting.retain(|waiting| self.is_offline() || waiting.at <= self.chat.cut && !held.contains(&waiting.text));
+        crate::nucleus::unsent_draft(&waiting, self.chat.kept_draft().as_deref())
+    }
+
     pub fn rested(&self) -> Option<SystemTime> {
         (self.activity == Activity::Idle).then_some(self.idle_since)
     }
