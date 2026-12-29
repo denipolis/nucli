@@ -66,12 +66,7 @@ pub struct Question {
 fn screen(lines: &[String], top: usize, last: usize) -> Question {
     let rows = strip::options(lines, top, last).map(|(_, rows)| rows).unwrap_or_default();
     let end = rows.first().copied().unwrap_or(last + 1);
-    let text = lines[top..end]
-        .iter()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty() && !strip::is_rule(line))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = strip::prose(lines, top..end);
     let options = rows.iter().map(|&row| unnumbered(strip::label(&lines[row]))).collect();
     Question { text, options, rows }
 }

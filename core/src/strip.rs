@@ -34,6 +34,28 @@ pub fn is_rule(line: &str) -> bool {
             && text.chars().filter(|character| RULE.contains(*character)).count() * 10 >= count * 8)
 }
 
+pub fn barred(line: &str) -> Option<&str> {
+    let text = line.trim().strip_prefix('│').filter(|text| !text.contains('│'))?;
+    Some(text.strip_prefix(' ').unwrap_or(text))
+}
+
+pub fn prose(lines: &[String], rows: Range<usize>) -> String {
+    let width = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
+    let mut text = String::new();
+    let mut before: Option<usize> = None;
+    for line in lines[rows].iter().filter(|line| !line.trim().is_empty() && !is_rule(line)) {
+        let bar = barred(line);
+        let word = line.trim().trim_start_matches('│').split_whitespace().next().map_or(0, |word| word.chars().count());
+        let wrapped = bar.is_some() && before.is_some_and(|before| before + word + 2 >= width);
+        if !wrapped && !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(if wrapped { bar.unwrap_or_default() } else { bar.unwrap_or(line).trim() });
+        before = bar.map(|_| line.trim_end().chars().count());
+    }
+    text
+}
+
 pub fn input_rows(lines: &[String]) -> Option<(usize, usize)> {
     if antigravity_panel(lines) {
         return None;
@@ -888,6 +910,26 @@ mod tests {
         assert_eq!(strip(&lines, None), Some((4, 14)));
         assert!(dialog(&lines, 4, 14));
         assert_eq!(choose(&lines, 4, 14, 9, false), Some(b"\x1b[B\x1b[B\r".to_vec()));
+    }
+
+    #[test]
+    fn joins_the_rows_beside_a_bar_as_they_were_before_the_wrap() {
+        let rule = "─".repeat(40);
+        let rows = [
+            rule.as_str(),
+            " Trust this folder?",
+            " │ /home/mira/work/a/long/path/to/orchar",
+            " │ d",
+            " │ git log --oneline --all --decorate",
+            " │  --graph",
+            " │ ls",
+            " │ pwd",
+            " Proceed?",
+        ];
+        let rows = rows.map(String::from);
+        assert_eq!(prose(&rows, 1..4), "Trust this folder? /home/mira/work/a/long/path/to/orchard");
+        assert_eq!(prose(&rows, 4..9), "git log --oneline --all --decorate --graph ls pwd Proceed?");
+        assert_eq!(barred("│ Name │ Size │"), None);
     }
 
     #[test]

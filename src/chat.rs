@@ -4434,7 +4434,8 @@ fn question(
     };
     let wrapped = |row: usize| {
         let previous = lines[row - 1].trim_end().chars().count();
-        let word = lines[row].split_whitespace().next().map_or(0, |word| word.chars().count());
+        let line = crate::strip::barred(&lines[row]).unwrap_or(&lines[row]);
+        let word = line.split_whitespace().next().map_or(0, |word| word.chars().count());
         previous + 1 + word > columns.saturating_sub(4)
     };
     let tabs = (top..=last.min(first))
@@ -4497,12 +4498,15 @@ fn question(
             );
             continue;
         }
-        let mut text: String = line.trim_end().chars().skip(indent).collect();
+        let bar = crate::strip::barred(line);
+        let mut text = bar.map_or_else(|| line.trim_end().chars().skip(indent).collect(), str::to_owned);
         if picker {
             text = squeeze(&text);
         }
+        let beside = bar.is_some() && row > 0 && crate::strip::barred(&lines[row - 1]).is_some();
         let joins = !picker && paragraph.is_some() && diff_sign(&text).is_none() && wrapped(row);
         match paragraph.as_mut().filter(|(start, open)| joins && *start < row && diff_sign(open).is_none()) {
+            Some((_, open)) if beside => open.push_str(&text),
             Some((_, open)) => {
                 open.push(' ');
                 open.push_str(text.trim_start());
