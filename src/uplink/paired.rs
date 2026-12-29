@@ -2227,3 +2227,30 @@ fn a_message_of_a_third_device_in_a_chat_shown_here_is_looked_after(cx: &mut Tes
     cx.run_until_parked();
     assert!(pair.nucleus.read_with(cx, |session, _| session.chat.told.is_empty()));
 }
+
+#[gpui::test]
+fn a_nucleus_starts_from_another_computer(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    cx.update(|cx| {
+        let rake = crate::agents::AgentProfile {
+            id: "rake".into(),
+            name: "Rake".into(),
+            executable: "true".into(),
+            ..Default::default()
+        };
+        cx.update_global::<Settings, _>(|settings, _| settings.agents = vec![rake]);
+        store::store(cx).update(cx, |store, _| store.workspace_mut(&home).unwrap().nucleus.tab = None);
+        cx.observe(&store::store(cx), |store, cx| {
+            store.update(cx, |store, _| {
+                let starting = store.workspaces.iter_mut().filter(|state| state.nucleus.starting);
+                starting.for_each(|state| state.id = "started".into());
+            });
+        })
+        .detach();
+    });
+    let start = json!({ "kind": "nucleus", "workspace": "Personal", "action": { "do": "start", "profile": "Rake" } });
+    assert_eq!(ask(&mut pair, start, cx), Response::Done);
+    assert!(cx.update(|cx| store::store(cx).read(cx).workspace("started").is_some()));
+}

@@ -434,7 +434,7 @@ impl Uplink {
                     Action::Paste { source, .. } => root_of(source),
                     _ => None,
                 };
-                act::act(outbox, id, root, source, action, cx);
+                cx.spawn(async move |_, cx| cx.update(|cx| act::act(outbox, id, root, source, action, cx))).detach();
                 return;
             }
             if let Request::Download { path, part, .. } = request {
@@ -497,13 +497,17 @@ impl Uplink {
                             })
                             .detach();
                     }
-                    None => act::tab(&outbox, id, tab, action, cx),
+                    None => {
+                        cx.spawn(async move |_, cx| cx.update(|cx| act::tab(&outbox, id, tab, action, cx))).detach()
+                    }
                 }
             }
-            Request::Nucleus { workspace, action } => match super::nucleus::act(&workspace, action, cx) {
-                Ok(()) => reply(&outbox, Response::Done),
-                Err(reason) => reply(&outbox, failed(reason)),
-            },
+            Request::Nucleus { workspace, action } => cx
+                .spawn(async move |_, cx| {
+                    let done = cx.update(|cx| super::nucleus::act(&workspace, action, cx));
+                    reply(&outbox, done.map_or_else(failed, |()| Response::Done));
+                })
+                .detach(),
             Request::Step { .. } | Request::Fetch { .. } | Request::Put { .. } if !settings::get(cx).uplink.agents => {
                 reply(&outbox, failed(crate::control::OFF));
             }
