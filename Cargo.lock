@@ -4231,7 +4231,7 @@ dependencies = [
 
 [[package]]
 name = "nucli"
-version = "2.42.1"
+version = "2.43.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
