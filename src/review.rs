@@ -428,7 +428,7 @@ pub(crate) fn decline_then(
         return;
     }
     let Some(review) = shown(view, cx).into_iter().find(|review| review.id == id) else { return };
-    let project = review.project.clone();
+    let (project, then) = (review.project.clone(), std::rc::Rc::new(then));
     crate::note_ui::confirm(
         view,
         "Request changes",
@@ -444,7 +444,14 @@ pub(crate) fn decline_then(
             match hosted(view, cx) {
                 true => {
                     let action = NucleusAction::Decline { review: id, reason };
-                    crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+                    let accepted = crate::uplink::remote_actions::nucleus_accepted(&view.workspace, action, cx);
+                    let (workspace, then) = (view.workspace.clone(), then.clone());
+                    cx.spawn(async move |_, cx| {
+                        if accepted.await {
+                            cx.update(|cx| then(&workspace, cx));
+                        }
+                    })
+                    .detach();
                 }
                 false => match decline_with(&view.workspace, id, &reason, cx) {
                     Ok(()) => then(&view.workspace, cx),

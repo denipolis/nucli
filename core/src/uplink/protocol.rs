@@ -9,7 +9,8 @@ use crate::session::{Activity, Kind};
 use crate::terminal::Feed;
 use crate::theme::ItemColor;
 
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 13;
+pub const BOARD_PROTOCOL: u32 = 13;
 pub const REACT_PROTOCOL: u32 = 12;
 pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
@@ -927,6 +928,9 @@ pub enum NucleusAction {
     Start {
         profile: String,
     },
+    Board {
+        deed: Deed,
+    },
     Restart {
         fresh: bool,
         #[serde(default)]
@@ -996,6 +1000,67 @@ pub enum NucleusAction {
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Deed {
+    Add {
+        card: String,
+        title: String,
+        status: crate::ideas::Status,
+    },
+    Move {
+        idea: String,
+        status: crate::ideas::Status,
+    },
+    Remove {
+        idea: String,
+    },
+    Card {
+        idea: String,
+        shown: bool,
+    },
+    Assign {
+        idea: String,
+        tab: String,
+        note: Option<String>,
+    },
+    Start {
+        idea: String,
+        project: String,
+        profile: String,
+        instructions: String,
+    },
+    Send {
+        tab: String,
+        text: String,
+    },
+    Close {
+        tab: String,
+    },
+    Land {
+        tab: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl Deed {
+    pub fn tab(&self) -> Option<&String> {
+        match self {
+            Deed::Assign { tab, .. } | Deed::Send { tab, .. } | Deed::Close { tab } | Deed::Land { tab } => Some(tab),
+            _ => None,
+        }
+    }
+
+    pub fn map_tab(mut self, name: impl FnOnce(String) -> String) -> Deed {
+        if let Deed::Assign { tab, .. } | Deed::Send { tab, .. } | Deed::Close { tab } | Deed::Land { tab } = &mut self
+        {
+            *tab = name(std::mem::take(tab));
+        }
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

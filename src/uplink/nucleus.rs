@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::App;
+use gpui::{App, Task};
 
 use super::mirror_id;
 use super::protocol::{
-    NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteIdea, RemoteNote, RemoteNucleus, RemoteReview,
+    Deed, NotePick, NucleusAction, RemoteChange, RemoteCheck, RemoteIdea, RemoteNote, RemoteNucleus, RemoteReview,
 };
 use super::sharing::withheld;
 use super::wire::Key;
@@ -279,6 +279,7 @@ fn beyond(action: &NucleusAction, workspace: &Workspace, store: &Store, cx: &App
             hidden_note(nucleus, note, workspace, cx) || picked.is_some_and(|idea| withheld_idea(idea, workspace, cx))
         }
         NucleusAction::Start { .. }
+        | NucleusAction::Board { .. }
         | NucleusAction::Restart { .. }
         | NucleusAction::New { .. }
         | NucleusAction::Unknown => false,
@@ -291,11 +292,53 @@ fn hidden_note(nucleus: &crate::nucleus::Nucleus, name: &str, workspace: &Worksp
         || crate::ideas::of_note(&nucleus.ideas, name).is_some_and(|idea| withheld_idea(idea, workspace, cx))
 }
 
+fn open_here<'a>(workspace: &str, store: &'a Store, cx: &App) -> Result<&'a Workspace, String> {
+    let shown = |item: &&Workspace| item.name == workspace && !item.closed && super::workspace_shared(item, cx);
+    store.workspaces.iter().find(shown).ok_or_else(|| "This workspace is not shared.".to_string())
+}
+
+fn allowed(workspace: &str, mut deed: Deed, cx: &App) -> Result<(String, Deed), String> {
+    let store = store::store(cx).read(cx);
+    let state = open_here(workspace, store, cx)?;
+    let idea = match &deed {
+        Deed::Add { card: idea, .. }
+        | Deed::Move { idea, .. }
+        | Deed::Remove { idea }
+        | Deed::Card { idea, .. }
+        | Deed::Assign { idea, .. }
+        | Deed::Start { idea, .. } => Some(idea),
+        _ => None,
+    };
+    if idea.is_some_and(|idea| withheld_task(state, idea, cx)) {
+        return Err("This belongs to a project that is not shared.".into());
+    }
+    if deed.tab().is_some_and(|tab| !super::shared(tab, cx)) {
+        return Err("This tab is not shared.".into());
+    }
+    if let Deed::Close { tab } | Deed::Land { tab } = &deed
+        && store.nucleus_of(tab).is_some()
+    {
+        return Err("A Nucleus is not closed from its Board.".into());
+    }
+    if let Deed::Start { project, .. } = &mut deed {
+        let mut shared = state.projects.iter().filter(|project| super::project_shared(&project.path, cx));
+        let found = shared.find(|known| super::project_key(&known.path) == *project).ok_or(super::sharing::GONE)?;
+        *project = found.path.to_string_lossy().into_owned();
+    }
+    Ok((state.id.clone(), deed))
+}
+
+pub fn deed(workspace: &str, deed: Deed, cx: &mut App) -> Task<Result<(), String>> {
+    match allowed(workspace, deed, cx) {
+        Ok((id, deed)) => crate::nucleus_actions::perform(&id, deed, cx),
+        Err(reason) => Task::ready(Err(reason)),
+    }
+}
+
 pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), String> {
     let id = {
         let store = store::store(cx).read(cx);
-        let shown = |item: &&Workspace| item.name == workspace && !item.closed && super::workspace_shared(item, cx);
-        let state = store.workspaces.iter().find(shown).ok_or("This workspace is not shared.")?;
+        let state = open_here(workspace, store, cx)?;
         if beyond(&action, state, store, cx) {
             return Err("This belongs to a project that is not shared.".into());
         }
@@ -352,7 +395,7 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
             return crate::review::approve(&id, review, said, true, cx);
         }
         NucleusAction::Decline { review, reason } => return crate::review::decline_with(&id, review, &reason, cx),
-        NucleusAction::Unknown => return Err("Unsupported action.".into()),
+        NucleusAction::Board { .. } | NucleusAction::Unknown => return Err("Unsupported action.".into()),
     }
     Ok(())
 }

@@ -113,7 +113,9 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                     send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::File(name, data));
                 }
-                Some(Frame::Message(Message::Request { id, request: Request::Nucleus { workspace, action } })) => {
+                Some(Frame::Message(Message::Request { id, request: Request::Nucleus { workspace, action } }))
+                    if !matches!(action, NucleusAction::Board { .. }) =>
+                {
                     assert_eq!(workspace, "Garden");
                     let NucleusAction::Restart { fresh: false, prompt: Some(prompt) } = action else {
                         panic!("{action:?}")
@@ -2834,4 +2836,85 @@ fn a_computer_that_closed_itself_says_so_in_place_of_its_project(cx: &mut TestAp
     let conn = pair.uplink.update(cx, |uplink, _| uplink.links[&pair.key].conn);
     pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
     assert_eq!(absent(cx).as_deref(), Some("Shed is offline"));
+}
+
+#[gpui::test]
+fn the_board_is_worked_on_from_another_computer(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    pair.idea(&["add", "beds", "Rake the beds"], cx).unwrap();
+    pair.told(cx);
+    let deed = |deed: serde_json::Value| json!({ "kind": "nucleus", "workspace": "Personal", "action": { "do": "board", "deed": deed } });
+    let idea = |id: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let ideas = &store::store(cx).read(cx).workspace(&home).unwrap().nucleus.ideas;
+            ideas.iter().find(|idea| idea.id == id || idea.title() == id).cloned()
+        })
+    };
+    let add = json!({ "do": "add", "card": "beds", "title": "Buy a rake", "status": "todo" });
+    assert_eq!(ask(&mut pair, deed(add.clone()), cx), Response::Done);
+    assert_eq!(idea("Buy a rake", cx).unwrap().parent.as_deref(), Some("beds"));
+    let moves = deed(json!({ "do": "move", "idea": "beds", "status": "blocked" }));
+    assert_eq!(ask(&mut pair, moves.clone(), cx), Response::Done);
+    assert_eq!(idea("beds", cx).unwrap().status, crate::ideas::Status::Blocked);
+    let told = pair.told(cx);
+    assert!(told.iter().any(|line| line.contains("the user moved \"Rake the beds\"")), "{told:?}");
+    let hide = deed(json!({ "do": "card", "idea": "beds", "shown": false }));
+    assert_eq!(ask(&mut pair, hide, cx), Response::Done);
+    assert!(idea("beds", cx).unwrap().hidden);
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    for wrong in [
+        json!({ "do": "move", "idea": "gone", "status": "todo" }),
+        json!({ "do": "close", "tab": nucleus }),
+        json!({ "do": "send", "tab": "nobody", "text": "go" }),
+        json!({ "do": "start", "idea": "beds", "project": "/elsewhere", "profile": "Rake", "instructions": "" }),
+        json!({ "do": "later" }),
+    ] {
+        assert!(refused(ask(&mut pair, deed(wrong.clone()), cx)), "{wrong}");
+    }
+    pair.uplink.update(cx, |uplink, _| uplink.roster.devices[0].access = super::Access::View);
+    let again = deed(json!({ "do": "move", "idea": "beds", "status": "todo" }));
+    assert!(refused(ask(&mut pair, again, cx)));
+    pair.uplink.update(cx, |uplink, _| uplink.roster.devices[0].access = super::Access::Control);
+    assert_eq!(ask(&mut pair, deed(json!({ "do": "remove", "idea": "beds" })), cx), Response::Done);
+    assert!(idea("beds", cx).is_none() && idea("Buy a rake", cx).is_none());
+}
+
+#[gpui::test]
+fn a_board_of_another_computer_sends_what_the_user_does_there(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    shed(cx, &pair);
+    let garden = cx.update(|cx| store::store(cx).read(cx).remotes[0].id.clone());
+    let tab = super::mirror_id(&pair.key, "rake0001");
+    let idea = crate::ideas::Idea { id: "beds".into(), title: "Rake".into(), ..Default::default() };
+    cx.update(|cx| {
+        crate::nucleus_actions::land_then(&garden, &tab, cx, |_| {});
+        crate::nucleus_actions::start_with_prompt(
+            &garden,
+            &idea,
+            super::place::path(&pair.key, "/work/beds").to_string_lossy().into_owned(),
+            "claude".into(),
+            "",
+            cx,
+        );
+    });
+    let mut sent = Vec::new();
+    while sent.len() < 2 {
+        let heard = wait("a request", || {
+            pair.pump(cx);
+            pair.heard.try_recv().ok()
+        });
+        if let Heard::Asked(Request::Nucleus { workspace, action: NucleusAction::Board { deed } }) = heard {
+            assert_eq!(workspace, "Garden");
+            sent.push(deed);
+        }
+    }
+    assert_eq!(sent[0], protocol::Deed::Land { tab: "rake0001".into() });
+    let protocol::Deed::Start { project, profile, .. } = &sent[1] else { panic!("{sent:?}") };
+    assert_eq!((project.as_str(), profile.as_str()), ("/work/beds", "claude"));
+    pair.uplink.update(cx, |uplink, _| uplink.links.get_mut(&pair.key).unwrap().hello.protocol = 12);
+    let old = cx.update(|cx| super::remote_actions::board(&garden, protocol::Deed::Land { tab: tab.clone() }, cx));
+    let refused = futures::executor::block_on(old).unwrap_err();
+    assert!(refused.contains("Update Nucli"), "{refused}");
 }

@@ -552,7 +552,7 @@ fn note_card(
     let mut own = Vec::new();
     if let Some(path) = &note.changes {
         own = crate::nucleus_menu::project(view, path, cx);
-    } else if state.host.is_none()
+    } else if !nucleus::watch_only(view, cx)
         && let Some(card) = idea.map(|idea| idea.id.clone())
     {
         own.push(menu::action("Add Item…", move |view, window, cx| {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, PromptLevel, Task, Window};
 
-use super::protocol::{Action, Catalog, NucleusAction, Request, Response, TabAction};
+use super::protocol::{Action, BOARD_PROTOCOL, Catalog, Deed, NucleusAction, Request, Response, TabAction};
 use super::wire::{self, Key};
 use crate::menu::{self, Item};
 use crate::palette::{self, Palette};
@@ -102,11 +102,45 @@ pub fn nucleus_action(workspace: &str, action: NucleusAction, cx: &mut App) {
     nucleus_accepted(workspace, action, cx).detach();
 }
 
+pub fn older_board(workspace: &str, cx: &App) -> bool {
+    let protocol = |key: Key| super::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(&key));
+    host(workspace, cx).is_some_and(|key| protocol(key) < BOARD_PROTOCOL)
+}
+
+pub fn board(workspace: &str, deed: Deed, cx: &mut App) -> Task<Result<(), String>> {
+    let Some((key, uplink)) = host(workspace, cx).zip(super::uplink(cx)) else {
+        return Task::ready(Err("The computer is not connected.".into()));
+    };
+    let device = uplink.read(cx).device_name(&key);
+    if !uplink.read(cx).links.contains_key(&key) {
+        return Task::ready(Err(format!("{device} is offline.")));
+    }
+    if older_board(workspace, cx) {
+        return Task::ready(Err(format!("Update Nucli on {device}, or do it there.")));
+    }
+    let mut deed = deed.map_tab(|tab| tab_of(&tab));
+    if let Deed::Start { project, .. } = &mut deed
+        && let Some((_, raw)) = owner(workspace, Path::new(project.as_str()), cx)
+    {
+        *project = raw;
+    }
+    let name = store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone()).unwrap_or_default();
+    let request = Request::Nucleus { workspace: name, action: NucleusAction::Board { deed } };
+    let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
+    cx.background_executor().spawn(async move {
+        match answered.await {
+            Ok(Response::Done) => Ok(()),
+            Ok(Response::Failed { reason }) => Err(reason),
+            _ => Err(format!("{device} did not answer.")),
+        }
+    })
+}
+
 pub fn wake_nucleus(workspace: &str, text: String, cx: &mut App) -> Task<bool> {
     nucleus_accepted(workspace, NucleusAction::Restart { fresh: false, prompt: Some(text) }, cx)
 }
 
-fn nucleus_accepted(workspace: &str, action: NucleusAction, cx: &mut App) -> Task<bool> {
+pub(crate) fn nucleus_accepted(workspace: &str, action: NucleusAction, cx: &mut App) -> Task<bool> {
     let Some(key) = host(workspace, cx).filter(|_| control(workspace, cx)) else { return Task::ready(false) };
     let name = store::store(cx).read(cx).workspace(workspace).map(|state| state.name.clone()).unwrap_or_default();
     accepted(workspace.to_string(), key, Request::Nucleus { workspace: name, action }, cx)

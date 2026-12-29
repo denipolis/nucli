@@ -1,4 +1,4 @@
-use gpui::{App, AppContext, Context, Window};
+use gpui::{App, AppContext, Context, Task, Window};
 
 use crate::control::short;
 use crate::ideas::{Idea, Pick, Status};
@@ -6,7 +6,7 @@ use crate::menu;
 use crate::palette::{self, Item, Palette};
 use crate::session::Activity;
 use crate::store::{self, Workspace};
-use crate::uplink::protocol::{NotePick, NucleusAction};
+use crate::uplink::protocol::{Deed, NotePick, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus};
 
@@ -55,26 +55,101 @@ pub fn started_id(reply: &str) -> Option<&str> {
     reply.strip_prefix("Started ")?.split_whitespace().next()
 }
 
-fn run(
-    workspace: &str,
-    args: Vec<String>,
-    cx: &mut App,
-    then: impl FnOnce(String, &mut App) -> Option<String> + 'static,
-) {
-    let task = crate::control::user(workspace, args, cx);
+fn run(workspace: &str, deed: Deed, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let done = match crate::uplink::remote_actions::host(workspace, cx) {
+        Some(_) => crate::uplink::remote_actions::board(workspace, deed, cx),
+        None => perform(workspace, deed, cx),
+    };
     let workspace = workspace.to_string();
     cx.spawn(async move |cx| {
-        let result = task.await;
-        cx.update(|cx| match result {
-            Ok(reply) => {
-                if let Some(line) = then(reply, cx) {
-                    store::store(cx).update(cx, |store, cx| store.tell_nucleus(&workspace, line, cx));
-                }
-            }
+        let done = done.await;
+        cx.update(|cx| match done {
+            Ok(()) => then(cx),
             Err(error) => crate::actions::alert(&workspace, "Not done", error, cx),
         })
     })
     .detach();
+}
+
+pub(crate) fn perform(workspace: &str, deed: Deed, cx: &mut App) -> Task<Result<(), String>> {
+    if let Deed::Card { idea, shown } = &deed {
+        store::store(cx).update(cx, |store, cx| store.set_card(workspace, idea, *shown, cx));
+        return Task::ready(Ok(()));
+    }
+    let known = |idea: &str| {
+        let state = store::store(cx).read(cx).workspace(workspace).ok_or("The workspace is closed.")?;
+        find(state, idea).ok_or("The idea is gone.".to_string())
+    };
+    let planned = match &deed {
+        Deed::Add { card, title, status } => {
+            let ideas = store::store(cx).read(cx).workspace(workspace).map(|state| &state.nucleus.ideas);
+            let id = crate::ideas::fresh_id(ideas.map_or(&[], |ideas| ideas.as_slice()), title);
+            let args = strings(&["idea", "add", &id, title, "--parent", card, "--status", status.name()]);
+            Ok((args, title.clone(), id))
+        }
+        Deed::Move { idea, status } => known(idea)
+            .map(|found| (strings(&["idea", "move", idea, status.name()]), found.title().to_string(), idea.clone())),
+        Deed::Remove { idea } => {
+            known(idea).map(|found| (strings(&["idea", "remove", idea]), found.title().to_string(), idea.clone()))
+        }
+        Deed::Assign { idea, tab, note } => {
+            let mut args = strings(&["idea", "assign", idea, tab]);
+            args.extend(note.clone());
+            Ok((args, title_of(tab, cx), idea.clone()))
+        }
+        Deed::Start { idea, project, profile, instructions } => known(idea).map(|found| {
+            let parts = [found.title(), found.text.as_str(), instructions.as_str()];
+            let prompt = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let args = strings(&["new", profile, "-p", project, "--idea", idea, &prompt]);
+            (args, found.title().to_string(), idea.clone())
+        }),
+        Deed::Send { tab, text } => Ok((strings(&["send", tab, text]), title_of(tab, cx), tab.clone())),
+        Deed::Close { tab } => Ok((strings(&["close", tab]), title_of(tab, cx), tab.clone())),
+        Deed::Land { tab } => Ok((strings(&["land", tab]), title_of(tab, cx), tab.clone())),
+        Deed::Card { .. } | Deed::Unknown => Err("Unsupported action.".to_string()),
+    };
+    let (args, title, id) = match planned {
+        Ok(planned) => planned,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let task = crate::control::user(workspace, args, cx);
+    let workspace = workspace.to_string();
+    cx.spawn(async move |cx| {
+        let reply = task.await?;
+        cx.update(|cx| {
+            let line = match &deed {
+                Deed::Add { status, .. } => added(&title, &id, *status),
+                Deed::Move { status, .. } => moved(&title, &id, *status),
+                Deed::Remove { .. } => removed(&title, &id),
+                Deed::Assign { tab, .. } => assigned(&id, tab, &title),
+                Deed::Start { .. } => {
+                    supervise(&workspace, &reply, cx);
+                    started(&title, &id, &reply)
+                }
+                Deed::Send { text, .. } => sent(&id, &title, text),
+                Deed::Close { .. } => closed(&id, &title, &reply),
+                Deed::Land { .. } => landed(&id, &title, &reply),
+                Deed::Card { .. } | Deed::Unknown => return,
+            };
+            store::store(cx).update(cx, |store, cx| store.tell_nucleus(&workspace, line, cx));
+        });
+        Ok(())
+    })
+}
+
+fn supervise(workspace: &str, reply: &str, cx: &mut App) {
+    let Some(short) = started_id(reply) else { return };
+    let store = store::store(cx).read(cx);
+    let started = store
+        .workspace(workspace)
+        .into_iter()
+        .flat_map(|state| state.all_projects().flat_map(|project| project.tabs.iter()))
+        .find(|tab| tab.starts_with(short))
+        .and_then(|tab| store.session(tab))
+        .cloned();
+    if let Some(started) = started {
+        started.update(cx, |session, _| session.supervised = true);
+    }
 }
 
 fn strings(words: &[&str]) -> Vec<String> {
@@ -87,25 +162,17 @@ fn find(state: &Workspace, idea: &str) -> Option<Idea> {
 
 pub fn add_item(workspace: &str, card: &str, title: String, status: Status, cx: &mut App) {
     let title = title.trim().to_string();
-    let Some(state) = store::store(cx).read(cx).workspace(workspace) else { return };
-    if title.is_empty() {
-        return;
+    if !title.is_empty() {
+        run(workspace, Deed::Add { card: card.into(), title, status }, cx, |_| {});
     }
-    let id = crate::ideas::fresh_id(&state.nucleus.ideas, &title);
-    let args = strings(&["idea", "add", &id, &title, "--parent", card, "--status", status.name()]);
-    run(workspace, args, cx, move |_, _| Some(added(&title, &id, status)));
 }
 
 pub(crate) fn move_item(workspace: &str, idea: &Idea, status: Status, cx: &mut App) {
-    let args = strings(&["idea", "move", &idea.id, status.name()]);
-    let (title, id) = (idea.title().to_string(), idea.id.clone());
-    run(workspace, args, cx, move |_, _| Some(moved(&title, &id, status)));
+    run(workspace, Deed::Move { idea: idea.id.clone(), status }, cx, |_| {});
 }
 
 fn remove_item(workspace: &str, idea: &Idea, cx: &mut App) {
-    let args = strings(&["idea", "remove", &idea.id]);
-    let (title, id) = (idea.title().to_string(), idea.id.clone());
-    run(workspace, args, cx, move |_, _| Some(removed(&title, &id)));
+    run(workspace, Deed::Remove { idea: idea.id.clone() }, cx, |_| {});
 }
 
 fn removal_prompt(removal: &crate::ideas::Removal) -> (String, String) {
@@ -132,7 +199,7 @@ fn confirm_remove(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx:
 
 pub fn show_card(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
-    store::store(cx).update(cx, |store, cx| store.set_card(&workspace, idea, true, cx));
+    run(&workspace, Deed::Card { idea: idea.into(), shown: true }, cx, |_| {});
     nucleus::go_to_chat(view, window, cx);
     let name = view
         .state(cx)
@@ -153,9 +220,7 @@ pub fn open_card(
         find(state, idea).map(|found| (crate::ideas::card_shown(&state.nucleus.notes, &found), found.note))
     });
     match own {
-        Some((false, Some(_))) if view.state(cx).is_some_and(|state| state.host.is_none()) => {
-            show_card(view, idea, window, cx)
-        }
+        Some((false, Some(_))) if !nucleus::watch_only(view, cx) => show_card(view, idea, window, cx),
         Some((_, Some(name))) => {
             nucleus::go_to_chat(view, window, cx);
             crate::nucleus_view::flash(view, name, cx);
@@ -168,7 +233,7 @@ pub fn open_card(
 }
 
 fn hide_card(workspace: &str, idea: &str, cx: &mut App) {
-    store::store(cx).update(cx, |store, cx| store.set_card(workspace, idea, false, cx));
+    run(workspace, Deed::Card { idea: idea.into(), shown: false }, cx, |_| {});
 }
 
 pub fn prompt_item(
@@ -227,22 +292,16 @@ fn send(workspace: &str, tab: &str, text: String, cx: &mut App) {
 }
 
 pub(crate) fn send_then(workspace: &str, tab: &str, text: String, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    if text.trim().is_empty() {
-        return;
+    if !text.trim().is_empty() {
+        run(workspace, Deed::Send { tab: tab.into(), text }, cx, then);
     }
-    let title = title_of(tab, cx);
-    let tab = tab.to_string();
-    run(workspace, vec!["send".into(), tab.clone(), text.clone()], cx, move |_, cx| {
-        then(cx);
-        Some(sent(&tab, &title, &text))
-    });
 }
 
 pub(crate) fn message_agent(view: &mut WorkspaceView, tab: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let title = format!("message {}", title_of(tab, cx));
     let tab = tab.to_owned();
     crate::actions::prompt(view, &title, "", window, cx, move |text, view, _, cx| {
-        if view.state(cx).is_some_and(|state| state.host.is_none()) {
+        if !crate::uplink::remote_actions::older_board(&view.workspace, cx) {
             send(&view.workspace, &tab, text, cx);
         } else if !text.is_empty()
             && let Some(entity) = view.store(cx).session(&tab).cloned()
@@ -260,9 +319,7 @@ pub(crate) fn message_agent(view: &mut WorkspaceView, tab: &str, window: &mut Wi
 }
 
 fn close(workspace: &str, tab: &str, cx: &mut App) {
-    let title = title_of(tab, cx);
-    let tab = tab.to_string();
-    run(workspace, vec!["close".into(), tab.clone()], cx, move |reply, _| Some(closed(&tab, &title, &reply)));
+    run(workspace, Deed::Close { tab: tab.into() }, cx, |_| {});
 }
 
 fn land(workspace: &str, tab: &str, cx: &mut App) {
@@ -270,23 +327,14 @@ fn land(workspace: &str, tab: &str, cx: &mut App) {
 }
 
 pub(crate) fn land_then(workspace: &str, tab: &str, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    let title = title_of(tab, cx);
-    let tab = tab.to_string();
-    run(workspace, vec!["land".into(), tab.clone()], cx, move |reply, cx| {
-        then(cx);
-        Some(landed(&tab, &title, &reply))
-    });
+    run(workspace, Deed::Land { tab: tab.into() }, cx, then);
 }
 
 fn assign(workspace: &str, tab: &str, idea: String, note: Option<String>, cx: &mut App) {
-    if idea.trim().is_empty() {
-        return;
+    let idea = idea.trim().to_string();
+    if !idea.is_empty() {
+        run(workspace, Deed::Assign { idea, tab: tab.into(), note }, cx, |_| {});
     }
-    let title = title_of(tab, cx);
-    let mut args = vec!["idea".into(), "assign".into(), idea.trim().to_string(), tab.to_string()];
-    args.extend(note);
-    let tab = tab.to_string();
-    run(workspace, args, cx, move |_, _| Some(assigned(idea.trim(), &tab, &title)));
 }
 
 fn start(workspace: &str, idea: &Idea, project: String, profile: String, cx: &mut App) {
@@ -301,29 +349,32 @@ pub(crate) fn start_with_prompt(
     instructions: &str,
     cx: &mut App,
 ) {
-    let mut prompt = idea.title().to_string();
-    if !idea.text.is_empty() {
-        prompt = format!("{prompt}\n\n{}", idea.text);
+    let (idea, instructions) = (idea.id.clone(), instructions.to_string());
+    run(workspace, Deed::Start { idea, project, profile, instructions }, cx, |_| {});
+}
+
+pub(crate) struct Starter {
+    pub name: String,
+    pub agent: String,
+    pub default: bool,
+}
+
+pub(crate) fn starters(workspace: &str, cx: &App) -> Vec<Starter> {
+    if crate::uplink::remote_actions::host(workspace, cx).is_some() {
+        let there = crate::uplink::remote_actions::nucleus_agents(workspace, cx).into_iter();
+        return there.map(|(name, _)| Starter { agent: name.clone(), name, default: false }).collect();
     }
-    if !instructions.is_empty() {
-        prompt = format!("{prompt}\n\n{instructions}");
-    }
-    let args = vec!["new".into(), profile, "-p".into(), project, "--idea".into(), idea.id.clone(), prompt];
-    let (workspace, title, id) = (workspace.to_string(), idea.title().to_string(), idea.id.clone());
-    run(&workspace.clone(), args, cx, move |reply, cx| {
-        let short = started_id(&reply)?.to_string();
-        let entity = store::store(cx)
-            .read(cx)
-            .workspace(&workspace)
-            .into_iter()
-            .flat_map(|state| state.all_projects().flat_map(|project| project.tabs.clone()))
-            .find(|tab| tab.starts_with(&short))
-            .and_then(|tab| store::store(cx).read(cx).session(&tab).cloned());
-        if let Some(entity) = entity {
-            entity.update(cx, |session, _| session.supervised = true);
-        }
-        Some(started(&title, &id, &reply))
-    });
+    let default = nucleus::agents_of(workspace, cx).and_then(|agents| agents.default);
+    let mut starters: Vec<Starter> = nucleus::offered(workspace, cx)
+        .into_iter()
+        .map(|profile| Starter {
+            agent: format!("id:{}", profile.id),
+            default: Some(&profile.id) == default.as_ref(),
+            name: profile.name,
+        })
+        .collect();
+    starters.sort_by_key(|starter| !starter.default);
+    starters
 }
 
 fn start_title(idea: &str) -> String {
@@ -374,19 +425,15 @@ fn pick_profile(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let default = crate::nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
-    let mut profiles = crate::nucleus::offered(&view.workspace, cx);
-    profiles.sort_by_key(|profile| Some(&profile.id) != default.as_ref());
-    let items: Vec<palette::Item> = profiles
+    let items: Vec<palette::Item> = starters(&view.workspace, cx)
         .into_iter()
-        .map(|profile| {
-            let (idea, project) = (idea.clone(), project.clone());
-            let detail = if Some(&profile.id) == default.as_ref() { "default" } else { "" };
-            palette::Item::new(profile.name.clone(), move |view, _, cx| {
-                start(&view.workspace, &idea, project.clone(), format!("id:{}", profile.id), cx)
+        .map(|starter| {
+            let (idea, project, agent) = (idea.clone(), project.clone(), starter.agent);
+            palette::Item::new(starter.name, move |view, _, cx| {
+                start(&view.workspace, &idea, project.clone(), agent.clone(), cx)
             })
             .glyph(icons::AGENT, None)
-            .detail(detail)
+            .detail(if starter.default { "default" } else { "" })
         })
         .collect();
     if items.is_empty() {
@@ -456,7 +503,8 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
         }));
     }
     items.push(menu::copy("Copy Tab ID", crate::uplink::plain_id(tab)));
-    if state.host.is_some() || (session.kind != crate::session::Kind::Agent && session.running_agent.is_none()) {
+    let watches = state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx);
+    if watches || (session.kind != crate::session::Kind::Agent && session.running_agent.is_none()) {
         return items;
     }
     let message = id.clone();
@@ -487,7 +535,7 @@ pub fn idea_menu(view: &WorkspaceView, idea: &str, cx: &App) -> Vec<menu::Item> 
     let Some(state) = view.state(cx) else { return Vec::new() };
     let Some(idea) = find(state, idea) else { return Vec::new() };
     let mut items = Vec::new();
-    let local = state.host.is_none();
+    let local = !nucleus::watch_only(view, cx);
     let open = idea.status.open();
     let shown = crate::ideas::card_shown(&state.nucleus.notes, &idea);
     if shown && let Some(name) = idea.note.clone() {

@@ -6,8 +6,8 @@ use gpui::{App, Context};
 use super::act;
 use super::net::Outbox;
 use super::protocol::{
-    Action, LineKind, Message, RemoteChange, RemoteCommit, RemoteConversation, RemoteEntry, RemoteLine, Request,
-    Response, Step, TabAction,
+    Action, LineKind, Message, NucleusAction, RemoteChange, RemoteCommit, RemoteConversation, RemoteEntry, RemoteLine,
+    Request, Response, Step, TabAction,
 };
 use super::wire::Key;
 use super::{Uplink, mirror_id, project_key, sharing};
@@ -499,6 +499,19 @@ impl Uplink {
                     }
                     None => cx.defer(move |cx| act::tab(&outbox, id, tab, action, cx)),
                 }
+            }
+            Request::Nucleus { workspace, action: NucleusAction::Board { deed } } => {
+                let deed = deed.map_tab(|tab| self.own_tab(tab, cx));
+                let uplink = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let done = super::nucleus::deed(&workspace, deed, cx);
+                    cx.spawn(async move |cx| {
+                        let done = done.await;
+                        let _ = uplink.update(cx, |uplink, cx| uplink.push_catalogs(true, cx));
+                        reply(&outbox, done.map_or_else(failed, |()| Response::Done));
+                    })
+                    .detach();
+                });
             }
             Request::Nucleus { workspace, action } => cx.defer(move |cx| {
                 let done = super::nucleus::act(&workspace, action, cx);

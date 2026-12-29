@@ -12,6 +12,7 @@ use crate::ideas::{Actor, Event, Status as IdeaStatus};
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::Theme;
+use crate::uplink::protocol::NucleusAction;
 use crate::window::WorkspaceView;
 use crate::{icons, note_ui, nucleus, nucleus_actions, palette, review, settings, ui};
 
@@ -141,7 +142,7 @@ impl Actions {
         let running = |tab: &str| session(tab).is_some_and(|session| session.is_running());
         let waiting =
             |tab: &str| running(tab) && session(tab).is_some_and(|session| session.activity == Activity::Waiting);
-        let editable = state.host.is_none() && !nucleus::watch_only(view, cx);
+        let editable = !nucleus::watch_only(view, cx);
         let checked =
             state.nucleus.ideas.iter().find(|idea| idea.id == card.idea).is_some_and(|idea| !idea.status.open());
         let working = card
@@ -162,7 +163,10 @@ impl Actions {
         let start = !checked
             && agent.is_none()
             && state.all_projects().any(|project| !project.is_scratch())
-            && !nucleus::profiles(cx).is_empty();
+            && match state.host.is_some() {
+                true => !nucleus_actions::starters(&state.id, cx).is_empty(),
+                false => !nucleus::profiles(cx).is_empty(),
+            };
         Self {
             state: State {
                 editable,
@@ -467,7 +471,13 @@ fn ask(
 fn finish(view: &mut WorkspaceView, card: &Card, actions: Actions, action: Action, cx: &mut Context<WorkspaceView>) {
     match action {
         Action::Unblock => {
+            let hosted = view.state(cx).is_some_and(|state| state.host.is_some());
             if let Some((idea, blocker, _)) = actions.blocker {
+                if hosted {
+                    let event = Event::Unblocked { blocker };
+                    accepted_then(view, NucleusAction::IdeaEvent { idea, event }, &card.idea, IdeaStatus::Working, cx);
+                    return;
+                }
                 match crate::ideas::record_in(&view.workspace, &idea, Actor::User, Event::Unblocked { blocker }, cx) {
                     Ok(_) => move_idea(&view.workspace, &card.idea, IdeaStatus::Working, cx),
                     Err(error) => crate::actions::alert(&view.workspace, "Idea not updated", error, cx),
@@ -505,8 +515,19 @@ fn finish(view: &mut WorkspaceView, card: &Card, actions: Actions, action: Actio
             }
         }
         Action::Approve => {
+            let hosted = view.state(cx).is_some_and(|state| state.host.is_some());
             if let Some(id) = actions.review {
-                match review::approve(&view.workspace, id, view.prompt_text.trim().to_owned(), false, cx) {
+                let said = view.prompt_text.trim().to_owned();
+                if hosted {
+                    let action = NucleusAction::Approve { review: id, said };
+                    if actions.branch.is_none() {
+                        accepted_then(view, action, &card.idea, IdeaStatus::Done, cx);
+                    } else {
+                        crate::uplink::remote_actions::nucleus_action(&view.workspace, action, cx);
+                    }
+                    return;
+                }
+                match review::approve(&view.workspace, id, said, false, cx) {
                     Ok(()) if actions.branch.is_none() => apply(view, card, Action::Check, cx),
                     Ok(()) => {}
                     Err(error) => crate::actions::alert(&view.workspace, "Review decision", error, cx),
@@ -517,20 +538,35 @@ fn finish(view: &mut WorkspaceView, card: &Card, actions: Actions, action: Actio
     }
 }
 
+fn accepted_then(
+    view: &WorkspaceView,
+    action: NucleusAction,
+    idea: &str,
+    status: IdeaStatus,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let accepted = crate::uplink::remote_actions::nucleus_accepted(&view.workspace, action, cx);
+    let (workspace, idea) = (view.workspace.clone(), idea.to_string());
+    cx.spawn(async move |_, cx| {
+        if accepted.await {
+            cx.update(|cx| move_idea(&workspace, &idea, status, cx));
+        }
+    })
+    .detach();
+}
+
 fn start(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx) else { return };
-    let default = nucleus::agents_of(&view.workspace, cx).and_then(|agents| agents.default);
-    let mut profiles = nucleus::offered(&view.workspace, cx);
-    profiles.sort_by_key(|profile| Some(&profile.id) != default.as_ref());
+    let starters = nucleus_actions::starters(&view.workspace, cx);
     let mut items = Vec::new();
     for project in state.all_projects().filter(|project| !project.is_scratch()) {
-        for profile in &profiles {
+        for starter in &starters {
             let (key, source) = (card.key.clone(), card.column);
             let path = project.path.to_string_lossy().to_string();
-            let profile_name = format!("id:{}", profile.id);
+            let agent = starter.agent.clone();
             items.push(
                 palette::Item::new(
-                    format!("Start {} in {}", profile.name, project.display_name()),
+                    format!("Start {} in {}", starter.name, project.display_name()),
                     move |view, _, cx| {
                         let Some((card, _)) = current(view, &key, cx).filter(|(card, actions)| {
                             card.column == source
@@ -547,7 +583,7 @@ fn start(view: &mut WorkspaceView, card: &Card, window: &mut Window, cx: &mut Co
                                 &view.workspace,
                                 &idea,
                                 path.clone(),
-                                profile_name.clone(),
+                                agent.clone(),
                                 view.prompt_text.trim(),
                                 cx,
                             );

@@ -700,7 +700,7 @@ fn card_menu(view: &WorkspaceView, key: &str, detail: bool, cx: &App) -> Vec<Ite
     });
     let already_grouped =
         state.nucleus.ideas.iter().any(|idea| idea.id == card.idea && idea.status == crate::ideas::Status::Todo);
-    let to_todo = (already_grouped && state.host.is_none() && card.column == Column::NeedsYou).then(|| {
+    let to_todo = (already_grouped && !nucleus::watch_only(view, cx) && card.column == Column::NeedsYou).then(|| {
         let key = card.key.clone();
         menu::action("Move to To Do", move |view, _, cx| drag::move_to_todo(view, &key, cx))
     });
@@ -873,7 +873,7 @@ pub fn render(
                     .flex_none()
                     .nucleus_menu(move |view, cx| {
                         let hidden = view.state(cx).is_some_and(|state| {
-                            state.host.is_none()
+                            !nucleus::watch_only(view, cx)
                                 && state.nucleus.ideas.iter().any(|idea| idea.id == crate::ideas::PLAN && idea.hidden)
                         });
                         column_menu(column, view.board.expanded, hidden)

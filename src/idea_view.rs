@@ -154,7 +154,7 @@ fn open_items<'a>(family: &[&'a Idea], include_children: bool) -> Vec<OpenItem<'
     items
 }
 
-fn resolve(view: &WorkspaceView, idea: &str, event: &Event, cx: &mut Context<WorkspaceView>) {
+pub(crate) fn resolve(view: &WorkspaceView, idea: &str, event: &Event, cx: &mut Context<WorkspaceView>) {
     if view.state(cx).is_some_and(|state| state.host.is_some()) {
         crate::uplink::remote_actions::nucleus_action(
             &view.workspace,
@@ -1153,14 +1153,17 @@ pub fn work_rows(
         let members: Vec<&Idea> = items.iter().copied().filter(|item| item.status.group() == status).collect();
         let open = status != crate::ideas::Status::Done;
         if members.is_empty()
-            && (!open || review || state.host.is_some() || !matches!(status, crate::ideas::Status::Todo))
+            && (!open
+                || review
+                || crate::nucleus::watch_only(view, cx)
+                || !matches!(status, crate::ideas::Status::Todo))
         {
             continue;
         }
         let title = status.title();
         let folded = note.groups.get(title).copied().unwrap_or(!open && card.id != crate::ideas::PLAN);
         let color = crate::note_text::status(title, &theme);
-        let add = (state.host.is_none() && open).then(|| add_action(note, &card.id, status, cx));
+        let add = (!crate::nucleus::watch_only(view, cx) && open).then(|| add_action(note, &card.id, status, cx));
         let count = members.len();
         marks.push((rows.len(), title.to_string()));
         rows.push(crate::note_text::heading(note, title, count, add, folded, color, cx).into_any_element());
