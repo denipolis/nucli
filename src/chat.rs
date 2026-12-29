@@ -2394,6 +2394,9 @@ impl Session {
                 let text = composer.read(cx).text.clone();
                 let aside = session.chat.recall.as_ref().is_some_and(|(_, draft)| !draft.trim().is_empty());
                 if text != session.chat.draft && !aside {
+                    if text.is_empty() {
+                        session.chat.unsent = None;
+                    }
                     session.chat.draft = text;
                     crate::store::store(cx).update(cx, |store, cx| store.schedule_save(cx));
                 }

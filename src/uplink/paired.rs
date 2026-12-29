@@ -375,6 +375,11 @@ fn a_message_on_a_slow_line_is_not_called_lost_before_the_other_computer_had_it(
     assert_eq!(looks(&pair, cx), waits);
     pair.nucleus.update(cx, |session, _| session.chat.reached = Some((2, Some(3))));
     assert_eq!(looks(&pair, cx), (0, "Rake the beds".into()));
+    cx.run_until_parked();
+    assert!(pair.nucleus.read_with(cx, |session, _| session.chat.unsent.is_some()));
+    pair.nucleus.update(cx, |session, cx| session.composer(cx).update(cx, |composer, cx| composer.clear(cx)));
+    cx.run_until_parked();
+    assert!(pair.nucleus.read_with(cx, |session, _| session.chat.unsent.is_none()));
 }
 
 #[gpui::test]
