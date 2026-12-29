@@ -594,7 +594,15 @@ impl Home {
             self.go(Screen::Pair, window, cx);
         }
         prefs::update(cx, |prefs| prefs.onboarded = true);
-        self.pair_with_link(url, cx);
+        let (title, detail) = ("Connect to a computer?", "Only go on with a link or QR code of your own computer.");
+        let url = url.to_string();
+        let run = std::rc::Rc::new(move |home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
+            home.pair_with_link(&url, cx)
+        });
+        self.show(
+            Sheet::Confirm { title: title.into(), detail: detail.into(), button: "Connect".into(), safe: true, run },
+            cx,
+        );
     }
 
     pub fn pair_with_link(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -803,7 +811,7 @@ impl Home {
                     self.link.update(cx, |link, cx| link.connect(key, cx));
                 }
             }
-            "pairlink" => self.pair_with_link(rest, cx),
+            "pairlink" => self.open_url(rest, window, cx),
             "address" => {
                 self.address.update(cx, |field, cx| field.set(rest, cx));
                 self.connect_address(cx);
