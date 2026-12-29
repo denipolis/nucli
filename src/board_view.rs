@@ -598,6 +598,7 @@ fn tile(
             .into_any_element(),
         CardRow::Summary(text) => div()
             .line_clamp(2)
+            .text_ellipsis()
             .text_color(theme.muted)
             .child(idea_view::content::inline(view, card.tab.as_deref(), format!("board-summary-{key}"), text, cx))
             .into_any_element(),
