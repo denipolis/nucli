@@ -859,6 +859,6 @@ mod tests {
         assert_eq!(files(&sub), Some(vec!["[n].txt".to_string(), "a.txt".to_string()]));
         assert_eq!(branches(&root, 5), vec!["main"]);
         assert!(is_repo(&sub));
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -227,8 +227,9 @@ mod tests {
 
     #[test]
     fn a_waiting_prompt_survives_a_restart_and_a_delivered_one_is_not_sent_again() {
+        let first = Sent::new("Plant the beans");
         let image = Sent { images: vec!["/tmp/plan.png".into()], ..Sent::new("Water the plan") };
-        let mut chat = Chat { outgoing: vec![Sent::new("Plant the beans"), image], ..Chat::default() };
+        let mut chat = Chat { outgoing: vec![first, image], ..Chat::default() };
         chat.note("Rake the leaves");
         let mut chat = restarted(&chat);
         assert_eq!(chat.held_texts(), ["Plant the beans", "Water the plan\n\n/tmp/plan.png", "Rake the leaves"]);
