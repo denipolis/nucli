@@ -175,6 +175,12 @@ pub fn save(path: &Path, identity: &Identity, roster: &Roster) {
     }
 }
 
+pub fn one_line(name: &str) -> String {
+    let words: Vec<&str> = name.split(|letter: char| letter.is_whitespace() || letter.is_control()).collect();
+    let line = words.into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    line.chars().take(64).collect()
+}
+
 pub fn slug(name: &str) -> String {
     name.to_lowercase()
         .split(|letter: char| letter.is_whitespace() || matches!(letter, '/' | ':'))
@@ -204,6 +210,13 @@ pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_one_short_line() {
+        assert_eq!(one_line(" Garden\r\n\tshed\u{2028}2 "), "Garden shed 2");
+        assert_eq!(one_line(&"\u{e9}".repeat(90)).chars().count(), 64);
+        assert_eq!(one_line("\n\0"), "");
+    }
 
     #[test]
     fn keeps_the_identity_private_and_stable() {

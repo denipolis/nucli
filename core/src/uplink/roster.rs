@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::devices::{Device, Lost};
+use super::devices::{Device, Lost, one_line};
 use super::network::{self, Gossip, Member, Met, Network, News, Reach, Role, Signer, Visit, phone};
 use super::protocol::Hello;
 use super::wire::Key;
@@ -154,7 +154,7 @@ impl Roster {
     }
 
     pub fn arrive(&mut self, key: &str, hello: &Hello, address: Option<String>) -> Vec<Gossip> {
-        let (name, os): (String, String) = (hello.name.chars().take(64).collect(), hello.os.clone());
+        let (name, os): (String, String) = (one_line(&hello.name), hello.os.clone());
         let known = self.devices.iter_mut().find(|device| device.key == key);
         let device = match known {
             Some(device) => {

@@ -4,7 +4,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use ring::{digest, hkdf};
 use serde::{Deserialize, Serialize};
 
-use super::devices::{Access, Device};
+use super::devices::{Access, Device, one_line};
 use super::wire::{self, Identity};
 
 const FULL: usize = 256;
@@ -449,7 +449,7 @@ impl Network {
         knows.extend(before);
         knows.truncate(KNOWS);
         let (key, role) = (member.key.clone(), member.role);
-        let member = Member { name: member.name.chars().take(NAME).collect(), ..member };
+        let member = Member { name: one_line(&member.name), ..member };
         self.sign(signer, by, Change::Add { member, knows });
         self.member(&key).is_some_and(|member| role.within(member.role))
     }
@@ -1008,7 +1008,7 @@ pub fn settle(network: Option<&Network>, me: &str, open: bool, devices: &mut Vec
         let at = devices.iter().position(|device| device.key == member.key).unwrap_or_else(|| {
             let device = Device {
                 key: member.key.clone(),
-                name: member.name.clone(),
+                name: one_line(&member.name),
                 os: member.os.clone(),
                 ..Device::default()
             };

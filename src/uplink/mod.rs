@@ -736,7 +736,7 @@ impl Uplink {
         invites: bool,
         cx: &mut Context<Self>,
     ) {
-        let name: String = hello.name.chars().take(64).collect();
+        let name = devices::one_line(&hello.name);
         let old = hello.sign.is_empty();
         let invites = match self.roster.invites(&hello, invites) {
             Ok(invites) => invites,
@@ -1005,7 +1005,7 @@ impl Uplink {
         }
         match message {
             Message::Hello(hello) => {
-                let name: String = hello.name.chars().take(64).collect();
+                let name = devices::one_line(&hello.name);
                 let changed = self
                     .device_mut(&key)
                     .filter(|device| device.name != name || device.os != hello.os)

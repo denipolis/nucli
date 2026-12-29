@@ -907,7 +907,7 @@ impl Link {
                 if let Some(device) =
                     self.roster.devices.iter_mut().find(|device| device.public().as_ref() == Some(&key))
                 {
-                    device.name = hello.name.chars().take(64).collect();
+                    device.name = devices::one_line(&hello.name);
                     device.os = hello.os;
                 }
                 self.save();
@@ -946,7 +946,7 @@ impl Link {
     }
 
     fn paired(&mut self, key: Key, hello: Hello, address: Option<String>, access: Access, invites: bool, cx: &App) {
-        let name: String = hello.name.chars().take(64).collect();
+        let name = devices::one_line(&hello.name);
         let old = hello.sign.is_empty();
         let own = match self.enter(key, &hello, invites) {
             Ok(own) => own,
