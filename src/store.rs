@@ -601,6 +601,7 @@ pub struct Store {
     pub posts: Vec<crate::posts::Waiting>,
     pub led: Vec<crate::posts::Led>,
     pub marks: BTreeMap<PathBuf, bool>,
+    pub drafts: Vec<(String, String)>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -666,6 +667,7 @@ impl Store {
             posts: state.posts,
             led: state.led,
             marks: state.marks,
+            drafts: state.drafts,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -900,14 +902,28 @@ impl Store {
     pub fn add_mirror(&mut self, entity: Entity<Session>, cx: &mut Context<Self>) {
         let id = entity.read(cx).id.clone();
         cx.subscribe(&entity, |store, entity, event, cx| store.on_session_event(entity, event, cx)).detach();
+        if let Some(at) = self.drafts.iter().position(|(tab, _)| *tab == id) {
+            let (_, draft) = self.drafts.remove(at);
+            entity.update(cx, |session, _| session.chat.draft = draft);
+        }
         self.sessions.insert(id.clone(), entity);
         self.mark_led(&id, cx);
         cx.notify();
     }
 
+    fn drafts_there(&self, cx: &App) -> Vec<(String, String)> {
+        let mirrors = self.sessions.values().map(|session| session.read(cx)).filter(|session| session.remote.is_some());
+        let mut drafts: Vec<_> =
+            mirrors.filter_map(|session| Some((session.id.clone(), session.unsent_there()?))).collect();
+        drafts.sort();
+        drafts
+    }
+
     pub fn remove_mirror(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.sessions.remove(id).is_none() {
-            return;
+        let Some(session) = self.sessions.remove(id) else { return };
+        if let Some(draft) = session.read(cx).unsent_there() {
+            self.drafts.push((id.to_string(), draft));
+            self.drafts.drain(..self.drafts.len().saturating_sub(DRAFTS));
         }
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {
             workspace.forget_tab(id);
@@ -1333,6 +1349,7 @@ impl Store {
             posts: self.posts.clone(),
             led: self.led.iter().map(|led| self.seen_last(led, cx)).collect(),
             marks: self.marks.clone(),
+            drafts: self.drafts.iter().cloned().chain(self.drafts_there(cx)).collect(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);
@@ -1641,6 +1658,8 @@ pub struct Progress {
     pub text: String,
     pub started: Instant,
 }
+
+const DRAFTS: usize = 100;
 
 pub fn begin_progress(text: impl Into<String>, cx: &mut App) -> u64 {
     store(cx).update(cx, |store, cx| store.begin(text, cx))

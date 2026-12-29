@@ -2772,3 +2772,41 @@ fn a_file_goes_to_an_agent_of_another_computer_as_a_file(cx: &mut TestAppContext
     assert!(there(&pond.join("a.md"), &hoe, cx) && there(&super::place::path(&[9; 32], "/b.md"), &hoe, cx));
     assert!(!there(&beds.join("beds.md"), &hoe, cx) && !there(&local, &hoe, cx));
 }
+
+#[gpui::test]
+fn unsent_words_for_an_agent_of_another_computer_survive_a_restart(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let rake = shed(cx, &pair);
+    pair.learns(|known| known.workspaces[0].name = "Garden".into(), cx);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            let home = store.workspaces[0].id.clone();
+            store.add_away(&home, super::place::path(&pair.key, "/work/beds"), cx)
+        });
+    });
+    pair.learns(|_| (), cx);
+    let written = |cx: &mut TestAppContext| {
+        let session = cx.update(|cx| store::store(cx).read(cx).session(&rake).cloned());
+        session.map(|session| session.update(cx, |session, cx| session.composer(cx).read(cx).text.clone()))
+    };
+    let session = cx.update(|cx| store::store(cx).read(cx).session(&rake).cloned().unwrap());
+    session.update(cx, |session, cx| {
+        session.composer(cx).update(cx, |composer, cx| composer.insert("Rake the long bed", cx))
+    });
+    let tabs = |known: &mut Catalog| known.tabs.clone();
+    let mut kept = Vec::new();
+    pair.learns(|known| kept = tabs(known), cx);
+    pair.learns(|known| known.tabs.clear(), cx);
+    assert_eq!(written(cx), None);
+    let saved = cx.update(|cx| store::store(cx).read(cx).snapshot(false, cx));
+    assert_eq!(saved.drafts, [(rake.clone(), "Rake the long bed".to_string())]);
+    let read: crate::persist::StateFile = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| store::store(cx).update(cx, |store, _| store.drafts = read.drafts));
+    pair.learns(|known| known.tabs = kept, cx);
+    assert_eq!(written(cx).as_deref(), Some("Rake the long bed"));
+    let saved = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).snapshot(false, cx).drafts);
+    assert_eq!(saved(cx).len(), 1);
+    let session = cx.update(|cx| store::store(cx).read(cx).session(&rake).cloned().unwrap());
+    session.update(cx, |session, cx| session.composer(cx).update(cx, |composer, cx| composer.clear(cx)));
+    assert!(saved(cx).is_empty());
+}

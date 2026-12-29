@@ -791,7 +791,7 @@ fn kept_for_fresh(saved: SavedTab) -> Option<SavedTab> {
     unsent(SavedTab { draft, waiting: Vec::new(), ..saved })
 }
 
-fn unsent_draft(waiting: &[crate::persist::Waiting], draft: Option<&str>) -> Option<String> {
+pub(crate) fn unsent_draft(waiting: &[crate::persist::Waiting], draft: Option<&str>) -> Option<String> {
     let texts = waiting.iter().map(|waiting| waiting.text.as_str()).chain(draft);
     let texts: Vec<&str> = texts.map(str::trim).filter(|text| !text.is_empty()).collect();
     Some(texts.join("\n\n")).filter(|text| !text.is_empty())

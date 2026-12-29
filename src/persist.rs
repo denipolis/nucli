@@ -369,6 +369,8 @@ pub struct StateFile {
     pub led: Vec<crate::posts::Led>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub marks: BTreeMap<PathBuf, bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<(String, String)>,
 }
 
 impl SavedTab {

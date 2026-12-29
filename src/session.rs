@@ -729,6 +729,14 @@ impl Session {
         }
     }
 
+    pub fn unsent_there(&self) -> Option<String> {
+        let draft = self.chat.kept_draft();
+        match self.is_offline() {
+            true => crate::nucleus::unsent_draft(&self.waiting(), draft.as_deref()),
+            false => draft,
+        }
+    }
+
     pub fn rested(&self) -> Option<SystemTime> {
         (self.activity == Activity::Idle).then_some(self.idle_since)
     }
