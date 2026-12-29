@@ -187,7 +187,7 @@ pub fn make(wanted: &Wanted, mut manifest: Manifest, notes: &str, out: &Path) ->
     std::fs::create_dir_all(&stage).map_err(|error| error.to_string())?;
     let result = (|| {
         if line(&wanted.folder, &["rev-parse", "--verify", "HEAD"]).is_none() {
-            return Err(UNCOMMITTED.into());
+            return Err(if git::installed() { UNCOMMITTED } else { git::ABSENT }.into());
         }
         let Some(work) = bundle(wanted, &stage, &id)? else { return Ok(None) };
         manifest.mark = work.tree.clone();

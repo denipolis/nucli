@@ -296,6 +296,10 @@ pub fn step(step: Step, by: Option<String>, cx: &mut App) -> Task<Result<Value, 
                 }
             })
         }
+        Step::Task { .. } | Step::Repository { .. } if !crate::git::installed() => Task::ready(Err(format!(
+            "Git is not installed on {}, so no task can move from or to it.",
+            crate::settings::get(cx).uplink.device_name()
+        ))),
         Step::Task { tab } => match tab_of(&tab, cx) {
             Ok(Tab { manifest, folder, project, .. }) => work(
                 Box::new(move || {

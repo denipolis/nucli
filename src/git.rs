@@ -110,12 +110,22 @@ pub fn run(dir: &Path, args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+pub const ABSENT: &str = "Git is not installed on this computer, or it is not in the PATH.";
+
+pub fn installed() -> bool {
+    crate::agents::find_in_path(if cfg!(windows) { "git.exe" } else { "git" }).is_some()
+}
+
+pub fn no_repository(local: bool) -> &'static str {
+    if local && !installed() { ABSENT } else { "not a git repository" }
+}
+
 pub fn run_checked(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_with(dir, args, &[])
 }
 
 pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<String, String> {
-    let output = output(dir, args, env).ok_or("git failed")?;
+    let output = output(dir, args, env).ok_or(if installed() { "git failed" } else { ABSENT })?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

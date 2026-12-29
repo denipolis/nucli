@@ -614,7 +614,11 @@ impl Render for CommitsPanel {
             return div().p(px(10.0)).child(ui::loading("commits-loading", "Loading", &theme)).into_any_element();
         }
         if !self.is_repo {
-            return div().p(px(10.0)).text_color(theme.faint).child("not a git repository").into_any_element();
+            return div()
+                .p(px(10.0))
+                .text_color(theme.faint)
+                .child(crate::git::no_repository(!self.backend.is_remote()))
+                .into_any_element();
         }
         if self.commits.is_empty() {
             return div().p(px(10.0)).text_color(theme.faint).child("no commits yet").into_any_element();

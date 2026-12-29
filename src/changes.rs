@@ -488,7 +488,7 @@ impl Render for ChangesPanel {
         let Some(status) = self.status.clone() else {
             let body = div().p(px(10.0)).text_color(theme.faint);
             return match self.loaded {
-                true => body.child("not a git repository"),
+                true => body.child(crate::git::no_repository(!self.backend.is_remote())),
                 false => body.child(ui::loading("changes-loading", "Loading", &theme)),
             }
             .into_any_element();
