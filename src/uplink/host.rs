@@ -320,6 +320,8 @@ fn project_of(request: &Request) -> Option<&str> {
     }
 }
 
+const OPEN_ELSEWHERE: &str = "This conversation is already open there, in a workspace that is not shared.";
+
 fn resumed(conversation: &str, cx: &App) -> Option<String> {
     let store = store::store(cx).read(cx);
     let found = store.sessions.iter().find(|(_, session)| {
@@ -334,8 +336,11 @@ pub(super) fn resume(found: history::Conversation, root: &Path, cx: &mut App) ->
     if !store.read(cx).windows.contains_key(&workspace) {
         return failed(super::act::CLOSED);
     }
-    if resumed(&found.id, cx).is_some() {
-        return Response::Done;
+    if let Some(tab) = resumed(&found.id, cx) {
+        return match super::shared(&tab, cx) {
+            true => Response::Done,
+            false => failed(OPEN_ELSEWHERE),
+        };
     }
     let launcher = Launcher::Resume(found);
     match store.update(cx, |store, cx| store.open_tab(&workspace, root, launcher, None, cx)) {
