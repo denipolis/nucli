@@ -122,6 +122,10 @@ pub fn asked(args: &[String]) -> Result<(Vec<String>, Wanted), String> {
     }
 }
 
+pub fn unsent(words: &[impl AsRef<str>]) -> bool {
+    words.iter().any(|word| [FILE, OPTION_FILE].contains(&word.as_ref()))
+}
+
 pub fn told(wanted: Wanted) -> Vec<String> {
     let flags = wanted.into_iter().map(|(option, path)| {
         let path = std::path::absolute(&path).unwrap_or(path).to_string_lossy().into_owned();

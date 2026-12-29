@@ -338,6 +338,9 @@ pub(super) fn reading(
 
 fn question_event(args: &[&str]) -> Result<Event, String> {
     let (words, files) = crate::kept::parted(args);
+    if crate::kept::unsent(&words) {
+        return Err("The Nucli on your computer is older and sends no files with a question. Ask again without --file and --option-file and name the paths in the question.".into());
+    }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (about, args) = match words.as_slice() {
         ["--about", target, rest @ ..] => (Some(id(target)?), rest),
@@ -835,6 +838,8 @@ mod move_tests {
         );
         assert!(matches!(question_event(&["color", "Which color?"]), Ok(Event::Question { about: None, .. })));
         assert!(question_event(&["--about", "panel", "color"]).is_err());
+        let older = question_event(&["color", "Which color?", "Amber", "Blue", "--file", "/home/mira/plan.md"]);
+        assert!(older.unwrap_err().contains("older"));
     }
 
     #[test]
