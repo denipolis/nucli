@@ -283,12 +283,13 @@ pub fn look(file: &Attached, owner: Option<Key>, cx: &App) -> Look {
         pictures.retain(|_, look| matches!(look, Look::Loading));
     }
     pictures.insert(file.id.clone(), Look::Loading);
-    let file = file.clone();
+    let (file, drawing) = (file.clone(), kept.drawing.clone());
     cx.spawn(async move |cx| {
         let id = file.id.clone();
         let look = match bring(file, owner, cx).await {
             Ok(path) => {
                 let drawn = cx.background_executor().spawn(async move { nucli_core::viz_media::large_picture(&path) });
+    drawing: Arc<futures::lock::Mutex<()>>,
                 drawn.await.map_or_else(|| Look::Failed("No preview".into(), Instant::now()), Look::Picture)
             }
             Err(reason) => Look::Failed(reason, Instant::now()),
@@ -310,6 +311,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("nucli-kept-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
+                let _alone = drawing.lock().await;
     }
 
     #[test]

@@ -5,7 +5,7 @@ pub fn picture(path: &Path) -> Option<Arc<gpui::Image>> {
 }
 
 pub fn large_picture(path: &Path) -> Option<Arc<gpui::Image>> {
-    small(path, 100 * 1024 * 1024, 16384, 1024 * 1024 * 1024)
+    small(path, 100 * 1024 * 1024, 16384, 256 * 1024 * 1024)
 }
 
 pub fn small(path: &Path, bytes_limit: u64, side: u32, memory: u64) -> Option<Arc<gpui::Image>> {
@@ -24,4 +24,18 @@ pub fn small(path: &Path, bytes_limit: u64, side: u32, memory: u64) -> Option<Ar
     let mut encoded = std::io::Cursor::new(Vec::new());
     image.write_to(&mut encoded, image::ImageFormat::Png).ok()?;
     Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded.into_inner())))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_picture_that_is_huge_when_drawn_has_no_preview() {
+        let path = std::env::temp_dir().join(format!("nucli-huge-{}.png", std::process::id()));
+        let drawn = |side: u32| {
+            image::GrayImage::new(side, side).save(&path).unwrap();
+            super::small(&path, 1024 * 1024, 16384, 512 * 512)
+        };
+        assert!(drawn(512).is_some() && drawn(600).is_none());
+        std::fs::remove_file(&path).unwrap();
+    }
 }
