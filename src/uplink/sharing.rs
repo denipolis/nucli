@@ -22,7 +22,10 @@ pub fn shares(marks: impl IntoIterator<Item = Option<bool>>, default: bool) -> b
 }
 
 pub fn withheld(path: &Path, cx: &App) -> bool {
-    let store = store::store(cx).read(cx);
+    withheld_in(store::store(cx).read(cx), path, cx)
+}
+
+pub fn withheld_in(store: &store::Store, path: &Path, cx: &App) -> bool {
     let open = store.workspace_of_project(path).and_then(|state| Some((state, state.project(path)?)));
     match open {
         Some((state, project)) => !super::project_on(state, project, cx),

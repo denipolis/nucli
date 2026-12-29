@@ -343,8 +343,10 @@ pub fn take_on(
     workspace: &str,
     cx: &mut App,
 ) -> Result<String, String> {
-    let caller = caller.filter(|caller| !uplink::is_mirror(caller));
-    let uplink = link(caller, key, false, cx)?;
+    let state = store::store(cx).read(cx).workspace(workspace);
+    let own = state.is_some_and(|state| state.host.is_none() && state.nucleus.tab.as_deref() == caller);
+    let guest = !own && caller.is_some_and(uplink::is_mirror);
+    let uplink = link(caller.filter(|_| !guest), key, false, cx)?;
     let known = uplink.read(cx).known(&key).and_then(|(catalog, _)| {
         let tab = catalog.tab(&id)?;
         let named = catalog.projects.iter().find(|project| project.path == tab.project && !project.name.is_empty());
@@ -360,9 +362,12 @@ pub fn take_on(
         return Err(format!("Tab {shown} is not an agent."));
     }
     let mirror = mirror_id(&key, &id);
+    if guest && store::store(cx).read(cx).home_of(&mirror).is_some_and(|home| home != workspace) {
+        return Err(format!("Tab {shown} works for another workspace."));
+    }
     store::store(cx).update(cx, |store, cx| {
         store.lead(&mirror, workspace, cx);
-        if let Some(project) = project {
+        if let Some(project) = project.filter(|_| !guest) {
             store.add_away(workspace, project, cx);
         }
     });

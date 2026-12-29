@@ -1513,7 +1513,10 @@ pub fn shares_tab(store: &store::Store, tab: &str, cx: &App) -> bool {
     let Some((workspace, project)) = found else { return false };
     let session = session.read(cx);
     let marks = [workspace.uplink, project.uplink, session.uplink];
-    !sharing::unread(cx) && sharing::shares(marks, settings::get(cx).uplink.share)
+    let home = session.remote.as_ref().filter(|_| project.is_scratch()).map(|remote| remote.home());
+    !sharing::unread(cx)
+        && sharing::shares(marks, settings::get(cx).uplink.share)
+        && home.is_none_or(|home| !sharing::withheld_in(store, &home, cx))
 }
 
 fn project_on(workspace: &store::Workspace, project: &store::Project, cx: &App) -> bool {

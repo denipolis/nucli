@@ -2146,3 +2146,65 @@ fn commits_of_another_computer_are_read_again_only_after_a_git_change_in_sight(c
     let held = cx.update(|cx| store::store(cx).read(cx).commit_revision(&path));
     assert_eq!(seen.projects.iter().find(|project| project.computer.is_some()).unwrap().commits, Some(held));
 }
+
+#[gpui::test]
+fn the_switch_of_a_project_counts_for_an_agent_outside_of_it(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap();
+    let seen = |cx: &mut TestAppContext| {
+        let known = offered(&pair, cx);
+        let ideas = known.workspaces[0].nucleus.as_ref().unwrap().ideas.clone().unwrap();
+        let shared = cx.update(|cx| super::shared(&rake, cx));
+        (known.tabs.iter().any(|tab| tab.id == "rake0001"), ideas.iter().any(|idea| idea.id == "beds"), shared)
+    };
+    assert_eq!(seen(cx), (true, true, true));
+    for on in [false, true] {
+        cx.update(|cx| {
+            store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx));
+            crate::actions::set_project_shared(&home, &beds, on, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(seen(cx), (on, on, on));
+        cx.update(|cx| crate::actions::remove_project(&home, &beds, cx));
+        cx.run_until_parked();
+        assert_eq!(pair.place(&home, &rake, cx), Some(PathBuf::new()));
+        assert_eq!(seen(cx), (on, on, on));
+    }
+}
+
+#[gpui::test]
+fn an_agent_of_another_computer_links_a_child_and_changes_nothing_else(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    pair.learns(
+        |known| {
+            let path = "/work/pond".to_string();
+            known.projects.push(RemoteProject { path, name: "pond".into(), ..Default::default() });
+            known.tabs.extend([worker("hoe00001", "/work/pond"), worker("fork0001", ""), worker("sieve001", "")]);
+        },
+        cx,
+    );
+    pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap();
+    pair.idea(&["add", "path", "Sweep the path"], cx).unwrap();
+    let [hoe, fork, sieve] = ["hoe00001", "fork0001", "sieve001"].map(|tab| super::mirror_id(&pair.key, tab));
+    let projects = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).workspaces[0].projects.len());
+    let open = projects(cx);
+    pair.asks_home(&rake, &["child", "beds", "edge", "hoe00001"], cx).unwrap();
+    assert_eq!((projects(cx), pair.place(&home, &hoe, cx)), (open, Some(PathBuf::new())));
+
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.lead(&fork, "garden", cx)));
+    let refused = pair.asks_home(&rake, &["child", "beds", "soil", "fork0001"], cx).unwrap_err();
+    assert!(refused.contains("another workspace"), "{refused}");
+    let refused = pair.asks_home(&rake, &["child", "beds", "path", "sieve001"], cx).unwrap_err();
+    assert!(refused.contains("already assigned"), "{refused}");
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        assert_eq!(store.home_of(&fork), Some("garden"));
+        assert_eq!(store.home_of(&sieve), None);
+        assert!(!store.workspace(&home).unwrap().nucleus.ideas.iter().any(|idea| idea.id == "soil"));
+    });
+}

@@ -13,12 +13,15 @@ use crate::ideas::{Actor, Event, Idea, Pick};
 use crate::persist::{Check, Hosted, Note, Side};
 use crate::store::{self, Store, Workspace};
 
-fn place(tab: Option<&String>, workspace: &Workspace) -> Option<PathBuf> {
-    workspace.project_of(tab?).filter(|project| !project.is_scratch()).map(|project| project.path.clone())
+fn place(tab: Option<&String>, workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    match workspace.project_of(tab?) {
+        Some(project) if !project.is_scratch() => Some(project.path.clone()),
+        _ => store::store(cx).read(cx).session(tab?)?.read(cx).remote.as_ref().map(|remote| remote.home()),
+    }
 }
 
 fn withheld_idea(idea: &Idea, workspace: &Workspace, cx: &App) -> bool {
-    let project = place(idea.tab.as_ref(), workspace).or_else(|| idea.project.clone());
+    let project = place(idea.tab.as_ref(), workspace, cx).or_else(|| idea.project.clone());
     project.is_some_and(|project| withheld(&project, cx))
 }
 
@@ -26,7 +29,7 @@ fn withheld_note(note: &Note, workspace: &Workspace, cx: &App) -> bool {
     let card = crate::ideas::of_note(&workspace.nucleus.ideas, &note.name);
     card.is_some_and(|idea| withheld_idea(idea, workspace, cx))
         || note.changes.as_ref().is_some_and(|project| withheld(project, cx))
-        || place(note.tab.as_ref(), workspace).is_some_and(|project| withheld(&project, cx))
+        || place(note.tab.as_ref(), workspace, cx).is_some_and(|project| withheld(&project, cx))
 }
 
 pub fn withheld_task(workspace: &Workspace, idea: &str, cx: &App) -> bool {
@@ -49,7 +52,7 @@ fn open_ideas(workspace: &Workspace, cx: &App) -> Vec<Idea> {
         idea.log.retain(|entry| match &entry.event {
             Event::Child { idea, .. } => !hidden.contains(&idea.as_str()),
             Event::Message { to: Actor::Tab(tab), .. } => {
-                !place(Some(tab), workspace).is_some_and(|project| withheld(&project, cx))
+                !place(Some(tab), workspace, cx).is_some_and(|project| withheld(&project, cx))
             }
             _ => true,
         });

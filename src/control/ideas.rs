@@ -529,6 +529,13 @@ impl Wanted {
         }
     }
 
+    fn tab(&self) -> String {
+        match self {
+            Wanted::Here(tab) => tab.clone(),
+            Wanted::There(key, tab) => mirror_id(key, tab),
+        }
+    }
+
     fn taken_on(self, caller: Option<&str>, workspace: &str, cx: &mut App) -> Result<String, String> {
         match self {
             Wanted::Here(tab) => Ok(tab),
@@ -716,10 +723,15 @@ fn assign(
             _ => reserved(&idea),
         });
     }
-    let known = store
+    let held = store
         .read(cx)
         .workspace(&workspace)
-        .is_some_and(|state| state.nucleus.ideas.iter().any(|known| known.id == idea));
+        .and_then(|state| state.nucleus.ideas.iter().find(|known| known.id == idea))
+        .map(|known| known.tab.clone());
+    if !actor.manages() && held.as_ref().is_some_and(|held| held.as_ref() != Some(&agent.tab())) {
+        return Err(format!("Idea {idea} is already assigned."));
+    }
+    let known = held.is_some();
     if !known
         && let Some(note) = &note
         && !store
