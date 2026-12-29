@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{App, AppContext, Context, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, Global, PromptLevel, Window};
 
 use crate::agents::{self, AgentProfile};
 use crate::nucleus_tabs::{Tab, Tabs};
@@ -21,6 +21,7 @@ use crate::posts::line;
 use crate::session::{Activity, Kind, Session};
 use crate::settings::{Feature, NucleusSettings};
 use crate::store::{self, Store, Workspace};
+use crate::uplink::devices::one_line;
 use crate::uplink::protocol::{News, NucleusAction};
 use crate::window::WorkspaceView;
 use crate::{icons, paths, settings};
@@ -245,6 +246,49 @@ pub fn turn_on(workspace: &str, on: bool, cx: &mut App) -> Result<(), String> {
         true => Ok(()),
         false => Err("The settings could not be saved.".into()),
     }
+}
+
+struct Asking;
+
+impl Global for Asking {}
+
+pub fn ask_switch(changed: settings::Switches, cx: &mut App) {
+    let store = store::store(cx).read(cx);
+    let (ids, names): (Vec<String>, Vec<String>) =
+        store.workspaces.iter().map(|item| (item.id.clone(), one_line(&item.name))).unzip();
+    let wanted = settings::switched(&changed, &ids, cx);
+    let near = ids.iter().zip(&wanted).filter(|(_, wanted)| wanted.is_some()).map(|(id, _)| id);
+    let window = near.chain(&store.last_workspace).find_map(|id| store.windows.get(id));
+    let Some(window) = window.or_else(|| store.windows.values().next()).copied() else { return };
+    if cx.has_global::<Asking>() {
+        return;
+    }
+    let word = |on: bool| if on { "on" } else { "off" };
+    let mut lines: Vec<String> =
+        names.iter().zip(wanted).filter_map(|(name, on)| Some(format!("{name}: {}", word(on?)))).collect();
+    if lines.is_empty() {
+        lines.push("Workspaces that are not open yet".into());
+    }
+    let detail = format!(
+        "settings.json was changed without your click:\n\n{}\n\nNucli left the switch as it was. Change it only if that was you.",
+        lines.join("\n")
+    );
+    let title = "Turn the Nucleus on or off?";
+    let asked = window.update(cx, |_, window, cx| {
+        window.prompt(PromptLevel::Warning, title, Some(&detail), &["Cancel", "Change"], cx)
+    });
+    let Ok(answer) = asked else { return };
+    cx.set_global(Asking);
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| {
+            cx.remove_global::<Asking>();
+            if answer == Ok(1) && !settings::apply_switches(changed, cx) {
+                eprintln!("settings: the switch of the Nucleus could not be saved");
+            }
+        });
+    })
+    .detach();
 }
 
 pub fn profiles(cx: &App) -> Vec<AgentProfile> {

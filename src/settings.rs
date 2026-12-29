@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -1259,6 +1259,75 @@ fn overwrites(fault: &Fault, before: &Document, after: &Document) -> bool {
     broken.is_some_and(Value::is_array) && find_in(after, &path).is_some_and(|value| Some(value) != broken)
 }
 
+const SWITCH: [&str; 2] = ["nucleus", "enabled"];
+
+pub type Switches = Vec<(Option<String>, Option<Value>)>;
+
+struct Unread;
+
+impl Global for Unread {}
+
+fn switch(document: &mut Document, scope: Option<&str>, value: Option<Value>) {
+    let change = |layer: &mut Document| match value {
+        Some(value) => put(layer, &SWITCH, value),
+        None => remove_path(layer, &SWITCH),
+    };
+    match scope {
+        Some(workspace) => change_layer(document, workspace, None, change),
+        None => change(document),
+    }
+}
+
+fn keep_switches(document: &mut Document, known: &Settings) -> Switches {
+    let wanted = parse(document).0;
+    let scopes: BTreeSet<&String> = known.workspaces.keys().chain(wanted.workspaces.keys()).collect();
+    let on = |settings: &Settings, scope: &str| settings.resolve(scope).0.nucleus.enabled;
+    let general = known.nucleus.enabled != wanted.nucleus.enabled;
+    if !general && scopes.iter().all(|scope| on(known, scope) == on(&wanted, scope)) {
+        return Switches::new();
+    }
+    let own = |settings: &Settings, scope: &str| find_in(settings.workspaces.get(scope)?, &SWITCH).cloned();
+    let mut changed = Switches::new();
+    if general {
+        switch(document, None, Some(known.nucleus.enabled.into()));
+        changed.push((None, Some(wanted.nucleus.enabled.into())));
+    }
+    for scope in scopes {
+        let (before, after) = (own(known, scope), own(&wanted, scope));
+        if before != after {
+            switch(document, Some(scope), before);
+            changed.push((Some(scope.clone()), after));
+        }
+    }
+    changed
+}
+
+pub(crate) fn hold(document: &mut Document, cx: &mut App) -> bool {
+    if cx.has_global::<Unread>() {
+        return false;
+    }
+    let changed = keep_switches(document, get(cx));
+    let held = !changed.is_empty();
+    if held {
+        cx.defer(move |cx| crate::nucleus::ask_switch(changed, cx));
+    }
+    held
+}
+
+pub fn switched(changed: &Switches, workspaces: &[String], cx: &App) -> Vec<Option<bool>> {
+    let mut document = plain(get(cx)).as_object().cloned().unwrap_or_default();
+    changed.iter().for_each(|(scope, value)| switch(&mut document, scope.as_deref(), value.clone()));
+    let wanted = parse(&document).0;
+    let on = |settings: &Settings, id: &str| settings.resolve(id).0.nucleus.enabled;
+    workspaces.iter().map(|id| Some(on(&wanted, id)).filter(|wanted| *wanted != on(get(cx), id))).collect()
+}
+
+pub fn apply_switches(changed: Switches, cx: &mut App) -> bool {
+    edit(cx, |document| {
+        changed.into_iter().for_each(|(scope, value)| switch(document, scope.as_deref(), value));
+    })
+}
+
 #[derive(Default, Clone)]
 struct Preview(Settings, SettingsError);
 
@@ -1367,16 +1436,23 @@ pub fn load(cx: &mut App) -> bool {
             let (settings, faults) = parse(&document.unwrap_or_default());
             adopt(settings, SettingsError { unreadable: None, faults }, cx);
         }
-        Err(error) => adopt(Settings::default(), SettingsError { unreadable: Some(error), faults: Vec::new() }, cx),
+        Err(error) => {
+            cx.set_global(Unread);
+            adopt(Settings::default(), SettingsError { unreadable: Some(error), faults: Vec::new() }, cx)
+        }
     }
     first
 }
 
 pub fn reload(cx: &mut App) {
     match read_document() {
-        Ok(Some(document)) => {
+        Ok(Some(mut document)) => {
+            let unreadable = hold(&mut document, cx).then(|| write_document(&document).err()).flatten();
+            if cx.has_global::<Unread>() {
+                cx.remove_global::<Unread>();
+            }
             let (settings, faults) = parse(&document);
-            adopt(settings, SettingsError { unreadable: None, faults }, cx);
+            adopt(settings, SettingsError { unreadable, faults }, cx);
         }
         Ok(None) => cx.set_global(SettingsError::default()),
         Err(error) => cx.set_global(SettingsError { unreadable: Some(error), faults: Vec::new() }),
@@ -1426,6 +1502,7 @@ fn edit(cx: &mut App, change: impl FnOnce(&mut Document)) -> bool {
         }
     };
     let mut document = before.clone();
+    hold(&mut document, cx);
     change(&mut document);
     let (_, mut faults) = parse(&before);
     faults.extend(cx.try_global::<SettingsError>().map(|error| error.faults.clone()).unwrap_or_default());
@@ -1712,6 +1789,33 @@ mod tests {
 
     fn read(json: Value) -> Settings {
         parse(&document(json)).0
+    }
+
+    #[test]
+    fn the_switch_of_the_nucleus_stays_when_the_file_changes_it() {
+        let known = read(json!({ "workspaces": { "garden": { "nucleus": { "enabled": false } } } }));
+        let mut same = document(json!({ "font_size": 15, "workspaces": { "shed": { "nucleus": { "enabled": true } },
+            "garden": { "nucleus": { "enabled": false } } } }));
+        assert!(keep_switches(&mut same, &known).is_empty());
+        for changed in [
+            json!({ "font_size": 15 }),
+            json!({ "font_size": 15, "nucleus": { "enabled": false }, "workspaces": { "garden": {} } }),
+            json!({ "font_size": 15, "workspaces": { "garden": { "nucleus": { "enabled": "x" } } } }),
+            json!({ "font_size": 15, "workspaces": { "garden": { "nucleus": { "enabled": false } },
+                "shed": { "nucleus": { "enabled": false } } } }),
+        ] {
+            let mut kept = document(changed.clone());
+            let switches = keep_switches(&mut kept, &known);
+            assert!(!switches.is_empty(), "{changed}");
+            let settings = parse(&kept).0;
+            let on = |id: &str| settings.resolve(id).0.nucleus.enabled;
+            assert_eq!((on("garden"), on("shed"), settings.font_size), (false, true, 15.0), "{changed}");
+            switches.into_iter().for_each(|(scope, value)| switch(&mut kept, scope.as_deref(), value));
+            let (after, wanted) = (parse(&kept).0, read(changed.clone()));
+            for id in ["garden", "shed", "new"] {
+                assert_eq!(after.resolve(id).0.nucleus.enabled, wanted.resolve(id).0.nucleus.enabled, "{changed} {id}");
+            }
+        }
     }
 
     #[test]

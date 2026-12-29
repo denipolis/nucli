@@ -598,6 +598,25 @@ fn a_nucleus_that_is_turned_off_stops_and_only_its_switch_starts_it_again(cx: &m
     });
 }
 
+#[gpui::test]
+fn the_nucleus_stays_as_it_is_until_the_user_answers(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    window(&home, cx);
+    let changed = json!({ "workspaces": { &home: { "nucleus": { "enabled": false } } } });
+    for _ in 0..2 {
+        let mut document = changed.as_object().unwrap().clone();
+        assert!(cx.update(|cx| crate::settings::hold(&mut document, cx)));
+        assert!(document.get("workspaces").is_none(), "{document:?}");
+        cx.run_until_parked();
+    }
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert!(title.contains("Nucleus") && detail.contains("Personal: off"), "{title} {detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && cx.update(|cx| crate::nucleus::enabled(&home, cx)));
+}
+
 impl Pair {
     fn home(&self, cx: &mut TestAppContext) -> String {
         let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
