@@ -1687,6 +1687,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     workspace: workspace.name.clone(),
                     muted: !project.notifications.or(workspace.notifications).unwrap_or(true),
                     revision: store.revision(&project.path).wrapping_add(store.git_revision(&project.path)),
+                    commits: Some(store.commit_revision(&project.path)),
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     computer: computer_of(project, devices),
                     offline: project.offline,

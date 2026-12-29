@@ -275,7 +275,9 @@ impl Uplink {
                     Some(stat) => store.diffstats.insert(path.clone(), stat),
                     None => store.diffstats.remove(&path),
                 };
-                let revision = project.revision.wrapping_add((conn + 1) << 40);
+                let since = |revision: u64| revision.wrapping_add((conn + 1) << 40);
+                let revision = since(project.revision);
+                store.commit_revisions.insert(path.clone(), project.commits.map_or(revision, since));
                 if store.revision(&path) != revision {
                     store.revisions.insert(path.clone(), revision);
                     store.git_revisions.insert(path, revision);

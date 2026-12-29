@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Context, Entity, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
     canvas, div, fill, point, px, relative, size, uniform_list,
 };
@@ -45,52 +45,39 @@ pub struct CommitsPanel {
     workspace: String,
     root: PathBuf,
     backend: Backend,
-    revision: u64,
+    read: Option<(u64, usize)>,
     commits: Vec<Commit>,
     graph: Vec<GraphRow>,
     cache: HashMap<PathBuf, (Option<Vec<Commit>>, Vec<GraphRow>)>,
     loaded: bool,
     is_repo: bool,
     loading: bool,
-    stale: bool,
     expanded: Option<usize>,
     files: Option<Vec<Change>>,
     unfolded: Option<Instant>,
 }
 
 impl CommitsPanel {
-    fn new(workspace: String, root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let store = store::store(cx);
-        cx.observe(&store, |panel, store, cx| {
-            let revision = store.read(cx).revision(&panel.root);
-            if revision != panel.revision {
-                panel.revision = revision;
-                panel.reload(cx);
-            }
-        })
-        .detach();
+    fn new(workspace: String, root: PathBuf, cx: &App) -> Self {
         let backend = Backend::of(&workspace, &root, cx);
-        let mut panel = CommitsPanel {
+        CommitsPanel {
             workspace,
             root,
             backend,
-            revision: 0,
+            read: None,
             commits: Vec::new(),
             graph: Vec::new(),
             cache: HashMap::new(),
             loaded: false,
             is_repo: true,
             loading: false,
-            stale: false,
             expanded: None,
             files: None,
             unfolded: None,
-        };
-        panel.reload(cx);
-        panel
+        }
     }
 
-    fn set_root(&mut self, root: &Path, cx: &mut Context<Self>) {
+    fn show(&mut self, root: &Path, cx: &mut Context<Self>) {
         if self.root != root {
             self.root = root.to_path_buf();
             self.backend = Backend::of(&self.workspace, root, cx);
@@ -109,34 +96,28 @@ impl CommitsPanel {
             }
             self.expanded = None;
             self.files = None;
-            self.revision = store::store(cx).read(cx).revision(root);
-            self.reload(cx);
+            self.read = None;
+        }
+        let limit = crate::settings::get(cx).commits.limit.clamp(50, 2000) as usize;
+        let wanted = Some((store::store(cx).read(cx).commit_revision(root), limit));
+        if !self.loading && self.read != wanted {
+            self.read = wanted;
+            self.load(limit, cx);
         }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            self.stale = true;
-            return;
-        }
+    fn load(&mut self, limit: usize, cx: &mut Context<Self>) {
         self.loading = true;
         let root = self.root.clone();
-        let progress = store::begin_progress("git log", cx);
-        let asked = self.backend.ask::<(Option<Vec<Commit>>, Vec<GraphRow>)>(
-            Query::Log { limit: crate::settings::get(cx).commits.limit.clamp(50, 2000) as usize },
-            cx,
-        );
+        let asked = self.backend.ask::<(Option<Vec<Commit>>, Vec<GraphRow>)>(Query::Log { limit }, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |panel, cx| {
-                store::finish_progress(progress, cx);
                 panel.loading = false;
+                cx.notify();
                 let Some((commits, graph)) = answer else { return };
                 panel.cache.insert(root.clone(), (commits.clone(), graph.clone()));
                 if panel.root != root {
-                    if std::mem::take(&mut panel.stale) {
-                        panel.reload(cx);
-                    }
                     return;
                 }
                 panel.loaded = true;
@@ -148,10 +129,6 @@ impl CommitsPanel {
                 panel.expanded = previous.and_then(|hash| panel.commits.iter().position(|commit| commit.hash == hash));
                 if panel.expanded.is_none() {
                     panel.files = None;
-                }
-                cx.notify();
-                if std::mem::take(&mut panel.stale) {
-                    panel.reload(cx);
                 }
             });
         })
@@ -208,7 +185,8 @@ impl CommitsPanel {
                 if let Err(error) = result {
                     crate::actions::alert(&workspace, "git failed", error, cx);
                 }
-                panel.reload(cx);
+                panel.read = None;
+                cx.notify();
             });
         })
         .detach();
@@ -817,7 +795,7 @@ pub fn panel(
         }
     };
     let root = path.to_path_buf();
-    entity.update(cx, |panel, cx| panel.set_root(&root, cx));
+    entity.update(cx, |panel, cx| panel.show(&root, cx));
     entity.into_any_element()
 }
 
