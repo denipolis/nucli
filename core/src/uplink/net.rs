@@ -1323,7 +1323,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(stream.waiting.load(Ordering::Acquire), 0);
-        assert!(received.try_iter().count() > 0);
+        assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
         link.outbox.close();
     }
 
