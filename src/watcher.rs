@@ -5,7 +5,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::Context;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::store::Store;
 
@@ -95,6 +96,10 @@ fn outside_git_dir(project: &Path) -> Option<PathBuf> {
     }
 }
 
+fn writes(kind: &EventKind) -> bool {
+    !kind.is_access() || *kind == EventKind::Access(AccessKind::Close(AccessMode::Write))
+}
+
 fn watch(project: &Path, sender: UnboundedSender<(PathBuf, Touch)>) -> Option<RecommendedWatcher> {
     let root = project.to_path_buf();
     let dirs = GitDirs::of(project);
@@ -105,6 +110,7 @@ fn watch(project: &Path, sender: UnboundedSender<(PathBuf, Touch)>) -> Option<Re
                 .filter(|_| !path.strip_prefix(&root).is_ok_and(|rest| rest.starts_with(crate::worktree::FOLDER)))
         };
         if let Ok(event) = event
+            && writes(&event.kind)
             && let Some(touch) = event.paths.iter().filter_map(own).max()
         {
             let _ = sender.unbounded_send((root.clone(), touch));
@@ -208,6 +214,16 @@ mod tests {
             assert_eq!(seen(&format!("/p/.git/{path}")), None, "{path}");
         }
         assert_eq!(seen("/p/node_modules/x/y.js"), None);
+    }
+
+    #[test]
+    fn reading_a_file_is_no_change() {
+        let open = AccessKind::Open(AccessMode::Any);
+        for kind in [open, AccessKind::Read, AccessKind::Close(AccessMode::Read)] {
+            assert!(!writes(&EventKind::Access(kind)), "{kind:?}");
+        }
+        assert!(writes(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        assert!(writes(&EventKind::Any) && writes(&EventKind::Create(notify::event::CreateKind::File)));
     }
 
     #[test]
