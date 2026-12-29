@@ -72,7 +72,7 @@ impl Session {
             self.terminal.write(&[5, 21]);
         }
         let answers = self.asked(&self.terminal.screen_lines()).is_some();
-        let empty = mirrored || self.draft().is_none();
+        let empty = self.draft().is_none();
         let free =
             answers || !self.is_offline() && !self.typing.busy() && !self.holds_enter() && self.takes_text() && empty;
         let paste = free.then(|| Paste { answers, ..self.paste_message(images, text) });
@@ -198,9 +198,10 @@ async fn deliver(
     let ok = paste.ok;
     let (at, shown) = this
         .update(cx, |session, cx| {
+            let shown = session.prompt() != paste.before;
             let (entered, at) = session.enter();
             dispatched(ok && entered, cx);
-            (at, session.prompt() != paste.before)
+            (at, shown)
         })
         .ok()?;
     if answers {
