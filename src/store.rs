@@ -60,6 +60,7 @@ pub struct Project {
     pub recent_files: Vec<String>,
     pub last_launcher: Option<String>,
     pub last_agent: Option<String>,
+    pub last_shell: Option<String>,
     pub saved: Vec<SavedTab>,
     pub saved_terminals: Vec<SavedTab>,
     pub expanded: BTreeSet<String>,
@@ -322,6 +323,7 @@ impl Project {
             recent_files: file.recent_files,
             last_launcher: file.last_launcher,
             last_agent: file.last_agent,
+            last_shell: file.last_shell,
             saved: file.tabs,
             saved_terminals: file.terminals,
             uplink: file.uplink,
@@ -420,6 +422,17 @@ impl Workspace {
             return Some(&mut self.scratch);
         }
         self.projects.iter_mut().find(|project| project.tabs.iter().chain(&project.terminals).any(|id| id == tab))
+    }
+
+    fn beside(&self, tab: &str, lives: impl Fn(&String) -> bool) -> Option<Selected> {
+        let project = self.project_of(tab)?;
+        let index = project.tabs.iter().position(|id| id == tab).unwrap_or(0);
+        let (before, after) = project.tabs.split_at(index);
+        let next = after.iter().chain(before.iter().rev()).find(|id| *id != tab && lives(id));
+        match next {
+            Some(next) => Some(Selected::Tab(next.clone())),
+            None => (!project.is_scratch()).then(|| Selected::Project(project.path.clone())),
+        }
     }
 
     pub fn ordered_tabs(&self) -> Vec<String> {
@@ -955,12 +968,13 @@ impl Store {
             self.drafts.push((self.draft_key(id), draft));
             self.drafts.drain(..self.drafts.len().saturating_sub(DRAFTS));
         }
+        let sessions = &self.sessions;
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {
+            if matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id) {
+                workspace.selected = workspace.beside(id, |tab| sessions.contains_key(tab));
+            }
             workspace.forget_tab(id);
             workspace.nucleus.tabs.close(&crate::nucleus_tabs::Tab::Session(id.to_string()));
-            if matches!(&workspace.selected, Some(Selected::Tab(tab)) if tab == id) {
-                workspace.selected = None;
-            }
         }
         self.changed(cx);
     }
@@ -1294,6 +1308,7 @@ impl Store {
             recent_files: project.recent_files.clone(),
             last_launcher: project.last_launcher.clone(),
             last_agent: project.last_agent.clone(),
+            last_shell: project.last_shell.clone(),
             uplink: project.uplink,
             notifications: project.notifications,
             ..Default::default()

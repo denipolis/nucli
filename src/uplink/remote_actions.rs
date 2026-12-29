@@ -267,6 +267,16 @@ pub fn control(workspace: &str, cx: &App) -> bool {
     host(workspace, cx).and_then(|key| catalog(&key, cx)).is_some_and(|catalog| catalog.control)
 }
 
+fn last_launcher(view: &WorkspaceView, project: &Path, agent: Option<bool>, cx: &App) -> Vec<String> {
+    let (project, store) = (view.state(cx).and_then(|state| state.project(project)), view.store(cx));
+    let (last, usual) = match agent {
+        Some(true) => (project.and_then(|project| project.last_agent.clone()), store.last_agent.clone()),
+        Some(false) => (project.and_then(|project| project.last_shell.clone()), store.last_launcher.clone()),
+        None => (project.and_then(|project| project.last_launcher.clone()), store.last_launcher.clone()),
+    };
+    last.into_iter().chain(usual).collect()
+}
+
 pub fn launch_first(
     view: &mut WorkspaceView,
     project: &Path,
@@ -277,13 +287,11 @@ pub fn launch_first(
     if !control_of(&view.workspace, project, cx) {
         return;
     }
-    let last = view.state(cx).and_then(|state| state.project(project)).and_then(|project| match agent {
-        true => project.last_agent.clone(),
-        false => project.last_launcher.clone(),
-    });
+    let last = last_launcher(view, project, Some(agent), cx);
     let fitting: Vec<_> =
         launchers(&view.workspace, project, cx).into_iter().filter(|launcher| launcher.agent == agent).collect();
-    let chosen = fitting.iter().find(|launcher| Some(&launcher.name) == last.as_ref()).or(fitting.first());
+    let chosen =
+        last.iter().find_map(|last| fitting.iter().find(|launcher| launcher.name == *last)).or(fitting.first());
     let Some(launcher) = chosen else {
         return launch(view, project, Some(agent), window, cx);
     };
@@ -318,11 +326,12 @@ fn open(view: &WorkspaceView, project: &Path, launcher: &str, panel: bool, cx: &
     let (workspace, launcher, place) = (view.workspace.clone(), launcher.to_string(), project.to_path_buf());
     let agent = launchers(&workspace, project, cx).iter().any(|item| item.agent && item.name == launcher);
     store::store(cx).update(cx, |store, cx| {
-        let own = store.workspace_mut(&workspace).filter(|state| state.host.is_none());
-        if let Some(project) = own.and_then(|state| state.project_mut(&place)).filter(|_| !panel) {
+        let state = store.workspace_mut(&workspace);
+        if let Some(project) = state.and_then(|state| state.project_mut(&place)).filter(|_| !panel) {
+            project.last_launcher = Some(launcher.clone());
             match agent {
                 true => project.last_agent = Some(launcher.clone()),
-                false => project.last_launcher = Some(launcher.clone()),
+                false => project.last_shell = Some(launcher.clone()),
             }
             store.changed(cx);
         }
@@ -367,10 +376,16 @@ pub fn launch(
         return;
     }
     let theme = view.theme(cx);
-    let items: Vec<palette::Item> = launchers(&view.workspace, project, cx)
+    let offered: Vec<_> = launchers(&view.workspace, project, cx)
         .into_iter()
         .filter(|launcher| agent.is_none_or(|agent| launcher.agent == agent))
-        .map(|launcher| {
+        .collect();
+    let last = last_launcher(view, project, agent, cx);
+    let initial = last.iter().find_map(|last| offered.iter().position(|launcher| launcher.name == *last));
+    let items: Vec<palette::Item> = offered
+        .into_iter()
+        .enumerate()
+        .map(|(index, launcher)| {
             let (path, launcher_name) = (project.to_path_buf(), launcher.name.clone());
             let (glyph, color) = if launcher.agent {
                 let (glyph, color) = icons::agent(&launcher.command);
@@ -378,9 +393,16 @@ pub fn launch(
             } else {
                 (icons::TERMINAL, None)
             };
-            palette::Item::new(launcher.name.clone(), move |view, _, cx| open(view, &path, &launcher_name, false, cx))
-                .glyph(glyph, color)
-                .subtitle(launcher.command.clone())
+            let digit = index + 1;
+            let mut item = palette::Item::new(launcher.name.clone(), move |view, _, cx| {
+                open(view, &path, &launcher_name, false, cx)
+            })
+            .glyph(glyph, color)
+            .subtitle(launcher.command.clone())
+            .detail(if digit <= 9 { digit.to_string() } else { String::new() })
+            .section(if launcher.agent { "agents" } else { "shells" });
+            item.digit = Some(digit);
+            item
         })
         .collect();
     let title = match agent {
@@ -388,7 +410,13 @@ pub fn launch(
         Some(false) => "new shell",
         None => "new tab",
     };
-    let palette = cx.new(|cx| Palette::new(title, "", items, 0, cx));
+    let name = view.state(cx).and_then(|state| state.project(project)).map(|project| project.display_name());
+    let hint = format!("in {}", name.unwrap_or_default());
+    let palette = cx.new(|cx| {
+        let mut palette = Palette::new(title, &hint, items, initial.unwrap_or(0), cx);
+        palette.digits = true;
+        palette
+    });
     view.show_palette(palette, window, cx);
 }
 
@@ -548,6 +576,7 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
                     project_action(&view.workspace.clone(), &colored, Action::ColorProject { color }, cx)
                 }),
             });
+            items.extend(move_items(&catalog, &remote_path, view.state(cx).map_or("", |state| &state.name), path));
             items.push(Item::Separator);
             let shown = view.state(cx).map(|state| state.name.as_str());
             let mut listed = catalog.projects.iter();
@@ -566,6 +595,28 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
         }
         items.push(menu::copy("Copy Path", super::place::plain(path)));
     }
+    items
+}
+
+fn move_items(catalog: &Catalog, project: &str, workspace: &str, path: &Path) -> Vec<Item> {
+    let holds = |name: &str| catalog.projects.iter().any(|item| item.path == project && item.workspace == name);
+    let others = catalog.workspaces.iter().filter(|item| item.name != workspace && !holds(&item.name));
+    let mut items = vec![Item::Header("move to workspace".into())];
+    items.extend(others.map(|item| {
+        let (name, path) = (item.name.clone(), path.to_path_buf());
+        menu::action(format!("  {name}"), move |view, _, cx| {
+            project_action(&view.workspace, &path, Action::MoveProject { workspace: name.clone() }, cx)
+        })
+    }));
+    let path = path.to_path_buf();
+    items.push(menu::action("  New Workspace…", move |view, window, cx| {
+        let path = path.clone();
+        actions::prompt(view, "new workspace", "", window, cx, move |workspace, view, _, cx| {
+            if !workspace.is_empty() {
+                project_action(&view.workspace, &path, Action::MoveProject { workspace }, cx);
+            }
+        });
+    }));
     items
 }
 
@@ -688,7 +739,7 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             items.push(menu::action("Delete", move |_, window, cx| {
                 let answer = window.prompt(
                     PromptLevel::Warning,
-                    &format!("Delete {deleted}?"),
+                    &format!("Delete {}?", deleted.rsplit('/').next().unwrap_or(&deleted)),
                     Some("It goes to the trash of the other computer."),
                     &["Delete", "Cancel"],
                     cx,
@@ -715,6 +766,8 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
         }
         items.push(menu::copy("Copy Path", format!("{}/{path}", super::place::plain(root))));
         items.push(menu::copy("Copy Relative Path", path.to_string()));
+    } else {
+        items.push(menu::copy("Copy Path", super::place::plain(root)));
     }
     items
 }

@@ -190,6 +190,8 @@ pub struct ProjectFile {
     pub last_launcher: Option<String>,
     pub last_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_shell: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
