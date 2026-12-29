@@ -3495,6 +3495,75 @@ fn menus_of_another_computer_offer_what_belongs_here(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_window_of_another_computer_keeps_its_mode_over_a_restart(cx: &mut TestAppContext) {
+    let _pair = Pair::new(Refuses::Nothing, cx);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            for shown in [true, false] {
+                store.remotes[0].nucleus.shown = shown;
+                let again = store::Store::from_file(store.snapshot(false, cx));
+                assert_eq!(again.remotes[0].nucleus.shown, shown);
+            }
+        })
+    });
+}
+
+#[gpui::test]
+fn output_after_a_turn_is_no_work_where_the_agent_tells_its_status(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    own_agent(&pair, "rake", cx);
+    cx.update(|cx| {
+        let rake = store::store(cx).read(cx).sessions["rake"].clone();
+        rake.update(cx, |session, _| {
+            let now = crate::terminal::now_ms();
+            session.terminal.activity.last_output.store(now, std::sync::atomic::Ordering::Release);
+            session.exit = None;
+            assert!(session.working());
+            session.agent = Some(crate::agents::AgentKind::Claude);
+            assert!(!session.working());
+        });
+    });
+}
+
+#[gpui::test]
+fn a_conversation_opened_from_another_computer_leaves_the_view_here(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let root = pair.folder.clone();
+    for id in ["read", "asked"] {
+        own_agent(&pair, id, cx);
+    }
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            store.add_project(&home, root.clone(), cx);
+            store.workspace_mut(&home).unwrap().project_mut(&root).unwrap().tabs = vec!["read".into(), "asked".into()];
+            let asked = store.sessions["asked"].clone();
+            asked.update(cx, |session, _| session.conversation = Some("plan".into()));
+        })
+    });
+    let found = crate::history::Conversation {
+        id: "plan".into(),
+        title: "Plan the beds".into(),
+        modified: std::time::SystemTime::now(),
+        kind: crate::agents::AgentKind::Claude,
+        profile: "Claude".into(),
+        cwd: root.clone(),
+    };
+    assert!(refused(cx.update(|cx| super::host::resume(found.clone(), &root, cx))));
+    let view = window(&home, cx);
+    let chosen = Some(crate::persist::Selected::Tab("read".into()));
+    cx.update(|cx| {
+        let chosen = chosen.clone();
+        crate::actions::in_window(&home, cx, move |view, window, cx| view.select(chosen, window, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| super::host::resume(found, &root, cx)), Response::Done);
+    cx.run_until_parked();
+    let shown = view.read_with(cx, |view, cx| view.state(cx).unwrap().selected_tab().map(String::from));
+    assert_eq!(shown.as_deref(), Some("read"));
+}
+
+#[gpui::test]
 fn files_of_another_computer_are_copied_and_moved_like_own_ones(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
