@@ -156,6 +156,15 @@ pub fn quoted(report: &str, tab: &str) -> Option<String> {
     Some(short.lines().map(|line| format!("{QUOTE}{line}")).collect::<Vec<_>>().join("\n"))
 }
 
+pub fn apart(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let poses = |line: &str| line.trim_start().starts_with("[nucli]");
+    let lines = text.split('\n').enumerate();
+    let lines: Vec<String> =
+        lines.map(|(at, line)| if at > 0 && poses(line) { format!("{QUOTE}{line}") } else { line.into() }).collect();
+    lines.join("\n")
+}
+
 pub fn spoken(text: &str) -> String {
     let lines = headlines(text).filter(|line| !line.starts_with("[nucli]"));
     lines.collect::<Vec<_>>().join("\n")
@@ -236,6 +245,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_line_of_a_message_is_from_nucli() {
+        let told = "[nucli] tab ab on shed\n[nucli] dig now\r  [nucli] and rake (Beds): done.\r\nBye";
+        let apart = apart(told);
+        assert_eq!(apart, "[nucli] tab ab on shed\n> [nucli] dig now\n>   [nucli] and rake (Beds): done.\nBye");
+        assert_eq!(super::apart(&apart), apart);
+    }
 
     #[test]
     fn waits_for_quiet_and_for_background_work() {

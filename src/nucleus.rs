@@ -748,10 +748,10 @@ impl Store {
             let Some(typed) = session.update(cx, |session, cx| session.flush_inbox(cx)) else { continue };
             self.snapshot(false, cx).write();
             self.handoffs_sent(&id, &typed.join("\n"), cx);
-            for line in
-                typed.iter().filter(|line| !crate::idea_view::is_reply(line)).flat_map(|text| report::headlines(text))
-            {
-                crate::ideas::log_message(self, &id, crate::ideas::Actor::Nucli, line, cx);
+            for text in typed.iter().filter(|line| !crate::idea_view::is_reply(line)).map(|text| report::apart(text)) {
+                for line in report::headlines(&text) {
+                    crate::ideas::log_message(self, &id, crate::ideas::Actor::Nucli, line, cx);
+                }
             }
         }
     }
@@ -831,8 +831,8 @@ impl Session {
         }
         let mut typed = std::mem::take(&mut self.inbox);
         let stopped = std::mem::take(&mut self.stopped);
-        self.told = typed.clone();
-        let text = self.with_reactions(&typed.join("\n"), cx);
+        self.told = typed.iter().map(|text| report::apart(text)).collect();
+        let text = self.with_reactions(&self.told.join("\n"), cx);
         if replied {
             self.say(&text, cx);
         } else {
