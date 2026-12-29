@@ -87,10 +87,34 @@ pub struct ImageView {
     zoom: Zoom,
     frame: Rc<Cell<Frame>>,
     drag: Option<Point<f32>>,
+    loaded: Option<Arc<RenderImage>>,
+}
+
+fn resource(path: &Path) -> Resource {
+    Resource::Path(Arc::from(path))
+}
+
+pub fn load(path: &Path, window: &mut Window, cx: &mut App) -> Result<Option<Arc<RenderImage>>, ()> {
+    match window.use_asset::<ImgResourceLoader>(&resource(path), cx) {
+        Some(Ok(data)) if data.frame_count() > 0 => Ok(Some(data)),
+        Some(_) => Err(()),
+        None => Ok(None),
+    }
+}
+
+pub fn release(path: &Path, loaded: Option<Arc<RenderImage>>, cx: &mut App) {
+    cx.remove_asset::<ImgResourceLoader>(&resource(path));
+    if let Some(image) = loaded {
+        cx.defer(move |cx| {
+            cx.drop_image(image, None);
+            cx.refresh_windows();
+        });
+    }
 }
 
 impl ImageView {
-    pub fn new(focus: FocusHandle) -> Self {
+    pub fn new(focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|view, cx| release(&view.path, view.loaded.take(), cx)).detach();
         ImageView {
             path: PathBuf::new(),
             bytes: 0,
@@ -98,13 +122,15 @@ impl ImageView {
             zoom: Zoom::default(),
             frame: Default::default(),
             drag: None,
+            loaded: None,
         }
     }
 
-    pub fn show(&mut self, path: &Path) {
+    pub fn show(&mut self, path: &Path, cx: &mut App) {
         if self.path == path {
             return;
         }
+        release(&self.path, self.loaded.take(), cx);
         self.path = path.to_path_buf();
         self.bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         self.zoom = Zoom::default();
@@ -141,15 +167,6 @@ impl ImageView {
         }
         cx.stop_propagation();
     }
-
-    fn load(&self, window: &mut Window, cx: &mut App) -> Result<Option<Arc<RenderImage>>, ()> {
-        let source = Resource::Path(Arc::from(self.path.as_path()));
-        match window.use_asset::<ImgResourceLoader>(&source, cx) {
-            Some(Ok(data)) if data.frame_count() > 0 => Ok(Some(data)),
-            Some(_) => Err(()),
-            None => Ok(None),
-        }
-    }
 }
 
 fn local(position: Point<Pixels>) -> Point<f32> {
@@ -159,8 +176,9 @@ fn local(position: Point<Pixels>) -> Point<f32> {
 impl Render for ImageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
-        let loaded = self.load(window, cx);
+        let loaded = load(&self.path, window, cx);
         let data = loaded.clone().ok().flatten();
+        self.loaded.clone_from(&data);
         let natural = data.as_ref().map(|data| data.size(0));
         let pixels = natural.map(|size| format!("{}×{}  ", size.width.0, size.height.0)).unwrap_or_default();
         let details = format!("{pixels}{}", crate::file_view::human_size(self.bytes));

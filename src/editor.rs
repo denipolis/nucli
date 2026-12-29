@@ -611,7 +611,7 @@ impl Editor {
         let full = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { project.join(&path) };
         let writable = writable(&backend, &path, cx);
         let focus = cx.focus_handle();
-        let viewer = cx.new(|_| ImageView::new(focus.clone()));
+        let viewer = cx.new(|cx| ImageView::new(focus.clone(), cx));
         let formatted = commit.is_none() && crate::store::store(cx).read(cx).ui.formatted;
         let mut editor = Editor {
             find: None,

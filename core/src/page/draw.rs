@@ -238,19 +238,42 @@ fn moving<'a>(decoder: impl AnimationDecoder<'a>, one: usize) -> Vec<Frame> {
     frames
 }
 
-fn bitmap(bytes: Vec<u8>) -> Result<Drawing, String> {
-    let bad = || "the picture cannot be read".to_string();
-    let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format().map_err(|_| bad())?;
+fn bad<T>(_: T) -> String {
+    "the picture cannot be read".into()
+}
+
+fn decoder(bytes: &[u8]) -> Result<(Option<ImageFormat>, impl ImageDecoder + '_), String> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(bad)?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MEMORY);
     (limits.max_image_width, limits.max_image_height) = (Some(16384), Some(16384));
     reader.limits(limits);
     let format = reader.format();
-    let mut decoder = reader.into_decoder().map_err(|_| bad())?;
-    let (width, height) = decoder.dimensions();
-    if decoder.total_bytes() > MEMORY {
-        return Err("the picture is too large".into());
+    let decoder = reader.into_decoder().map_err(bad)?;
+    match decoder.total_bytes() > MEMORY {
+        true => Err("the picture is too large".into()),
+        false => Ok((format, decoder)),
     }
+}
+
+fn upright(mut decoder: impl ImageDecoder) -> Result<DynamicImage, String> {
+    let turned = decoder.orientation().map_err(bad)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    image.apply_orientation(turned);
+    Ok(image)
+}
+
+pub fn small(bytes: &[u8], width: u32, height: u32) -> Result<Arc<RenderImage>, String> {
+    let mut image = upright(decoder(bytes)?.1)?;
+    if image.width() > width || image.height() > height {
+        image = image.thumbnail(width, height);
+    }
+    Ok(Arc::new(RenderImage::new(vec![shown(image.into_rgba8())])))
+}
+
+fn bitmap(bytes: Vec<u8>) -> Result<Drawing, String> {
+    let (format, decoder) = decoder(&bytes)?;
+    let (width, height) = decoder.dimensions();
     let one = width as usize * height as usize * 4;
     let frames = match format {
         Some(ImageFormat::Gif) => {
@@ -265,9 +288,7 @@ fn bitmap(bytes: Vec<u8>) -> Result<Drawing, String> {
     if let Some(frames) = frames.filter(|frames| !frames.is_empty()) {
         return Ok(drawn((Arc::new(RenderImage::new(frames)), width as f32, height as f32)));
     }
-    let turned = decoder.orientation().map_err(|_| bad())?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| bad())?;
-    image.apply_orientation(turned);
+    let mut image = upright(decoder)?;
     let (width, height) = (image.width(), image.height());
     if width > WIDEST || height > WIDEST * 3 {
         image = image.thumbnail(WIDEST, WIDEST * 3);

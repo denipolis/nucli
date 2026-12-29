@@ -402,11 +402,9 @@ impl Render for MarkupView {
                 cx.on_next_frame(window, Self::poll);
             }
             None if self.picture.is_none() && self.error.is_none() => {
-                let source = Resource::Path(Arc::from(self.draft.source.as_path()));
-                match window.use_asset::<ImgResourceLoader>(&source, cx) {
-                    Some(Ok(data)) if data.frame_count() > 0 => self.picture = Some(data),
-                    Some(_) => self.error = Some("could not open the picture".into()),
-                    None => {}
+                match crate::image_view::load(&self.draft.source, window, cx) {
+                    Ok(data) => self.picture = data,
+                    Err(()) => self.error = Some("could not open the picture".into()),
                 }
             }
             _ => {}

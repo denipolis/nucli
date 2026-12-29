@@ -528,12 +528,9 @@ impl Session {
         if shown.height < px(1.0) {
             return None;
         }
-        let frame = div()
-            .p(px(4.0))
-            .bg(theme.elevated)
-            .border_1()
-            .border_color(theme.border)
-            .child(img(path.clone()).w(shown.width).h(shown.height));
+        let frame = div().p(px(4.0)).bg(theme.elevated).border_1().border_color(theme.border).child(
+            img(nucli_core::thumbs::file(path, shown.width.into(), shown.height.into())).w(shown.width).h(shown.height),
+        );
         let anchor = anchored()
             .anchor(corner)
             .position(point(x, y))

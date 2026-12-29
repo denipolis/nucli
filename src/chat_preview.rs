@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, CursorStyle, Entity, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Render, ScrollStrategy,
-    Stateful, StatefulInteractiveElement, Styled, StyledImage, Task, UniformListScrollHandle, WeakEntity, Window, div,
-    img, px, uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy, Stateful,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, WeakEntity, Window, div, img, px, uniform_list,
 };
+use nucli_core::thumbs;
 
 use crate::chat_text::{Code, Colors, Paint, Selection, Spot, Tabs, colored, line_tokens};
 use crate::hover_card::{Act, Build, Preview};
@@ -411,7 +411,7 @@ impl Render for ImagePreview {
         let body = match &self.picture {
             Some(Ok(picture)) => {
                 let (width, height) = fit(picture.width, picture.height);
-                img(picture.image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain).into_any_element()
+                img(thumbs::picture(picture.image.clone(), width, height)).w(px(width)).h(px(height)).into_any_element()
             }
             Some(Err(reason)) => div().text_color(theme.faint).child(reason.clone()).into_any_element(),
             None => div()

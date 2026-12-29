@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
+use nucli_core::thumbs;
 
 use super::{Attached, FOLDER, Look, bring, look, place};
 use crate::uplink::wire::Key;
@@ -32,12 +33,17 @@ pub fn chosen(files: &[Attached], option: usize) -> Vec<Attached> {
     if own.is_empty() { of_question(files).filter(pictures).cloned().collect() } else { own }
 }
 
-fn drawn(file: &Attached, owner: Option<Key>, width: f32, cx: &App) -> AnyElement {
+fn drawn(file: &Attached, owner: Option<Key>, (width, height): (f32, f32), cx: &App) -> AnyElement {
     let theme = ui::theme(cx);
     let middle = || div().size_full().flex().items_center().justify_center();
     match look(file, owner, cx) {
         Look::Picture(image) => {
-            let image = img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain);
+            let image = img(thumbs::picture(image, width, height))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain);
             div().relative().size_full().child(image).into_any_element()
         }
         Look::Loading => middle()
@@ -56,7 +62,7 @@ fn drawn(file: &Attached, owner: Option<Key>, width: f32, cx: &App) -> AnyElemen
 
 pub fn picture(file: &Attached, owner: Option<Key>, room: (f32, f32), cx: &App) -> Div {
     let (width, height) = file.fit(room.0, room.1);
-    let shown = drawn(file, owner, width, cx);
+    let shown = drawn(file, owner, (width, height), cx);
     let frame = div().w_full().aspect_ratio(width / height).overflow_hidden().bg(ui::theme(cx).background);
     div().w(px(width)).max_w_full().min_w_0().child(frame.child(shown))
 }
@@ -85,7 +91,7 @@ fn file(id: String, file: &Attached, tile: bool, owner: Option<Key>, cx: &Contex
                     .h(px(CHOICE.1))
                     .overflow_hidden()
                     .bg(theme.background)
-                    .child(drawn(file, owner, CHOICE.0, cx)),
+                    .child(drawn(file, owner, CHOICE, cx)),
                 false => this.child(picture(file, owner, SHOWN, cx)),
             })
             .into_any_element();

@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 mod build;
-mod draw;
+pub(crate) mod draw;
 mod html;
 mod view;
 

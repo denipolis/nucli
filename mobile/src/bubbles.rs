@@ -14,6 +14,7 @@ use nucli_core::markdown::{Block, alignments, block, cells, image_label, image_t
 use nucli_core::react;
 use nucli_core::spinner;
 use nucli_core::theme::Theme;
+use nucli_core::thumbs;
 use nucli_core::uplink::protocol::{ChatLink, ChatRole, ChatTaskKind};
 
 use crate::attach::apart;
@@ -352,7 +353,8 @@ fn pictures(shown: &Shown) -> Option<Div> {
     (!shown.pictures.is_empty()).then(|| {
         div().flex().flex_wrap().gap(px(6.0)).children(shown.pictures.iter().map(|(image, width, height)| {
             let scale = (PICTURE / (*width).max(1) as f32).min(1.0);
-            img(image.clone()).w(px(*width as f32 * scale)).h(px(*height as f32 * scale)).object_fit(ObjectFit::Contain)
+            let (width, height) = (*width as f32 * scale, *height as f32 * scale);
+            img(thumbs::picture(image.clone(), width, height)).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain)
         }))
     })
 }

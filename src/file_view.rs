@@ -1604,7 +1604,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
     match content {
         Content::Image if editor.read(cx).media_here() => {
             let viewer = editor.read(cx).viewer.clone();
-            viewer.update(cx, |viewer, _| viewer.show(&full));
+            viewer.update(cx, |viewer, cx| viewer.show(&full, cx));
             viewer.into_any_element()
         }
         Content::Video if video.is_some() => div().size_full().children(video).into_any_element(),

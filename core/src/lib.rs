@@ -23,6 +23,7 @@ pub mod tap;
 pub mod terminal;
 pub mod text_lines;
 pub mod theme;
+pub mod thumbs;
 pub mod tools;
 pub mod uplink;
 

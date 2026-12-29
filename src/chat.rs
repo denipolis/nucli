@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use nucli_core::prompt::squash;
 use nucli_core::quoted::unquote;
 use nucli_core::react::{self, Reaction};
+use nucli_core::thumbs;
 use nucli_core::working::{Working, tool_phrase};
 
 use crate::chat_text::{Paint, Selection, ansi, marks, run};
@@ -2947,7 +2948,7 @@ fn pictures(message: &Message, index: usize, look: &Look) -> Option<gpui::Div> {
                 .border_color(theme.border)
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme.accent))
-                .child(img(image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))
+                .child(img(thumbs::picture(image.clone(), width, height)).w(px(width)).h(px(height)))
                 .children(look.paint.hover.map(|card| hover_card::area(card, Spot { key, build })))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -4821,7 +4822,8 @@ fn attachment(
                         .cursor_pointer()
                         .tooltip(crate::ui::tooltip("Mark up"))
                         .map(|this| match crate::editor::is_image(path) {
-                            true => this.child(img(path.to_path_buf()).size_full().object_fit(ObjectFit::Cover)),
+                            true => this
+                                .child(img(thumbs::file(path, 144.0, 108.0)).size_full().object_fit(ObjectFit::Cover)),
                             false => this
                                 .bg(theme.hover)
                                 .text_color(color.map_or(theme.muted, |color| color.color(theme.dark)))

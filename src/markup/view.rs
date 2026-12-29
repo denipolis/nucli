@@ -9,9 +9,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
-    Focusable, ImgResourceLoader, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Resource,
-    StatefulInteractiveElement, Styled, Subscription, Window, black, canvas, div, fill, point, px, rgb, size,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, StatefulInteractiveElement, Styled, Subscription,
+    Window, black, canvas, div, fill, point, px, rgb, size,
 };
 
 use super::export::{Job, Made, Source, clock};
@@ -101,6 +101,7 @@ impl MarkupView {
 
     pub fn new(draft: Draft, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| {
+            crate::image_view::release(&view.draft.source, view.picture.take(), cx);
             let Some(film) = &mut view.film else { return };
             film.player.release(cx);
             for cell in film.cells.drain(..).flatten() {

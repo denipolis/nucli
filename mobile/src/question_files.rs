@@ -98,9 +98,14 @@ impl Home {
         match arrival {
             Some(Arrival::Picture(image, saved)) => frame
                 .child(
-                    shown
-                        .relative()
-                        .child(img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain)),
+                    shown.relative().child(
+                        img(nucli_core::thumbs::picture(image, width, height))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
                 )
                 .on_click(move |_, _, _| {
                     native::show(&saved);

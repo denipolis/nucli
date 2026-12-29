@@ -155,7 +155,7 @@ impl Home {
                         .text_color(theme.accent)
                         .map(|this| match picture.clone() {
                             Some(picture) => this.child(
-                                img(picture)
+                                img(nucli_core::thumbs::picture(picture, TILE * 3.0, TILE * 3.0))
                                     .size_full()
                                     .object_fit(ObjectFit::Cover)
                                     .when(loading, |this| this.opacity(0.35)),

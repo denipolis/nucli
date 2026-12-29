@@ -153,7 +153,12 @@ impl Preview<'_> {
             .border_color(theme.border)
             .bg(theme.background)
             .active(|style| style.bg(theme.hover))
-            .children(picture.map(|image| img(image).w_full().h(px(220.0)).object_fit(ObjectFit::Contain)))
+            .children(picture.map(|image| {
+                img(nucli_core::thumbs::picture(image, 660.0, 220.0))
+                    .w_full()
+                    .h(px(220.0))
+                    .object_fit(ObjectFit::Contain)
+            }))
             .child(row)
             .when_some(origin.clone(), |this, origin| {
                 let link = link.clone();
