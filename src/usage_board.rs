@@ -67,13 +67,8 @@ pub fn window_name(limit: &Limit) -> String {
     if limit.scope.is_empty() { window } else { format!("{window} {}", limit.scope) }
 }
 
-pub fn background(kind: AgentKind) -> bool {
-    kind != AgentKind::Codex && kind.agent().limits.is_some()
-}
-
 fn hint(profile: &AgentProfile, kind: Option<AgentKind>) -> &'static str {
     match kind {
-        Some(AgentKind::Codex) => "needs a running tab",
         Some(AgentKind::Claude) if crate::usage::other_api(&profile.env) => "uses another API",
         _ => "",
     }
@@ -194,7 +189,7 @@ impl Board {
             if !own.is_empty() {
                 snapshot.limited_until = own.iter().filter_map(|tab| tab.limited_until).max();
             }
-            let from_tab = own.iter().find(|tab| !tab.limits.is_empty());
+            let from_tab = own.iter().filter(|tab| !tab.limits.is_empty()).max_by_key(|tab| tab.seen);
             if let Some(tab) = from_tab {
                 if tab.seen >= snapshot.seen {
                     changed |= snapshot.limits != tab.limits;
@@ -202,7 +197,7 @@ impl Board {
                     snapshot.seen = tab.seen;
                 }
                 changed |= self.failing.remove(&profile.id);
-            } else if background(kind) && !(kind == AgentKind::Claude && crate::usage::other_api(&profile.env)) {
+            } else if !(kind == AgentKind::Claude && crate::usage::other_api(&profile.env)) {
                 let key = (profile.id.clone(), profile.data_dir().unwrap_or_default());
                 if asked.insert(key)
                     && let Some(reading) = fetch(profile, &snapshot)
@@ -424,28 +419,38 @@ mod tests {
         assert_eq!(rows[0].state, State::NoLimit);
         assert_eq!(rows[1].state, State::NotReported);
         assert_eq!(rows[2].state, State::NotReported);
-        assert_eq!((rows[3].state, rows[3].hint.as_str()), (State::NotReported, "needs a running tab"));
+        assert_eq!((rows[3].state, rows[3].hint.as_str()), (State::NotReported, ""));
         assert_eq!((rows[3].command.as_str(), rows[3].color), ("codex", None));
         assert_eq!(alert(&rows, &active(&["local", "cloud", "none", "cx"]), HIGH_USE, now), None);
     }
 
     #[test]
-    fn idle_profiles_fetch_except_codex() {
-        let now = at(10000);
+    fn idle_profiles_fetch() {
+        let now = at(100000);
         let profiles = [profile("a", "claude"), profile("cx", "codex"), profile("g", "agy")];
         let asked = Cell::new(0);
-        let fetch = |profile: &AgentProfile, _: &Snapshot| {
+        let fetch = |_: &AgentProfile, _: &Snapshot| {
             asked.set(asked.get() + 1);
-            assert_ne!(profile.id, "cx");
-            Some(Reading { limits: vec![limit(10080, 20, None)], seen: Some(at(9900)), failing: false })
+            Some(Reading { limits: vec![limit(300, 2, Some(at(110000)))], seen: Some(at(99900)), failing: false })
         };
         let mut board = Board::default();
+        board.apply(&profiles, &[tab("cx", vec![limit(300, 40, Some(at(20000)))])], &nothing);
+        let before = board.rows(&profiles, now);
+        assert_eq!(before[1].state, State::Stale);
+        assert!(passed(&before[1].limits[0], now));
         board.apply(&profiles, &[], &fetch);
-        assert_eq!(asked.get(), 2);
-        assert_eq!(board.snapshots["a"].seen, Some(at(9900)));
-        assert!(!board.snapshots.contains_key("cx"));
+        assert_eq!(asked.get(), 3);
         let rows = board.rows(&profiles, now);
-        assert_eq!(rows[0].state, State::Fresh);
+        assert!(rows.iter().all(|row| row.state == State::Fresh && row.limits[0].percent == 2));
+    }
+
+    #[test]
+    fn the_newest_tab_counts() {
+        let mut board = Board::default();
+        let mut idle = tab("cx", vec![limit(300, 40, None)]);
+        idle.seen = Some(at(5000));
+        board.apply(&[profile("cx", "codex")], &[idle, tab("cx", vec![limit(300, 55, None)])], &nothing);
+        assert_eq!(board.snapshots["cx"].limits[0].percent, 55);
     }
 
     #[test]

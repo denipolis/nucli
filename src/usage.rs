@@ -139,15 +139,36 @@ pub fn claude(config: &Path, _: &Parsed) -> Reading {
 }
 
 pub fn codex(config: &Path, parsed: &Parsed) -> Reading {
-    if !parsed.limits.is_empty() {
-        return Reading { limits: parsed.limits.clone(), seen: parsed.limits_at, failing: false };
+    let own = Reading { limits: parsed.limits.clone(), seen: parsed.limits_at, failing: false };
+    if current(&own, interval(), SystemTime::now()) {
+        return own;
     }
     let path = config.join("auth.json");
-    online(format!("codex {}", path.display()), move || {
+    let asked = online(format!("codex {}", path.display()), move || {
         let json = read_json(&path)?;
         let tokens = &json["tokens"];
-        chatgpt(tokens["access_token"].as_str()?, tokens["account_id"].as_str())
-    })
+        let token = tokens["access_token"].as_str()?;
+        let expires = claims(token).and_then(|claims| claims["exp"].as_u64()).map(|seconds| seconds * 1000);
+        if expired(&Value::from(expires)) {
+            return None;
+        }
+        chatgpt(token, tokens["account_id"].as_str())
+    });
+    newer(own, asked)
+}
+
+fn current(reading: &Reading, interval: Duration, now: SystemTime) -> bool {
+    !reading.limits.is_empty()
+        && !reading.limits.iter().any(|limit| crate::usage_board::passed(limit, now))
+        && reading.seen.is_some_and(|seen| now.duration_since(seen).unwrap_or_default() < interval)
+}
+
+fn newer(own: Reading, asked: Reading) -> Reading {
+    if own.limits.is_empty() || !asked.limits.is_empty() && asked.seen > own.seen {
+        asked
+    } else {
+        Reading { failing: asked.failing, ..own }
+    }
 }
 
 pub fn gemini(config: &Path, parsed: &Parsed) -> Reading {
@@ -203,11 +224,14 @@ pub fn opencode(_: &Path, _: &Parsed) -> Reading {
     })
 }
 
-fn chatgpt_account(token: &str) -> Option<String> {
+fn claims(token: &str) -> Option<Value> {
     use base64::Engine;
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
-    let claims: Value = serde_json::from_slice(&payload).ok()?;
-    claims["https://api.openai.com/auth"]["chatgpt_account_id"].as_str().map(String::from)
+    serde_json::from_slice(&payload).ok()
+}
+
+fn chatgpt_account(token: &str) -> Option<String> {
+    claims(token)?["https://api.openai.com/auth"]["chatgpt_account_id"].as_str().map(String::from)
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -475,6 +499,29 @@ mod tests {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
         assert_eq!(chatgpt_account(&format!("header.{payload}.signature")).as_deref(), Some("account-1"));
         assert_eq!(chatgpt_account("not a token"), None);
+    }
+
+    #[test]
+    fn codex_asks_once_its_own_numbers_are_old_or_reset() {
+        let now = at(100000).unwrap();
+        let reading = |percent, seen, resets| Reading {
+            limits: vec![Limit { minutes: 300, percent, resets: at(resets), scope: String::new() }],
+            seen: at(seen),
+            failing: false,
+        };
+        let interval = Duration::from_secs(300);
+        assert!(current(&reading(40, 99900, 110000), interval, now));
+        assert!(!current(&reading(40, 99700, 110000), interval, now), "older than the interval");
+        assert!(!current(&reading(40, 99900, 99950), interval, now), "a window has reset since");
+        assert!(!current(&Reading::default(), interval, now));
+
+        let own = reading(40, 42400, 60000);
+        assert_eq!(newer(own.clone(), reading(2, 99990, 110000)), reading(2, 99990, 110000));
+        assert_eq!(newer(own.clone(), reading(2, 42000, 60000)), own);
+        assert_eq!(
+            newer(own.clone(), Reading { failing: true, ..Default::default() }),
+            Reading { failing: true, ..own }
+        );
     }
 
     #[test]
