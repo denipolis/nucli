@@ -1,3 +1,5 @@
+mod chat;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -200,6 +202,14 @@ impl Computer {
         self.cx.update(|cx| store::store(cx).update(cx, change))
     }
 
+    fn switch(&self, on: bool) {
+        self.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.uplink.enabled = on;
+            cx.set_global(settings);
+        });
+    }
+
     fn garden(&self) -> String {
         self.store(|store, _| store.workspaces[0].id.clone())
     }
@@ -244,7 +254,12 @@ fn quiet(all: &[Computer]) {
         .iter()
         .flat_map(|one| all.iter().filter(|other| linked(one, other)).map(|other| one.echo(other.key)))
         .collect();
+    let mut tries = 0;
     until(all, "quiet network", || {
+        tries += 1;
+        if tries > 40 {
+            all[0].cx.executor().advance_clock(PUSH);
+        }
         echoes.retain_mut(|echo| matches!(echo.try_recv(), Ok(None)));
         (echoes.is_empty() && !all.iter().any(Computer::waits)).then_some(())
     });
@@ -396,7 +411,7 @@ impl Scene {
 
     fn turn_owner_off(&self) {
         let (home, owner) = (self.home(), self.owner());
-        owner.cx.update(|cx| owner.uplink.update(cx, |uplink, cx| uplink.stop(cx)));
+        owner.switch(false);
         until(&self.all, "end of the connection", || (!home.linked(owner)).then_some(()));
         settle(&self.all);
     }
@@ -546,7 +561,19 @@ impl Scene {
             "copied": self.home().cx.read_from_clipboard().and_then(|item| item.text()),
             "url": self.home().cx.opened_url(),
         });
-        serde_json::from_str(&self.plain(&picture.to_string())).unwrap()
+        self.tidy(picture)
+    }
+
+    fn tidy(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => self.plain(&text).into(),
+            Value::Array(all) => all.into_iter().map(|value| self.tidy(value)).collect(),
+            Value::Object(mut all) => {
+                all.remove("modified");
+                all.into_iter().map(|(name, value)| (self.plain(&name), self.tidy(value))).collect()
+            }
+            value => value,
+        }
     }
 
     fn look(&self, view: &WorkspaceView, state: Option<&store::Workspace>, cx: &gpui::App) -> Value {
@@ -944,7 +971,7 @@ fn commands_of(shown: Shown, cx: &TestAppContext) {
 fn short(steps: &[Effects]) -> String {
     let one = |(path, value): &(String, Value)| {
         let text = value.to_string();
-        format!("{path}={}", text.chars().take(160).collect::<String>())
+        format!("{path}={}", text.chars().rev().take(260).collect::<Vec<_>>().into_iter().rev().collect::<String>())
     };
     let step = |step: &Effects| step.iter().map(one).collect::<Vec<_>>().join(" ");
     steps.iter().map(step).collect::<Vec<_>>().join(" | ")
@@ -1129,7 +1156,7 @@ fn two_workspaces_of_one_name_stay_apart(cx: &mut TestAppContext) {
         }
         ids
     });
-    ids.iter().for_each(|id| drop(shed.cx.update(|cx| crate::window::open(id, cx)).unwrap()));
+    ids.iter().for_each(|id| _ = shed.cx.update(|cx| crate::window::open(id, cx)).unwrap());
     settle(&all);
     let names = ["Garden of shed", "Garden of shed (3)", "Garden of shed (2)"];
     let windows = names
@@ -1301,7 +1328,7 @@ fn every_question_about_a_project_gets_the_same_answer(cx: &mut TestAppContext) 
                 let asked =
                     home.cx.update(|cx| Backend::of(&scene.workspace, &scene.project, cx).answered::<Value>(query, cx));
                 let answer = home.answer(asked);
-                (name, serde_json::from_str(&scene.plain(&json!(answer).to_string())).unwrap())
+                (name, scene.tidy(json!(answer)))
             })
             .collect();
         answers

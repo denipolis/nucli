@@ -259,9 +259,11 @@ mod tests {
             cover: Some(picture(size, (0, 0, 60, 40), [200, 200, 200, 255])),
             layers: vec![Layer { from: 1.5, to: 2.0, image: picture(size, (100, 60, 200, 120), [255, 0, 0, 255]) }],
         };
-        let mut makers: Vec<Make> = vec![ffmpeg::make];
-        #[cfg(target_os = "macos")]
-        makers.push(native::make);
+        let makers: Vec<Make> = vec![
+            ffmpeg::make,
+            #[cfg(target_os = "macos")]
+            native::make,
+        ];
         let runs = makers.into_iter().flat_map(|make| [(make, &source), (make, &turned)]);
         for (index, (make, source)) in runs.enumerate() {
             let out = folder.join(format!("{index}.mp4"));

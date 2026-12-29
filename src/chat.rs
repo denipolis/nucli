@@ -1043,6 +1043,83 @@ impl Chat {
     }
 }
 
+#[cfg(test)]
+impl Session {
+    pub(crate) fn seen(&self, cx: &App) -> serde_json::Value {
+        use serde_json::json;
+        let target = |target: &Target| match target {
+            Target::Url(url) => url.clone(),
+            Target::File(path, line) => format!("file {} {line:?}", path.display()),
+            Target::Folder(path) => format!("folder {}", path.display()),
+        };
+        let picture = |picture: &crate::messages::Picture| {
+            json!([picture.width, picture.height, picture.image.format.mime_type(), picture.image.bytes.len()])
+        };
+        let message = |message: &Message| {
+            let call = message.call.as_ref().map(|call| {
+                json!([
+                    call.name,
+                    call.detail,
+                    call.done,
+                    call.count,
+                    call.result,
+                    call.failed,
+                    call.diff,
+                    call.input,
+                    call.output,
+                    call.acts.len()
+                ])
+            });
+            json!({
+                "role": format!("{:?}", message.role),
+                "text": message.written(),
+                "call": call,
+                "pictures": message.images.iter().map(picture).collect::<Vec<_>>(),
+                "error": message.error,
+                "task": message.task.as_ref().map(|task| json!([task.id, task.label, task.status])),
+                "output": *message.output,
+                "thought": message.thought.as_deref(),
+            })
+        };
+        let chat = &self.chat;
+        let lines = self.terminal.screen_lines();
+        let asked = self.asked(&lines).map(|(top, last)| {
+            let tabs = (top..=last).find_map(|row| crate::strip::tabs(&lines[row], self.terminal.marked(row)?));
+            json!([
+                lines[top..=last],
+                crate::strip::options(&lines, top, last),
+                tabs.map(|tabs| (tabs.current, tabs.labels))
+            ])
+        });
+        let links: BTreeMap<&String, String> = chat.links.iter().map(|(token, to)| (token, target(to))).collect();
+        let waits = chat.outgoing.iter().map(|sent| {
+            json!([sent.text, sent.images, sent.pictures.iter().map(picture).collect::<Vec<_>>(), sent.pending_label()])
+        });
+        let kept = |kept: &nucli_core::react::Kept| serde_json::to_value(kept).unwrap()["emoji"].clone();
+        let mut changed = kept_edits(self, cx);
+        changed.sort();
+        json!({
+            "shown": chat.shown,
+            "asked": asked,
+            "messages": chat.messages.iter().map(message).collect::<Vec<_>>(),
+            "links": links,
+            "waits": waits.collect::<Vec<_>>(),
+            "draft": chat.composer.as_ref().map(|composer| composer.read(cx).text.clone()),
+            "files": chat.attachments,
+            "unsent": chat.unsent,
+            "reply": chat.reply,
+            "mode": self.read_mode(&lines),
+            "modes": self.modes(),
+            "choices": chat.completion.as_ref().map(|menu| menu.items.iter().map(|item| item.text.clone()).collect::<Vec<_>>()),
+            "changed": changed,
+            "reactions": chat.reactions.kept().iter().map(kept).collect::<Vec<_>>(),
+            "subagents": self.subagents.iter().map(|agent| agent.description.clone()).collect::<Vec<_>>(),
+            "agent": chat.agent.as_ref().map(|agent| agent.messages().iter().map(message).collect::<Vec<_>>()),
+            "activity": format!("{:?}", self.activity),
+        })
+    }
+}
+
 fn reply_prefix(reply: &str) -> String {
     reply.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n") + "\n\n"
 }
@@ -1571,7 +1648,7 @@ impl Session {
                 || self.chat.outgoing.iter().any(Sent::queued))
     }
 
-    fn send_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send_now(&mut self, cx: &mut Context<Self>) {
         self.follow_codex_output(cx);
         let blocked = self.chat.tasks.busy() || self.remote.as_ref().is_some_and(|remote| !remote.control);
         let how = self.agent().and_then(|agent| agent.send_now);
