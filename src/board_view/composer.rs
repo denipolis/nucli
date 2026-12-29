@@ -1,8 +1,9 @@
 use gpui::{
-    AnyElement, Context, Entity, EntityId, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    AnyElement, App, Context, Entity, EntityId, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
     ParentElement, Styled, Subscription, Window, div, px,
 };
 
+use crate::session::Session;
 use crate::text_input::TextInput;
 use crate::window::WorkspaceView;
 use crate::{chat, nucleus};
@@ -27,7 +28,8 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<AnyElement> {
-    let Some(session) = nucleus::session(view, cx).filter(|_| !nucleus::watch_only(view, cx)) else {
+    let types = |session: &Entity<Session>, cx: &App| session.read(cx).is_offline() || !nucleus::watch_only(view, cx);
+    let Some(session) = nucleus::session(view, cx).filter(|session| types(session, cx)) else {
         view.board.composer = Composer::default();
         return None;
     };
