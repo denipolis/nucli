@@ -475,8 +475,9 @@ fn stopped_by_closing(view: &WorkspaceView, id: &str, cx: &App) -> Option<String
     session.program().filter(|_| session.is_running()).map(String::from)
 }
 
-pub fn asks_for_terminal(view: &WorkspaceView, id: &str, cx: &App) -> bool {
-    settings::get(cx).tabs.confirm_close == ConfirmClose::Programs && stopped_by_closing(view, id, cx).is_some()
+pub fn closes_terminal_as_tab(view: &WorkspaceView, id: &str, cx: &App) -> bool {
+    crate::uplink::is_mirror(id)
+        || settings::get(cx).tabs.confirm_close == ConfirmClose::Programs && stopped_by_closing(view, id, cx).is_some()
 }
 
 pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {

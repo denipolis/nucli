@@ -211,7 +211,7 @@ pub fn terminal_panel(
 }
 
 fn close_terminal(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if crate::actions::asks_for_terminal(view, id, cx) {
+    if crate::actions::closes_terminal_as_tab(view, id, cx) {
         crate::actions::close_tab(view, id, window, cx);
         return;
     }
@@ -275,7 +275,7 @@ fn panel_terminals(view: &WorkspaceView, cx: &App) -> Vec<String> {
 
 pub fn close_focused(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
     let Some(id) = focused_terminal(view, window, cx) else { return false };
-    if crate::actions::asks_for_terminal(view, &id, cx) {
+    if crate::actions::closes_terminal_as_tab(view, &id, cx) {
         crate::actions::close_tab(view, &id, window, cx);
         return true;
     }
