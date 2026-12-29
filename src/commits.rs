@@ -55,6 +55,7 @@ pub struct CommitsPanel {
     expanded: Option<usize>,
     files: Option<Vec<Change>>,
     unfolded: Option<Instant>,
+    reason: &'static str,
 }
 
 impl CommitsPanel {
@@ -74,6 +75,7 @@ impl CommitsPanel {
             expanded: None,
             files: None,
             unfolded: None,
+            reason: "",
         }
     }
 
@@ -97,6 +99,7 @@ impl CommitsPanel {
             self.expanded = None;
             self.files = None;
             self.read = None;
+            self.reason = "";
         }
         let limit = crate::settings::get(cx).commits.limit.clamp(50, 2000) as usize;
         let wanted = Some((store::store(cx).read(cx).commit_revision(root), limit));
@@ -104,6 +107,20 @@ impl CommitsPanel {
             self.read = wanted;
             self.load(limit, cx);
         }
+    }
+
+    fn explain(&mut self, cx: &mut Context<Self>) {
+        let (root, asked) = (self.root.clone(), self.backend.no_repository(cx));
+        cx.spawn(async move |this, cx| {
+            let reason = asked.await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.root == root {
+                    panel.reason = reason;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn load(&mut self, limit: usize, cx: &mut Context<Self>) {
@@ -122,6 +139,9 @@ impl CommitsPanel {
                 }
                 panel.loaded = true;
                 panel.is_repo = commits.is_some();
+                if !panel.is_repo {
+                    panel.explain(cx);
+                }
                 let previous =
                     panel.expanded.and_then(|index| panel.commits.get(index)).map(|commit| commit.hash.clone());
                 panel.commits = commits.unwrap_or_default();
@@ -614,11 +634,7 @@ impl Render for CommitsPanel {
             return div().p(px(10.0)).child(ui::loading("commits-loading", "Loading", &theme)).into_any_element();
         }
         if !self.is_repo {
-            return div()
-                .p(px(10.0))
-                .text_color(theme.faint)
-                .child(crate::git::no_repository(!self.backend.is_remote()))
-                .into_any_element();
+            return div().p(px(10.0)).text_color(theme.faint).child(self.reason).into_any_element();
         }
         if self.commits.is_empty() {
             return div().p(px(10.0)).text_color(theme.faint).child("no commits yet").into_any_element();

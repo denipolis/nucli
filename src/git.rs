@@ -116,9 +116,8 @@ pub fn installed() -> bool {
     crate::agents::find_in_path(if cfg!(windows) { "git.exe" } else { "git" }).is_some()
 }
 
-pub fn no_repository(local: bool) -> &'static str {
-    if local && !installed() { ABSENT } else { "not a git repository" }
-}
+pub const ABSENT_THERE: &str = "Git is not installed there, or it is not in the PATH.";
+pub const NO_REPOSITORY: &str = "not a git repository";
 
 pub fn run_checked(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_with(dir, args, &[])

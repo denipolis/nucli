@@ -192,7 +192,7 @@ fn answer(request: Request, root: PathBuf) -> Response {
             Some(status) => {
                 Response::Changes { branch: status.branch, changes: status.changes.into_iter().map(change).collect() }
             }
-            None if !git::installed() => failed(git::ABSENT),
+            None if !git::installed() => failed(git::ABSENT_THERE),
             None => failed("This project is not a git repository."),
         },
         Request::Diff { path, .. } if !confined(&root, &path) => failed("This file is outside the project."),

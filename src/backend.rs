@@ -236,6 +236,23 @@ impl Backend {
         }
     }
 
+    pub fn no_repository(&self, cx: &mut App) -> Task<&'static str> {
+        let Backend::Remote { key, root } = self else {
+            return cx
+                .background_executor()
+                .spawn(async { if crate::git::installed() { crate::git::NO_REPOSITORY } else { crate::git::ABSENT } });
+        };
+        let Some(uplink) = crate::uplink::uplink(cx) else { return Task::ready(crate::git::NO_REPOSITORY) };
+        let project = root.to_string_lossy().into_owned();
+        let answered = uplink.update(cx, |uplink, _| uplink.ask(*key, Request::Changes { project }));
+        cx.background_executor().spawn(async move {
+            match answered.await {
+                Ok(Response::Failed { reason }) if reason == crate::git::ABSENT_THERE => crate::git::ABSENT_THERE,
+                _ => crate::git::NO_REPOSITORY,
+            }
+        })
+    }
+
     pub fn act(&self, action: Action, cx: &mut App) -> Task<Result<(), String>> {
         let Backend::Remote { key, root } = self else { return Task::ready(Err("Not a remote project.".into())) };
         let Some(uplink) = crate::uplink::uplink(cx) else { return Task::ready(Err("Uplink is off.".into())) };

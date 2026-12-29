@@ -32,6 +32,7 @@ pub struct ChangesPanel {
     message: Entity<TextInput>,
     staged_collapsed: bool,
     changes_collapsed: bool,
+    reason: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +75,7 @@ impl ChangesPanel {
             message,
             staged_collapsed: false,
             changes_collapsed: false,
+            reason: "",
         };
         panel.reload(cx);
         panel
@@ -86,9 +88,24 @@ impl ChangesPanel {
             let cached = self.cache.get(root).cloned();
             self.loaded = cached.is_some();
             self.status = cached.flatten();
+            self.reason = "";
             self.revision = store::store(cx).read(cx).revision(root);
             self.reload(cx);
         }
+    }
+
+    fn explain(&mut self, cx: &mut Context<Self>) {
+        let (root, asked) = (self.root.clone(), self.backend.no_repository(cx));
+        cx.spawn(async move |this, cx| {
+            let reason = asked.await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.root == root {
+                    panel.reason = reason;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -108,6 +125,9 @@ impl ChangesPanel {
                     if panel.root == root {
                         panel.loaded = true;
                         panel.status = status;
+                        if panel.status.is_none() {
+                            panel.explain(cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -487,7 +507,7 @@ impl Render for ChangesPanel {
         let Some(status) = self.status.clone() else {
             let body = div().p(px(10.0)).text_color(theme.faint);
             return match self.loaded {
-                true => body.child(crate::git::no_repository(!self.backend.is_remote())),
+                true => body.child(self.reason),
                 false => body.child(ui::loading("changes-loading", "Loading", &theme)),
             }
             .into_any_element();
