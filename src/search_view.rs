@@ -255,7 +255,10 @@ impl SearchPanel {
         });
         cx.spawn(async move |this, cx| {
             let outcome = match remote {
-                Some(asked) => asked.await.unwrap_or_else(|| Err("The other computer did not answer.".to_string())),
+                Some(asked) => {
+                    let answer = asked.await.unwrap_or_else(|| Err("The other computer did not answer.".to_string()));
+                    answer.map(search::Outcome::fitting)
+                }
                 None => {
                     cx.background_executor()
                         .spawn(async move {

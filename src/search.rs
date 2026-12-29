@@ -176,6 +176,15 @@ fn read(full: &Path, largest: u64) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+impl Outcome {
+    pub fn fitting(mut self) -> Outcome {
+        for file in &mut self.files {
+            file.found.retain(|found| found.preview.get(found.range.clone()).is_some());
+        }
+        self
+    }
+}
+
 fn search_text(text: &str, query: &Query, request: &Request) -> Vec<Found> {
     let lines = lines(text);
     let mut found = Vec::new();
@@ -319,6 +328,15 @@ mod tests {
         let (text, range) = preview(&long, 100, 106);
         assert!(text.starts_with('…'));
         assert_eq!(&text[range], "needle");
+    }
+
+    #[test]
+    fn a_match_outside_of_its_preview_is_left_out() {
+        let hit = Hit { start: Default::default(), end: Default::default() };
+        let found = |range| Found { hit, preview: "b\u{e9}ds".into(), range, replacement: None };
+        let files = vec![FileHits { path: "a".into(), found: vec![found(0..3), found(0..2), found(4..90)] }];
+        let shown = Outcome { files, capped: false }.fitting();
+        assert_eq!(shown.files[0].found, [found(0..3)]);
     }
 
     #[cfg(unix)]

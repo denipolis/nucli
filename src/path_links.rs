@@ -139,7 +139,8 @@ async fn ask(
             let projects = view.state(cx).map(|state| state.projects.as_slice()).unwrap_or_default();
             let protocol = uplink::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(&key));
             let Some(catalog) = uplink::remote_actions::catalog(&key, cx) else { return };
-            for found in &mut answered {
+            for (found, text) in answered.iter_mut().zip(&texts) {
+                fit(found, text);
                 if let Some(owner) = relayed {
                     for (_, target) in found.iter_mut() {
                         if let Target::File(path, _) | Target::Folder(path) = target {
@@ -164,6 +165,16 @@ async fn ask(
     all
 }
 
+fn fit(found: &mut Found, text: &str) {
+    let mut end = 0;
+    found.sort_by_key(|(range, _)| range.start);
+    found.retain(|(range, _)| {
+        let fits = range.start >= end && !range.is_empty() && text.get(range.clone()).is_some();
+        end = if fits { range.end } else { end };
+        fits
+    });
+}
+
 fn merged(known: Found, more: Found) -> Found {
     let mut all = known;
     for (range, target) in more {
@@ -181,6 +192,17 @@ fn merged(known: Found, more: Found) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_stay_inside_their_line() {
+        let link = |start: usize, end: usize| (start..end, Target::Folder("beds".into()));
+        let mut found = vec![link(6, 9), link(0, 4), link(3, 5), link(7, 90), link(1, 1)];
+        fit(&mut found, "beds, shed");
+        assert_eq!(found, [link(0, 4), link(6, 9)]);
+        let mut found = vec![link(0, 1)];
+        fit(&mut found, "\u{e9}t\u{e9}");
+        assert!(found.is_empty());
+    }
 
     #[test]
     fn finds_what_exists_and_may_be_shown() {
