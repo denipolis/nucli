@@ -1912,6 +1912,10 @@ mod tests {
             assert!(all[shed].set_role(&own, goal).is_ok(), "{label}");
             assert!(meet(&mut all, desk, shed) && all[shed].role() == Some(goal), "{label}");
             assert_eq!(all[desk].role_of(&all[desk].devices[0]), Some(goal));
+
+            assert!(all[desk].remove(&own).is_ok() && meet(&mut all, desk, shed) && meet(&mut all, desk, 2));
+            assert!(all[shed].network.is_none() && !all[shed].open && !has(&all, 2, shed), "{label}");
+            assert!(all[desk].doubt().is_none() && all[2].doubt().is_none(), "{label}");
         }
     }
 
