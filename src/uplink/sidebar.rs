@@ -296,7 +296,7 @@ pub fn open_workspace(key: Key, name: String, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(uplink) = super::uplink(cx) else { return };
         if key == *uplink.read(cx).identity() {
-            let own = crate::store::store(cx).read(cx).workspaces.iter().find(|state| state.name == name);
+            let own = super::named(crate::store::store(cx).read(cx), &name);
             if let Some(id) = own.map(|state| state.id.clone()) {
                 crate::window::open(&id, cx);
             }

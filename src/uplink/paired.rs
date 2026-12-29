@@ -1372,9 +1372,9 @@ fn the_work_on_a_project_that_is_off_stays_here(cx: &mut TestAppContext) {
             let notes = [("rake-card", None), ("paint-card", None), ("diff", Some(&shed)), ("list", None)];
             store.workspaces[0].nucleus.notes = notes.map(|(name, changes)| note(name, changes)).into();
             store.reviews = vec![review(1, &beds), review(2, &shed)];
-            let name = store.workspaces[0].name.clone();
+            let id = store.workspaces[0].id.clone();
             let now = Instant::now();
-            store.notices.recent = ["rake", "paint"].map(|idea| (now, name.clone(), notice(idea))).into();
+            store.notices.recent = ["rake", "paint"].map(|idea| (now, id.clone(), notice(idea))).into();
         })
     });
     let seen = offered(&pair, cx);

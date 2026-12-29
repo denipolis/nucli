@@ -343,9 +343,9 @@ impl Uplink {
             return failed(sharing::GONE);
         }
         let store = store::store(cx);
-        let mut shown = store.read(cx).workspaces.iter().filter(|state| !state.closed && super::visible(state, cx));
-        let Some(workspace) = shown.find(|state| Some(&state.name) == workspace.as_ref()).map(|state| state.id.clone())
-        else {
+        let found = workspace.as_ref().and_then(|name| super::named(store.read(cx), name));
+        let found = found.filter(|state| !state.closed && super::visible(state, cx));
+        let Some(workspace) = found.map(|state| state.id.clone()) else {
             return failed("This workspace does not exist.");
         };
         store.update(cx, |store, cx| store.add_away(&workspace, path.to_path_buf(), cx));
@@ -597,12 +597,8 @@ impl Uplink {
             }
             Request::OpenWorkspace { workspace } => {
                 let store = store::store(cx).read(cx);
-                let Some(id) = store
-                    .workspaces
-                    .iter()
-                    .find(|item| item.name == workspace && super::visible(item, cx))
-                    .map(|item| item.id.clone())
-                else {
+                let found = super::named(store, &workspace).filter(|item| super::visible(item, cx));
+                let Some(id) = found.map(|item| item.id.clone()) else {
                     reply(&outbox, failed("This workspace does not exist."));
                     return;
                 };
@@ -614,12 +610,8 @@ impl Uplink {
             Request::RenameWorkspace { workspace, name } => {
                 let name = name.trim().to_string();
                 let store = store::store(cx).read(cx);
-                let Some(id) = store
-                    .workspaces
-                    .iter()
-                    .find(|item| item.name == workspace && super::visible(item, cx))
-                    .map(|item| item.id.clone())
-                else {
+                let found = super::named(store, &workspace).filter(|item| super::visible(item, cx));
+                let Some(id) = found.map(|item| item.id.clone()) else {
                     reply(&outbox, failed("This workspace does not exist."));
                     return;
                 };
@@ -638,13 +630,8 @@ impl Uplink {
                 });
             }
             Request::MuteWorkspace { workspace, muted } => {
-                let id = store::store(cx)
-                    .read(cx)
-                    .workspaces
-                    .iter()
-                    .find(|item| item.name == workspace && super::visible(item, cx))
-                    .map(|item| item.id.clone());
-                match id {
+                let found = super::named(store::store(cx).read(cx), &workspace);
+                match found.filter(|item| super::visible(item, cx)).map(|item| item.id.clone()) {
                     Some(id) => {
                         actions::set_workspace_notifications(&id, !muted, cx);
                         reply(&outbox, Response::Done);

@@ -67,7 +67,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         .tab
         .as_ref()
         .and_then(|id| store.session(id))
-        .map(|session| super::remote_tab(store, session.read(cx), &workspace.name, cx));
+        .map(|session| super::remote_tab(store, session.read(cx), &super::shared_name(store, &workspace.id), cx));
     RemoteNucleus {
         tab,
         profile: nucleus.profile.as_deref().map(|id| crate::settings::get(cx).agent_name(id).into()),
@@ -295,8 +295,8 @@ fn hidden_note(nucleus: &crate::nucleus::Nucleus, name: &str, workspace: &Worksp
 }
 
 fn open_here<'a>(workspace: &str, store: &'a Store, cx: &App) -> Result<&'a Workspace, String> {
-    let shown = |item: &&Workspace| item.name == workspace && !item.closed && super::workspace_shared(item, cx);
-    store.workspaces.iter().find(shown).ok_or_else(|| "This workspace is not shared.".to_string())
+    let shown = |item: &&Workspace| !item.closed && super::workspace_shared(item, cx);
+    super::named(store, workspace).filter(shown).ok_or_else(|| "This workspace is not shared.".to_string())
 }
 
 fn allowed(workspace: &str, mut deed: Deed, cx: &App) -> Result<(String, Deed), String> {

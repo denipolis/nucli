@@ -1210,7 +1210,7 @@ impl Uplink {
             .workspaces
             .iter()
             .filter(|item| !item.closed && store.windows.contains_key(&item.id))
-            .filter(|item| workspace.is_empty() || item.name == workspace)
+            .filter(|item| workspace.is_empty() || named(store, workspace).is_some_and(|named| named.id == item.id))
             .find(|item| item.project(&path).is_some_and(|project| project_on(item, project, cx)))
             .map(|item| item.id.clone())
         else {
@@ -1562,6 +1562,27 @@ pub fn workspace_shared(workspace: &store::Workspace, cx: &App) -> bool {
     !sharing::unread(cx) && sharing::shares([workspace.uplink], settings::get(cx).uplink.share)
 }
 
+fn shared_names(workspaces: &[store::Workspace]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for workspace in workspaces {
+        let own = |name: &String| workspaces.iter().any(|other| other.name == *name);
+        let numbered = (2..).map(|count| format!("{} ({count})", workspace.name)).filter(|name| !own(name));
+        let free = std::iter::once(workspace.name.clone()).chain(numbered).find(|name| !names.contains(name));
+        names.extend(free);
+    }
+    names
+}
+
+pub fn shared_name(store: &store::Store, id: &str) -> String {
+    let index = store.workspaces.iter().position(|workspace| workspace.id == id);
+    index.and_then(|index| shared_names(&store.workspaces).into_iter().nth(index)).unwrap_or_default()
+}
+
+pub fn named<'a>(store: &'a store::Store, name: &str) -> Option<&'a store::Workspace> {
+    let index = shared_names(&store.workspaces).iter().position(|known| known == name)?;
+    store.workspaces.get(index)
+}
+
 pub fn visible(workspace: &store::Workspace, cx: &App) -> bool {
     workspace_shared(workspace, cx)
         || workspace.all_projects().any(|project| {
@@ -1649,7 +1670,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
         .filter(|workspace| visible(workspace, cx))
         .map(|workspace| RemoteWorkspace {
             id: workspace.id.clone(),
-            name: workspace.name.clone(),
+            name: shared_name(store, &workspace.id),
             open: !workspace.closed,
             muted: !workspace.notifications.unwrap_or(true),
             nucleus: (!workspace.closed && workspace_shared(workspace, cx))
@@ -1671,11 +1692,11 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
             .notices
             .recent
             .iter()
-            .filter(|(_, name, notice)| {
+            .filter(|(_, id, notice)| {
                 store.workspaces.iter().any(|workspace| {
                     let reply = settings::of(cx, &workspace.id).notify.alert(Event::Reply);
                     let open = |idea: &String| !nucleus::withheld_task(workspace, idea, cx);
-                    &workspace.name == name
+                    &workspace.id == id
                         && visible(workspace, cx)
                         && reaches(device, notice.event, reply)
                         && notice.idea.as_ref().is_none_or(open)
@@ -1691,6 +1712,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
             .collect(),
     );
     for workspace in store.workspaces.iter().filter(|workspace| !workspace.closed) {
+        let name = shared_name(store, &workspace.id);
         for project in workspace.all_projects() {
             let on = project_on(workspace, project, cx);
             let mut any = false;
@@ -1709,7 +1731,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     computer: elsewhere.map(|key| computer_named(&key, devices)),
                     offline: session.out_of_reach(),
                     cut: session.remote.as_ref().is_some_and(|remote| remote.cut),
-                    ..remote_tab(store, session, &workspace.name, cx)
+                    ..remote_tab(store, session, &name, cx)
                 });
             }
             if on || any {
@@ -1717,7 +1739,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     path: project_key(&project.path),
                     name: if project.is_scratch() { String::new() } else { project.display_name() },
                     color: project.color,
-                    workspace: workspace.name.clone(),
+                    workspace: name.clone(),
                     muted: !project.notifications.or(workspace.notifications).unwrap_or(true),
                     revision: store.revision(&project.path).wrapping_add(store.git_revision(&project.path)),
                     commits: Some(store.commit_revision(&project.path)),

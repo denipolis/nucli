@@ -203,7 +203,7 @@ impl Store {
                     idea: posted.idea,
                     event: Some(posted.event),
                 };
-                self.notices.recent.push((now, workspace.clone(), notice));
+                self.notices.recent.push((now, id.clone(), notice));
             }
             if let (Some(shown), Some(loudest)) = (shown, loudest) {
                 let body = if own.text { shown.body.as_str() } else { shown.event.text() };
