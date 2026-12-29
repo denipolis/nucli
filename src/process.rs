@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -53,7 +53,7 @@ pub fn inspect(pid: u32, root: Option<u32>) -> Option<ProcessInfo> {
     Some(ProcessInfo {
         pid: target.as_u32(),
         name: command_name(&command, &process.name().to_string_lossy()),
-        cwd: process.cwd().map(Path::to_path_buf),
+        cwd: process.cwd().map(|path| path.components().collect()),
         started: (process.start_time() > 0)
             .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(process.start_time())),
         skips: crate::modes::skips(&command),
