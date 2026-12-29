@@ -2208,3 +2208,22 @@ fn an_agent_of_another_computer_links_a_child_and_changes_nothing_else(cx: &mut 
         assert!(!store.workspace(&home).unwrap().nucleus.ideas.iter().any(|idea| idea.id == "soil"));
     });
 }
+
+#[gpui::test]
+fn a_message_of_a_third_device_in_a_chat_shown_here_is_looked_after(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let third = Identity::generate().public;
+    pair.nucleus.update(cx, |session, _| {
+        use crate::messages::{Message, Role};
+        session.remote.as_mut().unwrap().control = true;
+        session.chat.note_all(third, vec!["Rake the beds".into()]);
+        session.chat.update(1, vec![Message::new(Role::User, "Rake the beds")]);
+        session.chat.told = vec!["Water the beds".into()];
+        (session.chat.capable, session.chat.shown) = (true, true);
+        session.exit = None;
+        assert!(session.chat.awaits() && session.activity == crate::session::Activity::Idle);
+    });
+    pair.uplink.update(cx, |uplink, cx| uplink.tick_chats(cx));
+    cx.run_until_parked();
+    assert!(pair.nucleus.read_with(cx, |session, _| session.chat.told.is_empty()));
+}

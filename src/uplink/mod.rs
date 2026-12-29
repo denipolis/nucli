@@ -445,7 +445,11 @@ impl Uplink {
         self.announce();
         self.dial(cx);
         self.watchers.retain(|watcher| watcher.alive.load(Ordering::Acquire));
-        chat::tick(cx);
+        self.tick_chats(cx);
+    }
+
+    fn tick_chats(&self, cx: &mut Context<Self>) {
+        cx.defer(chat::tick);
     }
 
     fn dial(&mut self, cx: &mut Context<Self>) {
