@@ -78,8 +78,10 @@ pub fn leads_out(entry: &str) -> bool {
 
 pub fn suits(project: &Path) -> Result<(), String> {
     let shown = project.display();
-    let top = git::run_checked(project, &["rev-parse", "--show-toplevel"])
-        .map_err(|_| format!("{shown} is not a git repository, so it cannot have worktrees."))?;
+    let top = git::run_checked(project, &["rev-parse", "--show-toplevel"]).map_err(|_| match git::installed() {
+        true => format!("{shown} is not a git repository, so it cannot have worktrees."),
+        false => git::ABSENT.into(),
+    })?;
     let top = PathBuf::from(top.trim());
     if std::fs::canonicalize(&top).ok() != std::fs::canonicalize(project).ok() {
         return Err(format!(
@@ -331,9 +333,12 @@ fn attempt(launch: &Launch, log: &Path, limit: Option<Duration>) -> Result<(), S
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-        launch.args.iter().for_each(|argument| _ = command.raw_arg(argument));
+        command.env(WINDOWS_COMMAND, one_line(&launch.args)?);
+        std::os::windows::process::CommandExt::raw_arg(
+            &mut command,
+            format!("/V:ON /C chcp 65001>nul & cmd /S /C \"!{WINDOWS_COMMAND}!\""),
+        );
+        crate::heartbeat::unseen(&mut command);
     }
     let mut child = command.spawn().map_err(|error| format!("did not start: {error}"))?;
     let (start, limit) = (Instant::now(), limit.unwrap_or(SETUP_LIMIT));
@@ -358,6 +363,20 @@ fn attempt(launch: &Launch, log: &Path, limit: Option<Duration>) -> Result<(), S
     Err(why)
 }
 
+#[cfg(windows)]
+const WINDOWS_COMMAND: &str = "NUCLI_RUN";
+
+#[cfg(any(windows, test))]
+fn one_line(args: &[String]) -> Result<&str, String> {
+    let command = args.last().map(|command| command.trim()).unwrap_or_default();
+    if command.contains('\n') {
+        return Err("has more than one line, and Windows would run only the first. Join the lines with && \
+                    or put them into a script file"
+            .into());
+    }
+    Ok(command)
+}
+
 fn stop(child: &mut std::process::Child) {
     #[cfg(unix)]
     unsafe {
@@ -365,7 +384,8 @@ fn stop(child: &mut std::process::Child) {
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+        let mut command = Command::new("taskkill");
+        let _ = crate::heartbeat::unseen(command.args(["/T", "/F", "/PID", &child.id().to_string()])).output();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -601,6 +621,25 @@ pub fn remove(project: &Path, worktree: &Worktree, landed: &Landed, keep_branch:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_for_windows_is_one_line() {
+        let args = |command: &str| ["/C".to_string(), command.to_string()];
+        assert_eq!(one_line(&args("echo Grüße & dir\n")), Ok("echo Grüße & dir"));
+        assert!(one_line(&args("echo one\r\necho two")).unwrap_err().contains("more than one line"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_on_windows_keeps_its_letters_and_its_code() {
+        let run = |command: &str| {
+            let folder = std::env::temp_dir();
+            output(&crate::session::setup_launch(command, &Default::default(), &folder, &folder), "mark")
+        };
+        assert_eq!(run("echo \"a & b\" Grüße Привіт! 100%").unwrap(), "\"a & b\" Grüße Привіт! 100%");
+        assert!(run("exit 3").unwrap_err().contains("code 3"));
+        assert!(run("echo one\necho two").is_err());
+    }
 
     fn repo() -> PathBuf {
         let base = std::env::temp_dir().join(format!("nucli-worktree-{}", uuid::Uuid::new_v4()));
