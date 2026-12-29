@@ -199,8 +199,8 @@ fn network(names: &[&'static str], role: Role, cx: &TestAppContext) -> Vec<Compu
 
 impl Drop for Computer {
     fn drop(&mut self) {
+        self.switch(false);
         self.cx.update(|cx| {
-            self.uplink.update(cx, |uplink, cx| uplink.stop(cx));
             store::store(cx).update(cx, |store, cx| {
                 store.windows.clear();
                 store.watchers = Default::default();
