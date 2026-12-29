@@ -35,7 +35,10 @@ pub fn free_name(path: &Path) -> PathBuf {
 }
 
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0', ':'])
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(|letter: char| "/\\:".contains(letter) || letter.is_control())
 }
 
 pub async fn send(
@@ -195,7 +198,7 @@ mod tests {
     fn names_and_free_paths() {
         assert!(valid_name("a.txt") && valid_name(".env"));
         assert!(!valid_name("") && !valid_name("..") && !valid_name("a/b") && !valid_name("a\\b"));
-        assert!(!valid_name("C:x"));
+        assert!(!valid_name("C:x") && !valid_name("a\nb"));
         let base = std::env::temp_dir().join(format!("nucli-transfer-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         assert_eq!(free_name(&base.join("new.txt")), base.join("new.txt"));

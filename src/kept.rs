@@ -201,7 +201,8 @@ pub async fn bring(file: Attached, owner: Option<Key>, cx: &mut AsyncApp) -> Res
 
 async fn download(file: Attached, owner: Option<Key>, cx: &mut AsyncApp) -> Result<PathBuf, String> {
     let key = owner.or_else(|| wire::decode_key(file.from.as_deref()?)).ok_or(GONE)?;
-    let fetched = cx.update(|cx| crate::uplink::files::fetch(key, Path::new(FOLDER), &file.place(), file.size, cx));
+    let fetched =
+        cx.update(|cx| crate::uplink::files::fetch(key, Path::new(FOLDER), &file.place(), file.size.min(LARGEST), cx));
     let fetched = fetched.await?;
     let stored = cx.background_executor().spawn(async move {
         let stored = keep(&fetched);

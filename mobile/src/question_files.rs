@@ -32,7 +32,7 @@ impl Link {
             Some(Arrival::Failed(reason)) => reason == LOST,
             Some(_) => false,
         };
-        if !wanted || !self.online.contains_key(&key) {
+        if !wanted || !file.valid() || !self.online.contains_key(&key) {
             return;
         }
         self.arrivals.insert(place.clone(), Arrival::Loading);
