@@ -725,7 +725,18 @@ impl Session {
                 session.type_paths(&[file], cx)
             });
         }
-        self.paste_text(&format!("{} ", nucli_core::quoted::typed(&crate::paths::text(path))), cx);
+        self.paste_text(&format!("{} ", self.typed(&crate::paths::text(path))), cx);
+    }
+
+    pub(crate) fn typed(&self, path: &str) -> String {
+        let known = |name: &String| {
+            let name = crate::agents::command_name(name);
+            crate::agents::KNOWN_SHELLS.contains(&name.as_str()).then_some(name)
+        };
+        let own = (self.kind != Kind::Agent && self.remote.is_none())
+            .then(|| self.shell.clone().unwrap_or_else(crate::session::default_shell));
+        let shell = self.foreground.iter().chain(&own).find_map(known);
+        nucli_core::quoted::typed(path, shell.as_deref())
     }
 
     fn type_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
@@ -734,10 +745,8 @@ impl Session {
             cx.defer(move |cx| crate::uplink::files::attach(session, paths, cx));
             return;
         }
-        let text: Vec<String> = paths
-            .iter()
-            .map(|path| nucli_core::quoted::typed(&crate::kept::lasting(path.clone()).to_string_lossy()))
-            .collect();
+        let text: Vec<String> =
+            paths.iter().map(|path| self.typed(&crate::kept::lasting(path.clone()).to_string_lossy())).collect();
         if !text.is_empty() {
             self.paste_text(&format!("{} ", text.join(" ")), cx);
         }

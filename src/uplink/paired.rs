@@ -1642,6 +1642,28 @@ fn own_agent(pair: &Pair, id: &str, cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_path_is_typed_for_the_shell_of_the_tab(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    own_agent(&pair, "rake0009", cx);
+    cx.update(|cx| {
+        let session = store::store(cx).read(cx).session("rake0009").unwrap().clone();
+        let typed = |kind: Kind, program: Option<&str>, shell: &str, cx: &mut gpui::App| {
+            session.update(cx, |session, _| {
+                (session.kind, session.shell) = (kind, Some(shell.into()));
+                session.foreground = program.map(String::from);
+                session.typed("C:\\beds & $(rake).md")
+            })
+        };
+        let (single, double) = ("'C:\\beds & $(rake).md'", "\"C:\\beds & $(rake).md\"");
+        assert_eq!(typed(Kind::Terminal, None, "C:\\Windows\\System32\\cmd.exe", cx), double);
+        assert_eq!(typed(Kind::Terminal, Some("ping"), "C:\\tools\\pwsh.exe", cx), single);
+        assert_eq!(typed(Kind::Terminal, Some("powershell"), "cmd.exe", cx), single);
+        assert_eq!(typed(Kind::Terminal, Some("cmd"), "pwsh.exe", cx), double);
+        assert_eq!(typed(Kind::Agent, Some("claude"), "cmd.exe", cx), single);
+    });
+}
+
 fn tags(name: &str) -> Vec<String> {
     let sources = [
         include_str!("../../core/src/uplink/protocol.rs"),
