@@ -859,7 +859,7 @@ pub fn move_project_to_workspace(
 }
 
 pub fn workspace_menu(view: &WorkspaceView, cx: &App) -> Vec<Item> {
-    let mut items = vec![Item::Header("workspaces".into())];
+    let mut items = vec![Item::Header("Workspaces".into())];
     for workspace in view.store(cx).workspaces.iter() {
         let id = workspace.id.clone();
         let label = if workspace.id == view.workspace {
@@ -998,7 +998,7 @@ pub fn move_items(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
         let target = path.to_path_buf();
         menu::action(label, move |view, window, cx| move_project_to_workspace(view, &target, id.clone(), window, cx))
     };
-    let mut items = vec![Item::Header("move to workspace".into())];
+    let mut items = vec![Item::Header("Move to workspace".into())];
     items.extend(
         others
             .filter(|workspace| !holds(workspace))

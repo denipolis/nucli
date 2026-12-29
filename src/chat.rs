@@ -4971,14 +4971,14 @@ pub fn model_menu(info: &crate::agent_info::AgentInfo, session: gpui::WeakEntity
         })
         .collect();
     if !items.is_empty() {
-        items.insert(0, crate::menu::Item::Header("model".into()));
+        items.insert(0, crate::menu::Item::Header("Model".into()));
         items.push(crate::menu::Item::Separator);
     }
     let effort = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().effort.as_ref());
     if let Some(effort) = effort
         .filter(|effort| !info.efforts.is_empty() && (info.model.is_some() || !effort.command.contains("{model}")))
     {
-        items.push(crate::menu::Item::Header("effort".into()));
+        items.push(crate::menu::Item::Header("Effort".into()));
         for level in &info.efforts {
             let current = info.effort.as_deref() == Some(level.as_str());
             let model = info.model.as_deref().unwrap_or_default();

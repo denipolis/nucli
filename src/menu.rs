@@ -188,7 +188,7 @@ pub fn render(menu: &Menu, room: Pixels, pose: Pose, cx: &mut Context<WorkspaceV
                 row.into_any_element()
             }
             Item::Header(label) => {
-                div().px(px(10.0)).pt(px(4.0)).text_color(theme.faint).child(ui::title(label)).into_any_element()
+                div().px(px(10.0)).pt(px(4.0)).text_color(theme.faint).child(label.clone()).into_any_element()
             }
             Item::Meter { label, percent, high, detail } => {
                 let color = nucli_core::chips::level_from(*percent, *high, &theme);

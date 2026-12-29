@@ -157,7 +157,7 @@ pub fn menu(entity: &Entity<Session>, cx: &App) -> Vec<Item> {
     let session = entity.read(cx);
     let cycle = session.modes();
     let now = session.chat.mode.clone().or_else(|| cycle.first().cloned()).unwrap_or_default();
-    let mut items = vec![Item::Header("mode".into())];
+    let mut items = vec![Item::Header("Mode".into())];
     items.extend(modes::choices(&cycle, &now).into_iter().map(|choice| {
         let label = format!("{} {}", if choice.current { "✓" } else { " " }, choice.name);
         if !choice.open {

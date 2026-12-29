@@ -613,7 +613,7 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
 fn move_items(catalog: &Catalog, project: &str, workspace: &str, path: &Path) -> Vec<Item> {
     let holds = |name: &str| catalog.projects.iter().any(|item| item.path == project && item.workspace == name);
     let others = catalog.workspaces.iter().filter(|item| item.name != workspace && !holds(&item.name));
-    let mut items = vec![Item::Header("move to workspace".into())];
+    let mut items = vec![Item::Header("Move to workspace".into())];
     items.extend(others.map(|item| {
         let (name, path) = (item.name.clone(), path.to_path_buf());
         menu::action(format!("  {name}"), move |view, _, cx| {

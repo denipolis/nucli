@@ -374,7 +374,7 @@ pub fn chip_menu(chip: Option<Chip>, cx: &App) -> Vec<menu::Item> {
     for chip in Chip::ALL {
         if chip.group() != group {
             group = chip.group();
-            items.push(menu::Item::Header(group.into()));
+            items.push(menu::Item::Header(ui::title(group)));
         }
         let mark = icons::checkbox(chip.shown(cx));
         items.push(menu::action(format!("{mark} {}", chip.title()), move |_, window, cx| chip.toggle(window, cx)));
@@ -781,7 +781,7 @@ pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
         None => name.into(),
     })];
     if let Some(started) = info.started {
-        items.push(menu::Item::Header(format!("running for {}", running(started)).into()));
+        items.push(menu::Item::Header(format!("Running for {}", running(started)).into()));
     }
     items.extend(transcript_items(info));
     items
@@ -789,8 +789,8 @@ pub fn agent_menu(info: &AgentInfo) -> Vec<menu::Item> {
 
 pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>, controls: bool) -> Vec<menu::Item> {
     let mut items = vec![menu::Item::Header(match &info.model {
-        Some(model) => format!("context · {model}").into(),
-        None => "context".into(),
+        Some(model) => format!("Context · {model}").into(),
+        None => "Context".into(),
     })];
     match (info.tokens, info.window.filter(|window| *window > 0)) {
         (Some(used), Some(window)) => items.push(menu::Item::Meter {
@@ -803,11 +803,11 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>, controls: bo
         (None, _) => {}
     }
     if info.compacting {
-        items.push(menu::Item::Header("compacting now".into()));
+        items.push(menu::Item::Header("Compacting now".into()));
     }
     if info.compactions > 0 {
         let times = if info.compactions == 1 { "once".to_string() } else { format!("{} times", info.compactions) };
-        items.push(menu::Item::Header(format!("compacted {times}").into()));
+        items.push(menu::Item::Header(format!("Compacted {times}").into()));
     }
     let compact = crate::agents::AgentKind::from_executable(&info.agent).and_then(|kind| kind.agent().compact);
     if let Some(command) = compact.filter(|_| !info.compacting) {
@@ -824,7 +824,7 @@ pub fn context_menu(info: &AgentInfo, session: WeakEntity<Session>, controls: bo
 }
 
 pub fn limits_menu(info: &AgentInfo, high: u64) -> Vec<menu::Item> {
-    let mut items = vec![menu::Item::Header(format!("usage limits · {}", agent_name(info)).into())];
+    let mut items = vec![menu::Item::Header(format!("Usage limits · {}", agent_name(info)).into())];
     let width = info.limits.iter().map(|limit| limit.label().chars().count()).max().unwrap_or_default();
     for limit in &info.limits {
         let detail = match limit.resets.and_then(|resets| resets.duration_since(SystemTime::now()).ok()) {

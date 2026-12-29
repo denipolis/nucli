@@ -299,7 +299,7 @@ pub(crate) fn commit_menu(panel: &Entity<CommitsPanel>, commit: &Commit, control
     let merge: &[&str] = if commit.parents.len() > 1 { &["-m", "1"] } else { &[] };
     items.push(git_item(panel, "Cherry-Pick", &[&["cherry-pick"], merge, &[hash]].concat()));
     items.push(git_item(panel, "Revert", &[&["revert", "--no-edit"], merge, &[hash]].concat()));
-    items.push(Item::Header("reset current branch to here".into()));
+    items.push(Item::Header("Reset current branch to here".into()));
     items.push(git_item(panel, "  Soft (keep changes staged)", &["reset", "--soft", hash]));
     items.push(git_item(panel, "  Mixed (keep changes)", &["reset", "--mixed", hash]));
     items.push(confirmed(
