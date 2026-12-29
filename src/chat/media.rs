@@ -187,13 +187,14 @@ fn label(caption: &str, path: &str) -> SharedString {
 }
 
 fn link(
+    id: String,
     label: SharedString,
     path: PathBuf,
     session: gpui::WeakEntity<crate::session::Session>,
     theme: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {
     div()
-        .id("picture-link")
+        .id(SharedString::from(id))
         .cursor_pointer()
         .text_color(theme.accent)
         .underline()
@@ -213,7 +214,7 @@ impl Media {
             .read_with(cx, |session, cx| there(session, self.index, &self.path, cx))
             .unwrap_or_else(|_| Err(String::new()));
         match found {
-            Ok(path) => div().flex().child(link(label(&self.caption, &self.path), path, self.session, &theme)),
+            Ok(path) => div().flex().child(link(self.id, label(&self.caption, &self.path), path, self.session, &theme)),
             Err(reason) => div()
                 .flex()
                 .flex_col()
@@ -263,7 +264,7 @@ impl RenderOnce for Media {
                 let build = crate::chat_preview::on_file(&self.session, file.clone(), None, true);
                 let spot = crate::hover_card::Spot { key: format!("media-{}-{}", self.index, self.id).into(), build };
                 line.child(
-                    link(text, file, self.session, &theme)
+                    link(self.id, text, file, self.session, &theme)
                         .relative()
                         .children(self.hover.map(|card| crate::hover_card::area(&card, spot))),
                 )

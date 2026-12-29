@@ -360,6 +360,46 @@ fn a_remote_nucleus_chat_opens_media_of_every_project(cx: &mut TestAppContext) {
     assert_eq!(found(film, cx), Err(super::files::OUTSIDE.to_string()));
 }
 
+struct Pictures(Entity<Session>);
+
+impl gpui::Render for Pictures {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement, Styled, div, px};
+        let picture = |line: usize, path: &str| {
+            div().h(px(40.0)).child(crate::chat::media::Media {
+                index: 0,
+                path: path.into(),
+                caption: "Garden".into(),
+                id: format!("viz-0-{line}"),
+                session: self.0.downgrade(),
+                hover: None,
+            })
+        };
+        div().child(picture(1, "/home/sam/beds.png")).child(picture(5, "/home/sam/shed.png"))
+    }
+}
+
+#[gpui::test]
+fn every_picture_of_a_message_from_another_computer_opens(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    cx.update(|cx| {
+        cx.subscribe(&pair.nucleus, move |_, event, _| {
+            if let crate::session::SessionEvent::OpenPath(path, _) = event {
+                seen.borrow_mut().push(path.clone());
+            }
+        })
+        .detach();
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Pictures(pair.nucleus.clone()));
+    for y in [8.0, 48.0, 8.0] {
+        cx.simulate_click(gpui::point(gpui::px(8.0), gpui::px(y)), Default::default());
+    }
+    let (beds, shed) = (PathBuf::from("/home/sam/beds.png"), PathBuf::from("/home/sam/shed.png"));
+    assert_eq!(*opened.borrow(), [beds.clone(), shed, beds]);
+}
+
 fn part(start: usize, count: usize, total: usize) -> RemoteChat {
     let message = |index| ChatMessage {
         role: ChatRole::User,
