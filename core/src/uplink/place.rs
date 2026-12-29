@@ -29,7 +29,9 @@ pub fn plain(path: &Path) -> String {
     while let Some(inner) = split(&path).map(|(_, raw)| PathBuf::from(raw)) {
         path = inner;
     }
-    path.to_string_lossy().into_owned()
+    let text = path.to_string_lossy();
+    let windows = text.starts_with("\\\\") || text.get(1..3) == Some(":\\");
+    if windows { text.replace('/', "\\") } else { text.into_owned() }
 }
 
 pub fn owner(path: &Path) -> Option<Key> {
@@ -84,6 +86,7 @@ mod tests {
         assert!(!web.is_absolute() && !web.exists());
         assert_eq!((name(&web), plain(&web)), ("web".to_string(), "/work/web".to_string()));
         assert_eq!(name(&path(&tower, "C:\\work\\shop")), "shop");
+        assert_eq!(plain(&path(&tower, "C:\\work\\shop/src/till.rs")), "C:\\work\\shop\\src\\till.rs");
         let relayed = path(&tower, &web.to_string_lossy());
         assert_eq!(split(&relayed), Some((tower, web.to_str().unwrap())));
         assert_eq!(plain(&relayed), "/work/web");
