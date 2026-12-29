@@ -329,7 +329,8 @@ impl Uplink {
     }
 
     pub fn device_name(&self, key: &Key) -> String {
-        self.device(key).map(|device| device.name.clone()).unwrap_or_else(|| wire::fingerprint(key))
+        let left = || Some(self.roster.network.as_ref()?.known_as(&wire::encode_key(key))?.to_string());
+        self.device(key).map(|device| device.name.clone()).or_else(left).unwrap_or_else(|| wire::fingerprint(key))
     }
 
     pub fn pairing(&self) -> Option<(String, Duration, u32)> {

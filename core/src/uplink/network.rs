@@ -364,6 +364,15 @@ impl Network {
         self.members.get(key)
     }
 
+    pub fn known_as(&self, key: &str) -> Option<&str> {
+        self.held
+            .iter()
+            .rev()
+            .filter_map(Held::added)
+            .find(|member| member.key == key)
+            .map(|member| member.name.as_str())
+    }
+
     fn removed(&self) -> impl Iterator<Item = &str> {
         let added = self.held.iter().filter_map(Held::added).map(|member| member.key.as_str());
         let limited = self.held.iter().filter_map(|held| match &held.change {
@@ -1247,6 +1256,7 @@ mod tests {
         let change = Change::Limit { key: server.key.clone(), role: None, keeps: Vec::new() };
         assert!(home.merge(vec![laptop.record(&id, change)]));
         assert_eq!(home.news(&old, &macbook, None, &met).lines, ["laptop removed server from the network."]);
+        assert!(home.member(&server.key).is_none() && home.known_as(&server.key) == Some("server"));
         assert!(home.remove(&macbook, &laptop.key, &met));
         assert!(!home.holds[home.places[&id]] && role(&home, &studio) == Some(Role::Both));
     }
