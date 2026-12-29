@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
@@ -256,10 +256,19 @@ impl Store {
             .collect()
     }
 
+    pub fn keep_branch(&mut self, project: &Path, branch: Option<String>) -> bool {
+        let before = match branch.clone() {
+            Some(branch) => self.branches.insert(project.to_path_buf(), branch),
+            None => self.branches.remove(project),
+        };
+        before != branch
+    }
+
     pub fn refresh_diffstats(&mut self, mut projects: Vec<PathBuf>, cx: &mut Context<Self>) {
         projects.retain(|path| !crate::uplink::place::is_away(path));
         cx.spawn(async move |this, cx| {
-            type Found = (PathBuf, Option<crate::git::DiffStat>, Option<std::collections::HashSet<PathBuf>>);
+            type Changed = Option<std::collections::HashSet<PathBuf>>;
+            type Found = (PathBuf, Option<crate::git::DiffStat>, Changed, Option<String>);
             let stats: Vec<Found> = cx
                 .background_executor()
                 .spawn(async move {
@@ -268,14 +277,16 @@ impl Store {
                         .map(|path| {
                             let stat = crate::git::diff_stat(&path);
                             let paths = stat.and_then(|_| crate::git::changed_paths(&path));
-                            (path, stat, paths)
+                            let branch = crate::git::current_branch(&path);
+                            (path, stat, paths, branch)
                         })
                         .collect()
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 let mut changed = false;
-                for (path, stat, paths) in stats {
+                for (path, stat, paths, branch) in stats {
+                    changed |= store.keep_branch(&path, branch);
                     if store.changed.get(&path) != paths.as_ref() {
                         match paths {
                             Some(paths) => store.changed.insert(path.clone(), paths),

@@ -75,28 +75,37 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .filter_map(|id| store.session(id))
         .map(|session| crate::sidebar::TabInfo::new(session.read(cx), &theme))
         .collect();
+    let place = |path: &Path| if remote { crate::uplink::place::short(path) } else { paths::display(path) };
     let folders: Vec<String> = project
         .tabs
         .iter()
         .filter_map(|id| store.session(id))
         .map(|session| {
             let session = session.read(cx);
-            if session.is_running() { paths::display(session.working_dir()) } else { "exited".into() }
+            match &session.remote {
+                _ if !session.is_running() => "exited".into(),
+                Some(there) => there.cwd.clone().unwrap_or_else(|| place(session.working_dir())),
+                None => paths::display(session.working_dir()),
+            }
         })
         .collect();
     let open: Vec<String> = project
         .tabs
         .iter()
         .filter_map(|id| store.session(id))
-        .filter_map(|session| session.read(cx).conversation.clone())
+        .filter_map(|session| {
+            let session = session.read(cx);
+            let there = || session.agent_info.as_ref().filter(|_| session.is_running())?.conversation.clone();
+            session.conversation.clone().or_else(there)
+        })
         .collect();
     let settings = settings::of_project(cx, &view.workspace, &project.path).into_owned();
     let tint = project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.accent);
-    let branch = (!remote)
-        .then(|| crate::git::current_branch(&project.path))
-        .flatten()
-        .map(|branch| format!("  {} {branch}", icons::BRANCH))
-        .unwrap_or_default();
+    let branch = match remote {
+        true => store.branches.get(&project.path).cloned(),
+        false => crate::git::current_branch(&project.path),
+    };
+    let branch = branch.map(|branch| format!("  {} {branch}", icons::BRANCH)).unwrap_or_default();
     let last = settings.tabs.default_agent.clone().or(project.last_launcher.clone()).or(last_launcher);
     let menu_path = path.to_path_buf();
     let mut content = div().w(px(720.0)).max_w_full().flex().flex_col().pt(px(40.0)).pb(px(40.0)).child(
@@ -110,13 +119,20 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
                 div()
                     .flex()
                     .flex_col()
+                    .min_w_0()
                     .child(div().text_size(px(20.0)).child(project.display_name()))
                     .children(
                         view.state(cx)
                             .and_then(|state| crate::uplink::mark::of_project(state, &project, cx))
                             .map(|place| place.label(None, &theme)),
                     )
-                    .child(div().text_color(theme.muted).child(format!("{}{branch}", paths::display(&project.path)))),
+                    .child(
+                        div()
+                            .flex()
+                            .text_color(theme.muted)
+                            .child(div().min_w_0().truncate().child(place(&project.path)))
+                            .child(div().flex_none().child(branch)),
+                    ),
             ),
     );
     let control = crate::backend::Backend::of(&view.workspace, &project.path, cx).controls(cx);
@@ -231,7 +247,7 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
     }
     content = content.child(section("conversations", cx));
     if remote {
-        content = remote_conversations(view, content, &project.path, cx);
+        content = remote_conversations(view, content, &project.path, &open, cx);
         return frame(content);
     }
     let loaded = conversations.is_some();
@@ -301,6 +317,7 @@ fn remote_conversations(
     view: &WorkspaceView,
     mut content: gpui::Div,
     path: &Path,
+    open: &[String],
     cx: &mut Context<WorkspaceView>,
 ) -> gpui::Div {
     let theme = ui::theme(cx);
@@ -324,13 +341,14 @@ fn remote_conversations(
         let subtitle = format!("{} · {}", item.profile, relative_age(modified));
         let (glyph, color) = icons::agent(&item.agent);
         let (path, id) = (path.to_path_buf(), item.id.clone());
+        let detail = if open.contains(&item.id) { "open" } else { "" };
         content = content.child(row(
             format!("conversation-{index}").into(),
             glyph,
             color.color(theme.dark),
             item.title,
             subtitle,
-            "",
+            detail,
             std::rc::Rc::new(move |view, _, cx| crate::uplink::remote_actions::resume(view, &path, &id, cx)),
             cx,
         ));

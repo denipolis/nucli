@@ -351,6 +351,8 @@ pub struct RemoteProject {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<DiffStat>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
