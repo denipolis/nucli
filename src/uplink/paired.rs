@@ -2165,6 +2165,59 @@ fn a_file_arrives_whole_or_not_at_all_while_a_question_of_the_same_number_waits(
 }
 
 #[gpui::test]
+fn a_message_waits_for_a_panel_of_the_agent_and_only_an_answer_goes_into_it(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+    let rule = "\u{2500}".repeat(60);
+    let input =
+        |text: &str| format!("\x1b[?2004h\x1b[2J\x1b[H{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  ? for shortcuts");
+    let panel = format!(
+        "\x1b[2J\x1b[H{rule}\r\n Teach auto mode about your environment?\r\n\r\n \u{276f} 1. Yes, set it up\r\n   2. Not now\r\n\r\n Enter to confirm"
+    );
+    let draws = |screen: &str, cx: &mut TestAppContext| {
+        pair.nucleus.update(cx, |session, _| {
+            session.terminal.feed(screen.as_bytes());
+            session
+                .terminal
+                .activity
+                .last_output
+                .store(crate::terminal::now_ms(), std::sync::atomic::Ordering::Release);
+        });
+    };
+    let passes = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut typed = String::new();
+        while let Ok(heard) = pair.heard.try_recv() {
+            if let Heard::Typed(_, text) = heard {
+                typed += &text;
+            }
+        }
+        typed
+    };
+    pair.nucleus.update(cx, |session, _| {
+        session.agent = Some(crate::agents::AgentKind::Claude);
+        session.running_agent = Some("claude".into());
+    });
+    draws(&panel, cx);
+    pair.nucleus.update(cx, |session, cx| session.type_message("Water the beds", cx));
+    assert_eq!(passes(cx), "");
+    pair.nucleus.update(cx, |session, cx| session.type_answer("Not now", cx));
+    assert!(passes(cx).contains("Not now"));
+    draws(&input(""), cx);
+    assert!(passes(cx).contains("Water the beds"));
+    draws(&panel, cx);
+    assert_eq!(passes(cx), "");
+    draws(&input(""), cx);
+    let again = wait("the message once more", || Some(passes(cx)).filter(|typed| !typed.is_empty()));
+    assert!(again.contains("Water the beds") && !again.contains('\r'), "{again:?}");
+    draws(&input("Water the beds"), cx);
+    assert_eq!(passes(cx), "\r");
+}
+
+#[gpui::test]
 fn a_file_of_the_other_computer_goes_into_its_terminal_by_path(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let key = pair.key;

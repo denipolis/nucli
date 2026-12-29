@@ -357,6 +357,8 @@ impl CacheChoice {
     }
 }
 
+const WRITING: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 pub struct Chat {
     pub(crate) remote_media_origins: std::collections::HashMap<Option<String>, Vec<media::RecordedOrigin>>,
@@ -370,6 +372,7 @@ pub struct Chat {
     pub outgoing: Vec<Sent>,
     noted: Vec<(Option<crate::uplink::wire::Key>, Sent)>,
     releasing: bool,
+    touched: Option<std::time::Instant>,
     pub told: Vec<String>,
     pub reached: Option<(u64, Option<u64>)>,
     pub cut: u64,
@@ -1514,6 +1517,8 @@ impl Session {
             || self.chat.tasks.busy()
             || !self.is_running()
             || self.is_offline()
+            || self.chat.noted.is_empty() && self.chat.outgoing.is_empty()
+            || self.covered("")
             || self.remote.is_some() && !crate::uplink::chat::arrived(self, now, cx)
         {
             return;
@@ -1545,6 +1550,10 @@ impl Session {
     pub(crate) fn last_sent(&self) -> Option<u64> {
         let own = self.chat.outgoing.iter().filter(|sent| !sent.held);
         own.chain(self.chat.noted.iter().map(|(_, sent)| sent)).map(|sent| sent.at).max()
+    }
+
+    fn still_writing(&self) -> Option<Duration> {
+        WRITING.checked_sub(self.chat.touched?.elapsed()).filter(|left| !left.is_zero())
     }
 
     fn dequeue_key(&self) -> Option<&'static [u8]> {
@@ -2484,6 +2493,7 @@ impl Session {
         });
         cx.subscribe(&composer, |session, composer, event: &InputEvent, cx| match event {
             InputEvent::Changed => {
+                session.chat.touched = Some(std::time::Instant::now());
                 let text = composer.read(cx).text.clone();
                 let aside = session.chat.recall.as_ref().is_some_and(|(_, draft)| !draft.trim().is_empty());
                 if text != session.chat.draft && !aside {
@@ -5194,7 +5204,16 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     }
     let dialog = session.chat.cache_focus.clone().filter(|_| stale.is_some());
     let input = composer.read(cx).focus_handle(cx);
+    let writing = asked.and(session.still_writing()).filter(|_| input.is_focused(window));
+    if let Some(left) = writing {
+        cx.spawn(async move |session, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = session.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
     let target = match (asked, &dialog) {
+        (Some(_), _) if writing.is_some() => None,
         (Some(_), _) if input.is_focused(window) => Some(session.focus.clone()),
         (None, Some(dialog)) if input.is_focused(window) || session.focus.is_focused(window) => Some(dialog.clone()),
         (None, None) if session.focus.is_focused(window) || held => Some(input),
@@ -5521,10 +5540,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
     session.chat.entering.show(enter::Part::Completion, session.chat.completion.is_some());
     let selecting = session.chat.selection.menu.filter(|_| session.chat.selection.ordered().is_some());
     let selecting = session.chat.entering.selection.follow(selecting.as_ref(), |old, new| old == new, window, cx);
-    let input = match card {
-        Some(card) => card,
-        None => composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx),
-    };
+    let hides = card.is_some() && writing.is_none();
+    let input = (!hides).then(|| composer_box(session, composer, session.chat.mode.clone(), false, &theme, cx));
     let header = crate::subagents::header(session, &theme, cx);
     let column = column(fresh, options.width)
         .h_full()
@@ -5542,7 +5559,8 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
         .children(notice)
         .children(pending_questions)
         .children(approval)
-        .child(input);
+        .children(card)
+        .children(input);
     let loaded = session.chat.length.is_some();
     session.chat.entering.end(loaded, window);
     let tint = theme.hover;

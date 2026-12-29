@@ -188,7 +188,7 @@ pub(crate) fn agent_then(
                 session.typed = Some(std::time::Instant::now());
                 session.wrote = true;
                 let text = session.with_reactions(&reply.text, cx);
-                session.type_message(&text, cx);
+                session.type_answer(&text, cx);
                 true
             }
         });

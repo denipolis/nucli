@@ -1,3 +1,4 @@
+use nucli_core::prompt::shows;
 use nucli_core::strip;
 
 use crate::mirror::Grid;
@@ -27,6 +28,10 @@ fn asked(grid: &Grid) -> Option<(usize, usize)> {
     strip::strip(lines, grid.cursor)
         .filter(|(top, last)| strip::dialog(lines, *top, *last))
         .or_else(|| strip::frame(lines).filter(|(top, bottom)| strip::dialog(lines, *top, *bottom)))
+}
+
+pub fn covers(grid: &Grid, typed: &str) -> bool {
+    asked(grid).is_some_and(|(top, last)| !shows(&grid.lines[top..=last], typed))
 }
 
 fn footer(line: &str) -> bool {

@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use gpui::{AsyncApp, Context, Task, WeakEntity};
+use nucli_core::prompt::shows;
 
 use crate::agents::AgentKind;
 use crate::chat::Sent;
@@ -60,6 +61,11 @@ impl Session {
         self.type_message_with(&[], text, |_, _| {}, cx);
     }
 
+    pub fn type_answer(&mut self, text: &str, cx: &mut Context<Self>) {
+        let answers = self.asked(&self.terminal.screen_lines()).is_some();
+        self.type_text(&[], text, answers, |_, _| {}, cx);
+    }
+
     pub fn type_message_with(
         &mut self,
         images: &[String],
@@ -67,14 +73,24 @@ impl Session {
         dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.type_text(images, text, false, dispatched, cx);
+    }
+
+    fn type_text(
+        &mut self,
+        images: &[String],
+        text: &str,
+        answers: bool,
+        dispatched: impl FnOnce(bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let mirrored = self.chat.mirror.take().is_some();
         if mirrored {
             self.terminal.write(&[5, 21]);
         }
-        let answers = self.asked(&self.terminal.screen_lines()).is_some();
         let empty = self.draft().is_none();
-        let free =
-            answers || !self.is_offline() && !self.typing.busy() && !self.holds_enter() && self.takes_text() && empty;
+        let ready = !self.is_offline() && !self.typing.busy() && !self.holds_enter() && self.takes_text();
+        let free = answers || ready && empty && !self.covered(text);
         let paste = free.then(|| Paste { answers, ..self.paste_message(images, text) });
         let (images, text) = (images.to_vec(), text.to_owned());
         let earlier = if answers { None } else { self.typing.last.take() };
@@ -116,6 +132,11 @@ impl Session {
     fn asks_over(&self, typed: &str) -> bool {
         let lines = self.terminal.screen_lines();
         self.asked(&lines).is_some_and(|(top, last)| !shows(&lines[top..=last], typed))
+    }
+
+    pub(crate) fn covered(&self, text: &str) -> bool {
+        let own = self.chat.own_texts();
+        self.running_agent.is_some() && self.asks_over(text) && own.iter().all(|own| self.asks_over(own))
     }
 
     fn may_enter(&self, text: &str, paste: &Paste) -> bool {
@@ -169,7 +190,7 @@ async fn deliver(
         None => loop {
             let free = this.update(cx, |session, cx| {
                 let ready = session.takes_text() || now_ms().saturating_sub(since) >= SILENT;
-                if !ready || session.is_offline() || session.holds_enter() {
+                if !ready || session.is_offline() || session.holds_enter() || session.covered(&typed) {
                     return None;
                 }
                 let (at, _) = aside.get_or_insert_with(|| (now_ms(), session.set_aside(&typed, cx)));
@@ -183,13 +204,30 @@ async fn deliver(
         },
     };
     let answers = paste.answers;
+    let mut covered = false;
     loop {
         cx.background_executor().timer(STEP).await;
         let ready = this.update(cx, |session, _| {
-            if session.is_offline() {
+            if answers {
+                return true;
+            }
+            let over = session.asks_over(text);
+            if over || session.is_offline() {
                 paste.at = now_ms();
             }
-            answers || !session.is_offline() && session.may_enter(text, &paste)
+            covered |= over;
+            if over || session.is_offline() {
+                return false;
+            }
+            let empty = session.prompt().is_some_and(|now| Some(now) == paste.before);
+            if covered && empty && session.is_running() {
+                if now_ms().saturating_sub(paste.at) >= AGAIN && session.heard_since(paste.at) {
+                    paste = session.paste_message(images, text);
+                    covered = false;
+                }
+                return false;
+            }
+            session.may_enter(text, &paste)
         });
         if ready.ok()? {
             break;
@@ -252,30 +290,4 @@ async fn settle(
         at = this.update(cx, |session, _| session.stands(typed).then(|| session.enter().1)).ok()??;
     }
     None
-}
-
-fn shows(lines: &[String], typed: &str) -> bool {
-    let squash = |text: &str| text.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
-    let typed = squash(typed);
-    let (own, other): (Vec<_>, Vec<_>) = lines
-        .iter()
-        .map(|line| squash(line))
-        .filter(|line| line.chars().count() >= 4)
-        .partition(|line| typed.contains(line.as_str()));
-    !own.is_empty() && own.len() >= other.len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tells_a_dialog_from_the_text_just_typed() {
-        let screen = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
-        let typed = "In reply to step a: Pick on idea b\n\n1. Keep the old name\n2. Press enter to confirm";
-        assert!(shows(&screen(&["❯ In reply to step a: Pick on", "  idea b", "  1. Keep the old name"]), typed));
-        let dialog = screen(&["Bash command", "rm notes.txt", "Do you want to proceed?", "❯ 1. Yes", "Esc to cancel"]);
-        assert!(!shows(&dialog, typed));
-        assert!(!shows(&dialog, "In reply to step a: Pick on idea b\n\nRun rm notes.txt"));
-    }
 }

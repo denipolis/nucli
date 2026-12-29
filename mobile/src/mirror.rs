@@ -154,9 +154,14 @@ impl Mirror {
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let mode = *self.term.lock().mode();
         self.send(&keys::paste(text, mode), cx);
+        let text = text.to_string();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            let _ = this.update(cx, |mirror, cx| mirror.send(b"\r", cx));
+            let _ = this.update(cx, |mirror, cx| {
+                if !crate::question::covers(&mirror.screen(), &text) {
+                    mirror.send(b"\r", cx);
+                }
+            });
         })
         .detach();
     }

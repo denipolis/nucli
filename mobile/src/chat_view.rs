@@ -651,6 +651,10 @@ impl Home {
             Some(false) => return self.say("The tab has exited."),
             None => return self.say("The computer is offline."),
         }
+        if question::read(&mirror.read(cx).screen()).is_some() {
+            self.change_draft(|draft| draft.leaving = false, cx);
+            return self.say("The agent asks something. Answer it first.");
+        }
         let text = self.with_reactions(key, &tab, &text, cx);
         let rest = self.say_to(&mirror, &text, cx);
         self.link.update(cx, |link, cx| {

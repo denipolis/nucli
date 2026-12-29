@@ -118,6 +118,17 @@ fn unwrapped(lines: &[String], width: usize) -> String {
     out
 }
 
+pub fn shows(lines: &[String], typed: &str) -> bool {
+    let squash = |text: &str| text.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
+    let typed = squash(typed);
+    let (own, other): (Vec<_>, Vec<_>) = lines
+        .iter()
+        .map(|line| squash(line))
+        .filter(|line| line.chars().count() >= 4)
+        .partition(|line| typed.contains(line.as_str()));
+    !own.is_empty() && own.len() >= other.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +186,15 @@ mod tests {
             assert!((needed..needed * 3).contains(&rows(typed.trim(), columns)), "{columns} {typed}");
         }
         assert_eq!(erase(["a"], 80), [5, 21, 21, 21, 21]);
+    }
+
+    #[test]
+    fn tells_a_dialog_from_the_text_just_typed() {
+        let screen = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+        let typed = "In reply to step a: Pick on idea b\n\n1. Keep the old name\n2. Press enter to confirm";
+        assert!(shows(&screen(&["❯ In reply to step a: Pick on", "  idea b", "  1. Keep the old name"]), typed));
+        let dialog = screen(&["Bash command", "rm notes.txt", "Do you want to proceed?", "❯ 1. Yes", "Esc to cancel"]);
+        assert!(!shows(&dialog, typed));
+        assert!(!shows(&dialog, "In reply to step a: Pick on idea b\n\nRun rm notes.txt"));
     }
 }
