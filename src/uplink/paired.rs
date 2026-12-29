@@ -2165,6 +2165,25 @@ fn a_file_arrives_whole_or_not_at_all_while_a_question_of_the_same_number_waits(
 }
 
 #[gpui::test]
+fn the_nucleus_of_another_computer_is_reached_by_the_name_of_its_workspace(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    shed(cx, &pair);
+    pair.run("send shed:garden water the beds", cx).unwrap().unwrap();
+    let args = match pair.heard.try_recv() {
+        Ok(Heard::Asked(Request::Command { args, .. })) => args.join(" "),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(args, "send nucleus water the beds");
+    let refused = |words: &str, pair: &mut Pair, cx: &mut TestAppContext| pair.run(words, cx).unwrap().unwrap_err();
+    let text = "No open workspace \"pond\" on Shed. Open there: Garden.";
+    assert_eq!(refused("send shed:pond water", &mut pair, cx), text);
+    pair.learns(|known| known.workspaces[0].nucleus.as_mut().unwrap().tab = None, cx);
+    let text = "The Nucleus of Garden on Shed is not running.";
+    assert_eq!(refused("send shed:garden water", &mut pair, cx), text);
+    assert!(pair.run("send barn:garden water", cx).is_none());
+}
+
+#[gpui::test]
 fn a_message_waits_for_a_panel_of_the_agent_and_only_an_answer_goes_into_it(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     let key = pair.key;

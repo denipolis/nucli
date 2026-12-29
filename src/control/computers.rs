@@ -23,7 +23,8 @@ pub const HELP: &str = "
 Other computers of the user's network (Settings › Uplink):
   nucli computers                         the computers: online or not, their projects and what their agents do
   nucli tabs|projects|agents <computer>   what is there. Tab ids are unique everywhere: read, screen, send, keys,
-                                          close and land reach a tab on any computer by its id alone.
+                                          close and land reach a tab on any computer by its id alone, and
+                                          <computer>:<workspace> is the Nucleus of a workspace there.
                                           `nucli idea assign <idea> <tab>` and `nucli idea add ... --tab <tab>`
                                           put an agent that already runs there on an idea of this workspace
   nucli new [<agent>] -p <computer>/<project> ...
@@ -326,9 +327,30 @@ fn tabs_of(catalog: &Catalog) -> impl Iterator<Item = &RemoteTab> {
     catalog.tabs.iter().filter(|tab| tab.computer.is_none()).chain(nuclei)
 }
 
+fn nucleus_there(query: &str, cx: &App) -> Result<Option<(Key, String)>, String> {
+    let Some((name, wanted)) = query.split_once(':') else { return Ok(None) };
+    let Some(Computer { key, device }) = computer(name, cx)? else { return Ok(None) };
+    let uplink = uplink::uplink(cx).ok_or("Uplink is off.")?.read(cx);
+    let known = uplink.known(&key).map(|(catalog, _)| catalog);
+    let open: Vec<_> = known.into_iter().flat_map(|catalog| &catalog.workspaces).filter(|state| state.open).collect();
+    let Some(state) = open.iter().find(|state| slug(&state.name) == slug(wanted)) else {
+        let names: Vec<&str> = open.iter().map(|state| state.name.as_str()).collect();
+        let names = if names.is_empty() { "none".into() } else { names.join(", ") };
+        return Err(format!("No open workspace \"{wanted}\" on {}. Open there: {names}.", device.name));
+    };
+    let tab = state.nucleus.as_ref().and_then(|nucleus| nucleus.tab.as_ref());
+    match tab {
+        Some(tab) => Ok(Some((key, tab.id.clone()))),
+        None => Err(format!("The Nucleus of {} on {} is not running.", state.name, device.name)),
+    }
+}
+
 pub fn locate(caller: Option<&str>, query: &str, cx: &App) -> Result<Option<(Key, String)>, String> {
     if let Ok(session) = find(caller, Some(&query.to_string()), cx) {
         return Ok(session.read(cx).remote.as_ref().map(|remote| (remote.key, remote.tab.clone())));
+    }
+    if let Some(found) = nucleus_there(query, cx)? {
+        return Ok(Some(found));
     }
     if query.len() < 4 {
         return Ok(None);

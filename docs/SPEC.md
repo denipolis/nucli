@@ -373,7 +373,7 @@ A Nucleus, like any agent, works on every computer of the user's network (see Up
   - An agent on another computer that has an idea here links agents of its own computer to it with `nucli idea child`. That opens no project here, and an agent that works for another workspace stays there.
 - **Everything about an agent stays where it was started.** Its card, its questions, its reviews and its result are in the workspace that started it, never on the Board of the computer it runs on: `nucli idea` and `nucli review` of that agent act on the workspace at home. Its reports reach the Nucleus at home as `[nucli]` lines that name the computer (`tab ab12 on studio`).
 - **Offline**: what an agent reports, asks or finishes while one of the two computers is off waits on the computer it runs on, also across a restart, and arrives once, in order, when both are online. Lines for the agent, such as the answer to its question, wait at home the same way.
-- **A Nucleus of another computer is an agent like any other**: `nucli tabs studio` lists it, `nucli read` reads it, and the user and a Nucleus can `nucli send` it a message. Another agent cannot write to it, and nobody closes it from elsewhere.
+- **A Nucleus of another computer is an agent like any other**: `nucli tabs studio` lists it, `nucli read` reads it, and the user and a Nucleus can `nucli send` it a message, by its tab or as `studio:<workspace>`. Another agent cannot write to it, and nobody closes it from elsewhere.
 - **A task moves to another computer** with `nucli move`, or with Hand Over to Another Computer… in the menu of the agent's tab (see Uplink, Moving a task).
 
 ## The nucli command
