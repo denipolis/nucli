@@ -71,6 +71,10 @@ pub fn forget(kept: &Kept) {
 
 fn keep(computer: String, tab: &str, manifest: Manifest, file: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder())?;
+    if all().iter().any(|known| known.tab == tab && known.computer != computer) {
+        handover::done_with(file);
+        return Err(std::io::Error::other("this copy is of another computer"));
+    }
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or(0);
     let kept = Kept { computer, tab: tab.into(), at, manifest };
     std::fs::rename(file, kept.file())?;
@@ -107,7 +111,9 @@ impl Uplink {
                 before.iter().filter(|known| fine(&known.id) && !catalog.tabs.iter().any(|tab| tab.id == known.id));
             let gone: Vec<String> = gone.map(|tab| tab.id.clone()).collect();
             if !gone.is_empty() {
-                let forgotten = move || all().iter().filter(|kept| gone.contains(&kept.tab)).for_each(forget);
+                let computer = wire::encode_key(&key);
+                let own = move |kept: &&Kept| kept.computer == computer && gone.contains(&kept.tab);
+                let forgotten = move || all().iter().filter(own).for_each(forget);
                 cx.background_executor().spawn(async move { forgotten() }).detach();
             }
         }
@@ -211,6 +217,10 @@ mod tests {
         assert_eq!((kept.computer.as_str(), &kept.manifest), ("SHED", &manifest));
         assert_eq!(std::fs::read_to_string(kept.file()).unwrap(), "work");
         assert!(!file.parent().unwrap().exists());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "other").unwrap();
+        assert!(keep("BARN".into(), &tab, manifest.clone(), &file).is_err());
+        assert_eq!(std::fs::read_to_string(kept.file()).unwrap(), "work");
         forget(&kept);
         assert_eq!(find(&tab), None);
     }
