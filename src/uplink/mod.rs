@@ -19,7 +19,7 @@ pub mod remote_actions;
 pub mod sharing;
 pub mod sidebar;
 mod transfers;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod twins;
 
 pub(crate) use host::landing;

@@ -261,7 +261,7 @@ impl Uplink {
         let _ = own.answer.send(response);
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) fn is_waiting(&self) -> bool {
         !self.transfers.own.is_empty()
     }

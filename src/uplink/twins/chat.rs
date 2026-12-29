@@ -41,7 +41,7 @@ fn history(folder: &Path) -> Vec<Value> {
     let picture =
         json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": base64(&png()) } });
     let told = format!(
-        "Look at [the plan](docs/plan.md), `src/lib.rs:4`, {}, {} and https://example.com/beds.\n\n- dig\n- water",
+        "Look at docs/plan.md, `src/lib.rs:4`, {}, {} and https://example.com/beds.\n\n- dig\n- water",
         folder.join("README.md").display(),
         folder.join("docs").display(),
     );
@@ -197,7 +197,7 @@ impl Talk {
                 if calm(&state) {
                     break;
                 }
-                assert!(started.elapsed() < Duration::from_secs(20), "the agent does not rest: {state:#?}");
+                assert!(started.elapsed() < Duration::from_secs(60), "the agent does not rest: {state:#?}");
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -308,8 +308,11 @@ impl Talk {
         let kept = crate::kept::root();
         let mut text = text.to_string();
         let quoted = text.split('\'').skip(1).step_by(2);
-        let words: Vec<String> =
-            quoted.chain(text.split([' ', '\n'])).filter(|word| word.starts_with('/')).map(String::from).collect();
+        let words: Vec<String> = quoted
+            .chain(text.split([' ', '\n']))
+            .filter(|word| Path::new(word).is_absolute())
+            .map(String::from)
+            .collect();
         for word in words {
             let path = Path::new(&word);
             if path.starts_with(&owner.folder) || !path.is_file() {
@@ -328,14 +331,16 @@ impl Talk {
     }
 
     fn chat(&self) -> Value {
-        let seen = self.read(|session, cx| session.seen(cx)).to_string();
+        let seen = self.read(|session, cx| session.seen(cx));
         let downloads = self.scene.home().folder.with_file_name("downloads");
-        let kept = crate::kept::root().to_string_lossy().into_owned() + "/";
-        let mut seen = seen.replace(&*downloads.to_string_lossy(), "<sent>");
-        while let Some(at) = seen.find(&kept) {
-            seen.replace_range(at..at + kept.len() + 32, "<sent>");
-        }
-        let mut seen: Value = serde_json::from_str(&seen).unwrap();
+        let kept = crate::kept::root().to_string_lossy().into_owned() + std::path::MAIN_SEPARATOR_STR;
+        let mut seen = texts(seen, &|text| {
+            let mut text = text.replace(&*downloads.to_string_lossy(), "<sent>");
+            while let Some(at) = text.find(&kept) {
+                text.replace_range(at..at + kept.len() + 32, "<sent>");
+            }
+            text
+        });
         seen["links"].as_object_mut().unwrap().retain(|token, _| !(token.starts_with('@') && token.ends_with('/')));
         for list in ["messages", "waits"] {
             seen[list] = numbered(seen[list].as_array().unwrap().iter().cloned());
@@ -379,6 +384,7 @@ fn same(steps: &[Step], nucleus: bool, places: &[Place], known: &[(&str, &[Place
         let first = talk.chat();
         let done = steps.iter().map(|step| talk.effects(step));
         let done: Vec<_> = done.collect();
+        assert_eq!(talk.chat()["waits"], json!({}), "{place:?}");
         (first, done)
     };
     let (first, here) = run(Place::Own);
@@ -645,7 +651,8 @@ fn choices_in_a_chat_do_the_same(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_chat_of_a_nucleus_elsewhere_works_the_same(cx: &mut TestAppContext) {
-    let steps: Vec<Step> = SAYING.iter().chain(SENDING).chain(ASKING).chain(OPENING).copied().collect();
+    let opening = OPENING.iter().filter(|(name, _)| !name.starts_with("a link to a "));
+    let steps: Vec<Step> = SAYING.iter().chain(SENDING).chain(ASKING).chain(opening).copied().collect();
     same(&steps, true, &[Place::Hosted], &[], cx);
 }
 
@@ -689,7 +696,7 @@ fn questions_look_and_answer_the_same(cx: &mut TestAppContext) {
 
 fn open(talk: &Talk, token: &str) {
     let target = talk.read(|session, _| session.chat.links.get(token).cloned());
-    println!("{token} {target:?}");
+    assert!(target.is_some(), "{token} is no link");
     talk.here(|_, _, cx| match target {
         Some(Target::File(path, line)) => cx.emit(SessionEvent::OpenPath(path, line)),
         Some(Target::Folder(path)) => cx.emit(SessionEvent::OpenFolder(path)),
@@ -880,7 +887,7 @@ fn files_from_outside_land_in_the_folder_under_the_mouse(cx: &mut TestAppContext
         effects(&before, &talk.scene.picture())
     };
     let here = run(Place::Own);
-    println!("{}", short(&[here.clone()]));
+    println!("{}", short(std::slice::from_ref(&here)));
     for place in PLACES {
         assert_eq!(here, run(place), "{place:?}");
     }

@@ -2,7 +2,7 @@ pub mod find;
 pub use nucli_core::terminal::keys;
 pub mod links;
 pub mod snapshot;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub mod still;
 pub mod view;
 mod viewport;
@@ -67,13 +67,13 @@ impl Dimensions for GridSize {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn pty_system(launch: &Launch) -> Box<dyn portable_pty::PtySystem + Send> {
     let still = launch.args.iter().chain([&launch.program]).any(|word| word.contains(still::PROGRAM));
     if still { Box::new(still::System) } else { native_pty_system() }
 }
 
-#[cfg(not(all(test, unix)))]
+#[cfg(not(test))]
 fn pty_system(_: &Launch) -> Box<dyn portable_pty::PtySystem + Send> {
     native_pty_system()
 }

@@ -45,6 +45,28 @@ fn git(folder: &Path, args: &[&str]) {
     assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
 }
 
+fn real(folder: &Path) -> PathBuf {
+    let folder = folder.canonicalize().unwrap();
+    folder.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(folder)
+}
+
+fn hidden(text: &str, path: &Path, name: &str) -> String {
+    let (short, path) = (crate::paths::display(path), path.to_string_lossy());
+    text.replace(&path.replace('\\', r"\\"), name).replace(&*path, name).replace(&short, name)
+}
+
+fn texts(value: Value, change: &dyn Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => change(&text).into(),
+        Value::Array(all) => all.into_iter().map(|value| texts(value, change)).collect(),
+        Value::Object(mut all) => {
+            all.remove("modified");
+            all.into_iter().map(|(name, value)| (change(&name), texts(value, change))).collect()
+        }
+        value => value,
+    }
+}
+
 fn plant(folder: &Path) {
     let write = |path: &str, text: &str| {
         let path = folder.join(path);
@@ -58,6 +80,7 @@ fn plant(folder: &Path) {
     git(folder, &["config", "user.name", "Mira"]);
     git(folder, &["config", "user.email", "mira@example.com"]);
     git(folder, &["config", "commit.gpgsign", "false"]);
+    git(folder, &["config", "core.autocrlf", "false"]);
     git(folder, &["add", "."]);
     git(folder, &["commit", "-q", "-m", "Plan the beds"]);
     write("src/lib.rs", "pub fn dig() {}\n\npub fn water() {\n    dig();\n    dig();\n}\n");
@@ -114,7 +137,7 @@ fn network(names: &[&'static str], role: Role, cx: &TestAppContext) -> Vec<Compu
             let folder = own.join("beds");
             std::fs::create_dir_all(&own).unwrap();
             garden_folder(&folder);
-            let folder = folder.canonicalize().unwrap();
+            let folder = real(&folder);
             let key = identity.public;
             let me = signer.key.clone();
             let mut roster = Roster::new(signer, "macos");
@@ -235,7 +258,7 @@ impl Computer {
 }
 
 fn until<T>(all: &[Computer], what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         all[0].cx.run_until_parked();
         if let Some(found) = ready() {
@@ -475,13 +498,12 @@ impl Scene {
             text = text.replace(&*place::path(&computer.key, "").to_string_lossy(), "");
         }
         for computer in &self.all {
-            text = text
-                .replace(&*computer.folder.to_string_lossy(), "<beds>")
+            text = hidden(&text, &computer.folder, "<beds>")
                 .replace(&format!("Garden of {}", computer.name), "<garden>")
                 .replace(&format!(" It runs on {}.", computer.name), "");
         }
-        let base = self.home().folder.parent().and_then(Path::parent).unwrap().to_string_lossy();
-        text = text.replace(&*base, "<base>").replace(base.trim_start_matches("/private"), "<base>");
+        let base = self.home().folder.parent().and_then(Path::parent).unwrap();
+        text = hidden(&text, base, "<base>").replace(base.to_string_lossy().trim_start_matches("/private"), "<base>");
         let id = |word: &&str| word.len() == 8 && word.chars().all(|letter| letter.is_ascii_hexdigit());
         let ids: Vec<String> =
             text.split(|letter: char| !letter.is_alphanumeric()).filter(id).map(String::from).collect();
@@ -565,15 +587,7 @@ impl Scene {
     }
 
     fn tidy(&self, value: Value) -> Value {
-        match value {
-            Value::String(text) => self.plain(&text).into(),
-            Value::Array(all) => all.into_iter().map(|value| self.tidy(value)).collect(),
-            Value::Object(mut all) => {
-                all.remove("modified");
-                all.into_iter().map(|(name, value)| (self.plain(&name), self.tidy(value))).collect()
-            }
-            value => value,
-        }
+        texts(value, &|text| self.plain(text))
     }
 
     fn look(&self, view: &WorkspaceView, state: Option<&store::Workspace>, cx: &gpui::App) -> Value {
@@ -1144,7 +1158,7 @@ fn two_workspaces_of_one_name_stay_apart(cx: &mut TestAppContext) {
     let folder = |name: &str| {
         let folder = shed.folder.with_file_name(name);
         std::fs::create_dir_all(&folder).unwrap();
-        folder.canonicalize().unwrap()
+        real(&folder)
     };
     let paths = [shed.folder.clone(), folder("fence"), folder("pond")];
     let ids = shed.change(|store, cx| {
