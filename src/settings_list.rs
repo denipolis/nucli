@@ -856,6 +856,7 @@ pub static SETTINGS: &[Setting] = &[
         .scope(Scope::Workspace),
     Setting::new(Page::Terminal, "Mouse and clipboard", "terminal.clipboard_write", "Programs may copy", Control::Switch)
         .note("They write to your clipboard")
+        .help("A program on another computer copies only while you use its tab.")
         .words("osc 52 clipboard remote ssh tmux vim yank")
         .scope(Scope::Workspace),
     Setting::new(

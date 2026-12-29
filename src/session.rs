@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
-use gpui::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Size, Task};
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Size, Task,
+};
 use nucli_core::notice;
 
 use crate::agents::{self, AgentKind, AgentProfile, CacheTime, ShellProfile};
@@ -11,6 +13,7 @@ use crate::store::PROGRESS_DELAY;
 use crate::terminal::{self, Event, GridSize, Launch, Terminal};
 use crate::theme::ItemColor;
 use crate::ui;
+use crate::window::WorkspaceView;
 
 pub use nucli_core::session::{Activity, Kind};
 
@@ -546,7 +549,7 @@ impl Session {
             Event::Bell => cx.emit(SessionEvent::Attention(notice::Event::Bell, "Needs attention".into())),
             Event::Notify(text) => cx.emit(SessionEvent::Attention(notice::Event::Program, text)),
             Event::Clipboard(text) => {
-                if self.options(cx).clipboard_write {
+                if self.options(cx).clipboard_write && (self.remote.is_none() || self.in_use(cx)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
@@ -573,6 +576,20 @@ impl Session {
                 cx.notify();
             }
         }
+    }
+
+    fn in_use(&self, cx: &mut App) -> bool {
+        let input = self.chat.composer.as_ref().map(|composer| composer.read(cx).focus_handle(cx));
+        let Some(window) = cx.active_window().and_then(|window| window.downcast::<WorkspaceView>()) else {
+            return false;
+        };
+        let used = window.update(cx, |view, window, cx| {
+            let state = crate::store::store(cx).read(cx).workspace(&view.workspace);
+            let shown = state.is_some_and(|state| state.visible_tabs().contains(&self.id));
+            let focused = input.iter().chain([&self.focus]).any(|focus| focus.is_focused(window));
+            shown && focused && window.is_window_active()
+        });
+        used.unwrap_or(false)
     }
 
     pub fn controls(&self) -> bool {

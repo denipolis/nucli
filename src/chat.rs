@@ -427,7 +427,7 @@ pub struct Chat {
     pub(crate) entering: enter::Entering,
     thought: enter::Settling,
     run: enter::Settling,
-    composer: Option<Entity<TextInput>>,
+    pub(crate) composer: Option<Entity<TextInput>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

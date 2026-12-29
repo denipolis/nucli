@@ -1160,6 +1160,65 @@ fn two_workspaces_of_one_name_stay_apart(cx: &mut TestAppContext) {
     assert_eq!(shown(1), ("Orchard".into(), vec![raw(&paths[1])]));
 }
 
+#[gpui::test]
+fn a_program_elsewhere_copies_only_in_the_tab_in_use(cx: &mut TestAppContext) {
+    for place in [Place::Own, Place::Away, Place::Hosted, Place::Third] {
+        let scene = Scene::new(place, Shown::Agent, Role::Both, cx);
+        let (home, owner) = (scene.home(), scene.owner());
+        let own = place == Place::Own;
+        let tabs: Vec<_> = scene.tabs.0.iter().chain(&scene.tabs.1).map(|tab| super::plain_id(tab)).collect();
+        let copies = |tab: usize, wanted: bool, when: &str| {
+            home.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("seeds".into())));
+            let session = owner.store(|store, _| store.session(tabs[tab]).unwrap().clone());
+            owner.cx.update(|cx| session.update(cx, |session, _| session.terminal.write(b"\x1b]52;c;cmFrZQ==\x07")));
+            let copied = || home.cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("rake");
+            if wanted {
+                return until(&scene.all, &format!("copy {place:?} {when}"), || copied().then_some(()));
+            }
+            settle(&scene.all);
+            std::thread::sleep(Duration::from_millis(50));
+            settle(&scene.all);
+            assert!(!copied(), "{place:?} {when}");
+        };
+        let focus = |tab: usize| {
+            let id = scene.tabs.0.iter().chain(&scene.tabs.1).nth(tab).unwrap().clone();
+            let session = home.store(|store, _| store.session(&id).unwrap().clone());
+            scene.act(|_, window, cx| session.update(cx, |session, cx| session.focus_view(window, cx)));
+        };
+        let front = |workspace: &str| {
+            for _ in 0..2 {
+                home.cx.update(|cx| crate::window::open(workspace, cx)).unwrap();
+                settle(&scene.all);
+            }
+        };
+        front(&scene.workspace);
+        focus(0);
+        copies(0, true, "in use");
+        copies(1, own, "in the background");
+        copies(2, own, "in the panel");
+        scene.show(Shown::File);
+        copies(0, own, "under a file");
+        focus(2);
+        copies(2, true, "in the panel in use");
+        scene.show(Shown::Agent);
+        focus(0);
+        let id = &scene.tabs.0[0];
+        let session = home.store(|store, _| store.session(id).unwrap().clone());
+        home.cx.update(|cx| session.update(cx, |session, _| session.chat.shown = true));
+        focus(0);
+        copies(0, true, "as a chat");
+        if scene.workspace != home.garden() {
+            front(&home.garden());
+            copies(0, false, "behind another window");
+            front(&scene.workspace);
+            copies(0, true, "in front again");
+        }
+        home.cx.update(|cx| scene.window.update(cx, |_, window, _| window.remove_window())).unwrap();
+        settle(&scene.all);
+        copies(0, own, "without a window");
+    }
+}
+
 fn on_the_owner(steps: &[Effects]) -> bool {
     let there = |path: &String| ["/there", "/files", "/git"].iter().any(|start| path.starts_with(start));
     steps.iter().flatten().any(|(path, _)| there(path))
