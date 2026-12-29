@@ -8,6 +8,12 @@ use super::roster::{Former, Roster};
 use super::vault;
 use super::wire::{self, Identity, Key};
 
+const JOINING: u64 = 24 * 60 * 60;
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
@@ -117,6 +123,10 @@ pub fn load(path: &Path, os: &str) -> (Identity, Roster) {
             {
                 let mut devices = stored.devices;
                 devices.retain(|device| device.public().is_some_and(|key| key != public));
+                let recent = |key: &String| {
+                    devices.iter().any(|device| device.key == *key && now().saturating_sub(device.paired) < JOINING)
+                };
+                let joining = stored.joining.filter(recent);
                 let identity = Identity { secret, public };
                 let signer = Signer::new(&identity);
                 let network = stored.network.map(|network| Network::restore(network, &signer.key));
@@ -131,7 +141,7 @@ pub fn load(path: &Path, os: &str) -> (Identity, Roster) {
                     lost: stored.lost,
                     outs: stored.outs,
                     met: stored.met,
-                    joining: stored.joining,
+                    joining,
                     ..Roster::new(signer, os)
                 };
                 if !stored.secret.is_empty() {
@@ -241,6 +251,9 @@ mod tests {
         roster.former = vec![Former { device: device.clone(), told: String::new() }];
         roster.left = roster.network.take();
         roster.joining = Some(device.key.clone());
+        save(&path, &identity, &roster);
+        assert_eq!(load(&path, "macos").1.joining, None);
+        roster.devices[0].paired = now();
         save(&path, &identity, &roster);
         let (_, state) = load(&path, "macos");
         assert!(state.network.is_none() && state.left.is_some() && state.former[0].device == device);

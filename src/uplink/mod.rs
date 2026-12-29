@@ -779,6 +779,7 @@ impl Uplink {
             Some(device) => {
                 device.blocked = false;
                 device.access = access;
+                device.paired = now();
                 device.name = name.clone();
                 device.os = hello.os.clone();
                 device.sign = hello.sign.clone();
