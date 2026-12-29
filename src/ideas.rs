@@ -64,6 +64,11 @@ impl Idea {
         }
     }
 
+    pub fn name(&self) -> Option<&str> {
+        let numbered = |name: &str| self.tab.as_deref().is_some_and(|tab| crate::control::short(tab) == name);
+        [self.id.as_str(), self.title()].into_iter().find(|name| !numbered(name))
+    }
+
     pub fn title(&self) -> &str {
         if self.title.is_empty() { &self.id } else { &self.title }
     }

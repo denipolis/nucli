@@ -99,14 +99,19 @@ pub fn known(session: &Session, cx: &App) -> Known {
         let shown = if *id == own(&session.id) { session.display_title() } else { tab.read(cx).display_title() };
         (id.clone(), shown)
     };
+    let shown: HashMap<String, String> = tabs.iter().map(title).collect();
     let names = Names {
         nucleus: workspace.nucleus.tab.as_deref().map(own),
-        tabs: tabs.iter().map(title).collect(),
+        tabs: shown.clone(),
         ideas: workspace
             .nucleus
             .ideas
             .iter()
-            .map(|idea| (idea.id.clone(), idea.title().to_string(), idea.tab.as_deref().map(own)))
+            .map(|idea| {
+                let tab = idea.tab.as_deref().map(own);
+                let name = if idea.name().is_some() { None } else { tab.as_ref().and_then(|tab| shown.get(tab)) };
+                (idea.id.clone(), name.cloned().unwrap_or_else(|| idea.title().to_string()), tab)
+            })
             .collect(),
     };
     Known { names, tabs }

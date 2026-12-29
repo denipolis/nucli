@@ -196,24 +196,22 @@ pub fn describe(family: &[&Idea], member: &Idea, entry: &Entry) -> (Kind, String
             _ => None,
         })
     };
-    let agent = |tab: &String| {
-        family
-            .iter()
-            .find(|known| known.tab.as_ref() == Some(tab))
-            .map_or_else(|| crate::control::short(tab).to_string(), |known| known.id.clone())
+    let agent = |tab: &str| {
+        let known = family.iter().find(|known| known.tab.as_deref() == Some(tab));
+        known.and_then(|known| known.name()).map_or_else(|| "the agent".to_string(), |name| format!("agent {name}"))
     };
     let subject = |actor: &Actor| match actor {
         Actor::User => "You".to_string(),
         Actor::Nucleus => "The Nucleus".to_string(),
         Actor::Nucli => "Nucli".to_string(),
-        Actor::Tab(tab) => format!("Agent {}", agent(tab)),
+        Actor::Tab(tab) => ui::title(&agent(tab)).to_string(),
         Actor::Fork(_) => "The idea chat".to_string(),
     };
     let object = |actor: &Actor| match actor {
         Actor::User => "you".to_string(),
         Actor::Nucleus => "the Nucleus".to_string(),
         Actor::Nucli => "Nucli".to_string(),
-        Actor::Tab(tab) => format!("agent {}", agent(tab)),
+        Actor::Tab(tab) => agent(tab),
         Actor::Fork(_) => "the idea chat".to_string(),
     };
     let who = subject(&entry.by);
@@ -1751,6 +1749,14 @@ mod tests {
         ];
         assert_eq!(lines(false), expected[1..]);
         assert_eq!(lines(true), expected);
+
+        let numbered = |title: &str| Idea { title: title.into(), ..idea("609a9ba7", "609a9ba7-11", None) };
+        let ask = &ideas[1].log[0];
+        let entry = Entry { by: Actor::Tab("609a9ba7-11".into()), ..ask.clone() };
+        for (title, shown) in [("", "The agent asked: Formal?"), ("Rake", "Agent Rake asked: Formal?")] {
+            let idea = numbered(title);
+            assert_eq!(describe(&[&idea], &idea, &entry).1, shown);
+        }
     }
 
     #[test]
