@@ -83,12 +83,27 @@ pub fn download_media(
     limit: u64,
     cx: &mut App,
 ) -> Task<Option<PathBuf>> {
-    let Some(uplink) = super::uplink(cx) else { return Task::ready(None) };
+    let fetched = fetch(key, project, path, limit, cx);
+    cx.background_executor().spawn(async move { fetched.await.ok() })
+}
+
+pub fn fetch(key: Key, project: &Path, path: &str, limit: u64, cx: &mut App) -> Task<Result<PathBuf, String>> {
+    let Some(uplink) = super::uplink(cx) else { return Task::ready(Err("Uplink is off.".into())) };
     let name = std::path::Path::new(path).file_name().unwrap_or_default();
     let target = crate::paths::cache_dir().join("remote").join(uuid::Uuid::new_v4().to_string()).join(name);
     let project = project.to_string_lossy();
     let fetched = uplink.update(cx, |uplink, cx| uplink.download_bounded(key, &project, path, (target, limit), cx));
-    cx.background_executor().spawn(async move { fetched.await.ok()?.ok() })
+    cx.background_executor().spawn(async move { fetched.await.map_err(|_| "The transfer stopped.".to_string())? })
+}
+
+pub fn together(session: &Session, file: &Path, cx: &App) -> bool {
+    let own = super::uplink(cx).map(|uplink| *uplink.read(cx).identity());
+    let home = match &session.remote {
+        None => None,
+        Some(remote) if remote.computer.is_some() && !super::place::is_away(Path::new(&remote.root)) => return false,
+        Some(remote) => super::place::owner(&super::place::path(&remote.key, &remote.root)),
+    };
+    home.or(own) == super::place::owner(file).or(own)
 }
 
 pub fn upload(key: Key, project: &str, folder: &str, files: Vec<PathBuf>, workspace: &str, cx: &mut App) {

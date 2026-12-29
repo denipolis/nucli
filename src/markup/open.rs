@@ -8,11 +8,12 @@ use gpui::{
 
 use super::Page;
 use super::view::{Draft, MarkupEvent, MarkupView};
-use crate::editor::is_image;
+use crate::editor::{Editor, is_image};
 use crate::palette::{self, Palette};
 use crate::persist::Selected;
 use crate::session::Session;
 use crate::store::Project;
+use crate::uplink::files;
 use crate::window::WorkspaceView;
 use crate::{icons, motion, video};
 
@@ -124,33 +125,61 @@ pub fn mark_up(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<W
     }
 }
 
+fn hand(
+    view: &mut WorkspaceView,
+    session: &Entity<Session>,
+    (project, editor): (&Path, &Entity<Editor>),
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let id = session.read(cx).id.clone();
+    let reference = crate::file_view::reference(editor.read(cx), cx);
+    let data = editor.read(cx);
+    let place = data.place();
+    if !data.media_here() && files::together(session.read(cx), &place, cx) {
+        let own = view.state(cx).and_then(|state| state.project_of(&id)).is_some_and(|home| home.path == project);
+        let lines = reference.strip_prefix(&data.path).unwrap_or_default();
+        let text = if own { reference } else { format!("{}{lines}", crate::paths::text(&place)) };
+        show(view, &id, window, cx);
+        return session.update(cx, |session, cx| session.mention(&text, window, cx));
+    }
+    let name = crate::uplink::place::name(&place);
+    let lines = reference.strip_prefix(&data.path).and_then(|lines| lines.strip_prefix(':'));
+    let lines = lines.map(|lines| format!("(lines {lines} of {name})"));
+    show(view, &id, window, cx);
+    session.update(cx, |session, cx| match &lines {
+        Some(lines) => session.mention(lines, window, cx),
+        None => {
+            session.show_chat(window, cx);
+            session.focus_view(window, cx);
+        }
+    });
+    let brought = editor.update(cx, |editor, cx| editor.bring(cx));
+    let (session, workspace) = (session.clone(), view.workspace.clone());
+    let progress = crate::store::begin_progress(format!("attaching {name}"), cx);
+    cx.spawn(async move |_, cx| {
+        let brought = brought.await;
+        cx.update(|cx| {
+            crate::store::finish_progress(progress, cx);
+            match brought {
+                Ok(file) => session.update(cx, |session, cx| session.attach(vec![file], cx)),
+                Err(reason) => crate::actions::alert(&workspace, &format!("{name} was not attached"), reason, cx),
+            }
+        });
+    })
+    .detach();
+}
+
 pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some((project, editor)) = crate::file_view::shown_editor(view, cx) else { return };
-    let editor = editor.read(cx);
-    let media = editor.media_here().then(|| editor.full.clone());
-    let reference = crate::file_view::reference(editor, cx);
     let mut items: Vec<palette::Item> = targets(view, cx)
         .into_iter()
         .map(|session| {
-            let id = session.read(cx).id.clone();
             let (glyph, title, home) = named(view, &session, cx);
-            let own = home.as_ref().is_some_and(|home| home.path == project);
-            let place = home.filter(|home| !home.is_scratch()).map(|home| home.display_name().to_string());
-            let media = media.clone();
-            let reference = match own {
-                true => reference.clone(),
-                false => project.join(&reference).to_string_lossy().into_owned(),
-            };
+            let place = home.filter(|home| !home.is_scratch()).map(|home| home.display_name());
+            let (project, editor) = (project.clone(), editor.clone());
             palette::Item::new(title, move |view, window, cx| {
-                show(view, &id, window, cx);
-                session.update(cx, |session, cx| match &media {
-                    Some(path) => {
-                        session.show_chat(window, cx);
-                        session.attach(vec![path.clone()], cx);
-                        session.focus_view(window, cx);
-                    }
-                    None => session.mention(&reference, window, cx),
-                });
+                hand(view, &session, (&project, &editor), window, cx);
             })
             .subtitle(place.unwrap_or_default())
             .glyph(glyph.0, Some(glyph.1))
@@ -170,10 +199,7 @@ pub fn add_to_nucleus(view: &mut WorkspaceView, window: &mut Window, cx: &mut Co
         choose_agent(view, window, cx);
         return;
     };
-    let path = project.join(crate::file_view::reference(editor.read(cx), cx));
-    let id = session.read(cx).id.clone();
-    show(view, &id, window, cx);
-    session.update(cx, |session, cx| session.mention(&path.to_string_lossy(), window, cx));
+    hand(view, &session, (&project, &editor), window, cx);
 }
 
 fn named(

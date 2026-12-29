@@ -32,6 +32,14 @@ pub fn plain(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+pub fn owner(path: &Path) -> Option<Key> {
+    let (mut path, mut owner) = (path.to_path_buf(), None);
+    while let Some((key, inner)) = split(&path).map(|(key, raw)| (key, PathBuf::from(raw))) {
+        (path, owner) = (inner, Some(key));
+    }
+    owner
+}
+
 pub fn short(path: &Path) -> String {
     let plain = plain(path);
     let parts: Vec<&str> = plain.splitn(4, ['/', '\\']).collect();
@@ -79,6 +87,7 @@ mod tests {
         let relayed = path(&tower, &web.to_string_lossy());
         assert_eq!(split(&relayed), Some((tower, web.to_str().unwrap())));
         assert_eq!(plain(&relayed), "/work/web");
+        assert_eq!((owner(&relayed), owner(&web), owner(Path::new("/work"))), (Some(studio), Some(studio), None));
         assert_eq!(split(Path::new("/work/web")), None);
         assert_eq!(split(Path::new("uplink:nope//work")), None);
     }

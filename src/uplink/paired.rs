@@ -2739,3 +2739,36 @@ fn what_another_computer_sends_happens_in_the_order_it_came(cx: &mut TestAppCont
         assert!(state.nucleus.notes.iter().any(|note| note.text == "Buy seeds"));
     });
 }
+
+#[gpui::test]
+fn a_file_goes_to_an_agent_of_another_computer_as_a_file(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let rake = shed(cx, &pair);
+    let home = pair.home(cx);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let there = |path: &std::path::Path, tab: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let session = store::store(cx).read(cx).session(tab).cloned().unwrap();
+            super::files::together(session.read(cx), path, cx)
+        })
+    };
+    let local = pair.folder.join("beds.md");
+    assert!(!there(&local, &rake, cx) && there(&beds.join("beds.md"), &rake, cx));
+    pair.learns(
+        |known| {
+            let third = super::place::path(&[9; 32], "/work/pond").to_string_lossy().into_owned();
+            known.projects.push(RemoteProject { path: third.clone(), name: "pond".into(), ..Default::default() });
+            known.tabs.push(RemoteTab { computer: Some("tower".into()), ..worker("hoe00001", &third) });
+            known.tabs[0].project = "/work/beds".into();
+        },
+        cx,
+    );
+    let pond = super::place::path(&pair.key, &super::place::path(&[9; 32], "/work/pond").to_string_lossy());
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, pond.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let hoe = super::mirror_id(&pair.key, "hoe00001");
+    assert!(there(&pond.join("a.md"), &hoe, cx) && there(&super::place::path(&[9; 32], "/b.md"), &hoe, cx));
+    assert!(!there(&beds.join("beds.md"), &hoe, cx) && !there(&local, &hoe, cx));
+}

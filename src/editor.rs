@@ -1268,6 +1268,24 @@ impl Editor {
         .detach();
     }
 
+    pub fn place(&self) -> PathBuf {
+        match &self.backend {
+            Backend::Local(_) => self.project.join(&self.path),
+            Backend::Remote { key, root } => crate::uplink::place::path(key, &root.join(&self.path).to_string_lossy()),
+        }
+    }
+
+    pub fn bring(&self, cx: &mut gpui::App) -> Task<Result<PathBuf, String>> {
+        if self.media_here() {
+            return Task::ready(Ok(self.full.clone()));
+        }
+        match source(&self.backend, &self.path, cx) {
+            Ok((Backend::Remote { key, root }, path)) => crate::uplink::files::fetch(key, &root, &path, u64::MAX, cx),
+            Ok(_) => Task::ready(Ok(self.project.join(&self.path))),
+            Err(reason) => Task::ready(Err(reason)),
+        }
+    }
+
     fn downloaded(&self) -> bool {
         self.full.starts_with(crate::paths::cache_dir().join("remote"))
     }
