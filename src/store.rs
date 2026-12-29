@@ -925,10 +925,26 @@ impl Store {
         kept.drain(..kept.len().saturating_sub(REMOTE_NOTIFICATIONS));
     }
 
+    fn draft_key(&self, tab: &str) -> String {
+        let nucleus = self.remotes.iter().find(|remote| remote.nucleus.tab.as_deref() == Some(tab));
+        nucleus.map_or_else(|| tab.to_string(), |remote| format!("nucleus:{}", remote.id))
+    }
+
+    pub fn recall_nucleus_drafts(&mut self, cx: &mut Context<Self>) {
+        for remote in &self.remotes {
+            let Some(session) = remote.nucleus.tab.as_ref().and_then(|tab| self.sessions.get(tab)) else { continue };
+            let key = format!("nucleus:{}", remote.id);
+            if let Some(at) = self.drafts.iter().position(|(kept, _)| *kept == key) {
+                let (_, draft) = self.drafts.remove(at);
+                session.update(cx, |session, _| session.chat.draft = draft);
+            }
+        }
+    }
+
     fn drafts_there(&self, cx: &App) -> Vec<(String, String)> {
         let mirrors = self.sessions.values().map(|session| session.read(cx)).filter(|session| session.remote.is_some());
         let mut drafts: Vec<_> =
-            mirrors.filter_map(|session| Some((session.id.clone(), session.unsent_there()?))).collect();
+            mirrors.filter_map(|session| Some((self.draft_key(&session.id), session.unsent_there()?))).collect();
         drafts.sort();
         drafts
     }
@@ -936,7 +952,7 @@ impl Store {
     pub fn remove_mirror(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.remove(id) else { return };
         if let Some(draft) = session.read(cx).unsent_there() {
-            self.drafts.push((id.to_string(), draft));
+            self.drafts.push((self.draft_key(id), draft));
             self.drafts.drain(..self.drafts.len().saturating_sub(DRAFTS));
         }
         for workspace in self.workspaces.iter_mut().chain(&mut self.remotes) {

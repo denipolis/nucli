@@ -2442,6 +2442,15 @@ impl Pair {
         cx.update(|cx| crate::control::from_guest(mirror, &words, cx)())
     }
 
+    fn garden(&self, cx: &mut TestAppContext) -> String {
+        let key = wire::encode_key(&self.key);
+        cx.update(|cx| {
+            let remotes = &store::store(cx).read(cx).remotes;
+            let ours = |remote: &&store::Workspace| remote.host.as_ref().is_some_and(|host| host.key == key);
+            remotes.iter().find(ours).unwrap().id.clone()
+        })
+    }
+
     fn learns(&self, change: impl FnOnce(&mut Catalog), cx: &mut TestAppContext) {
         self.uplink.update(cx, |uplink, cx| {
             let mut known = (**uplink.links[&self.key].catalog.as_ref().unwrap()).clone();
@@ -3231,7 +3240,7 @@ fn the_board_is_worked_on_from_another_computer(cx: &mut TestAppContext) {
 fn a_board_of_another_computer_sends_what_the_user_does_there(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     shed(cx, &pair);
-    let garden = cx.update(|cx| store::store(cx).read(cx).remotes[0].id.clone());
+    let garden = pair.garden(cx);
     let tab = super::mirror_id(&pair.key, "rake0001");
     let idea = crate::ideas::Idea { id: "beds".into(), title: "Rake".into(), ..Default::default() };
     cx.update(|cx| {
@@ -3561,4 +3570,50 @@ fn an_agent_elsewhere_closes_as_the_settings_here_say_and_its_file_saves_itself(
     });
     let closed = asked(cx, |request| matches!(request, Request::Tab { .. }));
     assert_eq!(closed, Request::Tab { tab: "rake0001".into(), action: TabAction::Close });
+}
+
+#[gpui::test]
+fn the_window_of_a_workspace_that_was_closed_there_says_so_and_opens_it_again(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    shed(cx, &pair);
+    let garden = pair.garden(cx);
+    let missing = |cx: &mut TestAppContext| cx.update(|cx| super::computers::missing(&garden, cx));
+    pair.learns(|_| (), cx);
+    assert_eq!(missing(cx), None);
+    pair.learns(|known| known.workspaces[0].open = false, cx);
+    let (reason, open) = missing(cx).unwrap();
+    assert_eq!(reason, "Garden is closed on Shed");
+    assert_eq!(open, Some((pair.key, "Garden".into())));
+    pair.learns(|known| known.control = false, cx);
+    assert_eq!(missing(cx).unwrap().1, None);
+    pair.learns(|known| (known.workspaces[0].open, known.workspaces[0].name) = (true, "Orchard".into()), cx);
+    assert_eq!(missing(cx), None);
+    assert_eq!(cx.update(|cx| store::store(cx).read(cx).workspace(&garden).unwrap().name.clone()), "Orchard");
+    pair.learns(|known| known.workspaces.clear(), cx);
+    assert!(missing(cx).unwrap().0.starts_with("Orchard is gone from"));
+}
+
+#[gpui::test]
+fn unsent_words_for_a_nucleus_survive_its_restart(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.nucleus.update(cx, |session, cx| session.composer(cx).update(cx, |composer, cx| composer.insert("Rake", cx)));
+    let garden = pair.garden(cx);
+    let nucleus = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.session(store.workspace(&garden)?.nucleus.tab.as_ref()?).cloned()
+        })
+    };
+    pair.uplink.update(cx, |uplink, cx| {
+        let mut starting = catalog("later", true);
+        starting.workspaces[0].nucleus.as_mut().unwrap().tab = None;
+        uplink.receive_catalog(pair.key, starting, cx);
+    });
+    assert!(nucleus(cx).is_none());
+    let saved = cx.update(|cx| store::store(cx).read(cx).snapshot(false, cx).drafts);
+    assert!(saved.contains(&(format!("nucleus:{garden}"), "Rake".into())));
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(pair.key, catalog("later", true), cx));
+    let session = nucleus(cx).unwrap();
+    assert!(session.read_with(cx, |session, _| session.id.ends_with("later")));
+    assert_eq!(session.update(cx, |session, cx| session.composer(cx).read(cx).text.clone()), "Rake");
 }

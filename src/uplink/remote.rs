@@ -270,6 +270,7 @@ impl Uplink {
             for remote in store.remotes.iter_mut().filter(|remote| !remote.closed && host_of(remote, &encoded)) {
                 mirror(remote, &catalog, key);
             }
+            store.recall_nucleus_drafts(cx);
             for state in store.workspaces.iter_mut().filter(|state| !state.closed) {
                 if state.projects.iter().any(|project| project.away() == Some(*key)) {
                     let left = mirror_own(state, &catalog, key);
