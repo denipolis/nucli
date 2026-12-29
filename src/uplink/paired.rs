@@ -301,7 +301,14 @@ impl Drop for Pair {
 fn a_picture_and_a_video_reach_a_stopped_nucleus_of_a_paired_computer(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     pair.send("Compare the beds", cx);
+    cx.run_until_parked();
+    pair.nucleus.update(cx, |session, _| {
+        let shown: Vec<_> =
+            session.chat.outgoing.iter().map(|sent| (sent.text.as_str(), sent.pending_label())).collect();
+        assert_eq!(shown, [("Compare the beds\n\nbeds.png tour.mp4", Some("sending"))]);
+    });
     let heard = pair.hear(cx);
+    assert!(pair.nucleus.read_with(cx, |session, _| session.chat.outgoing.is_empty()));
     assert_eq!(heard.last(), Some(&Heard::Prompt("Compare the beds\n\n'/there/tour.mp4'\n\n/there/beds.png".into())));
     assert!(heard.contains(&Heard::File("beds.png".into(), b"picture".to_vec())));
     assert!(heard.contains(&Heard::File("tour.mp4".into(), vec![7; 300000])));

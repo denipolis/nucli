@@ -66,7 +66,7 @@ impl Chat {
     }
 
     pub fn held_texts(&self) -> Vec<String> {
-        self.outgoing.iter().filter(|sent| sent.held).map(|sent| unnoted(&sent.typed())).collect()
+        self.outgoing.iter().filter(|sent| sent.held && !sent.uploading).map(|sent| unnoted(&sent.typed())).collect()
     }
 
     pub fn own_texts(&self) -> Vec<String> {
@@ -75,7 +75,7 @@ impl Chat {
 
     pub fn show_held(&mut self, texts: Vec<String>) {
         let known: Vec<String> = texts.iter().map(|text| words(&unnoted(text))).collect();
-        self.outgoing.retain(|sent| !sent.held && !known.contains(&words(&unnoted(&sent.typed()))));
+        self.outgoing.retain(|sent| sent.uploading || !sent.held && !known.contains(&words(&unnoted(&sent.typed()))));
         let at = crate::terminal::now_ms();
         self.hold(texts.into_iter().map(|text| Waiting { text, at, images: Vec::new() }).collect());
         self.relist(self.rows.len());

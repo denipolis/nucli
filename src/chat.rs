@@ -78,6 +78,7 @@ pub struct Sent {
     after: Option<usize>,
     now: bool,
     held: bool,
+    uploading: bool,
     codex: Option<CodexSubmission>,
 }
 
@@ -91,6 +92,7 @@ impl Sent {
             after: None,
             now: false,
             held: false,
+            uploading: false,
             codex: None,
         }
     }
@@ -160,6 +162,9 @@ impl Sent {
     }
 
     pub fn pending_label(&self) -> Option<&'static str> {
+        if self.uploading {
+            return Some("sending");
+        }
         if self.held {
             return Some("queued");
         }
@@ -234,8 +239,10 @@ fn send_files(own: Entity<Session>, sent: Sent, files: Vec<PathBuf>, cx: &mut Ap
     let workspace = workspace.map(|workspace| workspace.id.clone());
     let uploads: Vec<PathBuf> = sent.images.iter().chain(&files).cloned().collect();
     let there = crate::uplink::files::deliver(own.clone(), uploads, cx);
+    own.update(cx, |session, cx| session.show_upload(&sent, &files, cx));
     cx.spawn(async move |cx| {
         let there: Option<Vec<String>> = there.await.into_iter().collect();
+        cx.update(|cx| own.update(cx, |session, cx| session.end_upload(sent.at, cx)));
         let arrived = match there {
             Some(there) => {
                 let images = sent.images.clone();
@@ -2224,6 +2231,30 @@ impl Session {
         }
         let own = cx.entity();
         cx.defer(move |cx| send_files(own, sent, files, cx));
+    }
+
+    fn show_upload(&mut self, sent: &Sent, files: &[PathBuf], cx: &mut Context<Self>) {
+        let names = sent.images.iter().chain(files).filter_map(|file| file.file_name());
+        let names = names.map(|name| name.to_string_lossy());
+        let names = names.collect::<Vec<_>>().join(" ");
+        let text = [sent.text.as_str(), names.as_str()].into_iter().filter(|part| !part.is_empty());
+        let text = text.collect::<Vec<_>>().join("\n\n");
+        self.chat.outgoing.push(Sent {
+            text,
+            images: Vec::new(),
+            now: true,
+            held: true,
+            uploading: true,
+            ..sent.clone()
+        });
+        self.chat.relist(self.chat.rows.len());
+        cx.notify();
+    }
+
+    fn end_upload(&mut self, at: u64, cx: &mut Context<Self>) {
+        self.chat.outgoing.retain(|sent| !sent.uploading || sent.at != at);
+        self.chat.relist(self.chat.rows.len());
+        cx.notify();
     }
 
     fn send(&mut self, sent: Sent, cx: &mut Context<Self>) {
@@ -5726,6 +5757,7 @@ mod tests {
             after: None,
             now: false,
             held: false,
+            uploading: false,
             codex: None,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
