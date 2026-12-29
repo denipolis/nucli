@@ -116,10 +116,11 @@ impl Sent {
         let origin = Some(Box::new((self.clone(), files.to_vec())));
         let (images, paths) = there.split_at(self.images.len());
         let images = images.iter().map(|path| PathBuf::from(unquote(path))).collect();
-        let told = files.iter().zip(paths);
+        let paths: Vec<String> = paths.iter().map(|path| shell_word(&PathBuf::from(unquote(path)))).collect();
+        let told = files.iter().zip(&paths);
         let told = told.filter_map(|(file, path)| Some((PathBuf::from(unquote(path)), notes.get(file)?.clone())));
         let notes: Notes = told.collect();
-        let files = noted(&listed(paths, &notes), &notes);
+        let files = noted(&listed(&paths, &notes), &notes);
         let text = [self.text, files].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         Sent { text, images, origin, ..self }
     }

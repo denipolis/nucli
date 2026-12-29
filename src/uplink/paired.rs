@@ -312,7 +312,7 @@ fn a_picture_and_a_video_reach_a_stopped_nucleus_of_a_paired_computer(cx: &mut T
     });
     let heard = pair.hear(cx);
     assert!(pair.nucleus.read_with(cx, |session, _| session.chat.outgoing.is_empty()));
-    assert_eq!(heard.last(), Some(&Heard::Prompt("Compare the beds\n\n'/there/tour.mp4'\n\n/there/beds.png".into())));
+    assert_eq!(heard.last(), Some(&Heard::Prompt("Compare the beds\n\n/there/tour.mp4\n\n/there/beds.png".into())));
     assert!(heard.contains(&Heard::File("beds.png".into(), b"picture".to_vec())));
     assert!(heard.contains(&Heard::File("tour.mp4".into(), vec![7; 300000])));
     pair.nucleus.update(cx, |session, cx| {
@@ -400,7 +400,7 @@ fn a_running_agent_gets_a_message_with_all_its_files_or_not_at_all(cx: &mut Test
         let heard = pair.hear(cx);
         let Some(Heard::Typed(tab, text)) = heard.last() else { panic!("{heard:?}") };
         assert_eq!(tab, "nucleus");
-        assert!(text.contains("'/there/tour.mp4'\r\r/there/beds.png"), "{text:?}");
+        assert!(text.contains("/there/tour.mp4\r\r/there/beds.png"), "{text:?}");
         wait("message typed", || {
             pair.pump(cx);
             cx.executor().advance_clock(Duration::from_secs(1));
@@ -2147,11 +2147,29 @@ fn enter_waits_while_the_other_computer_is_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_arrives_whole_or_not_at_all_while_a_question_of_the_same_number_waits(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let key = pair.key;
+    for (sent, arrives) in [(&b"tulips"[..], true), (&b"tul"[..], false)] {
+        let received = pair.uplink.update(cx, |uplink, cx| {
+            drop(uplink.ask(key, Request::Folders { path: String::new() }));
+            let id = uplink.transfers.last();
+            let received = uplink.accept_file(key, id, "seeds.txt".into(), 6, cx);
+            uplink.chunk(key, id, sent.to_vec());
+            uplink.sent(key, id);
+            received
+        });
+        let file = cx.foreground_executor().block_test(received);
+        assert_eq!(file.is_ok_and(|file| std::fs::read(file).unwrap() == sent), arrives);
+    }
+}
+
+#[gpui::test]
 fn a_file_of_the_other_computer_goes_into_its_terminal_by_path(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let key = pair.key;
     pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
-    let plan = PathBuf::from("/home/sam/garden/my plan.md");
+    let plan = super::place::path(&key, "/home/sam/garden/my plan.md");
     pair.nucleus.update(cx, |session, cx| session.type_project_file(&plan, cx));
     assert_eq!(pair.hear(cx), [Heard::Typed("nucleus".into(), "'/home/sam/garden/my plan.md' ".into())]);
 }

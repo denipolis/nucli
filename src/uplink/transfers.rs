@@ -17,11 +17,22 @@ const TREE_LIMIT: usize = 20000;
 pub const OFFLINE: &str = "The computer is offline.";
 pub const LOST: &str = "The computer went offline before it answered.";
 
-#[derive(Default)]
 pub struct Transfers {
-    uploads: HashMap<(Key, u64), mpsc::UnboundedSender<Piece>>,
+    uploads: HashMap<(Key, u64), Upload>,
     own: HashMap<u64, Own>,
     next: u64,
+}
+
+impl Default for Transfers {
+    fn default() -> Self {
+        let next = (uuid::Uuid::new_v4().as_u128() as u64) >> 16;
+        Transfers { uploads: HashMap::new(), own: HashMap::new(), next }
+    }
+}
+
+struct Upload {
+    sink: mpsc::UnboundedSender<Piece>,
+    left: u64,
 }
 
 struct Own {
@@ -33,6 +44,11 @@ struct Own {
 }
 
 impl Transfers {
+    #[cfg(test)]
+    pub(super) fn last(&self) -> u64 {
+        self.next
+    }
+
     fn drop_peer(&mut self, key: Key) {
         self.uploads.retain(|(owner, _), _| *owner != key);
         let ids: Vec<u64> = self.own.iter().filter(|(_, own)| own.key == key).map(|(id, _)| *id).collect();
@@ -130,7 +146,7 @@ impl Uplink {
             return;
         }
         let (sink, finished) = transfer::receive(folder.join(&name), false, size, cx.background_executor());
-        self.transfers.uploads.insert((key, id), sink);
+        self.transfers.uploads.insert((key, id), Upload { sink, left: size });
         cx.background_executor()
             .spawn(async move {
                 let response = match finished.await {
@@ -198,34 +214,34 @@ impl Uplink {
             return gpui::Task::ready(Err(format!("\"{name}\" is not a valid file name.")));
         }
         let (sink, finished) = transfer::receive(target, true, size, cx.background_executor());
-        self.transfers.uploads.insert((key, id), sink);
+        self.transfers.uploads.insert((key, id), Upload { sink, left: size });
         cx.background_executor()
             .spawn(async move { finished.await.unwrap_or_else(|_| Err("The transfer stopped.".into())) })
     }
 
     pub(super) fn chunk(&mut self, key: Key, id: u64, data: Vec<u8>) {
-        if let Some(own) = self.transfers.own.get_mut(&id).filter(|own| own.key == key) {
-            if let Some(sink) = &own.sink {
-                if let Some(remaining) = own.remaining.checked_sub(data.len() as u64) {
-                    own.remaining = remaining;
-                    if sink.unbounded_send(Piece::Data(data)).is_ok() {
-                        return;
-                    }
-                }
-                self.answered(key, id, failed("The download exceeded its limit or stopped."));
-            }
-            return;
-        }
-        if let Some(sink) = self.transfers.uploads.get(&(key, id))
-            && sink.unbounded_send(Piece::Data(data)).is_err()
+        if let Some(own) = self.transfers.own.get_mut(&id).filter(|own| own.key == key)
+            && let Some(sink) = &own.sink
         {
-            self.transfers.uploads.remove(&(key, id));
+            if let Some(remaining) = own.remaining.checked_sub(data.len() as u64) {
+                own.remaining = remaining;
+                if sink.unbounded_send(Piece::Data(data)).is_ok() {
+                    return;
+                }
+            }
+            return self.answered(key, id, failed("The download exceeded its limit or stopped."));
+        }
+        if let Some(upload) = self.transfers.uploads.get_mut(&(key, id)) {
+            upload.left = upload.left.saturating_sub(data.len() as u64);
+            if upload.sink.unbounded_send(Piece::Data(data)).is_err() {
+                self.transfers.uploads.remove(&(key, id));
+            }
         }
     }
 
     pub(super) fn sent(&mut self, key: Key, id: u64) {
-        if let Some(sink) = self.transfers.uploads.remove(&(key, id)) {
-            let _ = sink.unbounded_send(Piece::End);
+        if let Some(upload) = self.transfers.uploads.remove(&(key, id)).filter(|upload| upload.left == 0) {
+            let _ = upload.sink.unbounded_send(Piece::End);
         }
     }
 
