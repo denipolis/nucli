@@ -992,7 +992,7 @@ mod tests {
             let (opened, text) = (self.0.clone(), StyledText::new("docs/plan.md"));
             let layout = text.layout().clone();
             let open = move |_: usize, _: Point<Pixels>, _: &mut Window, _: &mut App| opened.set(opened.get() + 1);
-            div().size_full().child(linked("report".into(), text, layout, vec![0..12], open))
+            div().size_full().child(linked("report".into(), text, layout, std::iter::once(0..12).collect(), open))
         }
     }
 
