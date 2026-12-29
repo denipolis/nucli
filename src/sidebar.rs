@@ -746,8 +746,19 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
         let mark = div().p(px(10.0)).child(ui::loading("history-loading", "Loading", &theme));
         return vec![("loading".into(), mark.into_any_element())];
     };
+    let mut elsewhere = crate::uplink::remote_actions::history_elsewhere(view, query, cx);
+    elsewhere.sort_by_key(|(_, item, _)| std::cmp::Reverse(item.modified));
+    let mut elsewhere = elsewhere.into_iter().peekable();
     let mut rows = Vec::new();
+    let there = |(owner, item, device): (_, crate::uplink::protocol::RemoteConversation, String), cx: &mut _| {
+        let key = SharedString::from(format!("{device}-{}", item.id));
+        (key, crate::uplink::remote_actions::history_row(view, owner, item, Some(device), cx))
+    };
     for (index, conversation) in list.into_iter().enumerate() {
+        let modified = conversation.modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        while let Some(newer) = elsewhere.next_if(|(_, item, _)| item.modified > modified) {
+            rows.push(there(newer, cx));
+        }
         let folder = crate::paths::display(&conversation.cwd);
         if !matches(query, &[&conversation.title, &folder]) {
             continue;
@@ -787,6 +798,9 @@ fn history(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -
                 )
                 .into_any_element(),
         ));
+    }
+    for older in elsewhere {
+        rows.push(there(older, cx));
     }
     if rows.is_empty() {
         let empty = div().p(px(10.0)).text_color(theme.faint).child("no conversations").into_any_element();

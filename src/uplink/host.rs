@@ -487,7 +487,8 @@ impl Uplink {
             _ if !control => reply(&outbox, view_only()),
             Request::Tab { tab, action } => {
                 let tab = self.own_tab(tab, cx);
-                let elsewhere = !matches!(action, TabAction::HandOver { .. }) && super::shared(&tab, cx);
+                let own = matches!(action, TabAction::HandOver { .. } | TabAction::Mute { .. });
+                let elsewhere = !own && super::shared(&tab, cx);
                 match self.tab_owner(&tab).filter(|_| elsewhere) {
                     Some((owner, tab)) => {
                         let answered = self.ask(owner, Request::Tab { tab, action });

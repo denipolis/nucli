@@ -82,6 +82,70 @@ fn send(workspace: String, key: Key, request: Request, cx: &mut App) {
     accepted(workspace, key, request, cx).detach();
 }
 
+fn moving(root: &Path, from: String, to: Option<String>, action: Action, view: &WorkspaceView, cx: &mut App) {
+    let (workspace, root) = (view.workspace.clone(), root.to_path_buf());
+    let Some((key, project)) = owner(&workspace, &root, cx) else { return };
+    let done = accepted(workspace.clone(), key, Request::Act { project, action }, cx);
+    cx.spawn(async move |cx| {
+        if done.await {
+            cx.update(|cx| {
+                actions::in_window(&workspace, cx, move |view, window, cx| {
+                    crate::file_view::path_moved(view, &root, &from, to.as_deref(), window, cx)
+                })
+            });
+        }
+    })
+    .detach();
+}
+
+fn rename_file(view: &WorkspaceView, root: &Path, from: String, to: String, cx: &mut App) {
+    let to = to.trim_matches('/').to_string();
+    if !to.is_empty() && to != from {
+        moving(root, from.clone(), Some(to.clone()), Action::Rename { from, to }, view, cx);
+    }
+}
+
+pub fn paste(view: &WorkspaceView, source: (&Path, &str), root: &Path, folder: &str, cut: bool, cx: &mut App) {
+    let ((base, from), folder) = (source, folder.to_string());
+    let (there, here) = (super::place::split(base), super::place::split(root));
+    let name = from.rsplit('/').next().unwrap_or(from).to_string();
+    let workspace = view.workspace.clone();
+    match (there, here) {
+        (Some((owner, _)), Some((key, _))) if owner == key && cut && base == root => {
+            rename_file(view, root, from.to_string(), join(&folder, &name), cx)
+        }
+        (Some((owner, source)), Some((key, _))) if owner == key => {
+            let action = Action::Paste { source: source.to_string(), from: from.to_string(), folder, cut };
+            project_action(&workspace, root, action, cx)
+        }
+        (None, Some((key, project))) => {
+            super::files::upload(key, project, &folder, vec![base.join(from)], &workspace, cx)
+        }
+        (Some((owner, project)), None) => {
+            let (target, project, from) = (root.join(&folder).join(&name), project.to_string(), from.to_string());
+            let free = cx.background_executor().spawn(async move { crate::file_ops::free_name(&target) });
+            cx.spawn(async move |cx| {
+                let target = free.await;
+                cx.update(|cx| super::files::download(owner, project, from, target, workspace, cx))
+            })
+            .detach();
+        }
+        (Some((owner, project)), Some((key, target))) => {
+            let fetched = super::files::fetch(owner, Path::new(project), from, u64::MAX, cx);
+            let target = target.to_string();
+            cx.spawn(async move |cx| {
+                let file = fetched.await;
+                cx.update(|cx| match file {
+                    Ok(file) => super::files::upload(key, &target, &folder, vec![file], &workspace, cx),
+                    Err(reason) => actions::alert(&workspace, &format!("{name} was not copied"), reason, cx),
+                });
+            })
+            .detach();
+        }
+        (None, None) => {}
+    }
+}
+
 fn accepted(workspace: String, key: Key, request: Request, cx: &mut App) -> Task<bool> {
     let Some(uplink) = super::uplink(cx) else { return Task::ready(false) };
     let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));
@@ -404,6 +468,7 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
     let session = view.store(cx).session(id).map(|session| session.read(cx));
     let title = session.map(|session| session.display_title()).unwrap_or_default();
     let color = session.and_then(|session| session.color);
+    let hosted = host(&view.workspace, cx);
     let mut items = Vec::new();
     if changes_tab(&view.workspace, id, cx) {
         let rename = id.to_string();
@@ -433,9 +498,22 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
             let left = id.to_string();
             items.push(menu::action("Take Out of This Workspace", move |_, _, cx| let_go(&left, cx)));
         }
+        if let Some(key) = hosted {
+            let on = catalog(&key, cx).and_then(|catalog| Some(!catalog.tab(&tab_of(id))?.muted)).unwrap_or(true);
+            let tab = id.to_string();
+            items.push(menu::action(actions::notifications_label(on), move |view, _, cx| {
+                tab_action(&view.workspace.clone(), &tab, TabAction::Mute { muted: on }, cx)
+            }));
+        }
         let closed = id.to_string();
         items.push(menu::action("Close Tab", move |view, window, cx| close_tab(view, &closed, window, cx)));
         items.push(Item::Separator);
+    }
+    if hosted.is_none() {
+        let (on, tab) = (view.store(cx).notifies(id, cx), id.to_string());
+        items.push(menu::action(actions::notifications_label(on), move |_, _, cx| {
+            actions::set_tab_notifications(&tab, !on, cx)
+        }));
     }
     items.push(menu::copy("Copy Title", title));
     items
@@ -456,6 +534,10 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
         let (agent, shell) = (path.to_path_buf(), path.to_path_buf());
         items.push(menu::action("New Agent…", move |view, window, cx| launch(view, &agent, Some(true), window, cx)));
         items.push(menu::action("New Shell…", move |view, window, cx| launch(view, &shell, Some(false), window, cx)));
+        if !scratch {
+            let panel = path.to_path_buf();
+            items.push(menu::action("New Terminal", move |view, _, cx| new_terminal(view, &panel, cx)));
+        }
         items.push(Item::Separator);
     }
     if !scratch {
@@ -485,6 +567,13 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
                 }),
             });
             items.push(Item::Separator);
+            let shown = view.state(cx).map(|state| state.name.as_str());
+            let mut listed = catalog.projects.iter();
+            let listed = listed.find(|item| item.path == remote_path && Some(item.workspace.as_str()) == shown);
+            let (on, muted) = (listed.is_none_or(|item| !item.muted), path.to_path_buf());
+            items.push(menu::action(actions::notifications_label(on), move |view, _, cx| {
+                project_action(&view.workspace.clone(), &muted, Action::MuteProject { muted: on }, cx)
+            }));
             let closed = path.to_path_buf();
             let label = match project.as_ref().is_some_and(|project| project.computer.is_some()) {
                 true => "Take Out of This Workspace",
@@ -499,9 +588,12 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
 }
 
 fn own_project_items(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
-    let color = view.state(cx).and_then(|state| state.project(path)).and_then(|project| project.color);
-    let [renamed, colored, closed] = [(); 3].map(|_| path.to_path_buf());
-    vec![
+    let project = view.state(cx).and_then(|state| state.project(path));
+    let color = project.and_then(|project| project.color);
+    let on = project.and_then(|project| project.notifications);
+    let on = on.or(view.state(cx).and_then(|state| state.notifications)).unwrap_or(true);
+    let [renamed, colored, muted, closed] = [(); 4].map(|_| path.to_path_buf());
+    let mut items = vec![
         menu::action("Rename…", move |view, window, cx| {
             actions::begin_rename(view, crate::window::Rename::Project(renamed.clone()), window, cx)
         }),
@@ -511,14 +603,21 @@ fn own_project_items(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
                 actions::color_project(&view.workspace.clone(), &colored, color, cx)
             }),
         },
+    ];
+    items.extend(actions::move_items(view, path, cx));
+    items.extend([
         Item::Separator,
+        menu::action(actions::notifications_label(on), move |view, _, cx| {
+            actions::set_project_notifications(&view.workspace.clone(), &muted, !on, cx)
+        }),
         menu::action("Take Out of This Workspace", move |view, window, cx| {
             actions::remove_project(&view.workspace.clone(), &closed, cx);
             view.focus_current(window, cx);
         }),
         Item::Separator,
         menu::copy("Copy Path", super::place::plain(path)),
-    ]
+    ]);
+    items
 }
 
 fn join(folder: &str, name: &str) -> String {
@@ -531,12 +630,11 @@ fn ask_name(
     value: &str,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
-    done: impl Fn(String) -> Action + 'static,
-    root: std::path::PathBuf,
+    done: impl Fn(String, &WorkspaceView, &mut App) + 'static,
 ) {
     actions::prompt(view, title, value, window, cx, move |text, view, _, cx| {
         if !text.is_empty() {
-            project_action(&view.workspace.clone(), &root, done(text), cx);
+            done(text, view, cx);
         }
     });
 }
@@ -554,16 +652,11 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
         for (label, directory) in [("New File…", false), ("New Folder…", true)] {
             let (folder, root) = (folder.clone(), root.to_path_buf());
             items.push(menu::action(label, move |view, window, cx| {
-                let folder = folder.clone();
-                ask_name(
-                    view,
-                    label.trim_end_matches('…'),
-                    "",
-                    window,
-                    cx,
-                    move |name| Action::Create { path: join(&folder, &name), folder: directory },
-                    root.clone(),
-                );
+                let (folder, root) = (folder.clone(), root.clone());
+                ask_name(view, label.trim_end_matches('…'), "", window, cx, move |name, view, cx| {
+                    let action = Action::Create { path: join(&folder, &name), folder: directory };
+                    project_action(&view.workspace, &root, action, cx)
+                });
             }));
         }
         let (upload, project) = (folder.clone(), project.clone());
@@ -571,8 +664,12 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             super::files::pick_upload(key, project.clone(), upload.clone(), view.workspace.clone(), cx)
         }));
         items.push(Item::Separator);
+        items.extend(crate::file_ops::paste_item(root, &folder, cx));
     }
     if !path.is_empty() {
+        items.extend(control.then(|| crate::file_ops::pick_item("Cut", root, path, true)));
+        items.push(crate::file_ops::pick_item("Copy", root, path, false));
+        items.push(Item::Separator);
         if !is_dir {
             let (download, project) = (path.to_string(), project.clone());
             items.push(menu::action("Download…", move |view, _, cx| {
@@ -583,24 +680,25 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             let (from, base) = (path.to_string(), root.to_path_buf());
             let name = path.rsplit('/').next().unwrap_or(path).to_string();
             items.push(menu::action("Rename…", move |view, window, cx| {
-                let from = from.clone();
+                let (from, base) = (from.clone(), base.clone());
                 let parent = from.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default();
-                ask_name(
-                    view,
-                    "Rename",
-                    &name,
-                    window,
-                    cx,
-                    move |name| Action::Rename { from: from.clone(), to: join(&parent, &name) },
-                    base.clone(),
-                );
+                ask_name(view, "Rename", &name, window, cx, move |name, view, cx| {
+                    rename_file(view, &base, from.clone(), join(&parent, &name), cx)
+                });
+            }));
+            let (moved, base) = (path.to_string(), root.to_path_buf());
+            items.push(menu::action("Move…", move |view, window, cx| {
+                let (from, base) = (moved.clone(), base.clone());
+                ask_name(view, "Move", &moved, window, cx, move |to, view, cx| {
+                    rename_file(view, &base, from.clone(), to, cx)
+                });
             }));
             let (copied, copy_base) = (path.to_string(), root.to_path_buf());
             items.push(menu::action("Duplicate", move |view, _, cx| {
                 project_action(&view.workspace.clone(), &copy_base, Action::Duplicate { path: copied.clone() }, cx)
             }));
             let (deleted, delete_base) = (path.to_string(), root.to_path_buf());
-            items.push(menu::action("Delete", move |view, window, cx| {
+            items.push(menu::action("Delete", move |_, window, cx| {
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     &format!("Delete {deleted}?"),
@@ -608,10 +706,11 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
                     &["Delete", "Cancel"],
                     cx,
                 );
-                let (workspace, root, deleted) = (view.workspace.clone(), delete_base.clone(), deleted.clone());
-                cx.spawn(async move |_, cx| {
+                let (root, path) = (delete_base.clone(), deleted.clone());
+                cx.spawn(async move |view, cx| {
                     if answer.await == Ok(0) {
-                        cx.update(|cx| project_action(&workspace, &root, Action::Delete { path: deleted }, cx));
+                        let action = Action::Delete { path: path.clone() };
+                        let _ = view.update(cx, |view, cx| moving(&root, path, None, action, view, cx));
                     }
                 })
                 .detach();
@@ -746,7 +845,9 @@ fn cached_conversations(view: &WorkspaceView, key: &Key, cx: &App) -> Option<Vec
     let projects: Vec<String> = view
         .state(cx)
         .map(|state| {
-            let owned = |project: &store::Project| Some(owner(&state.id, &project.path, cx)?.1);
+            let owned = |project: &store::Project| {
+                owner(&state.id, &project.path, cx).filter(|(owner, _)| owner == key).map(|(_, raw)| raw)
+            };
             state.all_projects().filter_map(owned).collect()
         })
         .unwrap_or_default();
@@ -764,10 +865,92 @@ pub fn conversations(
     cached_conversations(view, &key, cx)
 }
 
-pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<gpui::AnyElement> {
+pub fn history_elsewhere(
+    view: &WorkspaceView,
+    query: &str,
+    cx: &mut Context<WorkspaceView>,
+) -> Vec<(Key, super::protocol::RemoteConversation, String)> {
+    let mut keys: Vec<Key> = Vec::new();
+    for key in view.state(cx).into_iter().flat_map(|state| &state.projects).filter_map(|project| project.away()) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let mut found = Vec::new();
+    for key in keys {
+        let Some(list) = conversations(view, key, cx) else { continue };
+        let device = super::uplink(cx).map(|uplink| uplink.read(cx).device_name(&key)).unwrap_or_default();
+        let matching =
+            list.into_iter().filter(|item| crate::sidebar::matches(query, &[&item.title, &item.cwd, &device]));
+        found.extend(matching.map(|item| (key, item, device.clone())));
+    }
+    found
+}
+
+pub fn history_row(
+    view: &WorkspaceView,
+    key: Key,
+    item: super::protocol::RemoteConversation,
+    device: Option<String>,
+    cx: &mut Context<WorkspaceView>,
+) -> gpui::AnyElement {
     use gpui::{
         InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, div, px,
     };
+    let theme = crate::ui::theme(cx);
+    let control = control_of(&view.workspace, &super::place::path(&key, &item.project), cx);
+    let folder = device.map(|device| format!("{device} · {}", item.cwd)).unwrap_or_else(|| item.cwd.clone());
+    let key = Some(key);
+    let age = crate::history::relative_age(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.modified));
+    let (glyph, color) = icons::agent(&item.agent);
+    let (resume, menu_id, title) = (item.id.clone(), item.id.clone(), item.title.clone());
+    div()
+        .id(gpui::SharedString::from(format!(
+            "remote-history-{}-{}",
+            key.map(|key| wire::fingerprint(&key)).unwrap_or_default(),
+            item.id
+        )))
+        .flex()
+        .flex_col()
+        .px(px(8.0))
+        .py(px(3.0))
+        .hover(|style| style.bg(theme.hover))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.0))
+                .child(div().text_color(color.color(theme.dark)).child(glyph))
+                .child(div().flex_1().truncate().child(item.title.clone())),
+        )
+        .child(
+            div().pl(px(20.0)).truncate().text_color(theme.faint).child(format!("{} · {age} · {folder}", item.profile)),
+        )
+        .on_click(cx.listener(move |view, _, _, cx| {
+            if let Some(key) = key.filter(|_| control) {
+                resume_there(view.workspace.clone(), key, resume.clone(), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                let mut items = Vec::new();
+                if let Some(key) = key.filter(|_| control) {
+                    let id = menu_id.clone();
+                    items.push(menu::action("Resume", move |view, _, cx| {
+                        resume_there(view.workspace.clone(), key, id.clone(), cx)
+                    }));
+                    items.push(Item::Separator);
+                }
+                items.push(menu::copy("Copy Title", title.clone()));
+                items.push(menu::copy("Copy Conversation ID", menu_id.clone()));
+                view.open_menu(event.position, items, cx);
+            }),
+        )
+        .into_any_element()
+}
+
+pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<WorkspaceView>) -> Vec<gpui::AnyElement> {
+    use gpui::{IntoElement, ParentElement, Styled, div, px};
     let theme = crate::ui::theme(cx);
     let Some(key) = host(&view.workspace, cx) else { return Vec::new() };
     let Some(list) = conversations(view, key, cx) else {
@@ -775,62 +958,8 @@ pub fn history_rows(view: &WorkspaceView, query: &str, cx: &mut Context<Workspac
             div().p(px(10.0)).child(crate::ui::loading("history-loading", "Loading", &theme)).into_any_element(),
         ];
     };
-    let key = Some(key);
-    let control = control(&view.workspace, cx);
-    let mut rows = Vec::new();
-    for (index, item) in list.into_iter().enumerate() {
-        if !crate::sidebar::matches(query, &[&item.title, &item.cwd]) {
-            continue;
-        }
-        let age = crate::history::relative_age(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.modified));
-        let (glyph, color) = icons::agent(&item.agent);
-        let (resume, menu_id, title) = (item.id.clone(), item.id.clone(), item.title.clone());
-        rows.push(
-            div()
-                .id(("remote-history", index))
-                .flex()
-                .flex_col()
-                .px(px(8.0))
-                .py(px(3.0))
-                .hover(|style| style.bg(theme.hover))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(div().text_color(color.color(theme.dark)).child(glyph))
-                        .child(div().flex_1().truncate().child(item.title.clone())),
-                )
-                .child(
-                    div()
-                        .pl(px(20.0))
-                        .truncate()
-                        .text_color(theme.faint)
-                        .child(format!("{} · {age} · {}", item.profile, item.cwd)),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(key) = key.filter(|_| control) {
-                        resume_there(view.workspace.clone(), key, resume.clone(), cx);
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                        let mut items = Vec::new();
-                        if let Some(key) = key.filter(|_| control) {
-                            let id = menu_id.clone();
-                            items.push(menu::action("Resume", move |view, _, cx| {
-                                resume_there(view.workspace.clone(), key, id.clone(), cx)
-                            }));
-                            items.push(Item::Separator);
-                        }
-                        items.push(menu::copy("Copy Title", title.clone()));
-                        items.push(menu::copy("Copy Conversation ID", menu_id.clone()));
-                        view.open_menu(event.position, items, cx);
-                    }),
-                )
-                .into_any_element(),
-        );
-    }
+    let matching = list.into_iter().filter(|item| crate::sidebar::matches(query, &[&item.title, &item.cwd]));
+    let mut rows: Vec<_> = matching.map(|item| history_row(view, key, item, None, cx)).collect();
     if rows.is_empty() {
         rows.push(div().p(px(10.0)).text_color(theme.faint).child("no conversations").into_any_element());
     }

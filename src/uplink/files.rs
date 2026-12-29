@@ -217,20 +217,23 @@ pub(super) fn save(key: Key, project: String, path: String, workspace: String, c
     let chosen = cx.prompt_for_new_path(&folder, Some(&name));
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(target))) = chosen.await else { return };
+        cx.update(|cx| download(key, project, path, target, workspace, cx));
+    })
+    .detach();
+}
+
+pub fn download(key: Key, project: String, path: String, target: PathBuf, workspace: String, cx: &mut App) {
+    let Some(uplink) = super::uplink(cx) else { return };
+    let name = name_of(&path);
+    let progress = store::begin_progress(format!("downloading {name}"), cx);
+    let done = uplink.update(cx, |uplink, cx| uplink.download(key, &project, &path, target, cx));
+    cx.spawn(async move |cx| {
+        let outcome = done.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
         cx.update(|cx| {
-            let Some(uplink) = super::uplink(cx) else { return };
-            let progress = store::begin_progress(format!("downloading {name}"), cx);
-            let done = uplink.update(cx, |uplink, cx| uplink.download(key, &project, &path, target, cx));
-            cx.spawn(async move |cx| {
-                let outcome = done.await.unwrap_or_else(|_| Err("The transfer stopped.".into()));
-                cx.update(|cx| {
-                    store::finish_progress(progress, cx);
-                    if let Err(reason) = outcome {
-                        actions::alert(&workspace, &format!("{name} was not downloaded"), reason, cx);
-                    }
-                });
-            })
-            .detach();
+            store::finish_progress(progress, cx);
+            if let Err(reason) = outcome {
+                actions::alert(&workspace, &format!("{name} was not downloaded"), reason, cx);
+            }
         });
     })
     .detach();

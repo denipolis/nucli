@@ -14,7 +14,8 @@ use super::net::{self, NetEvent, Outbox, Server, Shared};
 use super::network::{Member, Met, Network, Role, Signer};
 use super::protocol::{
     self, Action, Catalog, ChatMessage, ChatRole, Frame, Hello, Message, NucleusAction, PROTOCOL, RemoteChat,
-    RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response, Step, TabAction,
+    RemoteConversation, RemoteLauncher, RemoteNucleus, RemoteProject, RemoteTab, RemoteWorkspace, Request, Response,
+    Step, TabAction,
 };
 use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
@@ -70,6 +71,11 @@ fn catalog(tab: &str, running: bool) -> Catalog {
         ..Default::default()
     };
     Catalog { workspaces: vec![workspace], control: true, ..Default::default() }
+}
+
+fn planted(project: &str) -> RemoteConversation {
+    let title = format!("Plan {project}");
+    RemoteConversation { id: project.into(), title, project: project.into(), cwd: project.into(), ..Default::default() }
 }
 
 fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -> Receiver<Heard> {
@@ -133,7 +139,10 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                             Refuses::Nothing => Response::Done,
                             _ => Response::Failed { reason: "This message takes no reaction.".into() },
                         },
-                        Request::Post { .. } => Response::Done,
+                        Request::Post { .. } | Request::Act { .. } => Response::Done,
+                        Request::History => {
+                            Response::History { conversations: ["/work/beds", "/work/pond"].map(planted).to_vec() }
+                        }
                         Request::Download { part: Some((from, count)), .. } => {
                             send(protocol::chunk(id, &vec![*from as u8; *count as usize]));
                             Response::Done
@@ -3149,4 +3158,204 @@ fn a_board_of_another_computer_sends_what_the_user_does_there(cx: &mut TestAppCo
     let old = cx.update(|cx| super::remote_actions::board(&garden, protocol::Deed::Land { tab: tab.clone() }, cx));
     let refused = futures::executor::block_on(old).unwrap_err();
     assert!(refused.contains("Update Nucli"), "{refused}");
+}
+
+fn window(workspace: &str, cx: &mut TestAppContext) -> Entity<crate::window::WorkspaceView> {
+    let name = workspace.to_string();
+    let (view, shown) = cx.add_window_view(|window, cx| crate::window::WorkspaceView::new(name.clone(), window, cx));
+    shown.update(|window, cx| {
+        let handle = window.window_handle().downcast::<crate::window::WorkspaceView>().unwrap();
+        store::store(cx).update(cx, |store, _| store.windows.insert(workspace.to_string(), handle));
+    });
+    view
+}
+
+fn labels(items: Vec<crate::menu::Item>) -> Vec<String> {
+    let label = |item| match item {
+        crate::menu::Item::Action { label, .. } => Some(label.to_string()),
+        crate::menu::Item::Off { label, .. } => Some(format!("{label}, off")),
+        _ => None,
+    };
+    items.into_iter().filter_map(label).collect()
+}
+
+#[gpui::test]
+fn a_project_that_leaves_is_named_even_when_another_one_is_called_the_same(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let barn = third_computer(&pair, cx);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    pair.learns(
+        |known| {
+            known.whole = true;
+            let twin = RemoteProject { path: "/old/beds".into(), name: "beds".into(), ..Default::default() };
+            known.projects.push(twin);
+        },
+        cx,
+    );
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            let twins = [super::place::path(&barn, "/work/beds"), super::place::path(&pair.key, "/old/beds")];
+            [vec![beds.clone()], twins.to_vec()].concat().into_iter().for_each(|path| {
+                store.add_away(&home, path, cx);
+            })
+        })
+    });
+    let news = |cx: &mut TestAppContext| pair.uplink.read_with(cx, |uplink, _| uplink.news.clone());
+    let mut kept = Vec::new();
+    pair.learns(|known| kept = std::mem::take(&mut known.projects), cx);
+    assert_eq!(news(cx).len(), 2);
+    pair.learns(|known| known.projects = kept[1..].to_vec(), cx);
+    let told = news(cx);
+    assert!(told.iter().any(|(_, text, path)| text.contains("beds") && path.as_ref() == Some(&beds)), "{told:?}");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|known| known.projects = kept, cx);
+    assert!(news(cx).iter().all(|(_, _, path)| path.as_ref() != Some(&beds)));
+}
+
+#[gpui::test]
+fn an_agent_elsewhere_stays_quiet_when_the_user_says_so_here(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let notifies = |cx: &mut TestAppContext| cx.update(|cx| store::store(cx).read(cx).notifies(&rake, cx));
+    assert!(notifies(cx));
+    cx.update(|cx| crate::actions::set_project_notifications(&home, &beds, false, cx));
+    assert!(!notifies(cx));
+    cx.update(|cx| crate::actions::set_project_notifications(&home, &beds, None, cx));
+    cx.update(|cx| crate::actions::set_tab_notifications(&rake, false, cx));
+    let mut kept = Vec::new();
+    pair.learns(|known| kept = std::mem::take(&mut known.tabs), cx);
+    let saved = cx.update(|cx| store::store(cx).read(cx).snapshot(false, cx));
+    assert_eq!(saved.remote_notifications, [(rake.clone(), false)]);
+    pair.learns(|known| known.tabs = kept, cx);
+    assert!(!notifies(cx));
+    cx.update(|cx| crate::actions::set_tab_notifications(&rake, None, cx));
+    assert!(notifies(cx) && cx.update(|cx| store::store(cx).read(cx).remote_notifications.is_empty()));
+}
+
+#[gpui::test]
+fn menus_of_another_computer_offer_what_belongs_here(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    let orchard = cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            store.workspaces.push(store::Workspace::new("Orchard"));
+            store.add_away(&home, beds.clone(), cx);
+            store.workspaces[1].id.clone()
+        })
+    });
+    pair.learns(
+        |known| {
+            known.projects[0].workspace = "Garden".into();
+            known.tabs[0].workspace = "Garden".into();
+        },
+        cx,
+    );
+    let near = window(&home, cx);
+    let holds = |state: &&store::Workspace| state.project(&beds).is_some();
+    let far = cx.update(|cx| store::store(cx).read(cx).remotes.iter().find(holds).unwrap().id.clone());
+    let far = window(&far, cx);
+    let shown = |view: &Entity<crate::window::WorkspaceView>, cx: &mut TestAppContext| {
+        view.read_with(cx, |view, cx| {
+            let project = super::remote_actions::project_menu(view, &beds, cx);
+            let tab = super::remote_actions::tab_menu(view, &rake, cx);
+            let file = super::remote_actions::file_menu(view, &beds, "docs/plan.md", false, cx);
+            (labels(project), labels(tab), labels(file))
+        })
+    };
+    let (project, tab, file) = shown(&near, cx);
+    let has = |list: &[String], word: &str| list.iter().any(|label| label.contains(word));
+    for word in ["New Terminal", "Orchard", "New Workspace", "Notifications"] {
+        assert!(has(&project, word), "{word}: {project:?}");
+    }
+    assert!(has(&tab, "Notifications") && !has(&file, "Paste"));
+    for word in ["Cut", "Copy", "Move"] {
+        assert!(has(&file, word), "{word}: {file:?}");
+    }
+    let (project, tab, _) = shown(&far, cx);
+    assert!(
+        has(&project, "Notifications") && has(&tab, "Notifications") && !has(&project, "Orchard"),
+        "{project:?} {tab:?}"
+    );
+
+    window(&orchard, cx);
+    let (elsewhere, workspace) = (beds.clone(), orchard.clone());
+    cx.update(|cx| {
+        crate::actions::in_window(&home, cx, move |view, window, cx| {
+            crate::actions::move_project_to_workspace(view, &elsewhere, Some(workspace), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        assert!(store.workspace(&home).unwrap().project(&beds).is_none());
+        assert_eq!(store.workspace(&orchard).unwrap().project(&beds).unwrap().tabs, [rake.clone()]);
+    });
+}
+
+#[gpui::test]
+fn files_of_another_computer_are_copied_and_moved_like_own_ones(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    let pond = super::place::path(&pair.key, "/work/pond");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let view = window(&home, cx);
+    let folder = pair.folder.clone();
+    let mut paste = |source: &PathBuf, from: &str, root: &PathBuf, cut: bool, cx: &mut TestAppContext| {
+        view.update(cx, |view, cx| super::remote_actions::paste(view, (source, from), root, "docs", cut, cx));
+        wait("request", || {
+            pair.pump(cx);
+            pair.heard.try_iter().find(|heard| matches!(heard, Heard::Asked(_) | Heard::File(..)))
+        })
+    };
+    let act = |project: &str, action: Action| Heard::Asked(Request::Act { project: project.into(), action });
+    let pasted = |source: &str, cut: bool| Action::Paste {
+        source: source.into(),
+        from: "plan.md".into(),
+        folder: "docs".into(),
+        cut,
+    };
+    assert_eq!(paste(&beds, "plan.md", &beds, false, cx), act("/work/beds", pasted("/work/beds", false)));
+    let moved = Action::Rename { from: "plan.md".into(), to: "docs/plan.md".into() };
+    assert_eq!(paste(&beds, "plan.md", &beds, true, cx), act("/work/beds", moved));
+    assert_eq!(paste(&beds, "plan.md", &pond, true, cx), act("/work/pond", pasted("/work/beds", true)));
+    assert_eq!(paste(&folder, "beds.png", &beds, false, cx), Heard::File("beds.png".into(), b"picture".to_vec()));
+    let Heard::Asked(Request::Download { project, path, .. }) = paste(&beds, "docs/plan.md", &folder, false, cx) else {
+        panic!("no download")
+    };
+    assert_eq!((project.as_str(), path.as_str()), ("/work/beds", "docs/plan.md"));
+}
+
+#[gpui::test]
+fn the_history_shows_conversations_of_every_computer_in_the_workspace(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    let barn = third_computer(&pair, cx);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            store.add_away(&home, beds.clone(), cx);
+            store.add_away(&home, super::place::path(&barn, "/work/pond"), cx);
+        })
+    });
+    let view = window(&home, cx);
+    let found = wait("history", || {
+        pair.pump(cx);
+        let found = view.update(cx, |view, cx| super::remote_actions::history_elsewhere(view, "plan", cx));
+        (!found.is_empty()).then_some(found)
+    });
+    let found: Vec<_> = found.into_iter().map(|(key, item, device)| (key, item.title, device)).collect();
+    assert_eq!(found, [(pair.key, "Plan /work/beds".to_string(), "Shed".to_string())]);
+    assert!(view.update(cx, |view, cx| super::remote_actions::history_elsewhere(view, "roses", cx)).is_empty());
 }

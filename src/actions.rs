@@ -947,7 +947,12 @@ pub fn set_tab_notifications(id: &str, on: impl Into<Option<bool>>, cx: &mut App
             cx.notify();
         });
     }
-    store::store(cx).update(cx, |store, cx| store.changed(cx));
+    store::store(cx).update(cx, |store, cx| {
+        if crate::uplink::is_mirror(id) {
+            store.keep_notifications(id, on);
+        }
+        store.changed(cx);
+    });
 }
 
 pub fn add_menu(cx: &App) -> Vec<Item> {
@@ -968,6 +973,23 @@ pub fn color_project(workspace: &str, path: &Path, color: Option<crate::theme::I
         }
         store.changed(cx);
     });
+}
+
+pub fn move_items(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
+    let holds = |workspace: &Workspace| crate::uplink::place::is_away(path) && workspace.project(path).is_some();
+    let others = view.store(cx).workspaces.iter().filter(|workspace| workspace.id != view.workspace);
+    let moved = |label: String, id: Option<String>| {
+        let target = path.to_path_buf();
+        menu::action(label, move |view, window, cx| move_project_to_workspace(view, &target, id.clone(), window, cx))
+    };
+    let mut items = vec![Item::Header("move to workspace".into())];
+    items.extend(
+        others
+            .filter(|workspace| !holds(workspace))
+            .map(|workspace| moved(format!("  {}", workspace.name), Some(workspace.id.clone()))),
+    );
+    items.push(moved("  New Workspace…".into(), None));
+    items
 }
 
 pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
@@ -999,19 +1021,7 @@ pub fn project_menu(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
             run: Rc::new(move |color, view, _, cx| color_project(&view.workspace.clone(), &target, color, cx)),
         });
     }
-    items.push(Item::Header("move to workspace".into()));
-    for workspace in view.store(cx).workspaces.iter().filter(|workspace| workspace.id != view.workspace) {
-        let (id, target) = (workspace.id.clone(), target.clone());
-        items.push(menu::action(format!("  {}", workspace.name), move |view, window, cx| {
-            move_project_to_workspace(view, &target, Some(id.clone()), window, cx)
-        }));
-    }
-    {
-        let target = target.clone();
-        items.push(menu::action("  New Workspace…", move |view, window, cx| {
-            move_project_to_workspace(view, &target, None, window, cx)
-        }));
-    }
+    items.extend(move_items(view, path, cx));
     items.push(Item::Separator);
     {
         let target = target.clone();

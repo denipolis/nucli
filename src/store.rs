@@ -603,6 +603,7 @@ pub struct Store {
     pub led: Vec<crate::posts::Led>,
     pub marks: BTreeMap<PathBuf, bool>,
     pub drafts: Vec<(String, String)>,
+    pub remote_notifications: Vec<(String, bool)>,
     save_task: Option<Task<()>>,
     pub(crate) waiting: u64,
     pub(crate) poll_task: Option<Task<()>>,
@@ -669,6 +670,7 @@ impl Store {
             led: state.led,
             marks: state.marks,
             drafts: state.drafts,
+            remote_notifications: state.remote_notifications,
             save_task: None,
             waiting: 0,
             poll_task: None,
@@ -907,9 +909,19 @@ impl Store {
             let (_, draft) = self.drafts.remove(at);
             entity.update(cx, |session, _| session.chat.draft = draft);
         }
+        if let Some((_, on)) = self.remote_notifications.iter().find(|(tab, _)| *tab == id) {
+            entity.update(cx, |session, _| session.notifications = Some(*on));
+        }
         self.sessions.insert(id.clone(), entity);
         self.mark_led(&id, cx);
         cx.notify();
+    }
+
+    pub fn keep_notifications(&mut self, id: &str, on: Option<bool>) {
+        let kept = &mut self.remote_notifications;
+        kept.retain(|(tab, _)| tab != id);
+        kept.extend(on.map(|on| (id.to_string(), on)));
+        kept.drain(..kept.len().saturating_sub(REMOTE_NOTIFICATIONS));
     }
 
     fn drafts_there(&self, cx: &App) -> Vec<(String, String)> {
@@ -1351,6 +1363,7 @@ impl Store {
             led: self.led.iter().map(|led| self.seen_last(led, cx)).collect(),
             marks: self.marks.clone(),
             drafts: self.drafts.iter().cloned().chain(self.drafts_there(cx)).collect(),
+            remote_notifications: self.remote_notifications.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);
@@ -1661,6 +1674,7 @@ pub struct Progress {
 }
 
 const DRAFTS: usize = 100;
+const REMOTE_NOTIFICATIONS: usize = 200;
 
 pub fn begin_progress(text: impl Into<String>, cx: &mut App) -> u64 {
     store(cx).update(cx, |store, cx| store.begin(text, cx))

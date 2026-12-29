@@ -6,6 +6,7 @@ use gpui::{App, Context, Global, PromptLevel, Window};
 use crate::actions::prompt;
 use crate::file_view;
 use crate::menu::{self, Item};
+use crate::uplink::place;
 use crate::window::WorkspaceView;
 
 #[derive(Clone)]
@@ -15,7 +16,7 @@ pub struct DraggedPath {
 }
 
 #[derive(Default)]
-struct Clipboard(Option<(PathBuf, bool)>);
+struct Clipboard(Option<(PathBuf, String, bool)>);
 
 impl Global for Clipboard {}
 
@@ -212,12 +213,29 @@ pub fn transfer(
     );
 }
 
-fn paste(root: &Path, folder: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let Some((source, cut)) = cx.try_global::<Clipboard>().and_then(|clipboard| clipboard.0.clone()) else { return };
-    if cut {
-        cx.set_global(Clipboard(None));
+pub fn pick_item(label: &'static str, root: &Path, path: &str, cut: bool) -> Item {
+    let picked = (root.to_path_buf(), path.to_string(), cut);
+    menu::action(label, move |_, _, cx| cx.set_global(Clipboard(Some(picked.clone()))))
+}
+
+pub fn paste_item(root: &Path, folder: &str, cx: &App) -> Option<Item> {
+    let (source, from, cut) = cx.try_global::<Clipboard>()?.0.clone()?;
+    let owner = |path: &Path| place::split(path).map(|(key, _)| key);
+    if cut && owner(&source) != owner(root) {
+        let detail = "Files are copied to another computer, not moved. Use Copy.".into();
+        return Some(Item::Off { label: "Paste".into(), detail });
     }
-    transfer(root, vec![source], folder, cut, window, cx);
+    let (root, folder) = (root.to_path_buf(), folder.to_string());
+    Some(menu::action("Paste", move |view, window, cx| {
+        if cut {
+            cx.set_global(Clipboard(None));
+        }
+        if place::is_away(&source) || place::is_away(&root) {
+            crate::uplink::remote_actions::paste(view, (&source, &from), &root, &folder, cut, cx);
+        } else {
+            transfer(&root, vec![source.join(&from)], &folder, cut, window, cx);
+        }
+    }))
 }
 
 fn asked(
@@ -247,12 +265,8 @@ pub fn menu(root: &Path, relative: &str, is_dir: bool, view: &WorkspaceView, cx:
             create(&root, join(&folder, &name), is_folder, window, cx)
         }));
     }
-    let has_clipboard = cx.try_global::<Clipboard>().is_some_and(|clipboard| clipboard.0.is_some());
     if relative.is_empty() {
-        if has_clipboard {
-            let root = root.to_path_buf();
-            items.push(menu::action("Paste", move |_, window, cx| paste(&root, "", window, cx)));
-        }
+        items.extend(paste_item(root, "", cx));
         items.push(Item::Separator);
         let reveal = root.to_path_buf();
         items.push(menu::action(crate::actions::reveal_label(), move |_, _, cx| cx.reveal_path(&reveal)));
@@ -269,14 +283,8 @@ pub fn menu(root: &Path, relative: &str, is_dir: bool, view: &WorkspaceView, cx:
     }
     items.extend(file_view::file_menu(view, &full, relative, cx));
     items.push(Item::Separator);
-    for (label, cut) in [("Cut", true), ("Copy", false)] {
-        let path = full.clone();
-        items.push(menu::action(label, move |_, _, cx| cx.set_global(Clipboard(Some((path.clone(), cut))))));
-    }
-    if has_clipboard {
-        let (root, folder) = (root.to_path_buf(), folder.clone());
-        items.push(menu::action("Paste", move |_, window, cx| paste(&root, &folder, window, cx)));
-    }
+    items.extend([("Cut", true), ("Copy", false)].map(|(label, cut)| pick_item(label, root, relative, cut)));
+    items.extend(paste_item(root, &folder, cx));
     {
         let (root, relative) = (root.to_path_buf(), relative.to_string());
         items.push(menu::action("Duplicate", move |_, window, cx| duplicate(&root, &relative, window, cx)));
