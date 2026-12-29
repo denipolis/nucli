@@ -28,6 +28,7 @@ pub const PARTS: [(&str, &str); 4] = [
     ("awake", "Keep awake"),
 ];
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
+const NARROW: f32 = 720.0;
 const IDLE_LISTED: Duration = Duration::from_secs(3600);
 const ROW_LEFT: f32 = 10.0;
 const ROW_TOP: f32 = 4.0;
@@ -650,7 +651,8 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
     let shows = |part: &str| !settings.titlebar_hidden.iter().any(|hidden| hidden == part);
     let [shows_status, shows_mode, shows_usage, shows_awake] = PARTS.map(|(id, _)| shows(id));
     let color = if settings.titlebar_color { theme.tinted_bar() } else { theme.surface };
-    let status = shows_status.then(|| status(view, cx));
+    let narrow = window.viewport_size().width < px(NARROW);
+    let status = (shows_status && !narrow).then(|| status(view, cx));
     let menus = (!cfg!(target_os = "macos")).then(|| menu_bar(view, cx).when(cfg!(windows), |this| this.ml(px(8.0))));
     div()
         .id("titlebar")
@@ -683,6 +685,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
             div()
                 .flex()
                 .flex_1()
+                .when(narrow, |this| this.min_w_0().overflow_hidden())
                 .gap(px(10.0))
                 .children(menus)
                 .child(
@@ -711,7 +714,7 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
         .child(
             div()
                 .flex()
-                .flex_1()
+                .map(|this| if narrow { this.flex_none() } else { this.flex_1() })
                 .h_full()
                 .items_center()
                 .justify_end()
