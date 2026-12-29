@@ -186,6 +186,18 @@ fn agent_title(title: &str) -> &str {
         .trim_end()
 }
 
+fn own_title(title: &str) -> Option<&str> {
+    let title = title.trim();
+    let program = title.as_bytes().get(1..3) == Some(b":\\".as_slice());
+    let after = title.to_ascii_lowercase().find(".exe").filter(|_| program).map(|at| &title[at + 4..]);
+    let shown = match after {
+        Some("") => "",
+        Some(after) => after.strip_prefix(" - ").unwrap_or(title).trim(),
+        None => title,
+    };
+    (!shown.is_empty()).then_some(shown)
+}
+
 fn pick_title(title: Option<&str>, task: Option<&str>, profile: Option<&str>) -> Option<String> {
     let generic = |title: &str| {
         let title = title.to_lowercase();
@@ -527,7 +539,7 @@ impl Session {
                 cx.notify();
             }
             Event::Title(title) => {
-                self.title = title.filter(|title| !title.trim().is_empty());
+                self.title = title.as_deref().and_then(own_title).map(String::from);
                 cx.emit(SessionEvent::Changed);
                 cx.notify();
             }
@@ -1228,6 +1240,16 @@ mod tests {
         assert_eq!(pick_title(Some("Claude Code"), None, None).as_deref(), Some("Claude Code"));
         assert_eq!(pick_title(None, None, None), None);
         assert_eq!(pick_title(None, Some(&"x".repeat(70)), None).map(|title| title.chars().count()), Some(61));
+    }
+
+    #[test]
+    fn a_windows_program_path_is_no_title() {
+        assert_eq!(own_title("C:\\WINDOWS\\system32\\cmd.exe"), None);
+        assert_eq!(own_title("C:\\Windows\\System32\\CMD.EXE - ping  sample.test"), Some("ping  sample.test"));
+        for title in ["C:\\beds\\plan.md", "C:\\beds\\rake.exe.txt", "npm run rake.exe", "Plan the beds"] {
+            assert_eq!(own_title(title), Some(title));
+        }
+        assert_eq!(own_title("  "), None);
     }
 
     #[test]
