@@ -301,7 +301,7 @@ pub(crate) fn question(
     .children(crate::kept::view::attached(&shown, files, owner, cx))
     .nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
-        let rows = options.iter().filter(|_| files.iter().any(|file| file.option.is_some())).map(|option| {
+        let rows = options.iter().map(|option| {
             let row = note_ui::line(&theme).child(note_ui::mark("○", theme.muted));
             row.child(div().flex_1().min_w_0().text_color(theme.text).child(option.clone())).into_any_element()
         });
