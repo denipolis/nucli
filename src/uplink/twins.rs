@@ -159,7 +159,7 @@ fn network(names: &[&'static str], role: Role, cx: &TestAppContext) -> Vec<Compu
                     ..Default::default()
                 })
                 .collect();
-            let still = base.join(crate::terminal::still::PROGRAM);
+            let still = real(&base).join(crate::terminal::still::PROGRAM);
             std::fs::write(&still, "").unwrap();
             let still = still.to_string_lossy().into_owned();
             let uplink = cx.update(|cx| {
