@@ -7,12 +7,13 @@ use nucli_core::session::Kind;
 use nucli_core::uplink::devices::{self, Device};
 use nucli_core::uplink::place;
 use nucli_core::uplink::protocol::{
-    ABSENT, Action, RemoteChange, RemoteCommit, RemoteConversation, RemoteProject, RemoteTab, Request, Reset, Response,
-    TabAction,
+    ABSENT, Action, NUCLEUS_OFF_PROTOCOL, NucleusAction, RemoteChange, RemoteCommit, RemoteConversation, RemoteProject,
+    RemoteTab, Request, Reset, Response, TabAction,
 };
 use nucli_core::uplink::wire::Key;
 
 use crate::home::{Home, Screen};
+use crate::nucleus::nucleus_of;
 use crate::sheet::{Item, Run, Sheet, action, ask, ask_first, confirm, copy};
 
 pub struct Clip {
@@ -583,6 +584,12 @@ impl Home {
         let muted = catalog
             .and_then(|catalog| catalog.workspaces.iter().find(|item| item.name == workspace))
             .is_some_and(|item| item.muted);
+        let off = link
+            .online
+            .get(&key)
+            .filter(|online| online.hello.protocol >= NUCLEUS_OFF_PROTOCOL && online.catalog.control)
+            .and_then(|online| nucleus_of(&online.catalog, workspace))
+            .map(|nucleus| nucleus.off);
         let current = workspace.to_string();
         let rename = ask("Rename", "Rename workspace", workspace, move |name, home, _, cx| {
             home.send(key, Request::RenameWorkspace { workspace: current.clone(), name }, cx)
@@ -591,7 +598,14 @@ impl Home {
         let mute = action(notifications(muted), move |home, _, cx| {
             home.send(key, Request::MuteWorkspace { workspace: current.clone(), muted: !muted }, cx)
         });
-        Sheet::Menu { title: workspace.to_string(), items: vec![rename, mute] }
+        let current = workspace.to_string();
+        let turn = off.map(|off| {
+            action(if off { "Turn on Nucleus" } else { "Turn off Nucleus" }, move |home, _, cx| {
+                home.nucleus_act(key, &current, NucleusAction::TurnOn { on: off }, cx)
+            })
+        });
+        let items = [rename, mute].into_iter().chain(turn).collect();
+        Sheet::Menu { title: workspace.to_string(), items }
     }
 
     pub fn conversation_menu(&self, key: Key, item: &RemoteConversation, control: bool) -> Sheet {

@@ -72,6 +72,7 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
         tab,
         profile: nucleus.profile.as_deref().map(|id| crate::settings::get(cx).agent_name(id).into()),
         starting: nucleus.starting,
+        off: crate::nucleus::is_off(workspace, cx),
         ideas: Some(ideas.iter().map(idea_out).collect()),
         notes: nucleus
             .notes
@@ -278,7 +279,8 @@ fn beyond(action: &NucleusAction, workspace: &Workspace, store: &Store, cx: &App
             let picked = members.into_iter().skip(1).find(|idea| idea.title() == item);
             hidden_note(nucleus, note, workspace, cx) || picked.is_some_and(|idea| withheld_idea(idea, workspace, cx))
         }
-        NucleusAction::Start { .. }
+        NucleusAction::TurnOn { .. }
+        | NucleusAction::Start { .. }
         | NucleusAction::Board { .. }
         | NucleusAction::Restart { .. }
         | NucleusAction::New { .. }
@@ -346,7 +348,13 @@ pub fn act(workspace: &str, action: NucleusAction, cx: &mut App) -> Result<(), S
     };
     let edit =
         |note: &str, cx: &mut App, change: &dyn Fn(&mut Note)| crate::nucleus_view::edit_note(&id, note, cx, change);
+    let off =
+        |cx: &App| store::store(cx).read(cx).workspace(&id).is_some_and(|state| crate::nucleus::is_off(state, cx));
     match action {
+        NucleusAction::TurnOn { on } => return crate::nucleus::turn_on(&id, on, cx),
+        NucleusAction::Start { .. } | NucleusAction::Restart { .. } if off(cx) => {
+            return Err("Its Nucleus is turned off. Turn it on first.".into());
+        }
         NucleusAction::Start { profile } => return crate::nucleus::switch(&id, &profile, cx),
         NucleusAction::Restart { fresh: false, prompt: Some(text) } => {
             if !store::store(cx).update(cx, |store, cx| store.wake_nucleus(&id, text, cx)) {
@@ -445,6 +453,7 @@ pub fn apply(remote: &mut Workspace, shared: Option<&RemoteNucleus>, key: &Key) 
     nucleus.tab = shared.tab.as_ref().map(|tab| mirror_id(key, &tab.id));
     nucleus.profile = shared.profile.clone();
     nucleus.starting = shared.starting;
+    nucleus.off = shared.off;
     nucleus.notes = shared.notes.iter().chain(&shared.hidden).map(|note| note_in(note, key)).collect();
     nucleus.reviews = shared.reviews.clone();
     nucleus.ideas.clear();

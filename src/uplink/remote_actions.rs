@@ -136,6 +136,18 @@ pub fn board(workspace: &str, deed: Deed, cx: &mut App) -> Task<Result<(), Strin
     })
 }
 
+pub fn turn_nucleus_on(workspace: &str, on: bool, cx: &mut App) {
+    let old = host(workspace, cx).zip(super::uplink(cx)).is_some_and(|(key, uplink)| {
+        let link = uplink.read(cx).protocol(&key);
+        link > 0 && link < super::protocol::NUCLEUS_OFF_PROTOCOL
+    });
+    if old {
+        let reason = "It runs an older Nucli. Update Nucli there first.".to_string();
+        return actions::alert(workspace, "The other computer cannot do this", reason, cx);
+    }
+    nucleus_action(workspace, NucleusAction::TurnOn { on }, cx);
+}
+
 pub fn wake_nucleus(workspace: &str, text: String, cx: &mut App) -> Task<bool> {
     nucleus_accepted(workspace, NucleusAction::Restart { fresh: false, prompt: Some(text) }, cx)
 }

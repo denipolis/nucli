@@ -951,6 +951,8 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
                 theme.accent,
             )
             .into_any_element()
+        } else if nucleus::is_off(state, cx) && nucleus::watch_only(view, cx) {
+            line("turned off; this device can only watch", theme.faint).into_any_element()
         } else {
             let button = |id: &'static str, text: String| {
                 div()
@@ -972,6 +974,15 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
             };
             let remembered = profile.filter(|name| known.contains(name));
             match remembered {
+                _ if nucleus::is_off(state, cx) => div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(line("turned off", theme.faint))
+                    .child(
+                        button("nucleus-on", format!("{} turn on", icons::RUN))
+                            .on_click(cx.listener(|view, _, window, cx| nucleus::switch_on(view, true, window, cx))),
+                    )
+                    .into_any_element(),
                 _ if hosted && known.is_empty() => {
                     line("its nucleus is not running there; this device can only watch", theme.faint).into_any_element()
                 }

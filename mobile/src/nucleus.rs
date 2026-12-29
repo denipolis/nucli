@@ -167,6 +167,20 @@ impl Home {
         if nucleus.starting || nucleus.tab.is_some() {
             return body.child(line(format!("{} Starting {profile}", spinner::MARK), theme.accent)).into_any_element();
         }
+        if nucleus.off {
+            let place = workspace.to_string();
+            return match catalog.control {
+                true => body
+                    .child(line("Turned off".into(), theme.faint))
+                    .child(ui::primary("nucleus-on", icons::RUN, "Turn on", theme).w_full().on_click(cx.listener(
+                        move |home, _, _, cx| home.nucleus_act(key, &place, NucleusAction::TurnOn { on: true }, cx),
+                    )))
+                    .into_any_element(),
+                false => {
+                    body.child(line("Turned off. This phone can only watch.".into(), theme.faint)).into_any_element()
+                }
+            };
+        }
         if !catalog.control {
             return body.child(line("Not running. This phone can only watch.".into(), theme.faint)).into_any_element();
         }

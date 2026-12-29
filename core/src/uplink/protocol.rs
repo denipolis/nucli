@@ -11,6 +11,7 @@ use crate::theme::ItemColor;
 
 pub const PROTOCOL: u32 = 13;
 pub const BOARD_PROTOCOL: u32 = 13;
+pub const NUCLEUS_OFF_PROTOCOL: u32 = 13;
 pub const REACT_PROTOCOL: u32 = 12;
 pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
@@ -371,6 +372,7 @@ pub struct RemoteNucleus {
     pub tab: Option<RemoteTab>,
     pub profile: Option<String>,
     pub starting: bool,
+    pub off: bool,
     pub notes: Vec<RemoteNote>,
     pub hidden: Vec<RemoteNote>,
     pub reviews: Vec<RemoteReview>,
@@ -925,6 +927,9 @@ pub struct Turn {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum NucleusAction {
+    TurnOn {
+        on: bool,
+    },
     Start {
         profile: String,
     },

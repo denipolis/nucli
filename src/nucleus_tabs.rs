@@ -125,8 +125,13 @@ fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
                     crate::nucleus_view::copy_conversation(&session, cx);
                 }));
             }
+            let off = view.state(cx).is_some_and(|state| nucleus::is_off(state, cx));
             if !nucleus::watch_only(view, cx) {
                 items.push(Item::Separator);
+                let label = if off { "Turn On Nucleus" } else { "Turn Off Nucleus" };
+                items.push(menu::command(label, "turn_nucleus_on_or_off", cx));
+            }
+            if !off && !nucleus::watch_only(view, cx) {
                 items.push(menu::command("New Conversation", "new_nucleus_conversation", cx));
                 if view.state(cx).is_some_and(|state| !state.nucleus.earlier.is_empty()) {
                     items.push(menu::offered(view, "Previous Conversation", "previous_nucleus_conversation", cx));

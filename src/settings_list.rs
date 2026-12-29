@@ -652,6 +652,11 @@ pub static SETTINGS: &[Setting] = &[
         .zero("Nothing")
         .note("A click on the edit shows the rest")
         .words("diff changes collapse"),
+    Setting::new(Page::Nucleus, "The Nucleus", "nucleus.enabled", "Turned on", Control::Switch)
+        .note("Off stops it now and keeps it stopped")
+        .help("Its conversation, ideas and notes stay. Only you turn it on again.")
+        .words("off stop disable enable")
+        .scope(Scope::Workspace),
     Setting::new(
         Page::Nucleus,
         "The Nucleus",

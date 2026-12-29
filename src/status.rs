@@ -209,6 +209,7 @@ impl Store {
         for session in sessions {
             self.apply_look(&session, cx);
         }
+        self.follow_nucleus_switch(cx);
         cx.notify();
     }
 

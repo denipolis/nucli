@@ -35,6 +35,7 @@ pub struct Nucleus {
     pub terminal_project: Option<PathBuf>,
     pub terminal_collapsed: bool,
     pub starting: bool,
+    pub off: bool,
     launch: Option<String>,
     pub continuity: Continuity,
     pub earlier: Continuity,
@@ -228,6 +229,24 @@ pub(crate) fn prepare(
     memory::prepare(dir, profiles)
 }
 
+pub fn enabled(workspace: &str, cx: &App) -> bool {
+    settings::of(cx, workspace).nucleus.enabled
+}
+
+pub fn is_off(workspace: &Workspace, cx: &App) -> bool {
+    match workspace.host {
+        Some(_) => workspace.nucleus.off,
+        None => !enabled(&workspace.id, cx),
+    }
+}
+
+pub fn turn_on(workspace: &str, on: bool, cx: &mut App) -> Result<(), String> {
+    match settings::set(Some(workspace), &["nucleus", "enabled"], on.into(), cx) {
+        true => Ok(()),
+        false => Err("The settings could not be saved.".into()),
+    }
+}
+
 pub fn profiles(cx: &App) -> Vec<AgentProfile> {
     settings::get(cx).agents.iter().filter(|profile| profile.is_launchable()).cloned().collect()
 }
@@ -251,7 +270,10 @@ impl Store {
         crate::models::ensure(crate::models::HOUR, cx);
         let profiles = &settings::get(cx).agents;
         let computers = crate::control::computers_brief(cx);
-        let Some(target) = self.workspace_mut(workspace).filter(|target| target.host.is_none()) else { return };
+        let enabled = enabled(workspace, cx);
+        let Some(target) = self.workspace_mut(workspace).filter(|target| enabled && target.host.is_none()) else {
+            return;
+        };
         if target.nucleus.tab.is_some() {
             return;
         }
@@ -384,7 +406,7 @@ impl Store {
     }
 
     pub fn wake_nucleus(&mut self, workspace: &str, text: String, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.workspace(workspace) else { return false };
+        let Some(target) = self.workspace(workspace).filter(|_| enabled(workspace, cx)) else { return false };
         let session = target.nucleus.tab.as_ref().and_then(|tab| self.sessions.get(tab));
         let resets = conversation::resets(&text);
         if let Some(session) = session.filter(|session| !resets && session.read(cx).is_running()).cloned() {
@@ -400,6 +422,42 @@ impl Store {
             return false;
         }
         true
+    }
+
+    pub fn follow_nucleus_switch(&mut self, cx: &mut Context<Self>) {
+        let (on, off): (Vec<&Workspace>, _) = self.workspaces.iter().partition(|target| enabled(&target.id, cx));
+        let back: Vec<String> = on.iter().filter(|target| target.nucleus.off).map(|target| target.id.clone()).collect();
+        let off: Vec<String> =
+            off.iter().filter(|target| !target.nucleus.off).map(|target| target.id.clone()).collect();
+        for workspace in off {
+            self.stop_nucleus(&workspace, cx);
+        }
+        for workspace in back {
+            let Some(target) = self.workspace_mut(&workspace) else { continue };
+            target.nucleus.off = false;
+            if target.nucleus.saved.is_some() || !target.nucleus.continuity.is_empty() {
+                self.restart_nucleus(&workspace, false, None, cx);
+            }
+            self.changed(cx);
+        }
+    }
+
+    fn stop_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        let current = self.workspace(workspace).and_then(|target| target.nucleus.tab.clone());
+        let saved = current.as_ref().and_then(|id| self.sessions.get(id)).map(|session| {
+            let tab = session.read(cx).saved_tab();
+            SavedTab { cut: None, idle: Some(SystemTime::now()), ..tab }
+        });
+        if let Some(target) = self.workspace_mut(workspace) {
+            target.nucleus.off = true;
+            target.nucleus.starting = false;
+            target.nucleus.launch = None;
+            target.nucleus.saved = saved.or(target.nucleus.saved.take());
+        }
+        if let Some(id) = current {
+            self.close_tab(&id, cx);
+        }
+        self.changed(cx);
     }
 
     pub fn restart_nucleus(&mut self, workspace: &str, fresh: bool, prompt: Option<String>, cx: &mut Context<Self>) {
@@ -451,6 +509,9 @@ impl Store {
     }
 
     pub fn restore_nucleus(&mut self, workspace: &str, cx: &mut Context<Self>) {
+        if !enabled(workspace, cx) {
+            return self.stop_nucleus(workspace, cx);
+        }
         let Some(target) = self.workspace(workspace) else { return };
         if target.nucleus.starting || !settings::of(cx, workspace).restore_tabs {
             return;
@@ -529,7 +590,8 @@ impl Store {
             nucleus.update(cx, |nucleus, _| nucleus.inbox.push(line));
             return true;
         }
-        let Some(target) = self.workspace_mut(workspace).filter(|target| target.nucleus.starting) else {
+        let Some(target) = self.workspace_mut(workspace).filter(|target| target.nucleus.starting || target.nucleus.off)
+        else {
             return false;
         };
         target.nucleus.saved.get_or_insert_default().replies.push(line);
@@ -891,7 +953,7 @@ pub fn runs_claude(workspace: &str, cx: &App) -> bool {
 
 pub fn ensure(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let Some(state) = view.state(cx).filter(|state| state.nucleus.shown && state.host.is_none()) else { return };
-    if state.nucleus.tab.is_some() || state.nucleus.starting {
+    if state.nucleus.tab.is_some() || state.nucleus.starting || is_off(state, cx) {
         return;
     }
     let remembered = runs_on(state, cx);
@@ -907,7 +969,7 @@ fn start(view: &WorkspaceView, profile: AgentProfile, prompt: Option<String>, cx
 }
 
 pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if view.state(cx).is_none_or(|state| !available(state)) {
+    if view.state(cx).is_none_or(|state| !available(state)) || stays_off(view, window, cx) {
         return;
     }
     if shown(view, cx) && session(view, cx).is_some() {
@@ -944,6 +1006,9 @@ pub fn ask(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Works
 }
 
 pub fn choose(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if stays_off(view, window, cx) {
+        return;
+    }
     if hosted(view, cx) {
         choose_there(view, window, cx);
         return;
@@ -1134,12 +1199,46 @@ fn choose_there(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<
 }
 
 pub fn previous(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if stays_off(view, window, cx) {
+        return;
+    }
     let id = view.workspace.clone();
     store::store(cx).update(cx, |store, cx| store.previous_nucleus(&id, cx));
     set_shown(view, true, window, cx);
 }
 
+pub fn switch_on(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let id = view.workspace.clone();
+    if hosted(view, cx) {
+        crate::uplink::remote_actions::turn_nucleus_on(&id, on, cx);
+    } else if let Err(reason) = turn_on(&id, on, cx) {
+        return crate::actions::alert(&id, "The Nucleus stays as it is", reason, cx);
+    }
+    set_shown(view, true, window, cx);
+    if on {
+        ensure(view, window, cx);
+    }
+}
+
+pub fn toggle(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let Some(off) = view.state(cx).filter(|state| available(state)).map(|state| is_off(state, cx)) else { return };
+    if !watch_only(view, cx) {
+        switch_on(view, off, window, cx);
+    }
+}
+
+fn stays_off(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> bool {
+    let off = view.state(cx).is_some_and(|state| is_off(state, cx));
+    if off {
+        set_shown(view, true, window, cx);
+    }
+    off
+}
+
 pub fn restart(view: &mut WorkspaceView, fresh: bool, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    if stays_off(view, window, cx) {
+        return;
+    }
     let id = view.workspace.clone();
     match hosted(view, cx) {
         true => crate::uplink::remote_actions::nucleus_action(&id, NucleusAction::Restart { fresh, prompt: None }, cx),

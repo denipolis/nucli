@@ -504,6 +504,7 @@ impl Default for UplinkSettings {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct NucleusSettings {
+    pub enabled: bool,
     pub profile: Option<String>,
     pub max_agents: u32,
     pub decide_minutes: f32,
@@ -521,6 +522,7 @@ pub struct NucleusSettings {
 impl Default for NucleusSettings {
     fn default() -> Self {
         NucleusSettings {
+            enabled: true,
             profile: None,
             max_agents: 0,
             decide_minutes: 2.0,

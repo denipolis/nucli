@@ -471,6 +471,56 @@ fn a_message_from_a_paired_computer_waits_for_a_nucleus_that_starts_or_runs(cx: 
     assert!(pair.heard.try_recv().is_err());
 }
 
+#[gpui::test]
+fn a_nucleus_that_is_turned_off_stops_and_only_its_switch_starts_it_again(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    cx.update(|cx| {
+        let store = store::store(cx);
+        let nucleus = pair.nucleus.read(cx).id.clone();
+        store.update(cx, |store, cx| {
+            store.workspaces[0].uplink = Some(true);
+            store.follow_nucleus_switch(cx);
+            assert_eq!(store.workspace(&home).unwrap().nucleus.tab, Some(nucleus.clone()));
+        });
+        pair.nucleus.update(cx, |session, _| session.chat.draft = "Water the".into());
+
+        cx.global_mut::<Settings>().nucleus.enabled = false;
+        store.update(cx, |store, cx| store.follow_nucleus_switch(cx));
+        let state = store.read(cx).workspace(&home).unwrap();
+        assert_eq!(state.nucleus.tab, None);
+        assert!(!state.nucleus.starting && store.read(cx).session(&nucleus).is_none());
+        assert_eq!(state.nucleus.saved.as_ref().unwrap().draft.as_deref(), Some("Water the"));
+
+        let shared = super::nucleus::share(state, store.read(cx), cx);
+        assert!(shared.off && shared.tab.is_none());
+        for action in [
+            NucleusAction::Restart { fresh: false, prompt: Some("Water them".into()) },
+            NucleusAction::Restart { fresh: true, prompt: None },
+            NucleusAction::Start { profile: "Claude".into() },
+        ] {
+            let refused = super::nucleus::act("Personal", action, cx).unwrap_err();
+            assert!(refused.contains("turned off"), "{refused}");
+        }
+        store.update(cx, |store, cx| {
+            assert!(!store.wake_nucleus(&home, "Water them".into(), cx));
+            store.restore_nucleus(&home, cx);
+            assert!(!store.workspace(&home).unwrap().nucleus.starting);
+            assert!(store.tell_nucleus(&home, "[nucli] the beds are done".into(), cx));
+            let saved = store.workspace(&home).unwrap().nucleus.saved.as_ref().unwrap();
+            assert_eq!(saved.replies, ["[nucli] the beds are done"]);
+        });
+
+        cx.global_mut::<Settings>().nucleus.enabled = true;
+        store.update(cx, |store, cx| {
+            store.follow_nucleus_switch(cx);
+            let nucleus = &store.workspace(&home).unwrap().nucleus;
+            assert!(!nucleus.off);
+            assert_eq!(nucleus.saved.as_ref().unwrap().draft.as_deref(), Some("Water the"));
+        });
+    });
+}
+
 impl Pair {
     fn home(&self, cx: &mut TestAppContext) -> String {
         let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
@@ -1563,6 +1613,24 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
         let fields = json!({ "review": review, "said": "Good", "reason": "Too short" });
         nucleus.extend(filled("do", &["approve", "stage_and_approve", "decline"], fields));
     }
+    for on in [false, true] {
+        nucleus.push(json!({ "do": "turn_on", "on": on }));
+    }
+    let mut deeds = Vec::new();
+    for (idea, tab) in ["here", "shown", "far", "closed", "nucleus", "missing"].iter().zip(tabs) {
+        for project in [here.as_str(), away, far, "/elsewhere"] {
+            let fields = json!({ "idea": idea, "project": project, "profile": "Rake", "instructions": "Dig" });
+            deeds.extend(filled("do", &["start"], fields));
+        }
+        let fields = json!({
+            "card": idea, "idea": idea, "title": "Dig", "status": "blocked", "shown": false, "tab": tab, "note": "Dig",
+            "text": "Dig"
+        });
+        let kinds = ["add", "move", "card", "assign", "send", "close", "land", "remove", "later"];
+        deeds.extend(filled("do", &kinds, fields));
+    }
+    every("Deed", "do", &deeds);
+    nucleus.extend(deeds.iter().map(|deed| json!({ "do": "board", "deed": deed })));
     every("NucleusAction", "do", &nucleus);
     let told = |action: &Value| json!({ "kind": "nucleus", "workspace": "Personal", "action": action });
     let mut requests: Vec<Value> = nucleus.iter().map(told).collect();
@@ -1839,7 +1907,9 @@ fn nothing_another_computer_sends_stops_this_one(cx: &mut TestAppContext) {
         })
     });
     cx.update(|cx| crate::window::open(&home, cx)).unwrap();
+    let settings = cx.update(|cx| cx.global::<Settings>().clone());
     let settle = |pair: &mut Pair, access: super::Access, cx: &mut TestAppContext| {
+        cx.update(|cx| cx.set_global(settings.clone()));
         if cx.update(|cx| store::store(cx).read(cx).session("rake0002").is_none()) {
             own_agent(pair, "rake0002", cx);
         }
