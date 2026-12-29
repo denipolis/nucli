@@ -144,7 +144,7 @@ impl Sent {
         for path in &self.images {
             text = text.replace(&shell_word(path), " ");
         }
-        let (theirs, mine) = (said(&text), said(&own));
+        let (theirs, mine) = (said(&text), said(&untag(&own)));
         match mine.is_empty() {
             true if !reactions.is_empty() && self.images.is_empty() => after,
             true => after && theirs.is_empty() && (!message.images.is_empty() || !message.text.is_empty()),
@@ -5868,6 +5868,7 @@ mod tests {
         assert!(sent("look  here").taken_by(&now("> quote\n\nlook\nhere [Image #1]")));
         assert!(sent("look").taken_by(&now("look\n\n/tmp/nucli-paste/a/image.png")));
         assert!(sent("").taken_by(&now("[Image #2]")));
+        assert!(sent("> [Image #1] look\n\nagain").taken_by(&now("> [Image #1] look\n\nagain")));
         assert!(!sent("").taken_by(&now("something else")));
         let old = Message { at: Some(std::time::UNIX_EPOCH), ..Message::new(Role::User, "[Image #1]") };
         assert!(!sent("").taken_by(&old));
