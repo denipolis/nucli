@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -718,10 +718,21 @@ fn reach(socket: &SocketAddr) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
+fn reach_all(addresses: &[String], default_port: u16) -> Receiver<(SocketAddr, io::Result<TcpStream>)> {
+    let (sender, reached) = channel();
+    for socket in sockets(addresses, default_port) {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send((socket, reach(&socket)));
+        });
+    }
+    reached
+}
+
 fn dial_any(addresses: &[String], default_port: u16) -> io::Result<(TcpStream, SocketAddr)> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
-    for socket in sockets(addresses, default_port) {
-        match reach(&socket) {
+    for (socket, reached) in reach_all(addresses, default_port) {
+        match reached {
             Ok(stream) => return Ok((stream, socket)),
             Err(error) => last = error,
         }
@@ -746,11 +757,11 @@ pub fn dial(key: Key, addresses: Vec<String>, default_port: u16, shared: &Arc<Sh
     let shared = shared.clone();
     std::thread::spawn(move || {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
-        for socket in sockets(&addresses, default_port) {
+        for (socket, reached) in reach_all(&addresses, default_port) {
             if shared.has_session(&key) {
                 break;
             }
-            let result = reach(&socket).and_then(|stream| {
+            let result = reached.and_then(|stream| {
                 let _watchdog = watchdog(&stream, HANDSHAKE)?;
                 let link = wire::connect(stream, &shared.identity, Mode::Session, Some(&key))?;
                 start(link, socket, true, &shared)
@@ -976,6 +987,16 @@ mod tests {
         assert_ne!(reconnected.id, guest_link.id);
         assert_ne!(accepted.id, host_link.id);
         reconnected.outbox.close();
+    }
+
+    #[test]
+    fn an_address_that_never_answers_does_not_hold_up_the_others() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let addresses = ["192.0.2.1:9".to_string(), "192.0.2.2:9".into(), address.to_string()];
+        let started = Instant::now();
+        assert_eq!(dial_any(&addresses, 9).unwrap().1, address);
+        assert!(started.elapsed() < DIAL);
     }
 
     #[test]

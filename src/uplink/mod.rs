@@ -515,7 +515,7 @@ impl Uplink {
                     && let Some(dialing) = self.dialing.get_mut(&key)
                 {
                     dialing.next = Instant::now() + dialing.backoff;
-                    dialing.backoff = (dialing.backoff * 2).min(Duration::from_secs(30));
+                    dialing.backoff = (dialing.backoff * 2).min(Duration::from_secs(10));
                     dialing.error = Some(error);
                 }
                 cx.notify();
