@@ -221,11 +221,11 @@ impl Session {
             _ => own.agent_chat,
         };
         let visuals = chat && own.chat.visuals;
-        let executor = cx.background_executor();
-        let (spec, (program, args, mut profile_env)) = futures::executor::block_on(executor.spawn(async move {
+        let command = cx.background_executor().spawn(async move {
             let command = command(&spec, visuals, &[]);
             (spec, command)
-        }));
+        });
+        let (spec, (program, args, mut profile_env)) = cx.foreground_executor().block_on(command);
         let settings = settings::of(cx, &spec.workspace);
         let shell = spec
             .shell

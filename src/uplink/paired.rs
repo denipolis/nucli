@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AppContext, BorrowAppContext, Entity, TestAppContext};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::devices::{self, Device};
 use super::history;
@@ -98,7 +98,10 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                 Some(Frame::Message(Message::Sending { size, .. })) => {
                     let _ = tell.send(Heard::Sending(size));
                 }
-                Some(Frame::Message(Message::Request { id, request: Request::Attach { name, .. } })) => {
+                Some(Frame::Message(Message::Request {
+                    id,
+                    request: Request::Attach { name, .. } | Request::Upload { name, .. },
+                })) => {
                     files.insert(id, (name, Vec::new()));
                 }
                 Some(Frame::Message(Message::Sent { id })) => {
@@ -1427,82 +1430,460 @@ fn a_phone_gets_the_part_of_a_video_it_asks_for(cx: &mut TestAppContext) {
     assert_eq!(relayed, (Response::Done, 5, vec![7; 5]));
 }
 
-#[gpui::test]
-fn no_request_of_another_computer_stops_this_one(cx: &mut TestAppContext) {
-    let pair = Pair::new(Refuses::Nothing, cx);
-    pair.home(cx);
-    let mirror = shed(cx, &pair);
-    let (nucleus, folder) =
-        (pair.nucleus.read_with(cx, |session, _| session.id.clone()), pair.folder.to_string_lossy().into_owned());
-    let own = |cx: &mut gpui::App| {
+fn own_agent(pair: &Pair, id: &str, cx: &mut TestAppContext) {
+    cx.update(|cx| {
         let remote = pair.nucleus.read(cx).remote.clone().unwrap();
         let tab = RemoteTab { kind: Kind::Agent, running: true, ..Default::default() };
-        let (session, _) = Session::mirror("rake0002".into(), remote, &tab, Box::new(|_| true), cx);
+        let (session, _) = Session::mirror(id.into(), remote, &tab, Box::new(|_| true), cx);
         session.update(cx, |session, _| session.remote = None);
-        store::store(cx).update(cx, |store, _| store.sessions.insert("rake0002".into(), session));
-    };
-    cx.update(|cx| {
-        own(cx);
-        store::store(cx).update(cx, |store, _| {
-            let mut project = store::Project::new(pair.folder.clone());
-            project.tabs.push("rake0002".into());
-            store.workspaces[0].projects.push(project);
-        });
+        store::store(cx).update(cx, |store, _| store.sessions.insert(id.into(), session));
     });
-    let away = super::place::path(&pair.key, "/work/beds").to_string_lossy().into_owned();
-    let mut requests: Vec<serde_json::Value> = vec![
-        json!({ "kind": "folders", "path": folder }),
-        json!({ "kind": "rename_workspace", "workspace": "Personal", "name": "Home" }),
-        json!({ "kind": "mute_workspace", "workspace": "Home", "muted": true }),
-        json!({ "kind": "nucleus", "workspace": "Home", "action": { "do": "fold", "note": "plan", "folded": true } }),
-        json!({ "kind": "run", "project": away, "command": "true" }),
-        json!({ "kind": "fetch", "path": format!("{folder}/beds.png") }),
-        json!({ "kind": "put", "name": "../beds.png", "size": 3 }),
-        json!({ "kind": "add_project", "path": folder, "workspace": "Home" }),
-        json!({ "kind": "nothing" }),
-    ];
-    for project in [&folder, &away, "/elsewhere"] {
-        for kind in ["files", "file", "changes", "diff", "log", "commit", "branches", "tree", "download", "upload"] {
-            requests.push(
-                json!({ "kind": kind, "project": project, "folder": "", "path": "beds.png", "hash": "abc", "name": "a", "size": 1 }),
-            );
+}
+
+fn tags(name: &str) -> Vec<String> {
+    let sources = [include_str!("../../core/src/uplink/protocol.rs"), include_str!("../../core/src/ideas.rs")];
+    let start = format!("pub enum {name} {{");
+    let body = sources.iter().flat_map(|source| source.lines()).skip_while(|line| *line != start).skip(1);
+    let variants = body.take_while(|line| *line != "}").filter_map(|line| line.strip_prefix("    "));
+    let variants = variants.filter(|line| line.starts_with(char::is_uppercase));
+    let names = variants.map(|line| line.split(|letter: char| !letter.is_alphanumeric()).next().unwrap());
+    let tags: Vec<String> = names
+        .filter(|name| *name != "Unknown")
+        .map(|name| {
+            let split = |letter: char| if letter.is_uppercase() { format!("_{letter}") } else { letter.to_string() };
+            name.chars().map(split).collect::<String>().trim_start_matches('_').to_lowercase()
+        })
+        .collect();
+    assert!(!tags.is_empty(), "no enum {name}");
+    tags
+}
+
+fn every(name: &str, tag: &str, samples: &[Value]) {
+    for wanted in tags(name) {
+        assert!(samples.iter().any(|sample| sample[tag] == wanted), "{name}: no sample of {wanted}");
+    }
+}
+
+fn filled(tag: &str, kinds: &[&str], fields: Value) -> Vec<Value> {
+    let with = |kind: &&str| {
+        let mut sample = fields.clone();
+        sample[tag] = json!(kind);
+        sample
+    };
+    kinds.iter().map(with).collect()
+}
+
+struct Yard {
+    home: String,
+    here: String,
+    away: String,
+    far: String,
+    tabs: Vec<String>,
+}
+
+fn messages_of_others(yard: &Yard) -> Vec<Value> {
+    let Yard { home, here, away, far, tabs } = yard;
+    let events = filled(
+        "type",
+        &["step", "done", "action", "blocker", "unblocked", "result", "question", "answer", "child", "message"],
+        json!({
+            "id": "new", "text": "Big", "step": "dig", "blocker": "key", "options": [], "question": "tool", "idea": "far",
+            "tab": "rake0002", "to": "user"
+        }),
+    );
+    every("Event", "type", &events);
+    let mut nucleus = vec![json!({ "do": "later" })];
+    for profile in ["Rake", "Nobody"] {
+        nucleus.push(json!({ "do": "start", "profile": profile }));
+    }
+    for (fresh, prompt) in [(false, None), (false, Some("Water the beds")), (true, None), (false, Some("/clear"))] {
+        nucleus.push(json!({ "do": "restart", "fresh": fresh, "prompt": prompt }));
+    }
+    for place in [json!(null), json!([10.0, 20.0])] {
+        nucleus.push(json!({ "do": "new", "text": "Buy seeds", "position": place, "left": true }));
+    }
+    for idea in ["here", "shown", "far", "closed", "nucleus", "missing"] {
+        nucleus.extend(filled(
+            "do",
+            &["fold", "group", "color", "title", "text", "place", "dock", "remove"],
+            json!({
+                "note": idea, "folded": true, "group": "Beds", "color": "red", "title": "Beds", "text": "- [ ] Dig",
+                "position": [10.0, 20.0], "left": true
+            }),
+        ));
+        for pick in ["check", "withdraw", "close", "reopen", "later"] {
+            nucleus.push(json!({ "do": "pick", "note": idea, "item": idea, "pick": pick }));
         }
-        for action in ["create", "rename", "duplicate", "stage", "commit", "write", "close", "color"] {
-            let action = json!({ "do": action, "path": "a", "from": "a", "to": "b", "folder": false, "paths": ["a"], "message": "a", "text": "a" });
+        nucleus.push(json!({ "do": "finish", "idea": idea }));
+        nucleus.extend(events.iter().map(|event| json!({ "do": "idea_event", "idea": idea, "event": event })));
+    }
+    for review in 0..5 {
+        let fields = json!({ "review": review, "said": "Good", "reason": "Too short" });
+        nucleus.extend(filled("do", &["approve", "stage_and_approve", "decline"], fields));
+    }
+    every("NucleusAction", "do", &nucleus);
+    let told = |action: &Value| json!({ "kind": "nucleus", "workspace": "Personal", "action": action });
+    let mut requests: Vec<Value> = nucleus.iter().map(told).collect();
+    requests.push(json!({ "kind": "nucleus", "workspace": "Elsewhere", "action": nucleus[0] }));
+    let mut acts = Vec::new();
+    for project in [here.as_str(), away, far, "/elsewhere", ""] {
+        requests.extend(filled(
+            "kind",
+            &["files", "file", "changes", "diff", "log", "commit", "branches", "tree", "download", "upload", "query"],
+            json!({
+                "project": project, "folder": "", "path": "beds.png", "hash": "abc", "name": "a", "size": 1,
+                "query": { "query": "status" }
+            }),
+        ));
+        requests.push(json!({ "kind": "run", "project": project, "command": "true" }));
+        let actions = filled(
+            "do",
+            &[
+                "create",
+                "rename",
+                "duplicate",
+                "delete",
+                "paste",
+                "open",
+                "reveal",
+                "stage",
+                "unstage",
+                "discard",
+                "commit",
+                "switch",
+                "track",
+                "detach",
+                "branch",
+                "tag",
+                "cherry_pick",
+                "revert",
+                "reset",
+                "delete_branch",
+                "delete_tag",
+                "restore",
+                "rename_project",
+                "color_project",
+                "move_project",
+                "mute_project",
+                "close_project",
+                "write",
+                "replace",
+                "later",
+            ],
+            json!({
+                "path": "gone.md", "from": "gone.md", "to": "b.md", "source": project, "folder": "", "cut": true,
+                "paths": ["gone.md"], "message": "Dig", "branch": "beds", "remote": "origin/beds", "hash": "abc",
+                "name": "beds", "at": "abc", "mode": "soft", "workspace": "Garden", "muted": true, "text": "a",
+                "request": {}, "hits": [], "color": "red"
+            }),
+        );
+        for mut action in actions {
+            if action["do"] == "create" {
+                action["folder"] = json!(true);
+            }
             requests.push(json!({ "kind": "act", "project": project, "action": action }));
+            acts.push(action);
+        }
+        for workspace in ["Personal", "Elsewhere"] {
+            requests.push(json!({ "kind": "add_project", "path": project, "workspace": workspace }));
         }
     }
-    for tab in [&mirror, &nucleus, "rake0002", "nobody"] {
-        for action in ["rename", "color", "move_out", "hand_over", "mute", "mode", "react", "close", "later"] {
-            let action = json!({ "do": action, "title": "Rake", "muted": true, "mode": "plan", "computer": "shed", "kept": { "emoji": "👍" }, "on": true });
+    every("Action", "do", &acts);
+    let (mut turns, mut steps, mut posts) = (Vec::new(), Vec::new(), Vec::new());
+    for tab in tabs {
+        let fields = json!({
+            "tab": tab, "title": "Rake", "color": "red", "muted": true, "mode": "plan", "computer": "shed",
+            "kept": { "emoji": "👍" }, "on": true, "known": [], "halts": false, "path": format!("{here}/gone"), "base": "", "root": "abc",
+            "from": format!("{here}/gone"), "name": "a", "folder": true, "open": true, "line": "Rest", "args": ["idea", "list"],
+            "workspace": home, "news": { "tab": tab, "decides": true, "turn": {} }, "home": "garden", "ask": true
+        });
+        let kinds = ["rename", "color", "move_out", "hand_over", "mute", "mode", "react", "close", "later"];
+        for action in filled("do", &kinds, fields.clone()) {
             requests.push(json!({ "kind": "tab", "tab": tab, "action": action }));
+            turns.push(action);
         }
-        for step in ["task", "pack", "look", "box", "repository", "later"] {
-            let step = json!({ "do": step, "tab": tab, "known": [], "halts": false, "path": "/elsewhere", "base": "", "root": "abc", "package": "/elsewhere" });
+        for step in filled("do", &["look", "box", "put", "task", "repository", "pack", "later"], fields.clone()) {
             requests.push(json!({ "kind": "step", "step": step }));
+            steps.push(step);
         }
-        for post in ["tell", "stop", "idea", "news", "later"] {
-            let post = json!({ "do": post, "tab": tab, "line": "Rest", "args": ["idea", "list"], "workspace": "Home", "news": { "tab": tab } });
-            requests.push(json!({ "kind": "post", "id": format!("{tab}{post}"), "post": post }));
+        for post in filled("do", &["news", "tell", "idea", "stop", "later"], fields) {
+            requests.push(json!({ "kind": "post", "id": format!("{tab}{}", post["do"]), "post": post }));
+            posts.push(post);
         }
-        for args in ["tabs", "read", "send", "keys", "close", "land", "new", "move", "copy", "computers", "idea"] {
-            requests.push(json!({ "kind": "command", "from": "garden", "led": true, "args": [args, tab, "enter"] }));
+        let commands = [
+            "help",
+            "tabs",
+            "projects",
+            "agents",
+            "read",
+            "screen",
+            "send",
+            "keys",
+            "new",
+            "land",
+            "close",
+            "review",
+            "open",
+            "note",
+            "notes",
+            "computers",
+            "run",
+            "copy",
+            "move",
+            "idea",
+        ];
+        for led in [true, false] {
+            for command in commands {
+                let args = [command, tab, "enter"];
+                requests.push(json!({ "kind": "command", "from": "garden", "led": led, "args": args }));
+            }
         }
-        requests.push(json!({ "kind": "idea", "tab": tab, "args": ["idea", "list"] }));
+        for words in [["list", "far"], ["show", "far"], ["report", "far"], ["remove", "far"]] {
+            let args = ["idea", words[0], words[1], "Dug"];
+            requests.push(json!({ "kind": "idea", "tab": tab, "args": args }));
+        }
         requests.push(json!({ "kind": "attach", "tab": tab, "name": "a", "size": 1 }));
+        requests.push(json!({ "kind": "resume", "conversation": tab }));
     }
-    for access in [super::Access::Control, super::Access::View] {
-        pair.uplink.update(cx, |uplink, _| uplink.device_mut(&pair.key).unwrap().access = access);
-        for (id, request) in requests.iter().enumerate() {
-            let request: Request = serde_json::from_value(request.clone()).unwrap_or(Request::Unknown);
-            cx.update(|cx| {
-                if store::store(cx).read(cx).session("rake0002").is_none() {
-                    own(cx);
-                }
-            });
-            pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, id as u64, request, cx));
-            cx.run_until_parked();
+    every("TabAction", "do", &turns);
+    every("Step", "do", &steps);
+    every("Post", "do", &posts);
+    for workspace in ["Personal", "Elsewhere"] {
+        let fields = json!({ "workspace": workspace, "name": "Home", "muted": true });
+        requests.extend(filled("kind", &["open_workspace", "rename_workspace", "mute_workspace"], fields));
+    }
+    for enabled in [true, false] {
+        requests.push(json!({ "kind": "set_keep_awake", "enabled": enabled }));
+    }
+    let fields = json!({ "path": format!("{here}/beds.png"), "name": "a", "size": 1 });
+    requests.extend(filled("kind", &["history", "own_history", "folders", "fetch", "put", "later"], fields));
+    every("Request", "kind", &requests);
+    let mut messages: Vec<Value> =
+        requests.into_iter().map(|request| json!({ "type": "request", "id": 1, "request": request })).collect();
+    for tab in tabs {
+        for reason in ["behind", "not_shared", "closed"] {
+            messages.push(json!({ "type": "stop", "tab": tab, "reason": reason }));
         }
+        messages.extend(filled(
+            "type",
+            &[
+                "watch",
+                "resize",
+                "clear",
+                "seen",
+                "waiting",
+                "chat_watch",
+                "chat",
+                "hide",
+                "unwatch",
+                "opened",
+                "sending",
+                "sent",
+                "approved",
+                "ping",
+                "later",
+            ],
+            json!({
+                "id": 1, "size": 1, "tab": tab, "cols": 80, "rows": 24, "used": true, "texts": ["Dig"],
+                "chat": { "start": 0, "messages": [], "total": 0, "waiting": ["Dig"], "reactions": [] }
+            }),
+        ));
+    }
+    for project in [here.as_str(), away, far, "/elsewhere"] {
+        for (launcher, panel) in [("Rake", false), ("Hoe", false), ("Nobody", false), ("", true)] {
+            messages.push(json!({ "type": "open", "project": project, "launcher": launcher, "panel": panel }));
+        }
+    }
+    let hello = json!({ "type": "hello", "name": "Old shed", "protocol": PROTOCOL });
+    messages.extend([
+        serde_json::to_value(Message::Response { id: 1, response: Response::Done }).unwrap(),
+        serde_json::to_value(Message::Catalog(catalog("nucleus", true))).unwrap(),
+        serde_json::to_value(Message::Catalog(Catalog::default())).unwrap(),
+        hello,
+        json!({ "type": "network", "records": [], "closed": true }),
+        json!({ "type": "unpair" }),
+    ]);
+    every("Message", "type", &messages);
+    messages
+}
+
+fn asks(cx: &mut TestAppContext, pair: &Pair, home: &str, barn: &Key) -> [(&'static str, Option<String>); 5] {
+    use crate::ideas::{Actor, Event, Idea, record};
+    let (near, far) = (super::mirror_id(&pair.key, "rake0001"), super::mirror_id(barn, "hoe00001"));
+    let askers = [
+        ("here", Some("rake0002".to_string())),
+        ("shown", Some(near)),
+        ("far", Some(far)),
+        ("closed", Some("spade001".into())),
+        ("nucleus", None),
+    ];
+    let word = |id: &str, text: &str| (id.to_string(), text.to_string(), String::new());
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            for (_, tab) in &askers[1..3] {
+                store.lead(tab.as_ref().unwrap(), home, cx);
+            }
+            let nucleus = &mut store.workspace_mut(home).unwrap().nucleus;
+            for (idea, tab) in &askers {
+                let by = tab.clone().map_or(Actor::Nucleus, Actor::Tab);
+                nucleus.ideas.push(Idea { id: idea.to_string(), tab: tab.clone(), ..Default::default() });
+                let (id, text, summary) = word("tool", "Which rake?");
+                let options = vec!["Big".into(), "Small".into()];
+                let question = Event::Question { id, text, summary, options, about: None };
+                let (id, text, summary) = word("key", "The shed is locked.");
+                let blocker = Event::Blocker { id, text, summary };
+                let (id, text, summary) = word("dig", "Dig the beds.");
+                for event in [question, blocker, Event::Step { id, text, summary }] {
+                    record(&mut nucleus.ideas, idea, by.clone(), event).unwrap();
+                }
+            }
+            crate::ideas::sync_notes(&mut nucleus.notes, &mut nucleus.ideas);
+        })
+    });
+    askers
+}
+
+fn third_computer(pair: &Pair, cx: &mut TestAppContext) -> Key {
+    let barn = Identity::generate().public;
+    let device = Device { key: wire::encode_key(&barn), name: "Barn".into(), ..Default::default() };
+    pair.uplink.update(cx, |uplink, _| uplink.roster.devices.push(device));
+    barn
+}
+
+#[gpui::test]
+fn nothing_another_computer_sends_stops_this_one(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    let program = if cfg!(windows) { "cmd" } else { "/usr/bin/true" };
+    cx.update(|cx| {
+        cx.update_global::<Settings, _>(|settings, _| {
+            settings.agents = vec![crate::agents::AgentProfile {
+                id: "rake".into(),
+                name: "Rake".into(),
+                executable: program.into(),
+                ..Default::default()
+            }];
+            settings.shells = vec![crate::agents::ShellProfile {
+                name: "Hoe".into(),
+                path: program.into(),
+                arguments: None,
+                env: Default::default(),
+                other: Default::default(),
+            }];
+        });
+        cx.observe(&store::store(cx), |store, cx| {
+            store.update(cx, |store, _| {
+                let starting = store.workspaces.iter_mut().filter(|state| state.nucleus.starting);
+                starting.for_each(|state| state.id = "started".into());
+            });
+        })
+        .detach();
+    });
+    shed(cx, &pair);
+    let barn = third_computer(&pair, cx);
+    let device = pair.uplink.read_with(cx, |uplink, _| uplink.device(&barn).unwrap().clone());
+    let (away, far) = (super::place::path(&pair.key, "/work/beds"), super::place::path(&barn, "/work/fence"));
+    let askers = asks(cx, &pair, &home, &barn);
+    let saved = cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let state = store.workspace_mut(&home).unwrap();
+            state.nucleus.profile = Some("rake".into());
+            for path in [&pair.folder, &away, &far] {
+                state.projects.push(store::Project::new(path.clone()));
+            }
+            state.projects[0].tabs.push("rake0002".into());
+            store.workspaces.clone()
+        })
+    });
+    cx.update(|cx| crate::window::open(&home, cx)).unwrap();
+    let settle = |pair: &mut Pair, access: super::Access, cx: &mut TestAppContext| {
+        if cx.update(|cx| store::store(cx).read(cx).session("rake0002").is_none()) {
+            own_agent(pair, "rake0002", cx);
+        }
+        cx.update(|cx| {
+            store::store(cx).update(cx, |store, _| {
+                store.workspaces.clone_from(&saved);
+                store.sessions.insert(nucleus.clone(), pair.nucleus.clone());
+                store.posts.clear();
+                let projects = [&pair.folder, &pair.folder, &away, &far, &far];
+                store.reviews = askers
+                    .iter()
+                    .zip(projects)
+                    .enumerate()
+                    .map(|(id, ((_, tab), project))| crate::review::Review {
+                        id: id as u64,
+                        workspace: home.clone(),
+                        project: project.clone(),
+                        requester: tab.clone(),
+                        note: "Dug the beds.".into(),
+                        checks: Vec::new(),
+                        options: Vec::new(),
+                        wanted: Vec::new(),
+                        files: Some(vec![crate::git::Change {
+                            path: "beds.png".into(),
+                            status: 'M',
+                            staged: false,
+                            added: 1,
+                            removed: 0,
+                        }]),
+                    })
+                    .collect();
+            })
+        });
+        shed(cx, pair);
+        pair.uplink.update(cx, |uplink, _| {
+            uplink.roster.devices.push(device.clone());
+            uplink.device_mut(&pair.key).unwrap().access = access;
+        });
+        cx.run_until_parked();
+    };
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let mut tabs: Vec<String> = askers.iter().filter_map(|(_, tab)| tab.clone()).collect();
+    tabs.extend([nucleus.clone(), "rake0001".into(), "nucleus".into()]);
+    let yard = Yard { home: home.clone(), here: text(&pair.folder), away: text(&away), far: text(&far), tabs };
+    let mut id = 1000000;
+    let mut waiting = 0;
+    for access in [super::Access::Control, super::Access::View] {
+        for sample in messages_of_others(&yard) {
+            println!("{access:?} {sample}");
+            settle(&mut pair, access, cx);
+            let mut message: Message = serde_json::from_value(sample).unwrap();
+            id += 1;
+            if let Message::Request { id: own, .. } = &mut message {
+                *own = id;
+                waiting += 1;
+            }
+            let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
+            let told = [
+                NetEvent::Message(conn, message),
+                NetEvent::Chunk(conn, id, vec![1]),
+                NetEvent::Message(conn, Message::Sent { id }),
+            ];
+            for event in told {
+                pair.uplink.update(cx, |uplink, cx| uplink.handle(event, cx));
+            }
+            pair.pump(cx);
+            while let Ok(heard) = pair.heard.try_recv() {
+                waiting -= usize::from(matches!(heard, Heard::Answered(_)));
+            }
+        }
+    }
+    wait("answer to every request", || {
+        pair.pump(cx);
+        while let Ok(heard) = pair.heard.try_recv() {
+            waiting -= usize::from(matches!(heard, Heard::Answered(_)));
+        }
+        (waiting == 0).then_some(())
+    });
+    settle(&mut pair, super::Access::Control, cx);
+    let conn = pair.uplink.update(cx, |uplink, _| {
+        uplink.device_mut(&pair.key).unwrap().member = false;
+        uplink.links[&pair.key].conn
+    });
+    for event in [NetEvent::Message(conn, Message::Unpair), NetEvent::Closed(conn)] {
+        pair.uplink.update(cx, |uplink, cx| uplink.handle(event, cx));
+        cx.run_until_parked();
     }
     assert!(pair.folder.join("beds.png").is_file());
 }
@@ -2253,4 +2634,68 @@ fn a_nucleus_starts_from_another_computer(cx: &mut TestAppContext) {
     let start = json!({ "kind": "nucleus", "workspace": "Personal", "action": { "do": "start", "profile": "Rake" } });
     assert_eq!(ask(&mut pair, start, cx), Response::Done);
     assert!(cx.update(|cx| store::store(cx).read(cx).workspace("started").is_some()));
+}
+
+#[gpui::test]
+fn an_answer_from_another_computer_reaches_whoever_asked(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let near = shed(cx, &pair);
+    let barn = third_computer(&pair, cx);
+    own_agent(&pair, "rake0002", cx);
+    let askers = asks(cx, &pair, &home, &barn);
+    pair.learns(|_| {}, cx);
+    pair.told(cx);
+    for (idea, _) in askers {
+        let event = json!({ "type": "answer", "question": "tool", "text": "Big" });
+        let action = json!({ "do": "idea_event", "idea": idea, "event": event });
+        let request = json!({ "kind": "nucleus", "workspace": "Personal", "action": action });
+        assert_eq!(ask(&mut pair, request, cx), Response::Done, "{idea}");
+        assert_eq!(pair.told(cx), [format!("[nucli] idea {idea}: the user answered question tool: Big")]);
+        cx.update(|cx| {
+            let ideas = &store::store(cx).read(cx).workspace(&home).unwrap().nucleus.ideas;
+            assert!(ideas.iter().find(|known| known.id == idea).unwrap().closed("tool").is_some(), "{idea}");
+        });
+    }
+    let line = |idea: &str| format!("[nucli] idea {idea}: answer to question tool: Big");
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        let inbox = |tab: &str| store.session(tab).unwrap().read(cx).inbox.clone();
+        assert_eq!((inbox("rake0002"), inbox(&near)), (vec![line("here")], vec![line("shown")]));
+        let [waiting] = &store.posts[..] else { panic!("{:?}", store.posts) };
+        let tell = protocol::Post::Tell { tab: "hoe00001".into(), line: line("far"), home: Some(home.clone()) };
+        assert_eq!((&waiting.computer, &waiting.post), (&wire::encode_key(&barn), &tell));
+    });
+}
+
+#[gpui::test]
+fn what_another_computer_sends_happens_in_the_order_it_came(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    own_agent(&pair, "rake0002", cx);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let mut project = store::Project::new(pair.folder.clone());
+            project.tabs.push("rake0002".into());
+            store.workspaces[0].projects.push(project);
+        })
+    });
+    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
+    let folder = pair.folder.to_string_lossy();
+    for request in [
+        json!({ "kind": "tab", "tab": "rake0002", "action": { "do": "rename", "title": "Rake" } }),
+        json!({ "kind": "act", "project": folder, "action": { "do": "rename_project", "name": "Beds" } }),
+        json!({ "kind": "nucleus", "workspace": "Personal", "action": { "do": "new", "text": "Buy seeds", "left": true } }),
+    ] {
+        let message = Message::Request { id: 1, request: serde_json::from_value(request).unwrap() };
+        pair.uplink.update(cx, |uplink, cx| uplink.handle(NetEvent::Message(conn, message), cx));
+    }
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        let state = &store.workspaces[0];
+        assert_eq!(store.session("rake0002").unwrap().read(cx).name.as_deref(), Some("Rake"));
+        assert_eq!(state.projects[0].name.as_deref(), Some("Beds"));
+        assert!(state.nucleus.notes.iter().any(|note| note.text == "Buy seeds"));
+    });
 }
