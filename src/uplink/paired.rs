@@ -151,6 +151,10 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                             send(protocol::chunk(id, &vec![*from as u8; *count as usize]));
                             Response::Done
                         }
+                        Request::Download { project, .. } if project == crate::kept::FOLDER => {
+                            send(protocol::chunk(id, b"picture"));
+                            Response::Done
+                        }
                         Request::Step { step: Step::Task { .. } } => Response::Answer {
                             value: json!({ "manifest": { "name": "beds" }, "root": "a".repeat(40), "project": "/work/beds" }),
                         },
@@ -1780,7 +1784,8 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
         }
         for words in [["list", "far"], ["show", "far"], ["report", "far"], ["remove", "far"]] {
             let args = ["idea", words[0], words[1], "Dug"];
-            requests.push(json!({ "kind": "idea", "tab": tab, "args": args }));
+            let file = json!({ "id": "0123456789abcdef0123456789abcdef", "name": "beds.png", "size": 1 });
+            requests.push(json!({ "kind": "idea", "tab": tab, "args": args, "files": [file] }));
         }
         requests.push(json!({ "kind": "attach", "tab": tab, "name": "a", "size": 1 }));
         requests.push(json!({ "kind": "resume", "conversation": tab }));
@@ -1869,7 +1874,7 @@ fn asks(cx: &mut TestAppContext, pair: &Pair, home: &str, barn: &Key) -> [(&'sta
                 nucleus.ideas.push(Idea { id: idea.to_string(), tab: tab.clone(), ..Default::default() });
                 let (id, text, summary) = word("tool", "Which rake?");
                 let options = vec!["Big".into(), "Small".into()];
-                let question = Event::Question { id, text, summary, options, about: None };
+                let question = Event::Question { id, text, summary, options, about: None, files: Vec::new() };
                 let (id, text, summary) = word("key", "The shed is locked.");
                 let blocker = Event::Blocker { id, text, summary };
                 let (id, text, summary) = word("dig", "Dig the beds.");
@@ -2622,6 +2627,62 @@ fn old_pairs_join_only_after_a_question_and_never_through_a_watcher(cx: &mut Tes
         assert_eq!(network.member(&shed).unwrap().role, Role::Controlled);
         assert_eq!(uplink.outside().count(), 1);
     });
+}
+
+#[gpui::test]
+fn the_files_of_a_question_come_along_from_the_computer_of_the_agent(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap();
+    let (tab, _) = pair.tells(cx);
+    let near = crate::kept::keep_all(vec![(Some(1), pair.folder.join("beds.png"))]).unwrap().remove(0);
+    let kept = crate::kept::place(&near);
+    std::fs::remove_file(&kept).unwrap();
+    let args = ["idea", "ask", "beds", "tool", "Which rake?", "Big", "Small"];
+    let file = serde_json::to_value(&near).unwrap();
+    let asked = json!({ "kind": "idea", "tab": tab, "args": args, "files": [file] });
+    assert!(matches!(ask(&mut pair, asked.clone(), cx), Response::Answer { .. }));
+    let files = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let state = store::store(cx).read(cx).workspace(&home).unwrap();
+            let idea = state.nucleus.ideas.iter().find(|idea| idea.id == "beds").unwrap();
+            idea.pending()[0].event.files().to_vec()
+        })
+    };
+    let from = Some(wire::encode_key(&pair.key));
+    assert_eq!(files(cx), [crate::kept::Attached { from, ..near.clone() }]);
+    wait("the file", || {
+        pair.pump(cx);
+        kept.is_file().then_some(())
+    });
+    assert_eq!(std::fs::read(&kept).unwrap(), b"picture");
+    assert!(pair.told(cx)[0].contains("(option 2)"));
+
+    let place = near.place();
+    std::fs::remove_file(&kept).unwrap();
+    pair.heard.try_iter().for_each(drop);
+    let load = json!({ "kind": "download", "project": "nucli-uplink", "path": place });
+    let request: Request = serde_json::from_value(load).unwrap();
+    pair.uplink.update(cx, |uplink, cx| uplink.host_request(pair.key, 1, request, cx));
+    let mut bytes = Vec::new();
+    let response = wait("the file on the way through", || {
+        pair.pump(cx);
+        match pair.heard.try_recv().ok()? {
+            Heard::Piece(data) => bytes.extend(data),
+            Heard::Answered(response) => return Some(response),
+            _ => {}
+        }
+        None
+    });
+    assert_eq!((response, bytes.as_slice()), (Response::Done, b"picture".as_slice()));
+    for request in [
+        json!({ "kind": "files", "project": "nucli-uplink", "folder": "" }),
+        json!({ "kind": "tree", "project": "nucli-uplink" }),
+        json!({ "kind": "download", "project": "nucli-uplink", "path": "../uplink.json" }),
+    ] {
+        assert!(refused(ask(&mut pair, request, cx)));
+    }
 }
 
 #[gpui::test]

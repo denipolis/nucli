@@ -29,6 +29,7 @@ fn resolve(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     let roots: Vec<_> = roots.iter().filter_map(|root| root.canonicalize().ok()).collect();
     let paths = if absolute { vec![path] } else { roots.iter().map(|root| root.join(&path)).collect() };
     let temporary = [
+        crate::kept::root(),
         std::env::temp_dir(),
         #[cfg(unix)]
         PathBuf::from("/tmp"),

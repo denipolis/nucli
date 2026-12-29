@@ -55,6 +55,8 @@ pub enum Event {
         options: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<crate::kept::Attached>,
     },
     Answer {
         question: String,
@@ -95,6 +97,13 @@ impl Event {
             | Self::Result { summary, .. }
             | Self::Question { summary, .. } => *summary = value,
             _ => {}
+        }
+    }
+
+    pub fn files(&self) -> &[crate::kept::Attached] {
+        match self {
+            Self::Question { files, .. } => files,
+            _ => &[],
         }
     }
 

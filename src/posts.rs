@@ -285,9 +285,10 @@ impl Uplink {
                 }
             }
             Post::Stop { tab, line } => crate::handover::stop(&tab, &line, cx),
-            Post::Idea { tab, args } => {
+            Post::Idea { tab, args, files } => {
                 let mirror = mirror_id(&key, &tab);
-                if let Err(reason) = crate::control::from_guest(&mirror, &args, cx)() {
+                let asked = crate::kept::joined(args.clone(), files, Some(&key));
+                if let Err(reason) = crate::control::from_guest(&mirror, &asked, cx)() {
                     let line = format!(
                         "[nucli] `nucli {}` waited and then failed: {}",
                         plain(&args.join(" ")),
@@ -311,6 +312,7 @@ impl Uplink {
             store.update(cx, |store, cx| store.tell_nucleus(&workspace, line, cx));
         }
         cx.defer(send);
+        cx.defer(crate::kept::gather);
     }
 }
 

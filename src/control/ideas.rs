@@ -44,10 +44,15 @@ pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, t
   nucli idea unblock <idea> <blocker>         clear a blocker
   nucli idea result <idea> <text> [--summary <summary>]             report a result
   nucli idea ask <idea> [--about <descendant>] <question> <text> [<option>...] [--summary <summary>]
+                 [--file <path>]... [--option-file <number> <path>]...
                                               ask on the idea that the decision concerns, with options
                                               in order and the recommendation first; use --about when
                                               asking from a parent about a descendant. The answer comes
                                               back as [nucli] idea <idea>: answer to ...
+                                              --file attaches a picture, a Markdown file or any other file
+                                              to the question, --option-file to one option (1 is the first):
+                                              the user sees the pictures on the question, side by side for
+                                              the options. Nucli keeps a copy, so the file may change or go
   nucli idea answer <idea> <question> <text>  answer a question once (the user and the Nucleus)
 
 The plan card lists each piece of work by status. A direct child with steps or an agent also gets its own
@@ -332,16 +337,21 @@ pub(super) fn reading(
 }
 
 fn question_event(args: &[&str]) -> Result<Event, String> {
-    let (about, args) = match args {
+    let (words, files) = crate::kept::parted(args);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (about, args) = match words.as_slice() {
         ["--about", target, rest @ ..] => (Some(id(target)?), rest),
-        _ => (None, args),
+        args => (None, args),
     };
     let [question, words, options @ ..] = args else {
         return Err("Run `nucli idea help` for the question syntax.".into());
     };
     let (options, summary) = summary_flag(options)?;
-    let options = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
-    Ok(Event::Question { summary, id: id(question)?, text: text(words)?, options, about })
+    let options: Vec<String> = options.iter().map(|option| text(option)).collect::<Result<_, _>>()?;
+    if let Some(missing) = files.iter().filter_map(|file| file.option).find(|option| *option >= options.len()) {
+        return Err(format!("The question has no option {}, so no file goes to it.", missing + 1));
+    }
+    Ok(Event::Question { summary, id: id(question)?, text: text(words)?, options, about, files })
 }
 
 fn manages(actor: &Actor) -> Result<(), String> {
@@ -575,7 +585,7 @@ pub(super) fn assigned_line(idea: &str, read: bool) -> String {
         false => format!("Report on it once, when the work is done: `nucli idea result {idea} '<full result>' --summary '<what changed for the user, at most 120 characters, no branches or commits>'`."),
     };
     format!(
-        "[nucli] idea {idea} is assigned to you. {result} A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
+        "[nucli] idea {idea} is assigned to you. {result} A decision for the user: `nucli idea ask {idea} <question> '<prompt>' '<recommended option>' '<other option>' --summary '<one sentence>'`. What the user has to see for it goes on the question: `--file <path>` adds a picture, Markdown or other file, `--option-file <number> <path>` a picture of one option. Blocked: `nucli idea block {idea} <blocker> '<text>' --summary '<one sentence>'`. These need no `nucli idea help`."
     )
 }
 
@@ -815,6 +825,7 @@ mod move_tests {
         assert_eq!(
             question_event(&["--about", "panel", "color", "Which color?", "Amber", "Blue"]),
             Ok(Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 id: "color".into(),
                 text: "Which color?".into(),
@@ -873,6 +884,7 @@ mod move_tests {
         };
         for event in [
             Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 about: None,
                 id: "ask".into(),
@@ -896,6 +908,7 @@ pub(super) const FORK_HELP: &str = "Work on this idea and its subplan.
   nucli idea text <idea> <text> [--summary <summary>]
   nucli idea step <idea> <step> <text> [--summary <summary>]
   nucli idea ask <idea> [--about <descendant>] <question> <text> <option>... [--summary <summary>]
+             [--file <path>]... [--option-file <number> <path>]...
   nucli idea propose <idea> <summary>
 Questions and proposals wait for the user's approval in the Board.";
 

@@ -729,8 +729,22 @@ fn notify(workspace: &str, idea: &str, tab: Option<&str>, entry: &Entry, cx: &mu
                 true => String::new(),
                 false => format!(" (options: {})", options.join(" | ")),
             };
+            let files: Vec<String> = entry
+                .event
+                .files()
+                .iter()
+                .map(|file| {
+                    let path = crate::kept::place(file);
+                    let option = file.option.map(|option| format!(" (option {})", option + 1)).unwrap_or_default();
+                    format!("{}{option}", crate::agents::quote(&path.to_string_lossy()))
+                })
+                .collect();
+            let files = match files.is_empty() {
+                true => String::new(),
+                false => format!(" The user sees its files: {}.", files.join(", ")),
+            };
             let line = format!(
-                "[nucli] idea {idea}: tab {} ({title}) asks{subject}: {text}{options}. Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.{}",
+                "[nucli] idea {idea}: tab {} ({title}) asks{subject}: {text}{options}.{files} Answer it with `nucli idea answer {idea} {id} <answer>` once the user decides or when it is routine.{}",
                 crate::control::short(tab),
                 hint()
             );
@@ -792,6 +806,7 @@ mod tests {
     fn lists_every_question_blocker_and_waiting_agent_once() {
         let (_, mut ideas) = board();
         let ask = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "q".into(),
@@ -856,6 +871,7 @@ mod tests {
         let (mut notes, mut ideas) = board();
         remove_note(&mut notes, &mut ideas, "work");
         let ask = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "q".into(),
@@ -963,6 +979,7 @@ mod tests {
     fn answers_a_question_once() {
         let mut ideas = ideas();
         let ask = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "q".into(),
@@ -1142,6 +1159,7 @@ mod tests {
     fn survives_a_restart() {
         let mut ideas = ideas();
         let ask = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "q".into(),

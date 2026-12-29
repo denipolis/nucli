@@ -12,7 +12,9 @@ use crate::session::{Activity, Kind};
 use crate::store;
 use crate::uplink::devices::Device;
 pub use crate::uplink::devices::slug;
-use crate::uplink::protocol::{Catalog, NETWORK_PROTOCOL, RemoteLauncher, RemoteTab, Request, Response};
+use crate::uplink::protocol::{
+    Catalog, NETWORK_PROTOCOL, QUESTION_FILES_PROTOCOL, RemoteLauncher, RemoteTab, Request, Response,
+};
 use crate::uplink::wire::Key;
 use crate::uplink::{self, Uplink, mirror_id, place, plain_id};
 use crate::{paths, settings};
@@ -127,7 +129,11 @@ pub fn from_guest(mirror: &str, args: &[String], cx: &mut App) -> Answer {
         return done(Err("No idea is assigned to this tab any more.".into()));
     }
     match args.first().map(String::as_str) {
-        Some("idea" | "review") => run(Some(mirror), &args[0], &args[1..], cx),
+        Some("idea" | "review") => {
+            let answer = run(Some(mirror), &args[0], &args[1..], cx);
+            cx.defer(crate::kept::gather);
+            answer
+        }
         _ => done(Err("Only ideas and reviews go to the computer that started this agent.".into())),
     }
 }
@@ -147,10 +153,19 @@ pub fn homeward(tab: &str, command: &str, args: &[String], cx: &mut App) -> Opti
         return Some(done(Err(KEPT.into())));
     }
     let uplink = uplink::uplink(cx)?;
-    let words: Vec<String> = std::iter::once(command.to_string()).chain(args.iter().cloned()).collect();
-    if uplink.read(cx).links.contains_key(&key) {
-        let request = Request::Idea { tab: tab.into(), args: words };
-        return Some(asked(uplink, key, request, cx));
+    let (args, files) = crate::kept::parted(args);
+    let words: Vec<String> = std::iter::once(command.to_string()).chain(args).collect();
+    if let Some(link) = uplink.read(cx).links.get(&key) {
+        let bare = !files.is_empty() && link.hello.protocol < QUESTION_FILES_PROTOCOL;
+        let request = Request::Idea { tab: tab.into(), args: words, files };
+        let device = uplink.read(cx).device_name(&key);
+        let answer = asked(uplink, key, request, cx);
+        return Some(match bare {
+            true => {
+                Box::new(move || Ok(format!("{} {device} runs an older Nucli and does not show the files.", answer()?)))
+            }
+            false => answer,
+        });
     }
     let device = uplink.read(cx).device_name(&key);
     let kept = matches!(
@@ -160,7 +175,7 @@ pub fn homeward(tab: &str, command: &str, args: &[String], cx: &mut App) -> Opti
     if !kept {
         return Some(done(Err(format!("{device}, where this idea lives, is offline. Go on with your work."))));
     }
-    let post = crate::uplink::protocol::Post::Idea { tab: tab.into(), args: words };
+    let post = crate::uplink::protocol::Post::Idea { tab: tab.into(), args: words, files };
     store::store(cx).update(cx, |store, cx| store.post(&home.computer, post, cx));
     Some(done(Ok(format!(
         "{device}, where this idea lives, is offline. Nucli keeps this and delivers it as soon as it is back: do not send it again."

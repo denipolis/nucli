@@ -1756,6 +1756,7 @@ pub fn resume_target(profile: &AgentProfile, cwd: &Path, conversation: Option<St
 pub fn init(cx: &mut App) -> Entity<Store> {
     let entity = cx.new(|_| Store::load());
     cx.set_global(StoreHandle(entity.clone()));
+    cx.set_global(crate::kept::Kept::default());
     entity
 }
 

@@ -60,6 +60,7 @@ struct Asked {
     question: String,
     title: String,
     options: Vec<String>,
+    files: Vec<crate::kept::Attached>,
 }
 
 fn answer(
@@ -69,8 +70,8 @@ fn answer(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) {
-    let (title, options) = (asked.title.clone(), asked.options.clone());
-    crate::answer::dialog(view, &title, &options, initial, window, cx, move |view, reply, cx| {
+    let (title, options, asked) = (asked.title.clone(), asked.options.clone(), asked);
+    crate::answer::dialog(view, &title, (&options, &asked.files), initial, window, cx, move |view, reply, cx| {
         let Some(root) = view.board.detail_idea() else { return };
         let workspace = &view.workspace;
         let sent = crate::store::store(cx)
@@ -82,7 +83,7 @@ fn answer(
 }
 
 fn question(view: &WorkspaceView, idea: &crate::ideas::Idea, entry: &Entry, cx: &Context<WorkspaceView>) -> AnyElement {
-    let Event::Question { id, options, about, .. } = &entry.event else { unreachable!() };
+    let Event::Question { id, options, about, files, .. } = &entry.event else { unreachable!() };
     let member = idea.id.as_str();
     let subject = about.as_deref().unwrap_or(member);
     let theme = ui::theme(cx);
@@ -97,13 +98,19 @@ fn question(view: &WorkspaceView, idea: &crate::ideas::Idea, entry: &Entry, cx: 
             question: id.clone(),
             title: format!("{subject} · {}", entry.event.summary()),
             options: options.clone(),
+            files: files.clone(),
         };
         let key = SharedString::from(format!("idea-chat-option-{member}-{id}-{at}"));
-        note_ui::option(key, glyph, label, None, &theme).on_click(cx.listener(move |view, _, window, cx| {
+        let row = note_ui::option(key, glyph, label, None, &theme).on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
             answer(view, asked.clone(), initial, window, cx);
-        }))
+        }));
+        row.into_any_element()
     });
+    let owner = crate::uplink::remote_actions::host(&view.workspace, cx);
+    let name = format!("idea-chat-{member}-{id}");
+    let rows = crate::kept::view::choices(&name, files, owner, rows.collect(), cx);
+    let shown = crate::kept::view::attached(&name, files, owner, cx);
     div()
         .flex()
         .flex_col()
@@ -128,6 +135,7 @@ fn question(view: &WorkspaceView, idea: &crate::ideas::Idea, entry: &Entry, cx: 
                 )))
                 .children(about.as_ref().map(|about| note_ui::chip("", about.clone(), theme.faint))),
         )
+        .children(shown)
         .children(rows)
         .into_any_element()
 }
@@ -255,7 +263,7 @@ fn hand_off(view: &mut WorkspaceView, idea: &str, window: &mut Window, cx: &mut 
         });
         return;
     };
-    crate::answer::dialog(view, &title, &[proposal.text], 0, window, cx, move |view, reply, cx| {
+    crate::answer::dialog(view, &title, (&[proposal.text], &[]), 0, window, cx, move |view, reply, cx| {
         deliver(view, &idea, &proposal.id, &reply.text, cx);
     });
 }

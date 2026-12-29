@@ -407,6 +407,7 @@ mod tests {
             ("label", "color", None),
         ] {
             let event = Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 id: id.into(),
                 text: format!("Choose {id}"),

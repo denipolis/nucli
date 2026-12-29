@@ -105,6 +105,19 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         _ => {}
     }
+    let files = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["idea", "ask", ..] => match crate::kept::asked(&args) {
+            Ok((rest, wanted)) => {
+                args = rest;
+                crate::kept::told(wanted)
+            }
+            Err(error) => {
+                eprintln!("nucli: {error}");
+                return 2;
+            }
+        },
+        _ => Vec::new(),
+    };
     let stdin_at =
         if args.first().is_some_and(|arg| arg == "idea") && args.len() >= 3 && args[args.len() - 2] == "--summary" {
             reads_stdin(&args[..args.len() - 2]).then(|| args.len() - 3)
@@ -134,6 +147,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
     }
     let hint = summary_hint(&args);
+    args.extend(files);
     match call(args) {
         Ok(reply) if reply.ok => {
             println!("{}", reply.text);

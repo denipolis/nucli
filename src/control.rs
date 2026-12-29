@@ -246,20 +246,44 @@ fn handle(request: Request, cx: &mut App) -> Answer {
     let mut args = request.args.into_iter();
     let command = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
+    if command != "idea" || args.first().is_none_or(|word| word != "ask") {
+        return dispatch(caller, &command, args, cx);
+    }
+    let (args, wanted) = match crate::kept::asked(&args) {
+        Ok(asked) => asked,
+        Err(reason) => return done(Err(reason)),
+    };
+    if wanted.is_empty() {
+        return dispatch(caller, &command, args, cx);
+    }
+    let caller = request.tab.clone();
+    later(
+        async move |cx| {
+            let files = cx.background_executor().spawn(async move { crate::kept::keep_all(wanted) }).await?;
+            let args = crate::kept::joined(args, files, None);
+            let answer = cx.update(|cx| dispatch(caller.as_deref(), &command, args, cx));
+            settled(answer).await
+        },
+        cx,
+    )
+}
+
+fn dispatch(caller: Option<&str>, command: &str, args: Vec<String>, cx: &mut App) -> Answer {
+    let store = store::store(cx);
     if let Some(tab) = caller
         && store.read(cx).session(tab).is_some_and(|session| session.read(cx).idea_fork)
     {
-        return done(match command.as_str() {
+        return done(match command {
             "help" => Ok(ideas::FORK_HELP.into()),
             "idea" => ideas::fork(tab, &args, cx),
             _ => Err("Idea chat can only use scoped idea commands.".into()),
         });
     }
-    if let Some(answer) = caller.and_then(|tab| homeward(tab, &command, &args, cx)) {
+    if let Some(answer) = caller.and_then(|tab| homeward(tab, command, &args, cx)) {
         return answer;
     }
-    seen(caller, &command, &args, cx);
-    computers::route(caller, &command, &args, cx).unwrap_or_else(|| run(caller, &command, &args, cx))
+    seen(caller, command, &args, cx);
+    computers::route(caller, command, &args, cx).unwrap_or_else(|| run(caller, command, &args, cx))
 }
 
 fn run(caller: Option<&str>, command: &str, args: &[String], cx: &mut App) -> Answer {

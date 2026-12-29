@@ -737,7 +737,10 @@ impl Session {
             cx.defer(move |cx| crate::uplink::files::attach(session, paths, cx));
             return;
         }
-        let text: Vec<String> = paths.iter().map(|path| crate::agents::quote(&path.to_string_lossy())).collect();
+        let text: Vec<String> = paths
+            .iter()
+            .map(|path| crate::agents::quote(&crate::kept::lasting(path.clone()).to_string_lossy()))
+            .collect();
         if !text.is_empty() {
             self.paste_text(&format!("{} ", text.join(" ")), cx);
         }

@@ -182,8 +182,7 @@ impl Uplink {
         size: u64,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<PathBuf, String>> {
-        let folder = std::env::temp_dir().join("nucli-uplink").join(uuid::Uuid::new_v4().to_string());
-        self.accept_at(key, id, folder.join(&name), name, size, cx)
+        self.accept_at(key, id, crate::kept::fresh(&name), name, size, cx)
     }
 
     pub(super) fn accept_at(

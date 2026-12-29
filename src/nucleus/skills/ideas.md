@@ -7,6 +7,7 @@
 - Steps and blockers: `nucli idea step <idea> <step> '<text>'`, `nucli idea done <idea> <step>`, `nucli idea block <idea> <blocker> '<text>'`, `nucli idea unblock <idea> <blocker>`.
 - The user reads the `--summary` of a text: what changed for them or what they do next, in plain words, without branch names, commits or file names. Evidence, commits and links go in the full Markdown text, with absolute file paths.
 - Answer a routine question of an agent with `nucli idea answer <idea> <question> <answer>`; ask the user about the rest. To ask on a parent about one of its descendants, add `--about <descendant>` after the parent's id.
+- The user sees files on a question: `nucli idea ask ... --file <path>` for the question, `--option-file <number> <path>` for one option.
 {{plan}}
 
 ## Statuses

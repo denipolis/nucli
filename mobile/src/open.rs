@@ -5,11 +5,12 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{AsyncApp, Context, Task, WeakEntity, Window};
+use nucli_core::kept::split as upload;
 use nucli_core::uplink::place;
 use nucli_core::uplink::protocol::{Catalog, ChatLink, PART_PROTOCOL, RemoteProject, Request, Response};
 use nucli_core::uplink::wire::Key;
 
-use crate::chat_view::{place as inside, upload};
+use crate::chat_view::place as inside;
 use crate::home::Home;
 use crate::link::Link;
 use crate::native::{self, Told};

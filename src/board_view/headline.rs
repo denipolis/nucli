@@ -158,6 +158,7 @@ mod tests {
                     time: 0,
                     by: Actor::Nucleus,
                     event: Event::Question {
+                        files: Vec::new(),
                         summary: String::new(),
                         id: "q".into(),
                         text: "Which db?".into(),

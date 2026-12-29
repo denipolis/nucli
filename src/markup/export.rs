@@ -210,7 +210,7 @@ pub fn run(job: Job) -> Result<Made, String> {
         return Ok(Made { path: job.path, note: None });
     }
     let renderer = nucli_core::fonts::svg_renderer();
-    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
+    let folder = crate::kept::root().join(uuid::Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let stem = job.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let made = match &job.source {

@@ -2,6 +2,7 @@ use alacritty_terminal::term::TermMode;
 use gpui::{AppContext, Context, Window};
 
 use crate::ideas::Event;
+use crate::kept::{Attached, view::chosen};
 use crate::palette::{Item, Palette};
 use crate::session::{Activity, Session};
 use crate::store::Workspace;
@@ -24,16 +25,18 @@ fn reply(typed: &str, choice: Option<(usize, &str)>) -> Option<Reply> {
 pub fn dialog(
     view: &mut WorkspaceView,
     title: &str,
-    options: &[String],
+    (options, files): (&[String], &[Attached]),
     initial: usize,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
     submit: impl Fn(&WorkspaceView, Reply, &mut Context<WorkspaceView>) + 'static,
 ) {
     let submit = std::rc::Rc::new(submit);
+    let owner = crate::uplink::remote_actions::host(&view.workspace, cx);
     let item = |choice: Option<(usize, String)>| {
         let label = choice.as_ref().map_or("Answer", |(_, label)| label).to_owned();
         let submit = submit.clone();
+        let pictures = chosen(files, choice.as_ref().map_or(usize::MAX, |(index, _)| *index));
         Item::new(label, move |view, _, cx| {
             let option = choice.as_ref().map(|(index, text)| (*index, text.as_str()));
             if let Some(reply) = reply(&view.prompt_text, option) {
@@ -41,6 +44,7 @@ pub fn dialog(
             }
         })
         .glyph(icons::REPLY, None)
+        .pictures(pictures.into_iter().map(|file| (file, owner)).collect())
     };
     let items = if options.is_empty() {
         vec![item(None)]
@@ -162,7 +166,7 @@ pub(crate) fn agent_then(
     let title = format!("{}{} · {}", session.display_title(), place.unwrap_or_default(), prompt.text);
     let (tab, id) = (tab.to_owned(), entity.entity_id());
     let options = prompt.options.clone();
-    dialog(view, &title, &options, initial, window, cx, move |view, reply, cx| {
+    dialog(view, &title, (&options, &[]), initial, window, cx, move |view, reply, cx| {
         if nucleus::watch_only(view, cx) {
             return;
         }
@@ -224,6 +228,7 @@ mod tests {
         let mut state = Workspace::new("Test");
         state.nucleus.ideas.push(Idea { id: "banner".into(), tab: Some("web".into()), ..Default::default() });
         let event = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "tone".into(),

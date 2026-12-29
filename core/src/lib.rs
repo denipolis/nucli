@@ -3,6 +3,7 @@ pub mod chips;
 pub mod fonts;
 pub mod icons;
 pub mod ideas;
+pub mod kept;
 pub mod links;
 pub mod logo;
 pub mod markdown;

@@ -18,7 +18,9 @@ fn absolute(path: &str) -> bool {
 }
 
 pub fn outside(path: &str) -> bool {
-    absolute(path) || path.starts_with("~/")
+    absolute(path)
+        || path.starts_with("~/")
+        || crate::kept::split(path).is_some_and(|(root, _)| root == crate::kept::FOLDER)
 }
 
 pub fn place(roots: impl IntoIterator<Item = impl AsRef<str>>, path: &str) -> Option<(String, String)> {
@@ -45,6 +47,9 @@ pub fn source(key: &Key, path: &str, cx: &App) -> Result<(String, String), Strin
 fn reached(catalog: &Catalog, protocol: u32, path: &str) -> Result<(String, String), String> {
     if let Some(place) = place(catalog.projects.iter().map(|project| &project.path), path) {
         return Ok(place);
+    }
+    if let Some(kept) = crate::kept::split(path) {
+        return Ok(kept);
     }
     if !catalog.control {
         return Err(OUTSIDE.into());
@@ -180,15 +185,9 @@ pub fn deliver(session: Entity<Session>, files: Vec<PathBuf>, cx: &mut App) -> T
 }
 
 pub fn attach_image(session: Entity<Session>, image: Image, cx: &mut App) {
-    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
-    let file = folder.join(format!("image.{}", image.format.extension()));
+    let name = format!("image.{}", image.format.extension());
     cx.spawn(async move |cx| {
-        let written = cx
-            .background_executor()
-            .spawn(async move {
-                std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, &image.bytes)).map(|_| file)
-            })
-            .await;
+        let written = cx.background_executor().spawn(async move { crate::kept::write(&name, &image.bytes) }).await;
         if let Ok(file) = written {
             cx.update(|cx| attach(session, vec![file], cx));
         }

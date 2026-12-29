@@ -79,7 +79,7 @@ impl Reply {
         }
         if self.task {
             let reply = self.clone();
-            crate::answer::dialog(view, &self.title(), &[], 0, window, cx, move |view, answer, cx| {
+            crate::answer::dialog(view, &self.title(), (&[], &[]), 0, window, cx, move |view, answer, cx| {
                 reply.send(view, &answer.text, cx);
             });
             return;

@@ -93,8 +93,9 @@ fn holds(owner: &Key, request: &Request, control: bool, cx: &App) -> bool {
         .filter(|state| !state.closed)
         .flat_map(|state| &state.projects)
         .filter(|project| project.away() == Some(*owner) && super::project_shared(&project.path, cx));
-    match raw.is_empty() {
-        true => control && shown.next().is_some(),
+    let kept = Path::new(&raw).file_name().is_some_and(|name| name == crate::kept::FOLDER);
+    match raw.is_empty() || kept {
+        true => (control || kept) && shown.next().is_some(),
         false => shown.any(|project| place::raw(&project.path) == raw),
     }
 }

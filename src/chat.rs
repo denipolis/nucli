@@ -1160,7 +1160,7 @@ impl Session {
 
     pub fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let (images, files): (Vec<PathBuf>, Vec<PathBuf>) =
-            paths.into_iter().partition(|path| crate::editor::is_image(path));
+            paths.into_iter().map(crate::kept::lasting).partition(|path| crate::editor::is_image(path));
         for path in files {
             if !self.chat.attachments.contains(&path) {
                 self.chat.attachments.push(path);
@@ -1267,18 +1267,10 @@ impl Session {
             match entry {
                 gpui::ClipboardEntry::ExternalPaths(paths) => self.attach(paths.paths().to_vec(), cx),
                 gpui::ClipboardEntry::Image(image) => {
-                    let folder = std::env::temp_dir().join("nucli-paste").join(uuid::Uuid::new_v4().to_string());
-                    let file = folder.join(format!("image.{}", image.format.extension()));
-                    let bytes = image.bytes.clone();
+                    let (name, bytes) = (format!("image.{}", image.format.extension()), image.bytes.clone());
                     cx.spawn(async move |session, cx| {
-                        let written = cx
-                            .background_executor()
-                            .spawn(async move {
-                                std::fs::create_dir_all(&folder)
-                                    .and_then(|_| std::fs::write(&file, bytes))
-                                    .map(|_| file)
-                            })
-                            .await;
+                        let written =
+                            cx.background_executor().spawn(async move { crate::kept::write(&name, &bytes) }).await;
                         if let Ok(file) = written {
                             let _ = session.update(cx, |session, cx| session.attach(vec![file], cx));
                         }
@@ -1796,7 +1788,10 @@ impl Session {
                 return;
             };
             let cwd = remote.cwd.map_or_else(|| root.clone(), PathBuf::from);
-            let kind = |path: &std::path::Path| links::listed(&root, &files, path);
+            let kind = |path: &std::path::Path| {
+                let kept = || crate::kept::split(&path.to_string_lossy()).map(|_| links::Kind::File);
+                links::listed(&root, &files, path).or_else(kept)
+            };
             let found = crate::chat_text::known(&texts, &named, &[(cwd, root.clone())], &kind);
             self.know(found, cx);
             return;

@@ -8,6 +8,7 @@ use gpui::{
     Styled, StyledImage, div, img, px,
 };
 use nucli_core::icons;
+use nucli_core::kept::split as upload;
 use nucli_core::quoted::{end, unquote};
 use nucli_core::react;
 use nucli_core::spinner;
@@ -16,7 +17,7 @@ use nucli_core::uplink::protocol::Response;
 use nucli_core::uplink::wire::Key;
 use serde::{Deserialize, Serialize};
 
-use crate::chat_view::{joined, upload};
+use crate::chat_view::joined;
 use crate::home::Home;
 use crate::ui;
 

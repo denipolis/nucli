@@ -278,6 +278,24 @@ fn answer_any_file(request: Request) -> Response {
     }
 }
 
+fn kept_root(project: &str) -> Option<PathBuf> {
+    let project = Path::new(project);
+    if !project.file_name().is_some_and(|name| name == crate::kept::FOLDER) {
+        return None;
+    }
+    let kept = crate::kept::root();
+    let received = std::env::temp_dir().join(crate::kept::FOLDER);
+    Some(if project.is_relative() || project == kept { kept } else { received })
+}
+
+fn reads_kept(request: &Request) -> bool {
+    match request {
+        Request::Download { .. } | Request::File { .. } => true,
+        Request::Query { query, .. } => query["query"] == "load",
+        _ => false,
+    }
+}
+
 fn shares_something(cx: &App) -> bool {
     !shared_projects(cx).is_empty() || store::store(cx).read(cx).sessions.keys().any(|tab| super::shared(tab, cx))
 }
@@ -368,7 +386,8 @@ impl Uplink {
                 reply(&outbox, self.hear_post(key, id, post, cx));
                 return;
             }
-            Request::Idea { tab, args } => {
+            Request::Idea { tab, args, files } => {
+                let args = crate::kept::joined(args, files, Some(&key));
                 self.answer_later(
                     outbox,
                     id,
@@ -400,16 +419,18 @@ impl Uplink {
             }
         };
         let (shared, withheld) = (shared_projects(cx), sharing::withheld_projects(cx));
-        let upload_root = std::env::temp_dir().join("nucli-uplink");
+        let reads_kept = reads_kept(&request);
         let root_of = |project: &str| {
             if super::place::is_away(Path::new(project)) {
                 let path = PathBuf::from(project);
                 let held = store::store(cx).read(cx).workspace_of_project(&path).is_some();
                 return (held && super::project_shared(&path, cx)).then_some(path);
             }
-            shared.iter().find(|(root, _)| project_key(root) == project).map(|(root, _)| root.clone()).or_else(|| {
-                (Path::new(project).file_name().is_some_and(|name| name == "nucli-uplink")).then(|| upload_root.clone())
-            })
+            shared
+                .iter()
+                .find(|(root, _)| project_key(root) == project)
+                .map(|(root, _)| root.clone())
+                .or_else(|| kept_root(project).filter(|_| reads_kept))
         };
         if project_of(&request) == Some("") {
             if !control || !shares_something(cx) {
@@ -439,7 +460,19 @@ impl Uplink {
                 return;
             }
             if let Request::Download { path, part, .. } = request {
-                super::transfers::serve(outbox, id, move || resolved(&root, &path), part, cx);
+                let coming = (root == crate::kept::root()).then(|| crate::kept::elsewhere(&path, cx)).flatten();
+                let Some(file) = coming else {
+                    super::transfers::serve(outbox, id, move || resolved(&root, &path), part, cx);
+                    return;
+                };
+                cx.spawn(async move |_, cx| {
+                    let brought = crate::kept::bring(file, None, cx).await;
+                    cx.update(|cx| match brought {
+                        Ok(path) => super::transfers::serve(outbox, id, move || Some(path), part, cx),
+                        Err(reason) => reply(&outbox, failed(reason)),
+                    });
+                })
+                .detach();
                 return;
             }
             if let Request::Upload { .. } = request {

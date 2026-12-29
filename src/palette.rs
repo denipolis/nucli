@@ -14,6 +14,8 @@ use crate::ui;
 use crate::uplink::mark::Elsewhere;
 use crate::window::WorkspaceView;
 
+const PICTURE: (f32, f32) = (600.0, 260.0);
+
 pub type Run = Rc<dyn Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>)>;
 
 #[derive(Clone)]
@@ -39,6 +41,7 @@ pub struct Item {
     pub star: Option<bool>,
     pub stays: bool,
     pub off: Option<SharedString>,
+    pub pictures: Vec<crate::kept::view::Shown>,
 }
 
 impl Item {
@@ -68,7 +71,13 @@ impl Item {
             star: None,
             stays: false,
             off: None,
+            pictures: Vec::new(),
         }
+    }
+
+    pub fn pictures(mut self, pictures: Vec<crate::kept::view::Shown>) -> Item {
+        self.pictures = pictures;
+        self
     }
 
     pub fn subtitle(mut self, text: impl Into<SharedString>) -> Item {
@@ -1040,6 +1049,23 @@ impl Render for Palette {
                     .when(count > 0, |row| row.border_b_1().border_color(theme.border))
                     .child(div().w(px(16.0)).flex_none().text_color(theme.muted).child(icons::EDIT))
                     .child(div().flex_1().min_w_0().child(self.input.clone())),
+            );
+        }
+        if let Some(Row::Item { index, .. }) = self.rows.get(selected)
+            && let pictures = &self.items[*index].pictures
+            && !pictures.is_empty()
+        {
+            let shown = pictures.iter().map(|(file, owner)| crate::kept::view::picture(file, *owner, PICTURE, cx));
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .p(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .children(shown),
             );
         }
         if count > 0 {

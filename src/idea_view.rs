@@ -280,8 +280,10 @@ pub(crate) fn question(
     entry: &Entry,
     cx: &Context<WorkspaceView>,
 ) -> AnyElement {
-    let Event::Question { id, text, options, .. } = &entry.event else { unreachable!() };
+    let Event::Question { id, text, options, files, .. } = &entry.event else { unreachable!() };
     let theme = ui::theme(cx);
+    let owner = crate::uplink::remote_actions::host(&state.id, cx);
+    let shown = format!("idea-question-{}:{id}", member.id);
     let need = crate::ideas::Need::Question { owner: member, entry };
     let (subject_idea, subject) = need.subject();
     let reply = Reply::new(state, subject_idea, subject, cx);
@@ -296,11 +298,16 @@ pub(crate) fn question(
         &theme,
     )
     .children(reply.as_ref().and_then(|reply| reply.sent(state, cx)))
+    .children(crate::kept::view::attached(&shown, files, owner, cx))
     .nucleus_menu(menu(0));
     if state.host.is_some() && !crate::uplink::remote_actions::control(&state.id, cx) {
-        return block.into_any_element();
+        let rows = options.iter().filter(|_| files.iter().any(|file| file.option.is_some())).map(|option| {
+            let row = note_ui::line(&theme).child(note_ui::mark("○", theme.muted));
+            row.child(div().flex_1().min_w_0().text_color(theme.text).child(option.clone())).into_any_element()
+        });
+        return block.children(crate::kept::view::choices(&shown, files, owner, rows.collect(), cx)).into_any_element();
     }
-    let mut block = block;
+    let mut rows = Vec::new();
     for (index, option) in options.iter().enumerate() {
         let (idea, question) = (member.id.clone(), id.clone());
         let key = SharedString::from(format!("idea-option-{idea}:{question}:{index}"));
@@ -310,8 +317,9 @@ pub(crate) fn question(
                 cx.stop_propagation();
                 answer_dialog(view, &idea, &question, index, window, cx);
             }));
-        block = block.child(row);
+        rows.push(row.into_any_element());
     }
+    let block = block.children(crate::kept::view::choices(&shown, files, owner, rows, cx));
     let (idea, question) = (member.id.clone(), id.clone());
     let key = SharedString::from(format!("idea-other-{idea}:{question}"));
     let custom = options.len();
@@ -1446,6 +1454,7 @@ struct Asked {
     tab: String,
     text: String,
     options: Vec<String>,
+    files: Vec<crate::kept::Attached>,
 }
 
 fn asked(state: &Workspace) -> Vec<Asked> {
@@ -1455,12 +1464,13 @@ fn asked(state: &Workspace) -> Vec<Asked> {
         .iter()
         .flat_map(|idea| {
             idea.pending().into_iter().filter_map(|entry| match &entry.event {
-                Event::Question { id, options, .. } => Some(Asked {
+                Event::Question { id, options, files, .. } => Some(Asked {
                     idea: idea.id.clone(),
                     question: id.clone(),
                     tab: idea.tab.clone().unwrap_or_default(),
                     text: entry.event.summary(),
                     options: options.clone(),
+                    files: files.clone(),
                 }),
                 _ => None,
             })
@@ -1514,7 +1524,8 @@ pub(crate) fn answer_then(
     };
     let title = format!("{} · {}", asked.idea, asked.text);
     let options = if initial < asked.options.len() { asked.options.clone() } else { Vec::new() };
-    crate::answer::dialog(view, &title, &options, initial, window, cx, move |view, reply, cx| {
+    let files = asked.files.clone();
+    crate::answer::dialog(view, &title, (&options, &files), initial, window, cx, move |view, reply, cx| {
         if answer(view, &asked.idea, &asked.question, reply.text, cx) {
             then(view, cx);
         }
@@ -1695,6 +1706,7 @@ mod tests {
         assert!(record(&mut ideas, "feature", lead.clone(), step).is_ok());
         assert!(assign(&mut ideas, idea("docs", "helper", Some("feature")), lead.clone()).is_ok());
         let ask = Event::Question {
+            files: Vec::new(),
             summary: String::new(),
             about: None,
             id: "tone".into(),

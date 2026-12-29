@@ -561,6 +561,28 @@ impl Home {
                 .active(|style| style.bg(theme.hover))
         };
         let number = |text: String| div().flex_none().w(px(16.0)).text_color(theme.muted).child(text);
+        let files = entry.event.files();
+        let shown = |option: Option<usize>, cx: &mut Context<Self>| {
+            let own = files.iter().enumerate().filter(|(_, file)| file.option == option);
+            let own: Vec<_> = own
+                .map(|(at, file)| {
+                    let id = format!("file:{}:{}:{at}", idea.id, entry.at);
+                    self.question_file(card.key, id, file, theme, cx)
+                })
+                .collect();
+            let row = div().flex().flex_wrap().gap(px(8.0)).px(px(12.0)).pb(px(10.0));
+            (!own.is_empty()).then(|| row.children(own))
+        };
+        body = body.children(shown(None, cx));
+        if !card.control
+            && let Event::Question { options, .. } = &entry.event
+            && files.iter().any(|file| file.option.is_some())
+        {
+            for (at, text) in options.iter().enumerate() {
+                let label = div().border_t_1().border_color(theme.border).px(px(12.0)).py(px(8.0)).child(text.clone());
+                body = body.child(label).children(shown(Some(at), cx));
+            }
+        }
         if card.control {
             match &entry.event {
                 Event::Question { id, options, .. } => {
@@ -572,6 +594,7 @@ impl Home {
                                 .child(div().flex_1().min_w_0().child(text.clone()))
                                 .on_click(self.sender(card, idea, event, cx)),
                         );
+                        body = body.children(shown(Some(at), cx));
                     }
                     let (key, workspace, idea_id, question) =
                         (card.key, card.workspace.to_string(), idea.id.clone(), id.clone());
@@ -657,7 +680,14 @@ mod tests {
     }
 
     fn question(id: &str) -> Event {
-        Event::Question { id: id.into(), text: "Where?".into(), summary: String::new(), options: vec![], about: None }
+        Event::Question {
+            id: id.into(),
+            text: "Where?".into(),
+            summary: String::new(),
+            options: vec![],
+            about: None,
+            files: vec![],
+        }
     }
 
     #[test]

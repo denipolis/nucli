@@ -49,6 +49,7 @@ mod image_view;
 #[cfg(target_os = "macos")]
 mod import;
 mod instance;
+mod kept;
 mod limit;
 mod markup;
 #[cfg(test)]
@@ -286,6 +287,7 @@ pub fn launch(cx: &mut App) {
         store.start_watching(cx);
     });
     uplink::init(cx);
+    kept::sweep(cx);
     crate::awake::restore(cx);
     cx.on_app_quit(|cx| {
         let windows: Vec<_> = store::store(cx).read(cx).windows.values().copied().collect();

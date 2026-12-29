@@ -100,6 +100,7 @@ impl Work {
 }
 
 struct Attention {
+    files: Vec<crate::kept::Attached>,
     owner: String,
     text: String,
     agent: Option<String>,
@@ -233,6 +234,10 @@ fn card(
     let attention = needs.first().map(|need| Attention {
         owner: need.owner().id.clone(),
         text: need.text(),
+        files: match need {
+            crate::ideas::Need::Question { entry, .. } => entry.event.files().to_vec(),
+            _ => Vec::new(),
+        },
         agent: match need {
             crate::ideas::Need::Agent { tab, .. } => Some((*tab).to_owned()),
             _ => None,
@@ -611,9 +616,16 @@ fn tile(
                 .and_then(|tab| view.store(cx).session(tab))
                 .and_then(|session| crate::answer::question(state, session.read(cx)))
                 .map(|question| question.text);
-            line()
+            let owner = crate::uplink::remote_actions::host(&state.id, cx);
+            let row = line()
                 .child(notice(asked.unwrap_or_else(|| text.to_owned())).flex_1().min_w_0())
-                .when(more > 0, |row| row.child(div().flex_none().text_color(theme.faint).child(format!("+{more}"))))
+                .when(more > 0, |row| row.child(div().flex_none().text_color(theme.faint).child(format!("+{more}"))));
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(note_ui::ROW_GAP))
+                .child(row)
+                .children(crate::kept::view::strip(card.attention.as_ref().map_or(&[], |item| &item.files), owner, cx))
                 .into_any_element()
         }
         CardRow::Latest(text) => div().truncate().text_color(theme.muted).child(text.to_owned()).into_any_element(),
@@ -1158,6 +1170,7 @@ mod tests {
         assert_eq!(card.rows().collect::<Vec<_>>(), [title(), project(), CardRow::Agent("writer")]);
 
         card.attention = Some(Attention {
+            files: Vec::new(),
             owner: card.idea.clone(),
             text: "Which tone?".into(),
             agent: None,
@@ -1339,6 +1352,7 @@ mod tests {
         add(
             &mut state,
             Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 about: None,
                 id: "tone".into(),
@@ -1405,6 +1419,7 @@ mod tests {
         add(
             &mut state,
             Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 about: None,
                 id: "confirm".into(),
@@ -1504,6 +1519,7 @@ mod tests {
             "docs",
             Actor::Tab("writer".into()),
             Event::Question {
+                files: Vec::new(),
                 summary: String::new(),
                 about: None,
                 id: "tone".into(),
