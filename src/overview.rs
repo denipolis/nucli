@@ -299,7 +299,14 @@ fn remote_conversations(
 ) -> gpui::Div {
     let theme = ui::theme(cx);
     let Some((key, project)) = crate::uplink::remote_actions::owner(&view.workspace, path, cx) else { return content };
-    let Some(list) = crate::uplink::remote_actions::conversations(view, key, cx) else {
+    let list = crate::uplink::remote_actions::conversations(view, key, cx);
+    if let Some(reason) = crate::uplink::computers::absent(&view.workspace, path, cx) {
+        content = content.child(div().px(px(8.0)).text_color(theme.muted).child(reason));
+        if list.is_none() {
+            return content;
+        }
+    }
+    let Some(list) = list else {
         return content.child(div().px(px(8.0)).child(ui::loading("conversations-loading", "Loading", &theme)));
     };
     let list: Vec<_> = list.into_iter().filter(|item| item.project == project).take(12).collect();

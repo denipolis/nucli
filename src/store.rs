@@ -67,6 +67,7 @@ pub struct Project {
     pub uplink: Option<bool>,
     pub notifications: Option<bool>,
     pub offline: bool,
+    pub shut: bool,
     pub closed: bool,
     pub computer: Option<String>,
 }

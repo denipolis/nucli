@@ -606,6 +606,10 @@ impl Render for CommitsPanel {
             window.request_animation_frame();
         }
         let theme = ui::theme(cx);
+        let absent = crate::uplink::computers::absent(&self.workspace, &self.root, cx);
+        if let Some(reason) = absent.filter(|_| !self.loaded) {
+            return div().p(px(10.0)).text_color(theme.muted).child(reason).into_any_element();
+        }
         if !self.loaded {
             return div().p(px(10.0)).child(ui::loading("commits-loading", "Loading", &theme)).into_any_element();
         }

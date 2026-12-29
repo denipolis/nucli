@@ -1698,6 +1698,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     computer: computer_of(project, devices),
                     offline: project.offline,
+                    shut: project.shut,
                     closed: project.closed,
                 });
             }

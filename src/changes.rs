@@ -481,6 +481,10 @@ fn action_button(id: String, glyph: &'static str, color: gpui::Hsla) -> gpui::St
 impl Render for ChangesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = ui::theme(cx);
+        let absent = crate::uplink::computers::absent(&self.workspace, &self.root, cx);
+        if let Some(reason) = absent.filter(|_| !self.loaded) {
+            return div().p(px(10.0)).text_color(theme.muted).child(reason).into_any_element();
+        }
         let Some(status) = self.status.clone() else {
             let body = div().p(px(10.0)).text_color(theme.faint);
             return match self.loaded {

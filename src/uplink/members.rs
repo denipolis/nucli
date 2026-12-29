@@ -37,12 +37,20 @@ impl Uplink {
     }
 
     pub fn computers(&self) -> Vec<&Device> {
+        self.by_openness(true)
+    }
+
+    pub fn closed_computers(&self) -> Vec<&Device> {
+        self.by_openness(false)
+    }
+
+    fn by_openness(&self, open: bool) -> Vec<&Device> {
         let mut computers: Vec<&Device> = self
             .roster
             .devices
             .iter()
             .filter(|device| !device.blocked && !network::phone(&device.os))
-            .filter(|device| self.role_of(device).is_none_or(Role::open))
+            .filter(|device| self.role_of(device).is_none_or(Role::open) == open)
             .collect();
         computers.sort_by_key(|device| device.name.to_lowercase());
         computers

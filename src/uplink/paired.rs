@@ -2810,3 +2810,28 @@ fn unsent_words_for_an_agent_of_another_computer_survive_a_restart(cx: &mut Test
     session.update(cx, |session, cx| session.composer(cx).update(cx, |composer, cx| composer.clear(cx)));
     assert!(saved(cx).is_empty());
 }
+
+#[gpui::test]
+fn a_computer_that_closed_itself_says_so_in_place_of_its_project(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let absent = |cx: &mut TestAppContext| cx.update(|cx| super::computers::absent(&home, &beds, cx));
+    assert_eq!(absent(cx), None);
+    let mut before = Catalog::default();
+    pair.learns(|known| before = std::mem::take(known), cx);
+    assert!(absent(cx).unwrap().starts_with("Shed is not open to other computers"));
+    let refused = pair.run("projects shed", cx).unwrap().unwrap_err();
+    assert!(refused.contains("not open to other computers"), "{refused}");
+    let project =
+        |cx: &mut TestAppContext| offered(&pair, cx).projects.into_iter().find(|project| project.name == "beds");
+    assert!(project(cx).unwrap().shut);
+    pair.learns(|known| *known = before, cx);
+    assert!(absent(cx).is_none() && !project(cx).unwrap().shut);
+    let conn = pair.uplink.update(cx, |uplink, _| uplink.links[&pair.key].conn);
+    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
+    assert_eq!(absent(cx).as_deref(), Some("Shed is offline"));
+}

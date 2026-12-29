@@ -342,6 +342,11 @@ impl Render for FilesPanel {
             window.request_animation_frame();
         }
         let count = self.rows.len();
+        let absent = crate::uplink::computers::absent(&self.workspace, &self.root, cx);
+        if let Some(reason) = absent.filter(|_| count == 0) {
+            let theme = ui::theme(cx);
+            return div().p(px(10.0)).text_color(theme.muted).child(reason).into_any_element();
+        }
         let line = px(settings::here(cx).ui_line(1.7));
         uniform_list(
             "files-list",
@@ -465,6 +470,7 @@ impl Render for FilesPanel {
                 });
             }),
         )
+        .into_any_element()
     }
 }
 

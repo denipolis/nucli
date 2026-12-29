@@ -84,11 +84,35 @@ pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option
         Some(_) => project.computer.clone()?,
         None => super::uplink(cx)?.read(cx).device_name(&project.away()?),
     };
-    Some(match (project.offline, project.closed) {
-        (true, _) => format!("{name}, offline"),
-        (_, true) => format!("{name}, closed"),
+    Some(match (project.offline, project.shut, project.closed) {
+        (true, ..) => format!("{name}, offline"),
+        (_, true, _) => format!("{name}, not open"),
+        (.., true) => format!("{name}, closed"),
         _ => name,
     })
+}
+
+pub fn shut(name: &str) -> String {
+    format!("{name} is not open to other computers. Only it can change that, in its Settings › Uplink.")
+}
+
+pub fn absent(workspace: &str, path: &std::path::Path, cx: &App) -> Option<String> {
+    let state = store::store(cx).read(cx).workspace(workspace)?;
+    let project = state.project(path);
+    if let Some(name) = project.and_then(|project| project.computer.clone()) {
+        let project = project?;
+        return match project.offline {
+            true => Some(format!("{name} is offline")),
+            false => project.shut.then(|| shut(&name)),
+        };
+    }
+    let (key, _) = remote_actions::owner(workspace, path, cx)?;
+    let uplink = super::uplink(cx)?.read(cx);
+    let name = uplink.device_name(&key);
+    match uplink.links.get(&key) {
+        None => Some(format!("{name} is offline")),
+        Some(link) => link.catalog.as_ref().is_some_and(|catalog| catalog.shut()).then(|| shut(&name)),
+    }
 }
 
 pub fn runs_on(state: &store::Workspace, session: &crate::session::Session) -> Option<String> {

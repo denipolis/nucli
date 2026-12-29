@@ -210,7 +210,13 @@ fn computer(name: &str, cx: &App) -> Result<Option<Computer>, String> {
 }
 
 pub fn named(name: &str, cx: &App) -> Result<Computer, String> {
-    computer(name, cx)?.ok_or_else(|| format!("No computer {name} in the network. Run `nucli computers`."))
+    computer(name, cx)?.ok_or_else(|| {
+        let closed = uplink::uplink(cx).map(|uplink| uplink.read(cx).closed_computers()).unwrap_or_default();
+        match closed.iter().find(|device| slug(&device.name) == slug(name)) {
+            Some(device) => uplink::computers::shut(&device.name),
+            None => format!("No computer {name} in the network. Run `nucli computers`."),
+        }
+    })
 }
 
 fn clock(at: u64) -> String {
@@ -244,6 +250,9 @@ pub fn link(caller: Option<&str>, key: Key, reads: bool, cx: &mut App) -> Result
         return Err(format!("{name} runs an older Nucli that cannot do this. It needs Nucli 2.42 or newer."));
     }
     let catalog = link.catalog.as_ref().ok_or(format!("{name} is still connecting."))?;
+    if catalog.shut() {
+        return Err(uplink::computers::shut(&name));
+    }
     if !catalog.control && !reads {
         return Err(format!("{name} lets this computer only watch, so only reading works there."));
     }
@@ -453,8 +462,8 @@ fn overview(cx: &App) -> Vec<String> {
             continue;
         };
         let mut parts = vec![name, device.os.clone(), "online".into()];
-        if **catalog == Catalog::default() {
-            parts.push("not open to this computer".into());
+        if catalog.shut() {
+            parts.push("not open to other computers".into());
         } else if !catalog.control {
             parts.push("only reading works there".into());
         }
@@ -474,6 +483,11 @@ fn overview(cx: &App) -> Vec<String> {
             parts.push(format!("projects {}", projects.join(", ")));
         }
         lines.push(parts.join(" · "));
+    }
+    for device in uplink.closed_computers() {
+        let online = device.public().is_some_and(|key| uplink.links.contains_key(&key));
+        let state = if online { "online".into() } else { clock(device.seen) };
+        lines.push(format!("{} · {} · {state} · not open to other computers", slug(&device.name), device.os));
     }
     lines
 }

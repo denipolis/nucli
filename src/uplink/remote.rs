@@ -92,7 +92,7 @@ fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
             };
             project.name = Some(item.name.clone());
             project.color = item.color;
-            (project.offline, project.closed) = (item.offline, item.closed);
+            (project.offline, project.shut, project.closed) = (item.offline, item.shut, item.closed);
             project.computer = item.computer.clone();
             arrange(&mut project, catalog, key, Some(&name), &item.path);
             remote.projects.push(project);
@@ -116,7 +116,8 @@ fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) -> Vec<Projec
             .collect();
         for project in state.projects.iter_mut().filter(|project| theirs(project)) {
             let raw = place::raw(&project.path);
-            (project.offline, project.closed) = (false, catalog.shelf_of(&raw).is_some());
+            (project.offline, project.shut) = (false, catalog.shut());
+            project.closed = catalog.shelf_of(&raw).is_some();
             arrange(project, catalog, key, None, &raw);
         }
     });

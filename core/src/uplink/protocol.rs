@@ -344,6 +344,8 @@ pub struct RemoteProject {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shut: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
 }
 
@@ -521,6 +523,10 @@ fn restore<T: Listed>(list: &mut [T], known: &[T]) {
 }
 
 impl Catalog {
+    pub fn shut(&self) -> bool {
+        *self == Catalog::default()
+    }
+
     pub fn offers(&self, project: &str) -> bool {
         self.projects.iter().any(|known| known.path == project && known.computer.is_none() && !known.name.is_empty())
     }
