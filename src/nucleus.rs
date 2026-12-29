@@ -1191,6 +1191,11 @@ pub fn close_tab(view: &mut WorkspaceView, tab: &Tab, window: &mut Window, cx: &
     }
 }
 
+pub fn shift_tab(view: &WorkspaceView, tab: &Tab, to: usize, cx: &mut Context<WorkspaceView>) {
+    update(view, cx, |nucleus| nucleus.tabs.shift(tab, to));
+    cx.notify();
+}
+
 pub fn dismiss_tab(view: &mut WorkspaceView, tab: &Tab, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     update(view, cx, |nucleus| nucleus.tabs.close(tab));
     seen(view, cx);

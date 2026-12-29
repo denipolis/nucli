@@ -1,8 +1,9 @@
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -10,6 +11,7 @@ use crate::menu::{self, Item};
 use crate::motion;
 use crate::nucleus_menu::{self, NucleusMenu};
 use crate::persist::View;
+use crate::sidebar::DragPreview;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus, ui};
 
@@ -76,6 +78,12 @@ impl Tabs {
         }
     }
 
+    pub fn shift(&mut self, tab: &Tab, to: usize) {
+        let Some(from) = self.open.iter().position(|open| open == tab) else { return };
+        let tab = self.open.remove(from);
+        self.open.insert(to.min(self.open.len()), tab);
+    }
+
     pub fn step(&self, offset: isize) -> Tab {
         let mut tabs = PINNED.iter().chain(&self.open);
         let index = tabs.clone().position(|tab| tab == &self.active).unwrap_or_default();
@@ -86,6 +94,12 @@ impl Tabs {
     pub fn active_index(&self) -> Option<usize> {
         self.open.iter().position(|tab| *tab == self.active)
     }
+}
+
+struct DraggedOpenTab {
+    tab: Tab,
+    title: String,
+    index: usize,
 }
 
 fn close_action(tab: &Tab) -> Option<Item> {
@@ -158,7 +172,8 @@ fn tab_menu(view: &WorkspaceView, tab: &Tab, cx: &App) -> Vec<Item> {
 pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let Some(tabs) = view.state(cx).map(|state| state.nucleus.tabs.clone()) else { return div().into_any_element() };
     let theme = ui::theme(cx);
-    let tab_button = |tab: &Tab, cx: &mut Context<WorkspaceView>| {
+    let accent = theme.accent;
+    let tab_button = |tab: &Tab, index: Option<usize>, cx: &mut Context<WorkspaceView>| {
         let (glyph, color, title) = match tab {
             Tab::Chat => (icons::NUCLEUS, theme.muted, "Chat".into()),
             Tab::Board => match crate::board_view::needing_user(view, cx) {
@@ -193,6 +208,8 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
         let (close, middle) = (tab.clone(), tab.clone());
         let target = tab.clone();
         let menu_tab = tab.clone();
+        let edge = if active { theme.text } else { accent };
+        let dragged = index.map(|index| (index, DraggedOpenTab { tab: tab.clone(), title: title.clone(), index }));
         ui::tab(
             SharedString::from(format!("nucleus-tab-{tab:?}")),
             (glyph, color),
@@ -203,6 +220,17 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
         )
         .nucleus_menu(move |view, cx| tab_menu(view, &menu_tab, cx))
         .on_click(cx.listener(move |view, _, window, cx| nucleus::select_tab(view, target.clone(), window, cx)))
+        .when_some(dragged, |this, (index, dragged)| {
+            this.on_drag(dragged, |drag: &DraggedOpenTab, _, _, cx| cx.new(|_| DragPreview(drag.title.clone())))
+                .drag_over::<DraggedOpenTab>(move |style, drag, _, _| match drag.index.cmp(&index) {
+                    Ordering::Less => style.border_l_0().pl(px(9.0)).border_r_2().pr(px(6.0)).border_color(edge),
+                    Ordering::Equal => style,
+                    Ordering::Greater => style.border_l_2().pl(px(7.0)).border_color(edge),
+                })
+                .on_drop(cx.listener(move |view, drag: &DraggedOpenTab, _, cx| {
+                    nucleus::shift_tab(view, &drag.tab, index, cx);
+                }))
+        })
         .when(tab.closable(), |this| {
             let dirty = match tab {
                 Tab::File(project, file) => crate::file_view::is_dirty(view, project, file, cx),
@@ -222,10 +250,26 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
     };
     let keys = tabs.open.iter().map(|tab| format!("{tab:?}").into()).collect();
     let list = motion::strip("nucleus-open-tabs-list", keys, window, cx);
-    let open = tabs.open.iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab_button(tab, cx)));
+    let open =
+        tabs.open.iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab_button(tab, Some(index), cx)));
     let open = open.collect::<Vec<_>>();
+    let (last, hover) = (open.len(), theme.hover);
     ui::tab_strip("nucleus-tabs", cx)
-        .children(PINNED.iter().map(|tab| tab_button(tab, cx)))
+        .drag_over::<DraggedOpenTab>(move |style, _, _, _| style.bg(hover))
+        .on_drop(cx.listener(move |view, drag: &DraggedOpenTab, _, cx| {
+            nucleus::shift_tab(view, &drag.tab, last, cx);
+        }))
+        .child(
+            div()
+                .id("nucleus-pinned-tabs")
+                .flex()
+                .flex_none()
+                .children(PINNED.iter().map(|tab| tab_button(tab, None, cx)))
+                .drag_over::<DraggedOpenTab>(move |style, _, _, _| style.border_r_2().border_color(accent))
+                .on_drop(cx.listener(|view, drag: &DraggedOpenTab, _, cx| {
+                    nucleus::shift_tab(view, &drag.tab, 0, cx);
+                })),
+        )
         .child(
             div()
                 .id("nucleus-open-tabs")
@@ -286,6 +330,27 @@ mod tests {
         assert_eq!(tabs.active(), &agent);
         tabs.close(&agent);
         assert_eq!(tabs.active(), &Tab::Chat);
+    }
+
+    #[test]
+    fn a_moved_tab_takes_the_place_it_is_dropped_on_and_stays_selected() {
+        let mut tabs = Tabs::default();
+        let [a, b, c] = ["a", "b", "c"].map(|id| Tab::Session(id.into()));
+        for tab in [&a, &b, &c] {
+            tabs.open(tab.clone());
+        }
+        tabs.shift(&a, 1);
+        assert_eq!(tabs.open, [b.clone(), a.clone(), c.clone()]);
+        tabs.shift(&c, 0);
+        assert_eq!(tabs.open, [c.clone(), b.clone(), a.clone()]);
+        tabs.shift(&c, 3);
+        assert_eq!(tabs.open, [b.clone(), a.clone(), c.clone()]);
+        tabs.shift(&b, 0);
+        tabs.shift(&Tab::Chat, 2);
+        tabs.shift(&Tab::Session("gone".into()), 0);
+        assert_eq!(tabs.open, [b, a.clone(), c.clone()]);
+        assert_eq!(tabs.active(), &c);
+        assert_eq!(tabs.step(-1), a);
     }
 
     #[test]
