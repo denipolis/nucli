@@ -25,6 +25,7 @@ const SILENCE: Duration = Duration::from_secs(45);
 const FAST_SILENCE: Duration = Duration::from_secs(4);
 const DIAL: Duration = Duration::from_secs(4);
 const BACKLOG: usize = 8388608;
+const CROWD: usize = 4 * BACKLOG;
 const PIECE: usize = 1048576;
 const HANDSHAKES: usize = 16;
 pub const PAIRING_TIME: Duration = Duration::from_secs(300);
@@ -260,6 +261,14 @@ struct Text {
     frame: Vec<u8>,
     counts: usize,
     stream: Arc<Stream>,
+    feeds: Arc<AtomicUsize>,
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        self.stream.waiting.fetch_sub(self.counts, Ordering::AcqRel);
+        self.feeds.fetch_sub(self.frame.len(), Ordering::AcqRel);
+    }
 }
 
 impl Text {
@@ -284,6 +293,7 @@ pub struct Outbox {
     sender: Sender<Parcel>,
     queued: Arc<AtomicUsize>,
     line: Arc<Line>,
+    feeds: Arc<AtomicUsize>,
     files: Arc<AtomicUsize>,
     session: Arc<SessionState>,
 }
@@ -322,23 +332,32 @@ impl Outbox {
     }
 
     pub fn copy(&self, tab: &str, feed: &Feed, stream: &Arc<Stream>) -> bool {
-        self.push_feed(tab, feed, stream, false)
+        !self.crowded(stream, 0) && self.push_feed(tab, feed, stream, false)
+    }
+
+    fn crowded(&self, stream: &Arc<Stream>, waiting: usize) -> bool {
+        let crowded = waiting >= self.line.patience() || self.feeds.load(Ordering::Acquire) >= CROWD;
+        if crowded {
+            stream.fall_behind();
+            let _ = self.sender.send(Parcel::Feed(self.text(Vec::new(), 0, stream)));
+        }
+        crowded
+    }
+
+    fn text(&self, frame: Vec<u8>, counts: usize, stream: &Arc<Stream>) -> Text {
+        stream.count(counts);
+        self.feeds.fetch_add(frame.len(), Ordering::AcqRel);
+        Text { frame, counts, stream: stream.clone(), feeds: self.feeds.clone() }
     }
 
     pub fn feed(&self, tab: &str, feed: &Feed, stream: &Arc<Stream>) -> bool {
-        if stream.waiting.load(Ordering::Acquire) >= self.line.patience() {
-            stream.fall_behind();
-            let _ = self.sender.send(Parcel::Feed(Text { frame: Vec::new(), counts: 0, stream: stream.clone() }));
-            return false;
-        }
-        self.push_feed(tab, feed, stream, true)
+        !self.crowded(stream, stream.waiting.load(Ordering::Acquire)) && self.push_feed(tab, feed, stream, true)
     }
 
     fn push_feed(&self, tab: &str, feed: &Feed, stream: &Arc<Stream>, counted: bool) -> bool {
         let push = |frame: Vec<u8>| {
             let counts = if counted { frame.len() } else { 0 };
-            stream.count(counts);
-            self.sender.send(Parcel::Feed(Text { frame, counts, stream: stream.clone() })).is_ok()
+            self.sender.send(Parcel::Feed(self.text(frame, counts, stream))).is_ok()
         };
         match feed {
             _ if self.is_closed() => false,
@@ -438,7 +457,14 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     }
     session.received();
     let (sender, parcels) = channel::<Parcel>();
-    let outbox = Outbox { sender, queued: Arc::default(), line: Arc::default(), files: Arc::default(), session };
+    let outbox = Outbox {
+        sender,
+        queued: Arc::default(),
+        line: Arc::default(),
+        feeds: Arc::default(),
+        files: Arc::default(),
+        session,
+    };
     let paced = hello.protocol >= PACE_PROTOCOL;
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -458,9 +484,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
         let (mut talk, mut feeds, mut files) = (VecDeque::new(), VecDeque::<Text>::new(), VecDeque::new());
         let mut pace = Pace::default();
         while !writing.is_closed() {
-            while let Some(text) = feeds.pop_front_if(|text| text.is_dropped()) {
-                text.stream.waiting.fetch_sub(text.counts, Ordering::AcqRel);
-            }
+            while feeds.pop_front_if(|text| text.is_dropped()).is_some() {}
             let rests = talk.is_empty() && files.is_empty() && (feeds.is_empty() || pace.is_full());
             let parcel = match rests {
                 true => parcels.recv_timeout(interval),
@@ -493,13 +517,12 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
                 && let Some(text) = feeds.pop_front_if(|_| !pace.is_full())
             {
                 if text.is_turn() {
-                    post.post(NetEvent::CaughtUp(id, text.stream));
+                    post.post(NetEvent::CaughtUp(id, text.stream.clone()));
                     continue;
                 }
                 if paced {
                     pace.sent(text.frame.len(), Instant::now());
                 }
-                text.stream.waiting.fetch_sub(text.counts, Ordering::AcqRel);
                 if writer.write(&text.frame).is_err() {
                     break;
                 }
@@ -1327,6 +1350,42 @@ mod tests {
         }
         assert_eq!(stream.waiting.load(Ordering::Acquire), 0);
         assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
+        link.outbox.close();
+    }
+
+    #[test]
+    fn watching_again_and_again_keeps_little_text_in_memory() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        for side in [&host, &guest] {
+            side.hello.lock().unwrap().protocol = PACE_PROTOCOL;
+        }
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        dial(host.identity.public, vec![address.to_string()], address.port(), &guest);
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(link) = next(&mut guest_events) else { panic!("guest not connected") };
+        let NetEvent::Connected(there) = next(&mut host_events) else { panic!("host not connected") };
+        let (sender, unread) = channel();
+        there.routes.lock().unwrap().insert("shell".into(), sender);
+        let first = Arc::new(Stream::new("shell"));
+        let output = Feed::Bytes { local: false, data: vec![b'x'; PIECE] };
+        assert!(link.outbox.copy("shell", &output, &first));
+        let mut most = 0;
+        for _ in 0..3 * CROWD / PIECE {
+            let stream = Arc::new(Stream::new("shell"));
+            link.outbox.copy("shell", &output, &stream);
+            stream.end();
+            most = most.max(link.outbox.feeds.load(Ordering::Acquire));
+        }
+        assert!(most > CROWD / 2 && most <= CROWD + 2 * PIECE, "{most}");
+        let last = Arc::new(Stream::new("shell"));
+        assert!(!link.outbox.copy("shell", &output, &last) && last.is_behind());
+        std::thread::spawn(move || unread.into_iter().for_each(drop));
+        let NetEvent::CaughtUp(_, turn) = next(&mut guest_events) else { panic!("no turn") };
+        assert!(Arc::ptr_eq(&turn, &last) && link.outbox.feeds.load(Ordering::Acquire) == 0);
         link.outbox.close();
     }
 
