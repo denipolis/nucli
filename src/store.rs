@@ -646,6 +646,10 @@ impl Store {
                 projects: file.projects.into_iter().map(Project::from_file).collect(),
                 scratch: Project::from_file(ProjectFile { path: PathBuf::new(), ..file.scratch }),
                 layouts: file.layouts,
+                nucleus: crate::nucleus::Nucleus::from_file(crate::persist::NucleusFile {
+                    shown: file.nucleus,
+                    ..Default::default()
+                }),
                 ..Workspace::new(&file.name)
             })
             .collect();
@@ -1377,6 +1381,7 @@ impl Store {
                         device: host.device.clone(),
                         workspace: host.workspace.clone(),
                         closed: workspace.closed,
+                        nucleus: workspace.nucleus.shown,
                         window: workspace.window.clone(),
                         selected: workspace.selected.clone(),
                         projects: workspace.projects.iter().map(remote_file).collect(),

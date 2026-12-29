@@ -343,6 +343,7 @@ pub struct RemoteFile {
     pub device: String,
     pub workspace: String,
     pub closed: bool,
+    pub nucleus: bool,
     pub window: WindowState,
     pub selected: Option<Selected>,
     pub projects: Vec<ProjectFile>,
