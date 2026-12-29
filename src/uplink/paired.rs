@@ -3707,6 +3707,17 @@ fn files_of_another_computer_are_copied_and_moved_like_own_ones(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_file_with_control_characters_in_its_name_is_not_fetched(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let fetched = cx
+        .update(|cx| {
+            super::files::fetch(pair.key, std::path::Path::new("/work/beds"), "docs/beds\nrake.md", u64::MAX, cx)
+        })
+        .await;
+    assert!(fetched.unwrap_err().contains("control character"));
+}
+
+#[gpui::test]
 fn the_history_shows_conversations_of_every_computer_in_the_workspace(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
