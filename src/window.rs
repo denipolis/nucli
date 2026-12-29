@@ -679,7 +679,9 @@ impl Render for WorkspaceView {
         }
         let menu = self.menu_kept.follow(self.menu.as_ref(), |old, new| old.position == new.position, window, cx);
         if let Some((menu, pose)) = menu {
-            root = root.child(menu::render(&menu, pose, cx));
+            let above = if self.title_menu.is_some() { menu.position.y } else { menu::MARGIN };
+            let room = window.viewport_size().height - above - menu::MARGIN;
+            root = root.child(menu::render(&menu, room, pose, cx));
         }
         let place = |palette: &Entity<Palette>| palette.read(cx).anchor;
         let palette = self.palette_kept.follow(self.palette.as_ref(), |old, new| place(old) == place(new), window, cx);

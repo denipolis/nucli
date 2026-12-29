@@ -79,6 +79,7 @@ pub fn from_commands(view: &WorkspaceView, names: &[&str], cx: &App) -> Vec<Item
 }
 
 pub const TEXT: Pixels = px(11.0);
+pub const MARGIN: Pixels = px(8.0);
 
 pub struct Menu {
     pub position: Point<Pixels>,
@@ -89,11 +90,13 @@ pub struct Menu {
     pub picker: Option<gpui::Entity<crate::reactions::Picker>>,
 }
 
-pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyElement {
+pub fn render(menu: &Menu, room: Pixels, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let mut list = div()
         .id("menu")
         .min_w(px(220.0))
+        .max_h(room)
+        .overflow_y_scroll()
         .py(px(4.0))
         .bg(theme.elevated)
         .border_1()
@@ -216,7 +219,7 @@ pub fn render(menu: &Menu, pose: Pose, cx: &mut Context<WorkspaceView>) -> AnyEl
     let list = anchored()
         .position(menu.position)
         .anchor(menu.anchor)
-        .snap_to_window_with_margin(px(8.0))
+        .snap_to_window_with_margin(MARGIN)
         .child(div().child(pose.show(list, rise)));
     let layer =
         div().when(menu.list && pose.open, |this| this.absolute().top_0().left_0().size_full().occlude()).child(list);
