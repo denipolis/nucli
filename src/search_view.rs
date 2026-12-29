@@ -137,6 +137,8 @@ impl SearchPanel {
             self.revision = store::store(cx).read(cx).revision(root);
             self.files.clear();
             self.collapsed.clear();
+            self.current = None;
+            self.rebuild();
             self.notice = None;
             self.run(cx);
         }
@@ -842,5 +844,35 @@ pub fn open(view: &mut WorkspaceView, replace: bool, window: &mut Window, cx: &m
 pub fn step(view: &mut WorkspaceView, delta: i32, cx: &mut Context<WorkspaceView>) {
     if let Some(entity) = view.panel.search.clone() {
         entity.update(cx, |panel, cx| panel.step(delta, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_hits_of_the_last_project_leave_with_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Settings::default());
+            store::init(cx);
+            ui::refresh_theme(cx);
+        });
+        let folder = std::env::temp_dir().join("nucli-tests").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let (panel, cx) =
+            cx.add_window_view(|window, cx| SearchPanel::new(String::new(), folder.join("beds"), window, cx));
+        panel.update(cx, |panel, cx| {
+            panel.query.update(cx, |input, cx| input.set_text("rake", cx));
+            let at = crate::editor::Pos { row: 0, col: 0 };
+            let hit = Hit { start: at, end: at };
+            let found = search::Found { hit, preview: "rake".into(), range: 0..4, replacement: None };
+            panel.files = vec![FileHits { path: "plan.md".into(), found: vec![found] }];
+            panel.current = Some((0, 0));
+            panel.rebuild();
+            assert_eq!(panel.rows.len(), 2);
+            panel.set_root(&folder, cx);
+            assert!(panel.rows.is_empty() && panel.current.is_none());
+        });
     }
 }
