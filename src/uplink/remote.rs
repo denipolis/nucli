@@ -75,11 +75,11 @@ fn keeping(state: &mut Workspace, key: &Key, change: impl FnOnce(&mut Workspace)
 
 fn rename(remote: &mut Workspace, catalog: &Catalog) -> bool {
     let Some(host) = &mut remote.host else { return false };
-    let known = |workspace: &&RemoteWorkspace| !workspace.id.is_empty() && workspace.id == host.workspace;
-    let found = catalog.workspaces.iter().find(known);
-    let Some(found) = found.or_else(|| catalog.workspaces.iter().find(|known| known.name == remote.name)) else {
-        return false;
+    let ours = |workspace: &&RemoteWorkspace| match host.workspace.is_empty() {
+        true => workspace.name == remote.name,
+        false => workspace.id == host.workspace,
     };
+    let Some(found) = catalog.workspaces.iter().find(ours) else { return false };
     if host.workspace == found.id && remote.name == found.name {
         return false;
     }
@@ -367,6 +367,8 @@ mod tests {
         assert!(!rename(&mut remote, &named(&[("a", "Garden")])));
         assert!(rename(&mut remote, &named(&[("a", "Orchard"), ("b", "Garden")])) && remote.name == "Orchard");
         assert!(!rename(&mut remote, &named(&[("b", "Garden")])) && remote.name == "Orchard");
+        assert!(!rename(&mut remote, &named(&[("c", "Orchard")])));
+        assert!(rename(&mut remote, &named(&[("a", "Meadow"), ("c", "Orchard")])) && remote.name == "Meadow");
         assert!(!rename(&mut remote, &named(&[])));
     }
 
