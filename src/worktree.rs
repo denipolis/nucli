@@ -424,7 +424,10 @@ pub struct Landed {
     pub squashed: Option<String>,
 }
 
+static LANDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn land(project: &Path, worktree: &Worktree, method: LandWith) -> Result<Landed, String> {
+    let _one_at_a_time = LANDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (path, branch) = (&worktree.path, &worktree.branch);
     let target = git::run_checked(project, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .map(|target| target.trim().to_string())

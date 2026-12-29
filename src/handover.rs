@@ -584,6 +584,7 @@ pub fn copy(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answe
             if !open {
                 return Ok(copied);
             }
+            let name = uplink::place::name(Path::new(landed));
             if let (Spot::There(_), Some(home)) = (target, home) {
                 let text = format!("An agent brought the project {name} to {} and opened it there: {landed}.", names.1);
                 cx.update(|cx| {

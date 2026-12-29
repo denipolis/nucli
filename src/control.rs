@@ -544,7 +544,7 @@ fn program(session: &Session) -> String {
         .or(session.agent_label().map(String::from))
         .or(session.foreground.clone())
         .or(session.shell.as_deref().map(agents::command_name))
-        .unwrap_or_default()
+        .unwrap_or_else(|| if session.remote.is_some() { "shell".into() } else { String::new() })
 }
 
 fn tab_row(caller: Option<&str>, session: &Session) -> String {
@@ -1022,6 +1022,9 @@ pub fn target_project(caller: Option<&str>, wanted: Option<&str>, cx: &mut App) 
         let own = caller.and_then(|caller| caller_place(&store.read(cx).workspaces, caller));
         return Ok((workspace, own.map(|place| place.project).unwrap_or_default()));
     };
+    if !computers::is_guest(caller) && computers::is_own(wanted, cx) {
+        return Ok((workspace, PathBuf::new()));
+    }
     let found = places.iter().find(|place| {
         store.read(cx).workspace(&place.workspace).and_then(|workspace| workspace.project(&place.project)).is_some_and(
             |project| {
@@ -1089,6 +1092,9 @@ fn new_tab(args: &[String]) -> Result<NewTab, String> {
             "--id" if id.is_none() && words.is_empty() => id = Some(rest.next().cloned().ok_or("--id needs a value.")?),
             "--package" if package.is_none() && words.is_empty() => {
                 package = Some(rest.next().cloned().ok_or("--package needs a value.")?)
+            }
+            option if words.is_empty() && option.starts_with('-') && !option.contains(char::is_whitespace) => {
+                return Err(format!("nucli new does not take {option} here. Run `nucli help`."));
             }
             _ => words.push(arg.clone()),
         }
@@ -2033,6 +2039,8 @@ mod tests {
         assert_eq!((tab.project.as_deref(), tab.prompt.as_deref()), (Some("app"), Some("line one\nline two")));
         assert_eq!(new_tab(&args("claude fix --title x")).unwrap().title, None);
         assert!(new_tab(&args("claude --title")).is_err());
+        assert!(new_tab(&args("--help")).is_err() && new_tab(&args("claude --tittle x go")).is_err());
+        assert_eq!(new_tab(&["--dry is broken".into()]).unwrap().prompt.as_deref(), Some("--dry is broken"));
         assert_eq!(new_tab(&[]).unwrap().profile, None);
         let default = new_tab(&args("-p app --title Faster fix the search")).unwrap();
         assert_eq!(default.profile, None);

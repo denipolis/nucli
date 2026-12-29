@@ -108,6 +108,7 @@ fn content(words: &str, rest: &[&str]) -> Result<(String, String), String> {
 fn full_idea(mut idea: Idea) -> Idea {
     idea.fork = None;
     idea.tab = idea.tab.map(|tab| crate::uplink::plain_id(&tab).to_string());
+    idea.project = idea.project.map(|path| crate::uplink::place::plain(&path).into());
     idea.fill_summaries();
     idea
 }

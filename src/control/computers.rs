@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot::Canceled;
@@ -219,19 +220,23 @@ pub fn named(name: &str, cx: &App) -> Result<Computer, String> {
     })
 }
 
+pub fn is_own(name: &str, cx: &App) -> bool {
+    slug(name) == slug(&settings::get(cx).uplink.device_name()) && matches!(computer(name, cx), Ok(None))
+}
+
 fn clock(at: u64) -> String {
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
     if at == 0 { "never seen online".into() } else { format!("offline, seen {}", crate::history::relative_age(time)) }
 }
 
-fn missed(caller: Option<&str>, key: Key, cx: &mut App) {
+fn missed(caller: Option<&str>, key: Key, cx: &mut App) -> &'static str {
     let store = store::store(cx).read(cx);
-    let Some(workspace) = caller.and_then(|caller| store.nucleus_of(caller)).map(|state| state.id.clone()) else {
-        return;
+    let nucleus = caller.and_then(|caller| store.nucleus_of(caller)).map(|state| state.id.clone());
+    let Some((workspace, uplink)) = nucleus.zip(uplink::uplink(cx)) else {
+        return "`nucli computers` shows when it is back.";
     };
-    if let Some(uplink) = uplink::uplink(cx) {
-        uplink.update(cx, |uplink, _| uplink.missed.insert((workspace, key)));
-    }
+    uplink.update(cx, |uplink, _| uplink.missed.insert((workspace, key)));
+    "A [nucli] line tells you when it is back."
 }
 
 pub fn link(caller: Option<&str>, key: Key, reads: bool, cx: &mut App) -> Result<Entity<Uplink>, String> {
@@ -240,11 +245,8 @@ pub fn link(caller: Option<&str>, key: Key, reads: bool, cx: &mut App) -> Result
     let name = state.device_name(&key);
     let seen = state.device(&key).map_or(0, |device| device.seen);
     let Some(link) = state.links.get(&key) else {
-        missed(caller, key, cx);
-        return Err(format!(
-            "{name} is not online ({}), so nothing was done. A [nucli] line tells you when it is back.",
-            clock(seen)
-        ));
+        let back = missed(caller, key, cx);
+        return Err(format!("{name} is not online ({}), so nothing was done. {back}", clock(seen)));
     };
     if link.hello.protocol < NETWORK_PROTOCOL {
         return Err(format!("{name} runs an older Nucli that cannot do this. It needs Nucli 2.42 or newer."));
@@ -395,6 +397,7 @@ pub fn route(caller: Option<&str>, command: &str, args: &[String], cx: &mut App)
         ("run", _) => Some(shell(caller, args, cx).unwrap_or_else(|error| done(Err(error)))),
         ("copy", _) => Some(crate::handover::copy(caller, args, cx).unwrap_or_else(|error| done(Err(error)))),
         ("move", _) => Some(crate::handover::hand_over(caller, args, cx).unwrap_or_else(|error| done(Err(error)))),
+        ("tabs" | "projects" | "agents", Some(name)) if is_own(name, cx) => Some(run(caller, command, &args[1..], cx)),
         ("tabs" | "projects" | "agents", Some(name)) => Some(match named(name, cx) {
             Ok(computer) => forward(caller, computer.key, vec![command.to_string()], cx),
             Err(error) => done(Err(error)),
@@ -408,11 +411,19 @@ pub fn route(caller: Option<&str>, command: &str, args: &[String], cx: &mut App)
             full[0] = id.clone();
             Some(match command {
                 "send" => send(caller, key, id, words(&full), cx).unwrap_or_else(|error| done(Err(error))),
+                "read" => kept(key, &id, args, cx).unwrap_or_else(|| forward(caller, key, words(&full), cx)),
                 _ => forward(caller, key, words(&full), cx),
             })
         }
         ("open", Some(folder)) => {
             let (name, path) = folder.split_once(':')?;
+            if is_own(name, cx) {
+                let known = super::target_project(caller, Some(path), cx);
+                return Some(match known.map(|(_, found)| place::name(&found)) {
+                    Ok(name) => done(Ok(format!("{name} is a project here already: use -p {name}."))),
+                    Err(_) => run(caller, command, &[path.to_string()], cx),
+                });
+            }
             let computer = computer(name, cx).ok()??;
             Some(open(caller, computer, path, cx).unwrap_or_else(|error| done(Err(error))))
         }
@@ -430,9 +441,13 @@ pub fn others(caller: Option<&str>, cx: &App) -> Vec<String> {
 }
 
 pub fn named_there(project: &store::Project, wanted: &str, cx: &App) -> bool {
-    let Some((key, (computer, name))) = project.away().zip(wanted.split_once('/')) else { return false };
+    let Some((computer, name)) = wanted.split_once('/') else { return false };
+    if !project.display_name().eq_ignore_ascii_case(name) {
+        return false;
+    }
+    let Some(key) = project.away() else { return is_own(computer, cx) };
     let device = uplink::uplink(cx).map(|uplink| uplink.read(cx).device_name(&key)).unwrap_or_default();
-    slug(computer) == slug(&device) && project.display_name().eq_ignore_ascii_case(name)
+    slug(computer) == slug(&device)
 }
 
 pub fn place(project: &store::Project, cx: &App) -> String {
@@ -737,6 +752,11 @@ fn shell(caller: Option<&str>, args: &[String], cx: &mut App) -> Result<Answer, 
     if command.trim().is_empty() {
         return Err(usage.into());
     }
+    if is_own(place.split_once('/').map_or(place, |(name, _)| name), cx) {
+        let (workspace, folder) = super::target_project(caller, Some(place), cx)?;
+        let env = settings::of_project(cx, &workspace, &folder).env.clone();
+        return Ok(ran(env, if folder.as_os_str().is_empty() { paths::home() } else { folder }, &command));
+    }
     let Aim { key, raw } =
         aim(place, cx)?.ok_or_else(|| format!("No computer {place} in the network. Run `nucli computers`."))?;
     let uplink = link(caller, key, false, cx)?;
@@ -759,10 +779,31 @@ pub fn run_here(project: &str, command: &str, cx: &mut App) -> Answer {
         None if project.is_empty() => settings::get(cx).env.clone(),
         None => return done(Err("This project is not open there.".into())),
     };
+    ran(env, folder, command)
+}
+
+fn ran(env: BTreeMap<String, String>, folder: PathBuf, command: &str) -> Answer {
     let mark = format!("nucli-{}", uuid::Uuid::new_v4().simple());
     let command = if cfg!(windows) { command.to_string() } else { format!("echo {mark}\n{command}") };
     let launch = crate::session::setup_launch(&command, &env, &folder, &folder);
     Box::new(move || crate::worktree::output(&launch, &mark))
+}
+
+fn kept(key: Key, id: &str, args: &[String], cx: &App) -> Option<Answer> {
+    let uplink = uplink::uplink(cx)?.read(cx);
+    if uplink.links.contains_key(&key) {
+        return None;
+    }
+    let session = store::store(cx).read(cx).session(&mirror_id(&key, id))?.read(cx);
+    let messages = session.chat.messages.as_ref().clone();
+    if messages.is_empty() {
+        return None;
+    }
+    let count = args.get(1).and_then(|count| count.parse().ok());
+    let (device, seen) = (slug(&uplink.device_name(&key)), uplink.device(&key).map_or(0, |device| device.seen));
+    let head =
+        format!("{} · {} · {device} is {}, this copy was kept here", short(id), session.display_title(), clock(seen));
+    Some(done(Ok(format!("{head}\n{}", super::render(&super::last_turn(messages, count))))))
 }
 
 pub fn brief(cx: &App) -> &'static str {

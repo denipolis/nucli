@@ -128,7 +128,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         for path in
             args.iter_mut().skip(1).filter(|path| *path != "--open" && crate::handover::elsewhere(path).is_none())
         {
-            if let Ok(full) = std::path::absolute(&path) {
+            if let Ok(full) = std::path::absolute(crate::paths::expand(path)) {
                 *path = full.to_string_lossy().into_owned();
             }
         }
