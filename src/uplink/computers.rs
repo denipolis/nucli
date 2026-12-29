@@ -100,6 +100,24 @@ pub fn absent(workspace: &str, path: &std::path::Path, cx: &App) -> Option<Strin
     }
 }
 
+pub fn missing(workspace: &str, cx: &App) -> Option<(String, Option<(Key, String)>)> {
+    let state = store::store(cx).read(cx).workspace(workspace)?;
+    let key = super::wire::decode_key(&state.host.as_ref()?.key)?;
+    let uplink = super::uplink(cx)?.read(cx);
+    let device = uplink.device_name(&key);
+    let Some(link) = uplink.links.get(&key) else { return Some((format!("{device} is offline"), None)) };
+    let catalog = link.catalog.as_ref()?;
+    if catalog.shut() {
+        return Some((shut(&device), None));
+    }
+    let name = &state.name;
+    match catalog.workspaces.iter().find(|known| known.name == *name) {
+        None => Some((format!("{name} is gone from {device}, or not shared by it"), None)),
+        Some(known) if known.open => None,
+        Some(_) => Some((format!("{name} is closed on {device}"), catalog.control.then(|| (key, name.clone())))),
+    }
+}
+
 pub fn project_name(state: &store::Workspace, tab: &str, session: &crate::session::Session) -> Option<String> {
     let open = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
     open.or_else(|| Some(session.remote.as_ref()?.project.clone()).filter(|name| !name.is_empty()))

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use gpui::Context;
 
-use super::protocol::Catalog;
+use super::protocol::{Catalog, RemoteWorkspace};
 use super::wire::{self, Key};
 use super::{Uplink, mirror_id, place, valid_tab};
 use crate::persist::Selected;
@@ -71,6 +71,21 @@ fn keeping(state: &mut Workspace, key: &Key, change: impl FnOnce(&mut Workspace)
     for tab in gone {
         crate::splits::remove(&mut state.layouts, &tab);
     }
+}
+
+fn rename(remote: &mut Workspace, catalog: &Catalog) -> bool {
+    let Some(host) = &mut remote.host else { return false };
+    let known = |workspace: &&RemoteWorkspace| !workspace.id.is_empty() && workspace.id == host.workspace;
+    let found = catalog.workspaces.iter().find(known);
+    let Some(found) = found.or_else(|| catalog.workspaces.iter().find(|known| known.name == remote.name)) else {
+        return false;
+    };
+    if host.workspace == found.id && remote.name == found.name {
+        return false;
+    }
+    host.workspace.clone_from(&found.id);
+    remote.name.clone_from(&found.name);
+    true
 }
 
 fn mirror(remote: &mut Workspace, catalog: &Catalog, key: &Key) {
@@ -168,7 +183,8 @@ impl Uplink {
                     remote.id.clone()
                 }
                 None => {
-                    let remote = Workspace { host: Some(Host { key: encoded, device }), ..Workspace::new(name) };
+                    let host = Host { key: encoded, device, workspace: String::new() };
+                    let remote = Workspace { host: Some(host), ..Workspace::new(name) };
                     let id = remote.id.clone();
                     store.remotes.push(remote);
                     id
@@ -187,6 +203,12 @@ impl Uplink {
         else {
             return;
         };
+        store::store(cx).update(cx, |store, cx| {
+            let theirs = store.remotes.iter_mut().filter(|remote| host_of(remote, &encoded));
+            if theirs.map(|remote| rename(remote, &catalog)).fold(false, |any, one| any | one) {
+                store.changed(cx);
+            }
+        });
         let names: HashSet<String> = store::store(cx)
             .read(cx)
             .remotes
@@ -318,7 +340,25 @@ impl Uplink {
 mod tests {
     use super::*;
     use crate::persist::Layout;
-    use crate::uplink::protocol::{RemoteProject, RemoteTab, RemoteWorkspace};
+    use crate::uplink::protocol::{RemoteProject, RemoteTab};
+
+    #[test]
+    fn a_window_follows_the_new_name_of_its_workspace() {
+        let host = Host { key: "key".into(), device: "shed".into(), workspace: String::new() };
+        let mut remote = Workspace { host: Some(host), ..Workspace::new("Garden") };
+        let named = |names: &[(&str, &str)]| Catalog {
+            workspaces: names
+                .iter()
+                .map(|(id, name)| RemoteWorkspace { id: (*id).into(), name: (*name).into(), ..Default::default() })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(rename(&mut remote, &named(&[("a", "Garden"), ("b", "Kitchen")])) && remote.name == "Garden");
+        assert!(!rename(&mut remote, &named(&[("a", "Garden")])));
+        assert!(rename(&mut remote, &named(&[("a", "Orchard"), ("b", "Garden")])) && remote.name == "Orchard");
+        assert!(!rename(&mut remote, &named(&[("b", "Garden")])) && remote.name == "Orchard");
+        assert!(!rename(&mut remote, &named(&[])));
+    }
 
     #[test]
     fn mirroring_drops_splits_of_closed_tabs() {

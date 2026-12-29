@@ -338,7 +338,33 @@ fn remote_conversations(
     content
 }
 
-pub fn empty(_view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn missing(
+    reason: String,
+    closed: Option<(crate::uplink::wire::Key, String)>,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let theme = ui::theme(cx);
+    let open = closed.map(|(key, name)| {
+        let run: Run = std::rc::Rc::new(move |_, _, cx| crate::uplink::sidebar::open_workspace(key, name.clone(), cx));
+        row("open-there".into(), icons::WINDOW, theme.accent, "Open Workspace", "", "", run, cx).flex_none()
+    });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(20.0))
+        .child(div().text_color(theme.faint).child(nucli_core::logo::TEXT))
+        .child(div().px(px(24.0)).text_color(theme.muted).child(reason))
+        .children(open)
+        .into_any_element()
+}
+
+pub fn empty(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    if let Some((reason, closed)) = crate::uplink::computers::missing(&view.workspace, cx) {
+        return missing(reason, closed, cx);
+    }
     let theme = ui::theme(cx);
     let lines = [
         ("new_shell", "new shell, hold to choose"),

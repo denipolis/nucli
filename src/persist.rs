@@ -339,6 +339,7 @@ pub struct RemoteFile {
     pub name: String,
     pub key: String,
     pub device: String,
+    pub workspace: String,
     pub closed: bool,
     pub window: WindowState,
     pub selected: Option<Selected>,

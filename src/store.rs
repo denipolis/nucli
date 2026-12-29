@@ -338,6 +338,7 @@ impl Project {
 pub struct Host {
     pub key: String,
     pub device: String,
+    pub workspace: String,
 }
 
 #[derive(Clone, Debug)]
@@ -622,7 +623,7 @@ impl Store {
             .into_iter()
             .map(|file| Workspace {
                 id: file.id,
-                host: Some(Host { key: file.key, device: file.device }),
+                host: Some(Host { key: file.key, device: file.device, workspace: file.workspace }),
                 closed: file.closed,
                 window: file.window,
                 selected: file.selected,
@@ -1340,6 +1341,7 @@ impl Store {
                         name: workspace.name.clone(),
                         key: host.key.clone(),
                         device: host.device.clone(),
+                        workspace: host.workspace.clone(),
                         closed: workspace.closed,
                         window: workspace.window.clone(),
                         selected: workspace.selected.clone(),
